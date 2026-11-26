@@ -16,10 +16,11 @@ export const PHONE_ITEMS = 10
 export const PHONE_TITLE = 60
 
 export const COMMAND = 'todo'
-// The sub-word that starts the walk, `/todo answer`, and the pointer to it every place that names it takes from here: the command's own texts, the phone
-// block, the push (PUSH_POINTER, whose title is cut to leave room for it) and the walk's end text.
+export const DO_COMMAND = 'do'
+// The sub-word that starts the walk from `/todo` (`/todo answer`, an alias of `/do`), and the pointer to the walk, `/do`, which every place that names it takes
+// from here: the command's own texts, the phone block, the push (PUSH_POINTER, whose title is cut to leave room for it) and the walk's end text.
 export const WALK_WORD = 'answer'
-export const WALK_POINTER = `/${COMMAND} ${WALK_WORD}`
+export const WALK_POINTER = `/${DO_COMMAND}`
 export const PUSH_POINTER = ` · ${WALK_POINTER}`
 // The answer forms `/todo <n> <form>` takes, as the wording names them: the description, the usage and the phone block name them alike.
 const FORMS = 'done, yes, no, <option number>, or reply <text>'
@@ -30,7 +31,7 @@ export const ARG_HINT = `[n [done | yes | no | option | reply text] | ${WALK_WOR
 // Every line the command prints starts with this indent. It also keeps an item's text from reading as a marker to the rebuild: replay.ts reads
 // `#<n> is done:` only at the start of a line.
 const INDENT = '  '
-export const USAGE = `${INDENT}Usage: /${COMMAND}, or /${COMMAND} <n> for one item.\n${INDENT}Answer an item: /${COMMAND} <n> ${FORMS}.\n${INDENT}Answer every open item, one at a time: ${WALK_POINTER}.`
+export const USAGE = `${INDENT}Usage: /${COMMAND}, or /${COMMAND} <n> for one item.\n${INDENT}Answer an item: /${COMMAND} <n> ${FORMS}.\n${INDENT}Answer every open item, one at a time: ${WALK_POINTER} (or /${COMMAND} ${WALK_WORD}); /${DO_COMMAND} <n> asks about item n alone.`
 export const REBUILDING = `${INDENT}The list is still being rebuilt from the transcript; run /${COMMAND} again in a moment.`
 export const FAILED = `${INDENT}/${COMMAND} failed: the error was logged.`
 export const CLAUDE_COMMAND = 'claude-todo'
@@ -38,9 +39,8 @@ export const CLAUDE_DESCRIPTION = 'Print the Claude TODO list: the steps the age
 export const CLAUDE_USAGE = `${INDENT}Usage: /${CLAUDE_COMMAND} takes no argument.`
 export const CLAUDE_REBUILDING = `${INDENT}The list is still being rebuilt from the transcript; run /${CLAUDE_COMMAND} again in a moment.`
 export const CLAUDE_FAILED = `${INDENT}/${CLAUDE_COMMAND} failed: the error was logged.`
-// `/do` starts the walk, as `/todo answer` does, or asks about the one item a number names (parseDo), and takes nothing else. Its lines name no pointer and claim no order: the order
+// `/do` starts the walk, as `/todo answer` does, or asks about the one item a number names (parseDo), and takes nothing else. Its lines point to no other command and claim no order: the order
 // the walk asks in is stated once, in the walk's summary (walkSummary).
-export const DO_COMMAND = 'do'
 export const DO_DESCRIPTION = `Answer every open item on the to-do list, one question at a time, or one item with /${DO_COMMAND} <n>.`
 // The argument as the command's registration shows it: the number.
 export const DO_ARG_HINT = '[n]'

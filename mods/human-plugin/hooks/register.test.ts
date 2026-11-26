@@ -5333,7 +5333,7 @@ test('/todo answer asks about each open item through the hooks, blocking first, 
   expect(asked[1]?.split('\n').slice(0, 2)).toEqual(['answered #2 with done', '▶ 2 of 2 — #1 non-blocking: Item 1'])
   expect(through).toEqual([true, true])
   expect(answered).toEqual({
-    text: ['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.'].join('\n'),
+    text: ['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'),
   })
   expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 2, state: 'done-waiting' }] })
   expect(submitted).toEqual([])
@@ -5431,7 +5431,7 @@ const starters = {
   '/todo answer': (hooks: Record<string, Handler>, env: object): Promise<string> => askText(hooks, env, 'answer'),
 }
 
-test('/do asks the questions /todo answer asks about the same list, writes the answer it is given, and returns the walk\'s end text, which still points to /todo answer', async () => {
+test('/do asks the questions /todo answer asks about the same list, writes the answer it is given, and returns the walk\'s end text, which points to /do', async () => {
   const ran: { asked: string[]; text: string; list: unknown }[] = []
   for (const start of Object.values(starters)) {
     freshModule()
@@ -5448,7 +5448,7 @@ test('/do asks the questions /todo answer asks about the same list, writes the a
   expect(byDo?.asked).toHaveLength(2)
   expect(byDo?.asked[0]?.split('\n')[2]).toBe('▶ 1 of 2 — #2 blocking: Item 2')
   expect(byDo?.asked[1]?.split('\n').slice(0, 2)).toEqual(['answered #2 with done', '▶ 2 of 2 — #1 non-blocking: Item 1'])
-  expect(byDo?.text).toBe(['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.'].join('\n'))
+  expect(byDo?.text).toBe(['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'))
   expect(byDo?.list).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 2, state: 'done-waiting' }] })
 })
 
@@ -5462,7 +5462,7 @@ test('a walk over two open items, the first answered and Stop on the second, end
     clock.now = 1000
     texts.push(await start(hooks, askingHost(hooks, env, ['Done', 'Stop'])))
   }
-  const ended = ['  It ended on Stop.', '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.'].join('\n')
+  const ended = ['  It ended on Stop.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n')
   expect(texts).toEqual([ended, ended])
 })
 
@@ -5485,7 +5485,7 @@ test('/do with anything after it but a number alone answers its usage and asks n
 })
 
 // What `/do 3` ends with on a list of #1, #3 and the blocking #7, all open, when the person skips: the question is about #3 alone, and the count is of the list as it ended.
-const ONLY_THREE = ['  skipped #3', '  It asked only about #3.', '  The walk sent nothing; when it ended, 3 items were still open. /todo answer asks about any item still open.'].join('\n')
+const ONLY_THREE = ['  skipped #3', '  It asked only about #3.', '  The walk sent nothing; when it ended, 3 items were still open. /do asks about any item still open.'].join('\n')
 
 test('/do with a number alone asks about that item alone through the hooks, the number read as /todo reads it: blanks around it and its leading zeros change nothing', async () => {
   for (const args of ['3', '  3 ', '\t3', '003']) {
@@ -5515,7 +5515,7 @@ test('/do <n> writes the answer it is given and returns the end text, which says
   expect(asked).toHaveLength(1)
   expect(asked[0]?.split('\n')[0]).toBe('▶ #1 non-blocking: Item 1')
   expect(text).toBe(
-    ['  answered #1 with done', '  It asked only about #1.', '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.'].join('\n'),
+    ['  answered #1 with done', '  It asked only about #1.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'),
   )
   expect(values.list).toMatchObject({ items: [{ id: 1, state: 'done-waiting' }, { id: 2, state: 'open' }] })
   expect(submitted).toEqual([])
@@ -5764,7 +5764,7 @@ test('the session\'s end releases the walk that is asking: the next /todo answer
   expect(await askText(hooks, askingHost(hooks, env, ['Skip'], { asked }), 'answer')).toContain('It asked about every open item.')
   expect(asked).toHaveLength(2)
   release()
-  expect(await old).toBe(['  It ended with its session; nothing more was asked or sent.', '  The walk sent nothing; when it ended, 1 item was still open. /todo answer asks about any item still open.'].join('\n'))
+  expect(await old).toBe(['  It ended with its session; nothing more was asked or sent.', '  The walk sent nothing; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'))
   expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }] })
 })
 

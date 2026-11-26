@@ -540,9 +540,9 @@ test('the phone block says the user cannot see the list, names the forms, and en
   expect(phoneBlock(items)).toBe(
     [
       '  The user is on their phone and cannot see the list.',
-      '  /todo lists the items, and /todo <n> <form> answers one, the form being done, yes, no, <option number>, or reply <text>; /todo answer asks about them one at a time.',
+      '  /todo lists the items, and /todo <n> <form> answers one, the form being done, yes, no, <option number>, or reply <text>; /do asks about them one at a time.',
       '  End this reply with the line below, which lists the open items:',
-      '  #2 Approve PR, #1 Pick a db; /todo answer asks them one by one',
+      '  #2 Approve PR, #1 Pick a db; /do asks them one by one',
     ].join('\n'),
   )
 })
@@ -551,8 +551,8 @@ test('thirty open items of 200-character titles: the block names ten, each title
   expect([PHONE_ITEMS, PHONE_TITLE]).toEqual([10, 60])
   const items = Array.from({ length: 30 }, (_, k) => made(k + 1, { title: 'x'.repeat(200) }))
   const line = lastLine(phoneBlock(items) ?? '')
-  expect(line.endsWith(', and 20 more are open; /todo answer asks them one by one')).toBe(true)
-  const named = line.slice('  '.length).replace(/, and 20 more are open; \/todo answer asks them one by one$/, '').split(', ')
+  expect(line.endsWith(', and 20 more are open; /do asks them one by one')).toBe(true)
+  const named = line.slice('  '.length).replace(/, and 20 more are open; \/do asks them one by one$/, '').split(', ')
   expect(named).toHaveLength(PHONE_ITEMS)
   named.forEach((entry, k) => {
     expect(entry.slice(entry.indexOf(' ') + 1).length).toBeLessThanOrEqual(PHONE_TITLE)
@@ -565,7 +565,7 @@ test('every line of the block begins with two spaces, and a title with line brea
   const text = phoneBlock([made(1, { title: `Pick\r\na db${separator}now\nplease` }), made(2)]) ?? ''
   expect(lineList(text)).toHaveLength(4)
   for (const line of lineList(text)) expect(line.startsWith('  ')).toBe(true)
-  expect(lastLine(text)).toBe('  #1 Pick a db now please, #2 Item 2; /todo answer asks them one by one')
+  expect(lastLine(text)).toBe('  #1 Pick a db now please, #2 Item 2; /do asks them one by one')
 })
 
 test('the block names /todo and each answer form, and no plan', () => {
@@ -584,8 +584,8 @@ test('no open item, or no item at all, gives no block; an open item gives one', 
 test('ten open items are all named, with no count; eleven name ten and say one more is open', () => {
   const ten = Array.from({ length: 10 }, (_, k) => made(k + 1))
   const names = ten.map(it => `#${it.id} Item ${it.id}`).join(', ')
-  expect(lastLine(phoneBlock(ten) ?? '')).toBe(`  ${names}; /todo answer asks them one by one`)
-  expect(lastLine(phoneBlock([...ten, made(11)]) ?? '')).toBe(`  ${names}, and 1 more is open; /todo answer asks them one by one`)
+  expect(lastLine(phoneBlock(ten) ?? '')).toBe(`  ${names}; /do asks them one by one`)
+  expect(lastLine(phoneBlock([...ten, made(11)]) ?? '')).toBe(`  ${names}, and 1 more is open; /do asks them one by one`)
 })
 
 test('the rebuilding block says the user cannot see the list, that the list is still being rebuilt and that /todo lists it, every line indented, and names no item', () => {
@@ -752,7 +752,7 @@ test('the usage, rebuilding and failure lines each name /claude-todo, none names
   expect(CLAUDE_DESCRIPTION).not.toContain('/todo')
 })
 
-test('the /do lines: its description names the number form and claims no order or pointer, its usage names both forms, and its usage, rebuilding and failure lines each name /do alone and are indented', () => {
+test('the /do lines: its description names the number form, claims no order and points to no other command, its usage names both forms, and its usage, rebuilding and failure lines each name /do alone and are indented', () => {
   expect(DO_COMMAND).toBe('do')
   expect(DO_DESCRIPTION).toBe('Answer every open item on the to-do list, one question at a time, or one item with /do <n>.')
   expect(DO_USAGE).toBe('  Usage: /do asks about every open item, one at a time; /do <n> asks about item n alone.')
@@ -803,7 +803,7 @@ test('a cut that a joined emoji straddles keeps it whole or drops it: the phone 
   const family = '👨‍👩‍👧‍👦'
   for (let k = 40; k <= 60; k++) {
     const title = `${'a'.repeat(k)}${family.repeat(10)}`
-    const named = lastLine(phoneBlock([made(1, { title })]) ?? '').slice('  #1 '.length, -'; /todo answer asks them one by one'.length)
+    const named = lastLine(phoneBlock([made(1, { title })]) ?? '').slice('  #1 '.length, -'; /do asks them one by one'.length)
     expect(named.length).toBeLessThanOrEqual(PHONE_TITLE)
     expect(onlyWhole(named, family)).toBe(true)
   }
@@ -834,7 +834,7 @@ test('/todo <n> keeps its newest turn at the floor and whole when it is joined e
   }
 })
 
-// ---- `/todo answer`: its parse, its pointers, its questions, its reader and its end text ----
+// ---- the walk, which `/do` and its alias `/todo answer` start: its parse, its pointers, its questions, its reader and its end text ----
 
 const optionsOf = (...labels: string[]): Item['options'] => labels.map(label => ({ label, description: '', recommended: false }))
 const decision = (id: number, labels: string[], extra: Partial<Item> = {}): Item => made(id, { options: optionsOf(...labels), ...extra })
@@ -847,11 +847,19 @@ test('the word answer alone, in any case and with blanks around it, is the walk;
   for (const text of ['answer x', 'answer 3', '3 answer', 'answers', 'answer done', 'ans']) expect(parseAsk(text)).toEqual({ kind: 'usage' })
 })
 
-test('the description, the usage and the argument hint name answer, and the pointers are the command word, the sub-word and the push\'s form of them', () => {
-  expect(WALK_POINTER).toBe('/todo answer')
-  expect(PUSH_POINTER).toBe(' · /todo answer')
-  expect(DESCRIPTION).toContain('/todo answer')
-  expect(USAGE).toContain('/todo answer')
+test('the pointer is /do and the push\'s form of it, the description and the usage are pinned whole, and the usage and the argument hint name answer as the alias', () => {
+  expect(WALK_POINTER).toBe('/do')
+  expect(PUSH_POINTER).toBe(' · /do')
+  expect(DESCRIPTION).toBe(
+    'Print the to-do list, or one item by number; answer an item with /todo <n> done, yes, no, <option number>, or reply <text>, or every open item in turn with /do.',
+  )
+  expect(USAGE).toBe(
+    [
+      '  Usage: /todo, or /todo <n> for one item.',
+      '  Answer an item: /todo <n> done, yes, no, <option number>, or reply <text>.',
+      '  Answer every open item, one at a time: /do (or /todo answer); /do <n> asks about item n alone.',
+    ].join('\n'),
+  )
   expect(ARG_HINT).toContain('answer')
   for (const line of lineList(USAGE)) expect(line.startsWith('  ')).toBe(true)
 })
@@ -877,25 +885,25 @@ test('the open items come in the ranking: those no walk has shown first, blockin
 
 test('the phone block names the open items in the ranking, those no walk has shown first, and keeps its pointer', () => {
   const items = [made(1, { posed: true }), made(2, { posed: true, blocking: true }), made(3), made(4, { blocking: true })]
-  expect(lastLine(phoneBlock(items) ?? '')).toBe('  #4 Item 4, #3 Item 3, #2 Item 2, #1 Item 1; /todo answer asks them one by one')
+  expect(lastLine(phoneBlock(items) ?? '')).toBe('  #4 Item 4, #3 Item 3, #2 Item 2, #1 Item 1; /do asks them one by one')
   // The count of the rest folds in the ranking too: the first ten are named, those no walk has shown among them.
   const crowd = [...Array.from({ length: PHONE_ITEMS }, (_, k) => made(k + 1, { posed: true })), made(PHONE_ITEMS + 1)]
   expect(lastLine(phoneBlock(crowd) ?? '').startsWith(`  #${PHONE_ITEMS + 1} Item ${PHONE_ITEMS + 1}, #1 Item 1, `)).toBe(true)
   expect(lastLine(phoneBlock(crowd) ?? '')).toContain(', and 1 more is open;')
 })
 
-test('the phone block\'s /todo line names /todo answer, the block keeps its four lines, and the line the agent ends its reply with ends with the pointer', () => {
+test('the phone block\'s /todo line names /do, the block keeps its four lines, and the line the agent ends its reply with ends with the pointer', () => {
   const text = phoneBlock([made(1), made(2, { blocking: true })]) ?? ''
   expect(lineList(text)).toHaveLength(4)
-  expect(lineList(text)[1]).toContain('the form being done, yes, no, <option number>, or reply <text>; /todo answer asks about them one at a time.')
-  expect(lastLine(text)).toBe('  #2 Item 2, #1 Item 1; /todo answer asks them one by one')
+  expect(lineList(text)[1]).toContain('the form being done, yes, no, <option number>, or reply <text>; /do asks about them one at a time.')
+  expect(lastLine(text)).toBe('  #2 Item 2, #1 Item 1; /do asks them one by one')
 })
 
 test('the line the agent ends its reply with, pointer and all, is no restatement of an item, even of one titled like the pointer', () => {
   const items = [made(1, { title: 'Asks them' }), made(2, { title: 'Answer one' })]
   expect(restatedIds(lastLine(phoneBlock(items) ?? '').trim(), items)).toEqual([])
   // The pointer alone, with no number for the check to see, holds no phrase that addresses the reader.
-  expect(restatedIds('/todo answer asks them one by one', items)).toEqual([])
+  expect(restatedIds('/do asks them one by one', items)).toEqual([])
 })
 
 test('the summary counts the open items, a zero count left out and a lone item in the singular, then says what the walk does', () => {
@@ -1258,19 +1266,19 @@ test('the end text is the outcome line no question showed, why the walk ended, a
   expect(lines('answered #2 with sqlite', { kind: 'stop' }, 2, 5)).toEqual([
     '  answered #2 with sqlite',
     '  It ended on Stop.',
-    '  The walk sent 2 answers; when it ended, 5 items were still open. /todo answer asks about any item still open.',
+    '  The walk sent 2 answers; when it ended, 5 items were still open. /do asks about any item still open.',
   ])
   expect(lines(null, { kind: 'every' }, 0, 0)).toEqual(['  It asked about every open item.', '  The walk sent nothing; when it ended, nothing was left open.'])
   expect(lines(null, { kind: 'error' }, 1, 1)).toEqual([
     '  It stopped on an error, which was logged.',
-    '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.',
+    '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.',
   ])
   expect(lines(null, { kind: 'every' }, 3, 0)[1]).toBe('  The walk sent 3 answers; when it ended, nothing was left open.')
-  expect(lines(null, { kind: 'every' }, 0, 4)[1]).toBe('  The walk sent nothing; when it ended, 4 items were still open. /todo answer asks about any item still open.')
+  expect(lines(null, { kind: 'every' }, 0, 4)[1]).toBe('  The walk sent nothing; when it ended, 4 items were still open. /do asks about any item still open.')
   expect(lines('#5 changed while it was shown, so nothing was sent.', { kind: 'every' }, 0, 2)).toEqual([
     '  #5 changed while it was shown, so nothing was sent.',
     '  It asked about every open item.',
-    '  The walk sent nothing; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+    '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
   ])
 })
 
@@ -1278,12 +1286,12 @@ test('a one-item ask\'s end text is its outcome line, the line that it asked onl
   expect(lineList(walkEnd('answered #7 with done', { kind: 'only', id: 7 }, 1, 2))).toEqual([
     '  answered #7 with done',
     '  It asked only about #7.',
-    '  The walk sent 1 answer; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+    '  The walk sent 1 answer; when it ended, 2 items were still open. /do asks about any item still open.',
   ])
   expect(lineList(walkEnd('skipped #7', { kind: 'only', id: 7 }, 0, 1))).toEqual([
     '  skipped #7',
     '  It asked only about #7.',
-    '  The walk sent nothing; when it ended, 1 item was still open. /todo answer asks about any item still open.',
+    '  The walk sent nothing; when it ended, 1 item was still open. /do asks about any item still open.',
   ])
 })
 
