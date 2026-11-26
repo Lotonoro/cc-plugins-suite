@@ -8,8 +8,8 @@ import { SUBAGENT_REFUSAL, TODO_NAME, TODO_TOOL, emptyTodo, parseTodo, readName,
 import { oneLine } from './cut'
 import { messageOf, stateOf } from './done'
 import {
-  ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, COMMAND, DESCRIPTION, DO_COMMAND, DO_DESCRIPTION, DO_FAILED, DO_REBUILDING, DO_USAGE,
-  FAILED, PHONE_REBUILDING, REBUILDING, USAGE, answerLine, answerTo, claudeTodoText, hasArgument, parseAsk, phoneBlock,
+  ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, COMMAND, DESCRIPTION, DO_ARG_HINT, DO_COMMAND, DO_DESCRIPTION, DO_FAILED, DO_REBUILDING,
+  DO_USAGE, FAILED, PHONE_REBUILDING, REBUILDING, USAGE, answerLine, answerTo, claudeTodoText, hasArgument, parseAsk, parseDo, phoneBlock,
 } from './commands'
 import { carried, carryHeld, endTurn, giveBack, handOver, notEntered, offer, onItsWay, pending, reset, setOnChange, startTurn } from './turns'
 import { backlogPane, band, pane, toolLine, type Handlers, type View } from './ui'
@@ -21,7 +21,7 @@ import { endPushes, pushAnswer } from './push'
 import { pressAnswer, pressDone, pressReply, rearmWindows, stopTicker } from './windows'
 import { isRestoring, restored, resetRebuild, setForkedTranscript, startForkRestore, startRestore } from './rebuild'
 import { emptyList, inBackground, readList, updateList } from './shared'
-import { endWalk, observeAsked, walk } from './walk'
+import { endWalk, observeAsked, walk, walkDo } from './walk'
 import { readAgents } from './agents'
 import { atStop, clearTurn, recordBatch } from './idle'
 
@@ -205,11 +205,13 @@ const claudeTodo = async ($: EngineInterface, args: string): Promise<string> => 
   return claudeTodoText(await readTodo($), await readName($))
 }
 
-// The `/do` command's answer: the walk (walk.ts), reached as `/todo answer` reaches it, once a rebuild in progress has ended. It takes no argument, so an argument prints its usage and asks nothing. The wording is commands.ts's.
+// The `/do` command's answer: the walk or the ask about one item (walk.ts), once a rebuild in progress has ended. An argument that is neither blank nor a number alone prints
+// the usage and asks nothing, before the wait for a rebuild; the rest goes to the walk as the parse gave it. The parse and the wording are commands.ts's.
 const doCommand = async ($: EngineInterface, args: string, windowMs: number): Promise<string> => {
-  if (hasArgument(args)) return DO_USAGE
+  const ask = parseDo(args)
+  if (ask.kind === 'usage') return DO_USAGE
   if (!(await restored($))) return DO_REBUILDING
-  return walk($, windowMs)
+  return walkDo($, windowMs, ask)
 }
 
 // The Claude list tool's calls, in the order they arrived. The engine does not promise to finish parallel calls in the order it started them,
@@ -286,7 +288,7 @@ export const wireHooks = (on: On, windowMs: number): void => {
     const commands = [
       { name: COMMAND, description: DESCRIPTION, argumentHint: ARG_HINT, immediate: true },
       { name: CLAUDE_COMMAND, description: CLAUDE_DESCRIPTION, immediate: true },
-      { name: DO_COMMAND, description: DO_DESCRIPTION, immediate: true },
+      { name: DO_COMMAND, description: DO_DESCRIPTION, argumentHint: DO_ARG_HINT, immediate: true },
     ] as const
     for (const spec of commands) {
       try {

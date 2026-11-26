@@ -1,21 +1,22 @@
 import type { EngineInterface, Timer } from 'claude-code'
 import type { Item } from '../types'
-import { ALREADY_ASKING, NOTHING_OPEN, openOf, outcomeLine, readAnswer, skippedLine, walkDialog, walkEnd, walkSummary, type Dialog, type Reason } from './commands'
+import { ALREADY_ASKING, NOTHING_OPEN, answerLine, openOf, outcomeLine, readAnswer, skippedLine, walkDialog, walkEnd, walkSummary, type Dialog, type DoRun, type Reason } from './commands'
 import { release } from './deliver'
-import { messageOf } from './done'
+import { findOpen, messageOf, type NotOpen } from './done'
 import { markPosed, markRead } from './pane'
 import { inBackground, readList } from './shared'
 import { setWalkAsking } from './turns'
 import { TICK_MS, pressShown } from './windows'
 
-// The walk behind `/todo answer`: it asks about each open item in one dialog, writes each answer the person gives through the path `/todo <n> <form>` takes (a
+// The walk behind `/todo answer` and `/do`: it asks about each open item in one dialog, writes each answer the person gives through the path `/todo <n> <form>` takes (a
 // guarded write, windows.ts), and ends with the text the command returns (commands.ts words every line). It runs inside the command's hook, so the plugin's own
 // `tool.call` hook sees each dialog's result before the dialog returns, which is how a walk tells an answer a person gave from one the engine made for them. The
 // engine refuses a submit made while that hook is in flight, so the notices of the answers wait, and a timer the walk arms at its end, once the hook has
 // settled, submits them as one prompt (the release, deliver.ts). The state is the module's, and none of it is in `$.state`: a reload drops a walk and its
 // pending release (an accepted cost: the notices are in the saved state, and the reload's restore submits them).
+// `/do <n>` is the same walk over the one item its number names: both run through one frame (frame, below).
 
-// The walk that is asking, if one is. A walk takes the flag in the step it starts, before it awaits anything, so two `/todo answer` cannot both start. The flag
+// The walk that is asking, if one is. A walk takes the flag in the step it starts, before it awaits anything, so two walks cannot both start, whichever commands start them. The flag
 // is also the walk's tie to its session: a walk whose flag is no longer its own has lost its session (endWalk), and asks and writes nothing more. Only the walk
 // that took the flag clears it, so a walk that settles late leaves a newer walk's flag in place. The same step tells the turn-state module a walk is asking, so
 // no submit is tried for a notice meanwhile (turns.ts). That hold goes on past the walk's end, until the release the walk arms ends it (armRelease); a session's
@@ -95,6 +96,10 @@ type Progress = { asked: Set<number>; sent: number; pending: string | null }
 // What the dialog gave back: the text it resolved with, or the message it was rejected with (a dismissal, an expiry or a refusal alike).
 type Returned = { kind: 'text'; text: string } | { kind: 'rejected'; message: string }
 
+// What a pass returns, beside a reason and null, when the item the ask names is not open: the not-open decision's outcome (done.ts), which the frame words as
+// `/todo <n> <form>` words it.
+type Refusal = { kind: 'refused'; outcome: NotOpen }
+
 // How the walk's ask line ends: what became of the answer.
 type Outcome = 'written' | 'refused as changed' | 'left the list' | 'skipped' | 'stopped' | 'closed' | 'not written' | 'session ended'
 
@@ -137,7 +142,7 @@ async function markShown($: EngineInterface, item: Item, me: symbol): Promise<vo
 // walk as one that cannot be confirmed as the person's, and so does one whose result carries `afkTimeoutMs`. Only then is the answer read against the item: Stop ends
 // the walk, Skip goes on, and any other answer is written through the guarded write, which is handed the walk's test of its session and writes nothing once it fails,
 // so a session that ends after the test above and before the write's list update ends the walk the same way. Every ask leaves its line in the debug log, a throw
-// included. Returns the reason the walk ended, or null to go on with the next item.
+// included. Returns the reason the walk ended, or null once the item is dealt with: the walk goes on with the next item, and the ask about one item ends.
 async function askOne($: EngineInterface, windowMs: number, me: symbol, progress: Progress, item: Item, dialog: Dialog): Promise<Reason | null> {
   const slot: Asking = { id: item.id, question: dialog.question, seen: null }
   asking = slot
@@ -188,26 +193,42 @@ async function askOne($: EngineInterface, windowMs: number, me: symbol, progress
   }
 }
 
-// The walk's loop. Before each question the list is read again, and the first open item in the ranking that this walk has not asked about is asked: an item
-// filed meanwhile is asked in its place, one removed is not, and none is asked twice. The set of items asked is no position: it is what ends the walk, for Skip
-// leaves an item open and still first in the ranking, and without the set it would be asked again at once. The first question opens with the summary, each later
-// one with the outcome line of the item before it. Returns why the walk ended, or null when nothing was open to ask about.
-async function askEach($: EngineInterface, windowMs: number, me: symbol, progress: Progress): Promise<Reason | null> {
+// The walk's loop, for the whole walk and, when `run` is the ask about one item (`/do <n>`), for that one item. Before each question the list is read again, and
+// the first open item in the ranking that this walk has not asked about is asked: an item filed meanwhile is asked in its place, one removed is not, and none is
+// asked twice. The set of items asked is no position: it is what ends the walk, for Skip leaves an item open and still first in the ranking, and without the set it
+// would be asked again at once. The first question opens with the summary, each later one with the outcome line of the item before it. Returns why the walk ended,
+// the refusal of an item that is not open, or null when nothing was open to ask about.
+// The ask about one item is one pass of the same loop, with its own item and question: the item is the one its number names on the list just read, which the not-open
+// decision (done.ts) looks up in place of the ranking, and an item that is not open ends the pass with that decision's refusal. The question has no summary, no lead and
+// no count of items. The pass ends after the ask, with the reason that it asked only about the item unless the ask ended on another, and no list is read again for it.
+async function askEach($: EngineInterface, windowMs: number, me: symbol, progress: Progress, run: DoRun | undefined): Promise<Reason | Refusal | null> {
+  const only = run?.kind === 'one' ? run.digits : null
   for (;;) {
-    const { items } = await readList($)
+    const store = await readList($)
     if (!owns(me)) return { kind: 'session' }
-    const open = openOf(items)
-    const rest = open.filter(it => !progress.asked.has(it.id))
-    const item = rest[0]
-    if (item === undefined) return progress.asked.size === 0 ? null : { kind: 'every' }
-    const lead = progress.asked.size === 0 ? walkSummary(open) : progress.pending === null ? [] : [progress.pending]
-    progress.asked.add(item.id)
-    const dialog = walkDialog(item, progress.asked.size, progress.asked.size + rest.length - 1, lead)
+    let item: Item
+    let dialog: Dialog
+    if (only !== null) {
+      const found = findOpen(store, only)
+      if (found.kind === 'not open') return { kind: 'refused', outcome: found.outcome }
+      item = found.item
+      dialog = walkDialog(item, 1, null, [])
+    } else {
+      const open = openOf(store.items)
+      const rest = open.filter(it => !progress.asked.has(it.id))
+      const next = rest[0]
+      if (next === undefined) return progress.asked.size === 0 ? null : { kind: 'every' }
+      const lead = progress.asked.size === 0 ? walkSummary(open) : progress.pending === null ? [] : [progress.pending]
+      progress.asked.add(next.id)
+      item = next
+      dialog = walkDialog(item, progress.asked.size, progress.asked.size + rest.length - 1, lead)
+    }
     progress.pending = null
     await clearMark($, item)
     if (!owns(me)) return { kind: 'session' }
     const ended = await askOne($, windowMs, me, progress, item, dialog)
     if (ended !== null) return ended
+    if (only !== null) return { kind: 'only', id: item.id }
   }
 }
 
@@ -216,26 +237,30 @@ function logWalkError($: EngineInterface, err: unknown): void {
   $.ui.log(`human-plugin: the walk stopped on an error: ${messageOf(err)}`)
 }
 
-// `/todo answer`: the command's output. A walk already asking, or nothing open, ends it at once and asks nothing. Otherwise the walk asks about each open item
-// and returns its end text: the outcome no question showed, why it ended, and what it sent and what it left open. A throw ends it with the error reason and the
+// The command's output, for the whole walk and for the ask about one item alike (`run` is `/do`'s, absent for `/todo answer`'s: the whole walk). A walk already asking
+// ends it at once and asks nothing, whatever kind of walk it is, and so does nothing open, for the whole walk, and an item that is not open, for the ask about one item,
+// whose output is the line `/todo <n> <form>` gives for that state, with no count since nothing was asked. Otherwise the walk asks about each open item, or the one
+// item, and returns its end text: the outcome no question showed, why it ended, and what it sent and what it left open. A throw ends it with the error reason and the
 // same counts, and the error is logged with its stack. So does a throw from the read of the list for those counts, which leaves the end text the count of what was
 // sent alone, since what is still open is unknown. The answers already written stay written, whatever ends the walk. A walk that still owns its session when it ends,
 // whatever ended it, arms the release; one told that a walk is already asking, and one that lost its session, arm nothing and clear nothing.
-export async function walk($: EngineInterface, windowMs: number): Promise<string> {
+async function frame($: EngineInterface, windowMs: number, run?: DoRun): Promise<string> {
   if (walking !== null) return ALREADY_ASKING
   const me = Symbol('walk')
   walking = me
   setWalkAsking(true)
   try {
     const progress: Progress = { asked: new Set(), sent: 0, pending: null }
-    let reason: Reason | null
+    let ended: Reason | Refusal | null
     try {
-      reason = await askEach($, windowMs, me, progress)
+      ended = await askEach($, windowMs, me, progress, run)
     } catch (err) {
       logWalkError($, err)
-      reason = { kind: 'error' }
+      ended = { kind: 'error' }
     }
-    if (reason === null) return NOTHING_OPEN
+    if (ended === null) return NOTHING_OPEN
+    if (ended.kind === 'refused') return answerLine(ended.outcome)
+    let reason: Reason = ended
     let open: number | null = null
     try {
       open = openOf((await readList($)).items).length
@@ -250,4 +275,14 @@ export async function walk($: EngineInterface, windowMs: number): Promise<string
       armRelease($)
     }
   }
+}
+
+// `/todo answer`: the whole walk.
+export function walk($: EngineInterface, windowMs: number): Promise<string> {
+  return frame($, windowMs)
+}
+
+// `/do`: what its argument asked for as commands.ts parsed it, the whole walk or the ask about one item.
+export function walkDo($: EngineInterface, windowMs: number, run: DoRun): Promise<string> {
+  return frame($, windowMs, run)
 }

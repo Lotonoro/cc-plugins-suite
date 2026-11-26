@@ -8,8 +8,8 @@ import { TODO_SPEC, TOOL_SPEC } from './steering'
 import { paneRows } from './ui'
 import { correctionText } from './restatement'
 import {
-  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, COMMAND, DESCRIPTION, DO_COMMAND, DO_DESCRIPTION, DO_FAILED, DO_REBUILDING,
-  DO_USAGE, FAILED, NOTHING_OPEN, PHONE_REBUILDING, REBUILDING, USAGE,
+  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, COMMAND, DESCRIPTION, DO_ARG_HINT, DO_COMMAND, DO_DESCRIPTION, DO_FAILED,
+  DO_REBUILDING, DO_USAGE, FAILED, NOTHING_OPEN, PHONE_REBUILDING, REBUILDING, USAGE,
 } from './commands'
 import { resetRebuild, setForkedTranscript, startRestore } from './rebuild'
 import { pressAnswer, pressDone, stopTicker } from './windows'
@@ -2570,13 +2570,13 @@ test('/claude-todo is registered at session start with the flag that runs it mid
   expect(typeof claudeTodoOf(wired.hooks)).toBe('function')
 })
 
-test('/do is registered at session start with the flag that runs it mid-turn and no argument hint, under the name its hook\'s matcher spells out', async () => {
+test('/do is registered at session start with the flag that runs it mid-turn and the number as its argument hint, under the name its hook\'s matcher spells out', async () => {
   freshModule()
   const wired = wire()
   const { env } = memEnv([], [], null)
   const registered: Record<string, unknown>[] = []
   await started(wired, { ...env, command: { register: async (spec: Record<string, unknown>) => void registered.push(spec) } })
-  expect(registered).toContainEqual({ name: DO_COMMAND, description: DO_DESCRIPTION, immediate: true })
+  expect(registered).toContainEqual({ name: DO_COMMAND, description: DO_DESCRIPTION, argumentHint: DO_ARG_HINT, immediate: true })
   expect(typeof doOf(wired.hooks)).toBe('function')
 })
 
@@ -2589,7 +2589,7 @@ test('the session start registers three commands and no other: /todo, /claude-to
   expect(registered).toEqual([
     { name: COMMAND, description: DESCRIPTION, argumentHint: ARG_HINT, immediate: true },
     { name: CLAUDE_COMMAND, description: CLAUDE_DESCRIPTION, immediate: true },
-    { name: DO_COMMAND, description: DO_DESCRIPTION, immediate: true },
+    { name: DO_COMMAND, description: DO_DESCRIPTION, argumentHint: DO_ARG_HINT, immediate: true },
   ])
 })
 
@@ -5466,21 +5466,96 @@ test('a walk over two open items, the first answered and Stop on the second, end
   expect(texts).toEqual([ended, ended])
 })
 
-test('/do with anything after it answers its usage and asks nothing, and blanks alone are no argument: each starts the walk', async () => {
+test('/do with anything after it but a number alone answers its usage and asks nothing, and blanks alone are no argument: each starts the walk', async () => {
   freshModule()
   const { hooks } = wire()
-  const { env, values } = memEnv([made(1, { detail: '' })], [], null)
+  const { env, values } = memEnv([made(1, { detail: '' }), made(3, { detail: '' })], [], null)
   await endSession(hooks, env)
   const asked: string[] = []
-  for (const args of ['x', '3', 'answer', ' Answer ', '3 done', String.fromCodePoint(0xa0)]) {
+  const nbsp = String.fromCodePoint(0xa0)
+  for (const args of ['x', 'answer', ' Answer ', '3 done', '3 4', '-3', '+3', '3.0', '#3', nbsp, `${nbsp}3`]) {
     expect([args, await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), args)]).toEqual([args, DO_USAGE])
   }
   expect(asked).toEqual([])
-  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }] })
+  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 3, state: 'open' }] })
   for (const args of [' ', '\t', ' \t ']) {
-    expect([args, (await doText(hooks, askingHost(hooks, env, ['Skip'], { asked }), args)).includes('It asked about every open item.')]).toEqual([args, true])
+    expect([args, (await doText(hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked }), args)).includes('It asked about every open item.')]).toEqual([args, true])
   }
-  expect(asked).toHaveLength(3)
+  expect(asked).toHaveLength(6)
+})
+
+// What `/do 3` ends with on a list of #1, #3 and the blocking #7, all open, when the person skips: the question is about #3 alone, and the count is of the list as it ended.
+const ONLY_THREE = ['  skipped #3', '  It asked only about #3.', '  The walk sent nothing; when it ended, 3 items were still open. /todo answer asks about any item still open.'].join('\n')
+
+test('/do with a number alone asks about that item alone through the hooks, the number read as /todo reads it: blanks around it and its leading zeros change nothing', async () => {
+  for (const args of ['3', '  3 ', '\t3', '003']) {
+    freshModule()
+    const { hooks } = wire()
+    const { env, values } = memEnv([made(1, { detail: '' }), made(3, { detail: '' }), made(7, { detail: '', blocking: true })], [], null)
+    await endSession(hooks, env)
+    const asked: string[] = []
+    const text = await doText(hooks, askingHost(hooks, env, ['Skip'], { asked }), args)
+    // The question is the item's own, with no summary and no count: the position line first, the Other line and the closing line.
+    expect([args, asked]).toEqual([args, [['▶ #3 non-blocking: Item 3', 'Under Other: type a reply, or skip to pass, or stop to end.', 'Done with #3?'].join('\n')]])
+    expect([args, text]).toEqual([args, ONLY_THREE])
+    expect(values.list, args).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 3, state: 'open' }, { id: 7, state: 'open' }] })
+  }
+})
+
+test('/do <n> writes the answer it is given and returns the end text, which says it asked only about the item; the answer\'s window runs as a walk\'s, and one prompt then carries its notice', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const submitted: unknown[] = []
+  const timers: Timer[] = []
+  const { env, values, clock } = memEnv([made(1, { detail: '' }), made(2, { detail: '', blocking: true })], [], null, submitted, timers)
+  await endSession(hooks, env)
+  const asked: string[] = []
+  clock.now = 1000
+  const text = await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), '1')
+  expect(asked).toHaveLength(1)
+  expect(asked[0]?.split('\n')[0]).toBe('▶ #1 non-blocking: Item 1')
+  expect(text).toBe(
+    ['  answered #1 with done', '  It asked only about #1.', '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.'].join('\n'),
+  )
+  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'done-waiting' }, { id: 2, state: 'open' }] })
+  expect(submitted).toEqual([])
+  await tickAt(timers, clock, 1000)
+  expect(submitted).toHaveLength(1)
+  expect((submitted[0] as { text: string }).text.startsWith('#1 is done: Item 1')).toBe(true)
+})
+
+test('/do <n> with the number of an item that is not open answers the line /todo <n> <form> gives for it and asks nothing: no such item, already sent, undo window running', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const { env, values } = memEnv([made(1, { detail: '' }), made(5, { state: 'done-pending', answer: 'done' }), made(6, { state: 'done-waiting', pressedAt: 0, answer: 'done' })], [], null)
+  await endSession(hooks, env)
+  const before = values.list
+  const asked: string[] = []
+  const refusals: [string, string][] = [
+    ['4', '  There is no such item.'],
+    ['04', '  There is no such item.'],
+    ['0', '  There is no such item.'],
+    ['5', '  #5 is already sent.'],
+    ['6', '  #6 is not open: its undo window is running.'],
+  ]
+  for (const [args, refusal] of refusals) {
+    expect([args, await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), args)]).toEqual([args, refusal])
+  }
+  expect(asked).toEqual([])
+  // Nothing was written: the list in the state is the very object it was.
+  expect(values.list).toBe(before)
+  // The line is the one `/todo <n> done` answers for the same state, so the two commands word it alike.
+  for (const [args, refusal] of refusals) expect([args, await askText(hooks, env, `${args} done`)]).toEqual([args, refusal])
+})
+
+test('/do <n> on an empty list is refused as no such item, never as nothing being open to answer', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const { env } = memEnv([], [], null)
+  await endSession(hooks, env)
+  const asked: string[] = []
+  expect(await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), '1')).toBe('  There is no such item.')
+  expect(asked).toEqual([])
 })
 
 test('/do with nothing open says so and asks nothing', async () => {
@@ -5512,6 +5587,42 @@ test('/do while a /todo answer walk asks, and /todo answer while a /do walk asks
   }
 })
 
+// The commands that start a walk, as the one-walk-at-a-time tests run them: the whole walk by `/do` and by `/todo answer`, and the ask about one item by `/do <n>`.
+const askers = {
+  ...starters,
+  '/do 7': (hooks: Record<string, Handler>, env: object): Promise<string> => doText(hooks, env, '7'),
+  '/do 3': (hooks: Record<string, Handler>, env: object): Promise<string> => doText(hooks, env, '3'),
+}
+
+test('/do <n> while a walk asks, and /do, /todo answer or /do <m> while a /do <n> asks, are each told a walk is already asking and ask nothing; once the first has ended, the next asks', async () => {
+  const pairs = [
+    ['/do', '/do 7'],
+    ['/todo answer', '/do 7'],
+    ['/do 7', '/do'],
+    ['/do 7', '/todo answer'],
+    ['/do 7', '/do 3'],
+  ] as const
+  for (const [first, second] of pairs) {
+    freshModule()
+    const { hooks } = wire()
+    const { env } = memEnv([made(3, { detail: '' }), made(7, { detail: '' })], [], null)
+    await endSession(hooks, env)
+    const asked: string[] = []
+    let release = (): void => {}
+    const hold = new Promise<void>(resolve => (release = resolve))
+    const running = askers[first](hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked, hold }))
+    await until(() => asked.length === 1)
+    expect([first, second, asked.length]).toEqual([first, second, 1])
+    expect([first, second, await askers[second](hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked }))]).toEqual([first, second, ALREADY_ASKING])
+    expect([first, second, asked.length]).toEqual([first, second, 1])
+    release()
+    await running
+    // The first has ended, so the second asks.
+    const text = await askers[second](hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked }))
+    expect([first, second, text === ALREADY_ASKING, asked.length > 1]).toEqual([first, second, false, true])
+  }
+})
+
 test('/do while the list is being rebuilt answers its own rebuilding line, which names /do, and asks nothing; once the rebuild has finished it starts the walk', async () => {
   freshModule()
   const wired = wire()
@@ -5534,45 +5645,87 @@ test('/do while the list is being rebuilt answers its own rebuilding line, which
   }
 })
 
-test('a /do whose hook throws answers its failure line and logs the throw', async () => {
+// A filing in the transcript a rebuild reads: the tool call that adds an item and its result, which names the number.
+const filed = (id: number, title: string, second: number): Record<string, unknown>[] => [
+  {
+    type: 'assistant',
+    timestamp: `2026-10-20T10:00:0${second}.000Z`,
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: `f${id}`, name: TOOL, input: { action: 'add', title } }] },
+  },
+  {
+    type: 'user',
+    timestamp: `2026-10-20T10:00:0${second + 1}.000Z`,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `f${id}`, content: `added #${id}` }] },
+  },
+]
+
+test('/do <n> while the list is being rebuilt answers its own rebuilding line and asks nothing; once the rebuild has finished it asks about the item', async () => {
   freshModule()
   const wired = wire()
   const timers: Timer[] = []
-  const { env } = memEnv([], [], null, [], timers)
-  const { host, finish } = rebuilding(env)
-  // The host refuses the timer the wait for the rebuild arms, so the hook throws before the walk starts.
-  const refusing = {
-    ...host,
-    clock: {
-      ...env.clock,
-      after: () => {
-        throw new Error('no timer')
-      },
-    },
-  }
+  const { env, clock } = memEnv([], [], null, [], timers)
+  // The rebuilt list holds #1 'Rebuilt ask', #2 and #3.
+  const { host, finish } = rebuilding(env, [...filed(2, 'Second', 2), ...filed(3, 'Third', 4)])
+  const asked: string[] = []
   setForkedTranscript('/sessions/s.jsonl')
   try {
     await started(wired, host)
-    let thrown: unknown = null
-    try {
-      await doOf(wired.hooks)(refusing as never, { args: '' } as never, next(false) as never)
-    } catch (err) {
-      thrown = err
-    }
-    expect(String(thrown)).toContain('no timer')
-    const logs: string[] = []
-    const handler = wired.catches[commandKey(DO_COMMAND)] as Handler
-    expect(await handler({ ui: { log: (text: string) => void logs.push(text) } } as never, { args: '' } as never, next(false, 'no timer') as never)).toEqual({ text: DO_FAILED })
-    expect(logs).toEqual(['human-plugin: the command.run hook throw: no timer'])
+    const waiting = doText(wired.hooks, askingHost(wired.hooks, host, ['Skip'], { asked }), '3')
+    await tickAt(timers, clock, 5000)
+    expect(await waiting).toBe(DO_REBUILDING)
+    expect(asked).toEqual([])
     finish()
+    const text = await doText(wired.hooks, askingHost(wired.hooks, host, ['Skip'], { asked }), '3')
+    expect(asked).toHaveLength(1)
+    expect(asked[0]?.split('\n')[0]).toBe('▶ #3 non-blocking: Third')
+    expect(text).toContain('It asked only about #3.')
   } finally {
     resetRebuild()
+  }
+})
+
+test('a /do whose hook throws answers its failure line and logs the throw, whether it was given a number or none', async () => {
+  for (const args of ['', '3']) {
+    freshModule()
+    const wired = wire()
+    const timers: Timer[] = []
+    const { env } = memEnv([], [], null, [], timers)
+    const { host, finish } = rebuilding(env)
+    // The host refuses the timer the wait for the rebuild arms, so the hook throws before the walk starts.
+    const refusing = {
+      ...host,
+      clock: {
+        ...env.clock,
+        after: () => {
+          throw new Error('no timer')
+        },
+      },
+    }
+    setForkedTranscript('/sessions/s.jsonl')
+    try {
+      await started(wired, host)
+      let thrown: unknown = null
+      try {
+        await doOf(wired.hooks)(refusing as never, { args } as never, next(false) as never)
+      } catch (err) {
+        thrown = err
+      }
+      expect([args, String(thrown).includes('no timer')]).toEqual([args, true])
+      const logs: string[] = []
+      const handler = wired.catches[commandKey(DO_COMMAND)] as Handler
+      expect(await handler({ ui: { log: (text: string) => void logs.push(text) } } as never, { args } as never, next(false, 'no timer') as never)).toEqual({ text: DO_FAILED })
+      expect([args, logs]).toEqual([args, ['human-plugin: the command.run hook throw: no timer']])
+      finish()
+    } finally {
+      resetRebuild()
+    }
   }
 })
 
 test('a walk\'s applied answer logs its window as a dialog answer, whichever command started the walk and with no command named, and a /todo <n> <form> answer logs it as /todo', async () => {
   const cases = [
     ['/do', 'dialog answer', starters['/do']],
+    ['/do 1', 'dialog answer', (hooks: Record<string, Handler>, env: object) => doText(hooks, env, '1')],
     ['/todo answer', 'dialog answer', starters['/todo answer']],
     ['/todo 1 done', '/todo', (hooks: Record<string, Handler>, env: object) => askText(hooks, env, '1 done')],
   ] as const

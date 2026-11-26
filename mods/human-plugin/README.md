@@ -66,7 +66,8 @@ from the repository root.
   `/todo 4 done` or `/todo 4 reply Use the existing API`.
 - **Answer every open request.** Run `/do` and it asks about each open request
   in turn, one dialog each. Each answer is written as you give it, and you can
-  stop or skip from any dialog.
+  stop or skip from any dialog. Run `/do <n>` to be asked about request n
+  alone, in the same dialog.
 - **See what Claude is doing.** Look for **Agent TODO** beside your requests on a
   wide terminal, or run `/claude-todo` to read the same list as text.
 
@@ -79,7 +80,8 @@ their output do draw, and they take the pane’s place. `/todo` and
 request in turn, one dialog per request: the ones it hasn’t shown you yet, or
 that have changed since, come first, and blocking ones come first within each
 group. It writes each answer as you give it; `/todo answer` still starts the
-same walk, and both run at the terminal too. The agent gets those answers when
+same walk, and both run at the terminal too. `/do <n>` asks about request n
+alone. The agent gets those answers when
 the walk ends, as measured at the terminal. Whether the phone shows the
 agent’s reply without a prompt you type awaits a run on the phone.
 
