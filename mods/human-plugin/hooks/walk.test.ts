@@ -217,7 +217,7 @@ test('the questions come blocking first and then by id, each opening with the pr
     [
       '  skipped #2',
       '  It asked about every open item.',
-      '  The walk sent nothing; when it ended, 3 items were still open. /todo answer asks about any item still open.',
+      '  The walk sent nothing; when it ended, 3 items were still open. /do asks about any item still open.',
     ].join('\n'),
   )
 })
@@ -396,7 +396,7 @@ test('Stop ends the walk with its reason and the count of what was sent; the ans
   const { env, values, debug, asked } = walkEnv([pick(1, { blocking: true }), made(2), made(3)], [{ gives: 'Use sqlite' }, { gives: 'Skip' }, { gives: 'Stop' }])
   const text = await walk(env, WINDOW)
   expect(asked).toHaveLength(3)
-  expect(text).toBe(['  It ended on Stop.', '  The walk sent 1 answer; when it ended, 2 items were still open. /todo answer asks about any item still open.'].join('\n'))
+  expect(text).toBe(['  It ended on Stop.', '  The walk sent 1 answer; when it ended, 2 items were still open. /do asks about any item still open.'].join('\n'))
   expect(itemOf(values, 1)).toMatchObject({ state: 'done-waiting', answer: 'Use sqlite' })
   expect(values.list.items.slice(1).map(it => it.state)).toEqual(['open', 'open'])
   // The question Stop was chosen on was shown, so its item is posed with the others.
@@ -479,7 +479,7 @@ test('a rejected dialog (closed, expired or refused) ends the walk: no answer is
   expect(text).toBe(
     [
       '  It ended when the question on #2 was closed, timed out or refused; nothing was sent for it. /todo 2 <form> answers it while it is open.',
-      '  The walk sent 1 answer; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+      '  The walk sent 1 answer; when it ended, 2 items were still open. /do asks about any item still open.',
     ].join('\n'),
   )
   expect(debug).toContain('human-plugin: walk ask #2: rejected: The user dismissed the question; record matched; closed')
@@ -516,7 +516,7 @@ test('a walk whose first dialog is rejected, whatever the message says, asks not
       message,
       [
         '  It ended when the question on #3 was closed, timed out or refused; nothing was sent for it. /todo 3 <form> answers it while it is open.',
-        '  The walk sent nothing; when it ended, 3 items were still open. /todo answer asks about any item still open.',
+        '  The walk sent nothing; when it ended, 3 items were still open. /do asks about any item still open.',
       ].join('\n'),
     ])
     // The rejection's message is for the debug line alone.
@@ -548,7 +548,7 @@ test('a skipped item, then a dialog that resolves with afkTimeoutMs: the walk en
   expect(text).toBe(
     [
       '  It ended when the question auto-continued while you were away; nothing was sent for #3.',
-      '  The walk sent 1 answer; when it ended, 3 items were still open. /todo answer asks about any item still open.',
+      '  The walk sent 1 answer; when it ended, 3 items were still open. /do asks about any item still open.',
     ].join('\n'),
   )
 })
@@ -591,7 +591,7 @@ test('a result that carries afkTimeoutMs writes nothing and ends with the auto-c
   expect(text).toBe(
     [
       '  It ended when the question auto-continued while you were away; nothing was sent for #1.',
-      '  The walk sent nothing; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+      '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
     ].join('\n'),
   )
   expect(debug).toEqual(['human-plugin: walk record for #1: afkTimeoutMs present', 'human-plugin: walk ask #1: label "Done"; record matched; not written'])
@@ -613,7 +613,7 @@ test('a rejected dialog whose record carries afkTimeoutMs writes nothing and end
   expect(text).toBe(
     [
       '  It ended when the question on #1 was closed, timed out or refused; nothing was sent for it. /todo 1 <form> answers it while it is open.',
-      '  The walk sent nothing; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+      '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
     ].join('\n'),
   )
   expect(walkLines(debug)).toEqual(['human-plugin: walk record for #1: afkTimeoutMs present', `human-plugin: walk ask #1: rejected: ${message}; record matched; closed`])
@@ -646,7 +646,7 @@ for (const [seen, state, what] of [
     expect(text).toBe(
       [
         '  It ended when the question on #1 was closed, timed out or refused; nothing was sent for it. /todo 1 <form> answers it while it is open.',
-        '  The walk sent nothing; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+        '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
       ].join('\n'),
     )
     expect(debug).toContain(`human-plugin: walk ask #1: rejected: ${message}; record ${state}; closed`)
@@ -663,7 +663,7 @@ test('an answer the observer saw no result for, or only a result for another que
     expect(text).toBe(
       [
         '  It ended because the answer to #1 could not be confirmed as yours; nothing was sent, and this was logged.',
-        '  The walk sent nothing; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+        '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
       ].join('\n'),
     )
     expect(debug).toContain(`human-plugin: walk ask #1: label "Done"; record ${state}; not written`)
@@ -721,7 +721,7 @@ test('a throw after an answer was written ends with the error reason, counts the
     [
       '  answered #1 with done',
       '  It stopped on an error, which was logged.',
-      '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.',
+      '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.',
     ].join('\n'),
   )
   expect(itemOf(values, 1).state).toBe('done-waiting')
@@ -809,7 +809,7 @@ test('a session that ends after the dialog returns and before the answer\'s list
   expect(text).toBe(
     [
       '  It ended with its session; nothing more was asked or sent.',
-      '  The walk sent nothing; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+      '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
     ].join('\n'),
   )
   expect(debug).toContain('human-plugin: walk ask #1: label "Done"; record matched; session ended')
@@ -837,7 +837,7 @@ test('a write the guard refuses because the session ended starts no ticker: an e
   expect(text).toBe(
     [
       '  It ended with its session; nothing more was asked or sent.',
-      '  The walk sent 1 answer; when it ended, 1 item was still open. /todo answer asks about any item still open.',
+      '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.',
     ].join('\n'),
   )
   expect(debug).toContain('human-plugin: walk ask #2: label "Done"; record matched; session ended')
@@ -1306,7 +1306,7 @@ test('a walk whose one-shot timer cannot be armed returns the end text it would 
   await tickAt(timers, clock, 1000)
   await until(() => pending().waiting.length === 2)
   release()
-  expect(await running).toBe(['  It ended on Stop.', '  The walk sent 2 answers; when it ended, 1 item was still open. /todo answer asks about any item still open.'].join('\n'))
+  expect(await running).toBe(['  It ended on Stop.', '  The walk sent 2 answers; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'))
   expect(shown).toHaveLength(1)
   expect(shown[0]).toContain("human-plugin: the notices the walk left could not be released at its end, so they wait for the next turn: Error: the clock refuses it")
   expect(oneShots(timers)).toEqual([])
@@ -1593,7 +1593,7 @@ const one = (digits: string): DoRun => ({ kind: 'one', digits })
 // Three items open: #7, which the ask names and which is blocking, #3 and #9. Each is unread, and a walk has shown #9, so a mark that moves shows.
 const SEVEN = (): Item[] => [made(3, { unread: true }), made(7, { blocking: true, unread: true }), made(9, { unread: true, posed: true })]
 const ASKED_ONLY = '  It asked only about #7.'
-const THREE_OPEN = '  The walk sent nothing; when it ended, 3 items were still open. /todo answer asks about any item still open.'
+const THREE_OPEN = '  The walk sent nothing; when it ended, 3 items were still open. /do asks about any item still open.'
 const NO_SUCH = '  There is no such item.'
 
 test('an ask about one item asks one question, about the item it names whatever its place in the ranking: its header is the item\'s number, it opens with the item\'s position line, which has no count, and it has no summary', async () => {
@@ -1637,7 +1637,7 @@ test('an answer ends the ask with the outcome line, the line that it asked only 
   const text = await walkDo(env, WINDOW, one('7'))
   expect(asked).toHaveLength(1)
   expect(text).toBe(
-    ['  answered #7 with done', ASKED_ONLY, '  The walk sent 1 answer; when it ended, 2 items were still open. /todo answer asks about any item still open.'].join('\n'),
+    ['  answered #7 with done', ASKED_ONLY, '  The walk sent 1 answer; when it ended, 2 items were still open. /do asks about any item still open.'].join('\n'),
   )
   expect(itemOf(values, 7)).toMatchObject({ state: 'done-waiting', unread: false, posed: true })
   expect([itemOf(values, 3), itemOf(values, 9)]).toEqual([SEVEN()[0], SEVEN()[2]])
@@ -1694,7 +1694,7 @@ test('an item changed while its question was up takes no answer, and one that le
     [
       '  #7 left the list while it was shown, so nothing was sent.',
       ASKED_ONLY,
-      '  The walk sent nothing; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+      '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
     ].join('\n'),
   )
 })
@@ -1876,7 +1876,7 @@ test('a session that ends while the lookup\'s read of the list is in flight open
   expect(text).toBe(
     [
       '  It ended with its session; nothing more was asked or sent.',
-      '  The walk sent nothing; when it ended, 1 item was still open. /todo answer asks about any item still open.',
+      '  The walk sent nothing; when it ended, 1 item was still open. /do asks about any item still open.',
     ].join('\n'),
   )
   expect(asked).toEqual([])
@@ -1903,7 +1903,7 @@ test('a session that ends while the ask\'s dialog is open ends the ask with its 
       gives,
       [
         '  It ended with its session; nothing more was asked or sent.',
-        '  The walk sent nothing; when it ended, 1 item was still open. /todo answer asks about any item still open.',
+        '  The walk sent nothing; when it ended, 1 item was still open. /do asks about any item still open.',
       ].join('\n'),
     ])
     expect([gives, asked.length, values.list, oneShots(timers)]).toEqual([gives, 1, next, []])

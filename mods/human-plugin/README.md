@@ -56,7 +56,7 @@ from the repository root.
 ## Use it
 
 - **Open an ask.** Click its title above the prompt to see its details, answers,
-  and conversation. Items `/todo answer` hasn’t shown you yet, or that have
+  and conversation. Items `/do` hasn’t shown you yet, or that have
   changed since, appear first, and blocking items come first within each group.
   Buttons and typed replies give you a short undo window before they’re sent.
   The pane moves on to the next open request once the answer to the item it
