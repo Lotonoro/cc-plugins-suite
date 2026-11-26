@@ -40,7 +40,7 @@ const SUB = (title: string, n: number) =>
 
 // The main agent names the human `owner` on its add; a subagent's later add names them `the user`, which the chip must not take. The band
 // is drawn on a mounted surface, as engine.test.ts draws it.
-const BAND_PROPS = { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
+const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
 const TERMED = jsonl(
   prompt('u0', null, 0),
   call('a1', 'u0', 1, 't1', { action: 'add', title: 'One', term: 'owner' }),

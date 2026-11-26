@@ -8,7 +8,7 @@ import { TOOL } from './items'
 // Items are filed and changed through the tool and read back through the list, never built as whole values.
 
 const RAN = { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-const BAND_PROPS = { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
+const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
 const PUSH = { tool: 'PushNotification' } as const
 const ASK = { tool: 'AskUserQuestion' } as const
 const DO = { command: 'do', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as const
