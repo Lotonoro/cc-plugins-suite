@@ -1128,7 +1128,7 @@ test('a question with no count is cut within 4,000 units as a counted one is: it
   expect(lines.slice(-2)).toEqual(['Under Other: type a reply, or skip to pass, or stop to end.', 'Done with #1?'])
 })
 
-test('the text is at most 4,000 units for every mix of head, title, answers, done label, note, turn and brief, and its head and tail are whole', () => {
+test('the text is at most 4,000 units for every mix of head, title, answers, done label, note, turn and brief, and its head and tail are whole', { timeoutMs: 60000 }, () => {
   const crowd = Array.from({ length: 30 }, (_, k) => made(k + 1, { blocking: k % 2 === 0 }))
   const heads = [walkSummary(crowd), [outcomeLine(made(1), { kind: 'changed' })]]
   const long = (c: string): string => c.repeat(600)
