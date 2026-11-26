@@ -5595,14 +5595,15 @@ const askers = {
 }
 
 test('/do <n> while a walk asks, and /do, /todo answer or /do <m> while a /do <n> asks, are each told a walk is already asking and ask nothing; once the first has ended, the next asks', async () => {
+  // Each pair, with the questions its second asks once the first has ended: a whole walk asks about each of the two items, which a skip leaves open, and the ask about one item asks about it alone.
   const pairs = [
-    ['/do', '/do 7'],
-    ['/todo answer', '/do 7'],
-    ['/do 7', '/do'],
-    ['/do 7', '/todo answer'],
-    ['/do 7', '/do 3'],
+    ['/do', '/do 7', 1],
+    ['/todo answer', '/do 7', 1],
+    ['/do 7', '/do', 2],
+    ['/do 7', '/todo answer', 2],
+    ['/do 7', '/do 3', 1],
   ] as const
-  for (const [first, second] of pairs) {
+  for (const [first, second, questions] of pairs) {
     freshModule()
     const { hooks } = wire()
     const { env } = memEnv([made(3, { detail: '' }), made(7, { detail: '' })], [], null)
@@ -5617,13 +5618,14 @@ test('/do <n> while a walk asks, and /do, /todo answer or /do <m> while a /do <n
     expect([first, second, asked.length]).toEqual([first, second, 1])
     release()
     await running
-    // The first has ended, so the second asks.
+    // The first has ended, so the second asks. The first's own questions are in `asked` already (a whole walk's are two), so what counts is what the second adds to it.
+    const before = asked.length
     const text = await askers[second](hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked }))
-    expect([first, second, text === ALREADY_ASKING, asked.length > 1]).toEqual([first, second, false, true])
+    expect([first, second, text === ALREADY_ASKING, asked.length - before]).toEqual([first, second, false, questions])
   }
 })
 
-test('/do while the list is being rebuilt answers its own rebuilding line, which names /do, and asks nothing; once the rebuild has finished it starts the walk', async () => {
+test('/do while the list is being rebuilt answers its own rebuilding line, which names /do, and asks nothing; an argument that is no number answers the usage at once, with no wait for the rebuild; once the rebuild has finished it starts the walk', async () => {
   freshModule()
   const wired = wire()
   const timers: Timer[] = []
@@ -5637,6 +5639,11 @@ test('/do while the list is being rebuilt answers its own rebuilding line, which
     await tickAt(timers, clock, 5000)
     expect(await waiting).toBe(DO_REBUILDING)
     expect(asked).toEqual([])
+    // The rebuild is still pending, and the usage is answered before the wait for it: the call arms no wait, so it returns with no tick of the clock.
+    const usage = doText(wired.hooks, host, 'x')
+    await settle()
+    expect(oneShotWaits(timers)).toEqual([])
+    expect(await usage).toBe(DO_USAGE)
     finish()
     expect(await doText(wired.hooks, askingHost(wired.hooks, host, ['Skip'], { asked }))).toContain('It asked about every open item.')
     expect(asked).toHaveLength(1)
