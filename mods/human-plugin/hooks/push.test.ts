@@ -4,7 +4,7 @@ import { EMPTY, TOOL } from './items'
 
 const SOUND = '/System/Library/Sounds/Glass.aiff'
 const RAN = { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-const BAND_PROPS = { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
+const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
 const PUSH = { tool: 'PushNotification' } as const
 
 // A push call's answer as the tool gives it: the result's fields, with the message the call pushed.

@@ -83,7 +83,7 @@ test('the band\'s Claude column draws each row as its glyph, its title and its E
   expect(tails.map(tail => [tail.key, tail.text, tail.props.color, tail.props.dimColor])).toEqual([[undefined, ' · ~10 min', undefined, true], [undefined, ' · after tests', undefined, true]])
 })
 
-const BAND_PROPS = { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
+const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
 
 test('a done press waits out the undo window and sends once; a second press inside the window sends nothing', async ($, on) => {
   const sent: string[] = []
@@ -1665,8 +1665,7 @@ test('a press on the title of an unread item, with the pane shut, reads that ite
   on('ui.panes', () => ({ value: [] }))
   await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'First' })
   await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'Second' })
-  // The prop is given so this test adds no new type error under the installed engine's typings; the other tests omit it, a known type error there.
-  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, isCollapsed: false } })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
   const before = JSON.stringify(await ui.drawn())
   expect(before).toContain('• #1')
   expect(before).toContain('• #2')

@@ -1,4 +1,4 @@
-import { atom, read, update, type EngineInterface, type PaneCloseOrigin, type PaneOpenArgs } from 'claude-code'
+import { atom, read, update, type EngineInterface, type PaneCloseOrigin, type PaneOpenArgs, type RenderPropsOf } from 'claude-code'
 import type { Item, Selection, TodoItem } from '../types'
 import { nextItem, poseItem, selectedItem, type Outcome } from './items'
 import { inBackground, readList, updateList } from './shared'
@@ -65,7 +65,7 @@ export const paneDocked = (surface: string): boolean => paneOpen && docks.has(su
 // The Pane draw's report of where its `surface` seated the pane. The band's width rule turns on the answer, and the engine does not draw a band again when
 // only the pane's placement changes, so a report that changes what paneDocked answers for that surface asks for a redraw, and a report that changes nothing
 // asks for none, which is what ends the redraws.
-export function seated($: EngineInterface, surface: string, placement: 'dock' | 'inline'): void {
+export function seated($: EngineInterface, surface: string, placement: RenderPropsOf['Pane']['placement']): void {
   const was = paneDocked(surface)
   if (placement === 'dock') docks.add(surface)
   if (paneDocked(surface) !== was) $.ui.invalidate('ui.render')
