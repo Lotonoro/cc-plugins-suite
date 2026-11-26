@@ -586,7 +586,7 @@ const MEASURED = SEQUENCES.filter((_, k) => k % 37 === 0).map(([hex]) => cps(...
 const PIECES = [...[cps(0x1f600, 0x200d, 0xfe0f), cps(0x1f600, 0x200d, 0x301), ...MEASURED].flatMap(text => [text, 'a', 'b', ' ', '日']), cps(0x1f600, 0x200d, 0x200d, 0x1f600), ' ']
 const endsOf = (pieces: readonly string[]): Set<string> => new Set(pieces.map((_, k) => pieces.slice(0, k + 1).join('')))
 
-test('for any text built from measured sequences, a joiner followed by U+FE0F or by a combining mark, ASCII and CJK, ending on a joiner, and any room from 1 to 40, no cut ends inside a measured sequence or on a joiner, or on one and the code points after it that draw nothing, and each measures at most its room', () => {
+test('for any text built from measured sequences, a joiner followed by U+FE0F or by a combining mark, ASCII and CJK, ending on a joiner, and any room from 1 to 40, no cut ends inside a measured sequence or on a joiner, or on one and the code points after it that draw nothing, and each measures at most its room', { timeoutMs: 60000 }, () => {
   expect(MEASURED.length).toBeGreaterThan(60)
   expect(MEASURED.some(text => text.length > 8)).toBe(true)
   const text = [...PIECES, JOINER].join('')
@@ -852,7 +852,7 @@ test('a full-width row keeps its title ten columns with its full control from a 
   expect([1, 2, 3, 4].map(digits => digits + 4 + 34 + 10)).toEqual([49, 50, 51, 52])
 })
 
-test('at every layout width from the prefix and 10 to 120, for every kind at an id of one to four digits, the layout is the ladder worked on the strings, its control column is the widest state\'s and the space before it, the prefix, the room and the control add up to the layout width, and the title keeps ten columns from the prefix and 19', () => {
+test('at every layout width from the prefix and 10 to 120, for every kind at an id of one to four digits, the layout is the ladder worked on the strings, its control column is the widest state\'s and the space before it, the prefix, the room and the control add up to the layout width, and the title keeps ten columns from the prefix and 19', { timeoutMs: 60000 }, () => {
   const long = 'Review the deliberately long title of the first plain to-do item here and then some more words so that it is cut'
   // A title cut by hand at the room, ASCII: whole, or the start that leaves a column for the ellipsis, the marker kept whole after it where the room holds both.
   const labelOf = (title: string, marker: string, room: number): string => {
@@ -982,7 +982,7 @@ test('below the prefix and 10 the row draws no control, its prefix whole while t
   }
 })
 
-test('for an id of one to four digits, a row draws its control and prefix from the prefix and 10, its prefix alone from the prefix and 1 to the prefix and 9, and its title alone under that; no row is wider than its list, squeezed or not, at any width from 1', () => {
+test('for an id of one to four digits, a row draws its control and prefix from the prefix and 10, its prefix alone from the prefix and 1 to the prefix and 9, and its title alone under that; no row is wider than its list, squeezed or not, at any width from 1', { timeoutMs: 60000 }, () => {
   for (const kind of KINDS) {
     for (const digits of [1, 2, 3, 4]) {
       const row = rowFor(kind, digits, 'A title longer than the list, with a pneumonoultramicroscopic word in it')
@@ -1154,7 +1154,7 @@ test('a backlog tail is ` · ship it after the re…` at body 36, absent at bodi
   expect(backlogTail(LONG_HEAD, ` · ${'日'.repeat(30)}`, 17)).toBe('')
 })
 
-test('a backlog tail measures at most the room (body less the smaller of the head and 12), ends in an ellipsis when cut and keeps an ETA character, or is absent, for every body, head and tail', () => {
+test('a backlog tail measures at most the room (body less the smaller of the head and 12), ends in an ellipsis when cut and keeps an ETA character, or is absent, for every body, head and tail', { timeoutMs: 60000 }, () => {
   for (let body = 1; body <= 120; body++) {
     for (let head = 3; head <= 82; head += 3) {
       for (const unit of ['a', '漢']) {

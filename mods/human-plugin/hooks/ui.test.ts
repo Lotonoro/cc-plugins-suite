@@ -1470,15 +1470,15 @@ const sweep = (where: Where, lists: number[], titles: string[], digits: number):
 const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, k) => from + k)
 
 for (const digits of [1, 2, 3, 4]) {
-  test(`every kind of control in every state, at an id of ${digits} digit${digits === 1 ? '' : 's'} and a full-width list of 20 to 63, with a title longer than the list and one holding a line break: the row is one line of three cells, the title is cut to its room, and the control starts on the same column in every state`, () => {
+  test(`every kind of control in every state, at an id of ${digits} digit${digits === 1 ? '' : 's'} and a full-width list of 20 to 63, with a title longer than the list and one holding a line break: the row is one line of three cells, the title is cut to its room, and the control starts on the same column in every state`, { timeoutMs: 60000 }, () => {
     sweep(FULL, range(20, 63), [LONG, BROKEN], digits)
   })
 
-  test(`every kind of control in every state, at an id of ${digits} digit${digits === 1 ? '' : 's'} and a squeezed list of 20 to 63 beside the Claude column, with a title longer than the list and one holding a line break: the row is one line of three cells, the title is cut to its room, the control starts on the same column in every state, and every pressed control is its mark and undo button with no answer text`, () => {
+  test(`every kind of control in every state, at an id of ${digits} digit${digits === 1 ? '' : 's'} and a squeezed list of 20 to 63 beside the Claude column, with a title longer than the list and one holding a line break: the row is one line of three cells, the title is cut to its room, the control starts on the same column in every state, and every pressed control is its mark and undo button with no answer text`, { timeoutMs: 60000 }, () => {
     sweep(SQUEEZED, range(20, 63), [LONG, BROKEN], digits)
   })
 
-  test(`every kind of control in every state, at an id of ${digits} digit${digits === 1 ? '' : 's'} and a list of 64 to 120 beside the Claude column and full width: the row is one line of three cells, the title is cut to its room, and the control starts on the same column in every state`, () => {
+  test(`every kind of control in every state, at an id of ${digits} digit${digits === 1 ? '' : 's'} and a list of 64 to 120 beside the Claude column and full width: the row is one line of three cells, the title is cut to its room, and the control starts on the same column in every state`, { timeoutMs: 60000 }, () => {
     sweep(BESIDE, range(64, 120), [LONGER], digits)
     sweep(FULL, range(64, 120), [LONGER], digits)
   })

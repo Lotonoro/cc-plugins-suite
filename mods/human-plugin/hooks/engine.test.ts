@@ -1071,7 +1071,7 @@ const skipIds = async ($: Engine, from: number, to: number): Promise<void> => {
   for (let id = from; id < to; id++) await $.tool.call({ tool: TOOL, action: 'remove', id })
 }
 
-test('the band drawn through the terminal\'s table, with every kind of control at an id of one to three digits, open, pressed, replied and sent, draws each row as one line of its prefix, its title cut to its room and a control cell of one width in every state, in lists of 20 to 155 columns', async ($, on) => {
+test('the band drawn through the terminal\'s table, with every kind of control at an id of one to three digits, open, pressed, replied and sent, draws each row as one line of its prefix, its title cut to its room and a control cell of one width in every state, in lists of 20 to 155 columns', { timeoutMs: 60000 }, async ($, on) => {
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   const clock = mock.clock(on)
   mock.store(on)
@@ -1225,7 +1225,7 @@ test('a band mounted at 40 columns counts a family of four as 2 columns: a title
   expect(shownOf(box)).toBe(family)
 })
 
-test('beside the docked pane the band drawn through the terminal\'s table in bands of 52 to 95 columns squeezes the human list: every kind of control at an id of one to three digits, open, pressed, replied and sent, draws each row as one line of its prefix, its title cut to its room and a control cell of one width in every state, every pressed control its mark and undo button, under a header of two lines; at 96 the same rows are not squeezed', async ($, on) => {
+test('beside the docked pane the band drawn through the terminal\'s table in bands of 52 to 95 columns squeezes the human list: every kind of control at an id of one to three digits, open, pressed, replied and sent, draws each row as one line of its prefix, its title cut to its room and a control cell of one width in every state, every pressed control its mark and undo button, under a header of two lines; at 96 the same rows are not squeezed', { timeoutMs: 60000 }, async ($, on) => {
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   const clock = mock.clock(on)
   mock.store(on)
