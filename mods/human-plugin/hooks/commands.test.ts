@@ -1,9 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, DESCRIPTION, DO_COMMAND, DO_DESCRIPTION, DO_FAILED,
+  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, DESCRIPTION, DO_ARG_HINT, DO_COMMAND, DO_DESCRIPTION, DO_FAILED,
   DO_REBUILDING, DO_USAGE, LIMITS, NOTHING_OPEN,
   PHONE_ITEMS, PHONE_REBUILDING, PHONE_TITLE, PUSH_POINTER, USAGE, WALK_POINTER, WALK_WORD, answerLine, answerTo, claudeTodoText, hasArgument,
-  openOf, outcomeLine, parseAsk, phoneBlock, readAnswer, skippedLine, walkDialog, walkEnd, walkSummary, type Reason,
+  openOf, outcomeLine, parseAsk, parseDo, phoneBlock, readAnswer, skippedLine, walkDialog, walkEnd, walkSummary, type Reason,
 } from './commands'
 import { restatedIds } from './restatement'
 import { TOOL } from './items'
@@ -752,10 +752,10 @@ test('the usage, rebuilding and failure lines each name /claude-todo, none names
   expect(CLAUDE_DESCRIPTION).not.toContain('/todo')
 })
 
-test('the /do lines: its description claims no order and names no pointer, and its usage, rebuilding and failure lines each name /do alone and are indented', () => {
+test('the /do lines: its description names the number form and claims no order or pointer, its usage names both forms, and its usage, rebuilding and failure lines each name /do alone and are indented', () => {
   expect(DO_COMMAND).toBe('do')
-  expect(DO_DESCRIPTION).toBe('Answer every open item on the to-do list, one question at a time.')
-  expect(DO_USAGE).toBe('  Usage: /do takes no argument.')
+  expect(DO_DESCRIPTION).toBe('Answer every open item on the to-do list, one question at a time, or one item with /do <n>.')
+  expect(DO_USAGE).toBe('  Usage: /do asks about every open item, one at a time; /do <n> asks about item n alone.')
   expect(DO_REBUILDING).toBe('  The list is still being rebuilt from the transcript; run /do again in a moment.')
   expect(DO_FAILED).toBe('  /do failed: the error was logged.')
   for (const text of [DO_USAGE, DO_REBUILDING, DO_FAILED]) {
@@ -765,6 +765,35 @@ test('the /do lines: its description claims no order and names no pointer, and i
   }
   expect(DO_DESCRIPTION).not.toContain('blocking')
   expect(DO_DESCRIPTION).not.toContain('/todo')
+})
+
+test('/do\'s argument hint is the number, which /todo\'s hint writes as n too', () => {
+  expect(DO_ARG_HINT).toBe('[n]')
+  expect(ARG_HINT.startsWith('[n ')).toBe(true)
+})
+
+test('/do reads a blank argument as the whole walk and a number alone as the one-item ask, the number read as /todo reads it', () => {
+  for (const text of ['', ' ', '\t', ' \t ']) expect(parseDo(text)).toEqual({ kind: 'walk' })
+  expect(parseDo('3')).toEqual({ kind: 'one', digits: '3' })
+  expect(parseDo(' \t3 ')).toEqual({ kind: 'one', digits: '3' })
+  expect(parseDo('003')).toEqual({ kind: 'one', digits: '3' })
+  expect(parseDo('0')).toEqual({ kind: 'one', digits: '0' })
+  expect(parseDo('12345678901234567890')).toEqual({ kind: 'one', digits: '12345678901234567890' })
+})
+
+test('/do reads everything else as its usage: the walk word, an answer form, a second word, a sign, a point, a hash, a number in another script, and blanks that are not ASCII', () => {
+  const nbsp = String.fromCharCode(0xa0)
+  for (const text of ['x', 'answer', ' Answer ', '3 done', '3 4', '3 x', '3 reply a', '-3', '+3', '3.0', '#3', String.fromCharCode(0xff13), nbsp, `${nbsp}3`, `3${nbsp}`]) {
+    expect([text, parseDo(text)]).toEqual([text, { kind: 'usage' }])
+  }
+})
+
+test('/do and /todo read a number alike: /do asks about the item /todo prints for the same argument, and about none /todo reads as anything but an item', () => {
+  for (const text of ['3', ' 3 ', '007', '0', '12345678901234567890', '', 'x', 'answer', '3 done', '-3', '3.0']) {
+    const printed = parseAsk(text)
+    const asked = parseDo(text)
+    expect([text, asked.kind === 'one' ? asked.digits : null]).toEqual([text, printed.kind === 'item' ? printed.digits : null])
+  }
 })
 
 // A text with only whole copies of `unit` left, once the plain letters, the indent, the heading and the ellipsis are taken off.
@@ -828,7 +857,7 @@ test('the description, the usage and the argument hint name answer, and the poin
 })
 
 test('the lines a walk that does not start prints are indented', () => {
-  expect(ALREADY_ASKING).toBe('  A walk is already asking; it goes on until every open item has been asked, you choose Stop on its question, or its question is closed.')
+  expect(ALREADY_ASKING).toBe('  A walk is already asking; it goes on until it has nothing left to ask, you choose Stop on its question, or its question is closed.')
   expect(NOTHING_OPEN).toBe('  Nothing is open to answer.')
 })
 
@@ -1015,6 +1044,29 @@ test('a question with no lead opens with its position line under the marker', ()
   expect(lineList(walkDialog(made(1), 1, 1, []).question)[0]).toBe('▶ 1 of 1 — #1 non-blocking: Item 1')
 })
 
+test('a question with no count opens with the position line of the item alone under the marker: no k of n, whatever the item\'s title and blocking mark', () => {
+  expect(lineList(walkDialog(made(7, { blocking: true }), 1, null, []).question)[0]).toBe('▶ #7 blocking: Item 7')
+  expect(lineList(walkDialog(made(7), 1, null, []).question)[0]).toBe('▶ #7 non-blocking: Item 7')
+  const long = made(7, { title: `${'t'.repeat(150)}\r\n${'u'.repeat(300)}` })
+  expect(lineList(walkDialog(long, 1, null, []).question)[0]).toBe(`▶ #7 non-blocking: ${`${'t'.repeat(150)} ${'u'.repeat(300)}`.slice(0, 299)}…`)
+})
+
+test('a question with no count is the counted question but for its position line: its header, the lines after that line, and its labels are the same', () => {
+  const kinds: Item[] = [
+    made(3, { detail: 'Brief 3.', note: 'A note.', thread: [{ speaker: 'agent', words: 'Which one?' }] }),
+    made(4, { yesno: true }),
+    decision(5, ['A', 'B', 'C'], { blocking: true }),
+    made(6, { doneLabel: 'Ship it' }),
+  ]
+  for (const item of kinds) {
+    const counted = walkDialog(item, 2, 5, ['Lead.'])
+    const alone = walkDialog(item, 1, null, [])
+    expect([item.id, alone.header]).toEqual([item.id, counted.header])
+    expect([item.id, alone.options]).toEqual([item.id, counted.options])
+    expect([item.id, lineList(alone.question).slice(1)]).toEqual([item.id, lineList(counted.question).slice(2)])
+  }
+})
+
 // A question of the given item with a note, a newest agent turn and a brief of the given sizes (0 for none).
 const bodied = (item: Item, note: number, turn: number, brief: number): Item => ({
   ...item,
@@ -1066,6 +1118,14 @@ test('a question within 4,000 units is not cut and has no cut line', () => {
   const text = walkDialog(bodied(made(1), 300, 300, 2000), 1, 1, []).question
   expect(text).not.toContain('The rest was cut')
   expect(text).toContain(`  ${'b'.repeat(2000)}`)
+})
+
+test('a question with no count is cut within 4,000 units as a counted one is: its position line first, its cut line naming the item, and its tail whole', () => {
+  const lines = lineList(walkDialog(bodied(made(1), 5000, 5000, 20000), 1, null, []).question)
+  expect(lines.join('\n').length).toBeLessThanOrEqual(LIMITS.cap)
+  expect(lines[0]).toBe('▶ #1 non-blocking: Item 1')
+  expect(lines).toContain(MORE(1))
+  expect(lines.slice(-2)).toEqual(['Under Other: type a reply, or skip to pass, or stop to end.', 'Done with #1?'])
 })
 
 test('the text is at most 4,000 units for every mix of head, title, answers, done label, note, turn and brief, and its head and tail are whole', () => {
@@ -1214,6 +1274,19 @@ test('the end text is the outcome line no question showed, why the walk ended, a
   ])
 })
 
+test('a one-item ask\'s end text is its outcome line, the line that it asked only about the item, and the count', () => {
+  expect(lineList(walkEnd('answered #7 with done', { kind: 'only', id: 7 }, 1, 2))).toEqual([
+    '  answered #7 with done',
+    '  It asked only about #7.',
+    '  The walk sent 1 answer; when it ended, 2 items were still open. /todo answer asks about any item still open.',
+  ])
+  expect(lineList(walkEnd('skipped #7', { kind: 'only', id: 7 }, 0, 1))).toEqual([
+    '  skipped #7',
+    '  It asked only about #7.',
+    '  The walk sent nothing; when it ended, 1 item was still open. /todo answer asks about any item still open.',
+  ])
+})
+
 test('when the open items cannot be counted the count line keeps the sent count and points to /todo, in the singular for one answer', () => {
   expect(lineList(walkEnd('answered #2 with sqlite', { kind: 'error' }, 2, null))).toEqual([
     '  answered #2 with sqlite',
@@ -1224,9 +1297,10 @@ test('when the open items cannot be counted the count line keeps the sent count 
   expect(lastLine(walkEnd(null, { kind: 'error' }, 0, null))).toBe('  The walk sent nothing; /todo shows what is still open.')
 })
 
-test('each reason has its line: closed names the item and how to answer it, auto and unconfirmed name the item, session says nothing more was asked', () => {
+test('each reason has its line: only names the one item the ask was about, closed names the item and how to answer it, auto and unconfirmed name the item, session says nothing more was asked', () => {
   const reasonOf = (reason: Reason): string => lineList(walkEnd(null, reason, 0, 0))[0] ?? ''
   expect(reasonOf({ kind: 'every' })).toBe('  It asked about every open item.')
+  expect(reasonOf({ kind: 'only', id: 7 })).toBe('  It asked only about #7.')
   expect(reasonOf({ kind: 'stop' })).toBe('  It ended on Stop.')
   expect(reasonOf({ kind: 'closed', id: 7 })).toBe(
     '  It ended when the question on #7 was closed, timed out or refused; nothing was sent for it. /todo 7 <form> answers it while it is open.',
@@ -1239,7 +1313,7 @@ test('each reason has its line: closed names the item and how to answer it, auto
 
 test('no end text says refused, declined, timed out or closed, whichever reason but closed ends the walk, whichever outcome line it opens with and whether or not the open items could be counted', () => {
   // The closed reason's line words those causes on purpose, so it is the one reason left out.
-  const reasons: Reason[] = [{ kind: 'every' }, { kind: 'stop' }, { kind: 'error' }, { kind: 'session' }, { kind: 'auto', id: 7 }, { kind: 'unconfirmed', id: 7 }]
+  const reasons: Reason[] = [{ kind: 'every' }, { kind: 'only', id: 7 }, { kind: 'stop' }, { kind: 'error' }, { kind: 'session' }, { kind: 'auto', id: 7 }, { kind: 'unconfirmed', id: 7 }]
   // An applied outcome line carries the person's own answer, which the rule leaves out.
   const outcomes = [null, skippedLine(made(7)), outcomeLine(made(7), { kind: 'changed' }), outcomeLine(made(7), { kind: 'missing' })]
   for (const reason of reasons) {

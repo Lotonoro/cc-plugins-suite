@@ -38,10 +38,13 @@ export const CLAUDE_DESCRIPTION = 'Print the Claude TODO list: the steps the age
 export const CLAUDE_USAGE = `${INDENT}Usage: /${CLAUDE_COMMAND} takes no argument.`
 export const CLAUDE_REBUILDING = `${INDENT}The list is still being rebuilt from the transcript; run /${CLAUDE_COMMAND} again in a moment.`
 export const CLAUDE_FAILED = `${INDENT}/${CLAUDE_COMMAND} failed: the error was logged.`
-// `/do` starts the walk, as `/todo answer` does, and takes no argument. Its lines name no pointer and claim no order: the order the walk asks in is stated once, in the walk's summary (walkSummary).
+// `/do` starts the walk, as `/todo answer` does, or asks about the one item a number names (parseDo), and takes nothing else. Its lines name no pointer and claim no order: the order
+// the walk asks in is stated once, in the walk's summary (walkSummary).
 export const DO_COMMAND = 'do'
-export const DO_DESCRIPTION = 'Answer every open item on the to-do list, one question at a time.'
-export const DO_USAGE = `${INDENT}Usage: /${DO_COMMAND} takes no argument.`
+export const DO_DESCRIPTION = `Answer every open item on the to-do list, one question at a time, or one item with /${DO_COMMAND} <n>.`
+// The argument as the command's registration shows it: the number.
+export const DO_ARG_HINT = '[n]'
+export const DO_USAGE = `${INDENT}Usage: /${DO_COMMAND} asks about every open item, one at a time; /${DO_COMMAND} <n> asks about item n alone.`
 export const DO_REBUILDING = `${INDENT}The list is still being rebuilt from the transcript; run /${DO_COMMAND} again in a moment.`
 export const DO_FAILED = `${INDENT}/${DO_COMMAND} failed: the error was logged.`
 const NOTHING = `${INDENT}Nothing is on the list.`
@@ -78,7 +81,7 @@ export const phoneBlock = (items: readonly Item[]): string | null => {
 // An argument without the ASCII spaces and tabs around it: the blanks every command reads an argument by.
 const trimmed = (args: string): string => args.replace(/^[ \t]+|[ \t]+$/g, '')
 
-// Whether the argument holds anything: `/claude-todo` and `/do` take none.
+// Whether the argument holds anything: `/claude-todo` takes none.
 export const hasArgument = (args: string): boolean => trimmed(args) !== ''
 
 // The Claude TODO list as `/claude-todo` prints it: a line that counts it, then the in-flight entries and the queued ones, each group in written
@@ -119,6 +122,17 @@ export const parseAsk = (args: string): Ask => {
   if (blank === -1) return { kind: 'item', digits }
   const form = parseForm(text.slice(blank).replace(/^[ \t]+/, ''))
   return form === null ? { kind: 'usage' } : { kind: 'answer', digits, form }
+}
+
+// What `/do`'s argument asks for: the whole walk (blank), the ask about one item (a number alone, read as `/todo` reads it), or nothing the command knows (the usage; the
+// word `answer` and a number with a form after it are `/todo`'s, so they are `/do`'s usage). `DoRun` is the part that runs: the hook hands it to the walk (walk.ts) as it
+// is, and branches only on the usage.
+export type DoRun = { kind: 'walk' } | { kind: 'one'; digits: string }
+export type DoAsk = { kind: 'usage' } | DoRun
+
+export const parseDo = (args: string): DoAsk => {
+  const ask = parseAsk(args)
+  return ask.kind === 'list' ? { kind: 'walk' } : ask.kind === 'item' ? { kind: 'one', digits: ask.digits } : { kind: 'usage' }
 }
 
 // The form the rest of an argument names, or null when it names none the command takes: done, yes or no alone, an option's number alone, or reply
@@ -304,10 +318,11 @@ const cutPrinted = (text: string, max: number): string => {
   return best
 }
 
-// ---- the walk: `/do` and `/todo answer` ----
+// ---- the walk: `/do`, `/do <n>` and `/todo answer` ----
 
-// What `/do` and `/todo answer` print when the walk does not start: a walk is asking already, or no item is open. Neither line names a command, so each is right for both.
-export const ALREADY_ASKING = `${INDENT}A walk is already asking; it goes on until every open item has been asked, you choose Stop on its question, or its question is closed.`
+// What the walk's commands print when the walk does not start: a walk is asking already, or (for the whole walk) no item is open. Neither line names a command, so each is right for
+// every command that can print it, and ALREADY_ASKING is right whether the walk that is asking is the whole walk or the ask about one item.
+export const ALREADY_ASKING = `${INDENT}A walk is already asking; it goes on until it has nothing left to ask, you choose Stop on its question, or its question is closed.`
 export const NOTHING_OPEN = `${INDENT}Nothing is open to answer.`
 
 // The controls a question offers beside the item's answers, in the order they take the slots that are left, and the label a to-do's one answer takes when
@@ -403,18 +418,20 @@ const fitWalk = (parts: WalkParts): string => {
 
 // One question of the walk, as `$.ui.ask` takes it: its header, its text and its labels (the item's answers, then the controls). `lead` opens the head:
 // the summary on the first question, the previous item's outcome line on every later one. `k` counts the questions asked so far, this one included, and `n`
-// is `k` plus the open items not yet asked about. The body is the note, the agent's newest turn when it is the thread's newest, and the raw brief, each under
+// is `k` plus the open items not yet asked about. The ask about one item (`/do <n>`) has no count: its `n` is null, its position line names the item alone,
+// and `k` is not read. The body is the note, the agent's newest turn when it is the thread's newest, and the raw brief, each under
 // the heading `/todo <n>` gives it. The tail is a decision's numbered options, the line that says what Other takes, and the closing line.
-// The question's position line, `k` of `n`, opens with `▶ `, so an item's own question stands out on a phone, which shows the text unstyled.
+// The question's position line, `k` of `n` (or the item alone), opens with `▶ `, so an item's own question stands out on a phone, which shows the text unstyled.
 export type Dialog = { header: string; question: string; options: string[] }
 
-export const walkDialog = (item: Item, k: number, n: number, lead: readonly string[]): Dialog => {
+export const walkDialog = (item: Item, k: number, n: number | null, lead: readonly string[]): Dialog => {
   const choices = choicesOf(item)
   const turns = turnsOf(item)
   const newest = turns[turns.length - 1]
+  const named = `#${item.id} ${blockingWord(item)}: ${cutLine(item.title, LIMITS.title)}`
   const question = fitWalk({
     id: item.id,
-    head: [...lead, `▶ ${k} of ${n} — #${item.id} ${blockingWord(item)}: ${cutLine(item.title, LIMITS.title)}`],
+    head: [...lead, n === null ? `▶ ${named}` : `▶ ${k} of ${n} — ${named}`],
     note: item.note === null ? null : sectionOf('note', item.note),
     turn: newest === undefined || newest.speaker !== 'agent' ? null : turnOf(newest),
     brief: item.detail.trim() === '' ? null : sectionOf('brief', item.detail),
@@ -470,9 +487,10 @@ export const outcomeLine = (item: Item, outcome: ShownOutcome): string => {
   }
 }
 
-// Why the walk ended.
+// Why the walk ended. `every` is the whole walk's normal end, and `only` the ask about one item's: its item was passed over or answered (or found changed, or gone).
 export type Reason =
   | { kind: 'every' }
+  | { kind: 'only'; id: number }
   | { kind: 'stop' }
   | { kind: 'error' }
   | { kind: 'session' }
@@ -482,6 +500,8 @@ const reasonLine = (reason: Reason): string => {
   switch (reason.kind) {
     case 'every':
       return 'It asked about every open item.'
+    case 'only':
+      return `It asked only about #${reason.id}.`
     case 'stop':
       return 'It ended on Stop.'
     case 'closed':
@@ -510,7 +530,7 @@ const countLine = (sent: number, open: number | null): string => {
   return `The walk sent ${sentWords}; ${openWords}`
 }
 
-// The output of `/do` and `/todo answer` when the walk has ended, each line indented as the commands' other prints are: the outcome line no question showed (`pending`, the
-// last item's, when it has one), why the walk ended, and the count of what it sent and what it left open (`open`, null when the list could not be read).
+// The output of `/do`, `/do <n>` and `/todo answer` when the walk has ended, each line indented as the commands' other prints are: the outcome line no question showed (`pending`,
+// the last item's, when it has one), why the walk ended, and the count of what it sent and what it left open (`open`, null when the list could not be read).
 export const walkEnd = (pending: string | null, reason: Reason, sent: number, open: number | null): string =>
   [...(pending === null ? [] : [pending]), reasonLine(reason), countLine(sent, open)].map(line => `${INDENT}${line}`).join('\n')
