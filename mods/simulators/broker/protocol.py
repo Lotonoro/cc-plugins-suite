@@ -14,7 +14,7 @@ from typing import Optional
 # The protocol's version, which `PROTOCOL.md` states. A change to the state directory's layout, or to
 # the form or the place of a record that an earlier client reads or writes, is a breaking change, and
 # raises it. A record, a file or a directory that no earlier client reads or writes is an addition,
-# which keeps it (ADR 0027): JOINED_VERSION_1 below joined version 1 so. No field is ever added to a
+# which keeps it: JOINED_VERSION_1 below joined version 1 so. No field is ever added to a
 # record an earlier client reads, the last decision and the configuration included.
 PROTOCOL_VERSION = 1
 

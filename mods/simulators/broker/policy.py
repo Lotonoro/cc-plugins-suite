@@ -18,7 +18,7 @@ The queue's order is the order the grants will come in, found by making them one
 next grant goes to an interactive ticket before a batch one, within a class to the project, then
 the session, granted least recently, then to the ticket that arrived first. A batch ticket that has
 waited `AGING_SECONDS`, and has been passed over by the grant of an interactive ticket that arrived
-after it, goes ahead of every other, the oldest first (ADR 0028). A ticket whose client has not
+after it, goes ahead of every other, the oldest first. A ticket whose client has not
 polled for `PASSED_OVER_SECONDS` is in no place of that order, and the ones behind it move up: its
 client may be stopped, and nobody waits behind a ticket that cannot take its turn. The estimates play
 the same grants against the slots' holders and the history of run lengths.

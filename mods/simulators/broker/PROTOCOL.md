@@ -13,11 +13,11 @@ A text in a code span is exact. In such a text `{name}` stands for the value the
 The protocol's version is 1.
 
 An addition is a record, a file or a directory that no earlier client reads or writes, and that
-leaves every record an earlier client does read or write as it was, in form and in place (ADR 0027).
+leaves every record an earlier client does read or write as it was, in form and in place.
 An addition keeps the version and needs no migration or drain: a client that meets the added state
 treats it by the contract that added it, and a client that predates it ignores it. Every other change
 to the layout of the state directory, or to the form of a record that a client reads or writes, is a
-breaking change, and its migration or drain is decided with that change (ADR 0023). A field added to
+breaking change, and its migration or drain is decided with that change. A field added to
 the last decision or to the configuration is one: an earlier client refuses either with a field it
 does not list.
 
@@ -123,7 +123,7 @@ A grant counts for its project and its session as the latest, whichever class it
 project with three tickets takes its second turn after the other projects have had theirs.
 
 A batch ticket has aged when it has waited 600 seconds since it arrived and an interactive ticket
-that arrived after it has been granted a slot (ADR 0028). An aged ticket goes ahead of every ticket
+that arrived after it has been granted a slot. An aged ticket goes ahead of every ticket
 that has not aged, the oldest first, so a stream of interactive tickets cannot keep a batch ticket
 from its turn. A batch ticket that no interactive ticket went ahead of does not age.
 
