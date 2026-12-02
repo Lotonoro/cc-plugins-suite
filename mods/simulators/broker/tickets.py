@@ -11,12 +11,12 @@ Making a ticket takes three steps in this order, so that no reader ever sees a t
 is not yet held, and so takes it for dead: the record is written under a temporary name that
 readers skip, its flock is taken, and only then is it renamed into place. The flock follows the
 open file, not the name, so the rename leaves it held. The record is not replaced afterwards, which
-would leave the flock on a file that has no name: a grant is written into the same file through
-the maker's own descriptor.
+would leave the flock on a file that has no name: the time of each poll and the grant are written
+into the same file through the maker's own descriptor.
 
-Whoever makes, reads or grants tickets holds the family's gate, so a reader never sees a record
-half written. A reader probes a ticket's flock shared, as many readers may, so one probe never makes
-another see a dead ticket as held.
+Whoever makes, reads, polls or grants tickets holds the family's gate, so a reader never sees a
+record half written. A reader probes a ticket's flock shared, as many readers may, so one probe
+never makes another see a dead ticket as held.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from broker import protocol
 from broker.errors import StateError
+from broker.forms import is_whole
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,8 @@ class Applicant:
 
 @dataclass(frozen=True)
 class TicketRecord:
-    """A ticket as its record says it; `slot` and `granted` are None until the ticket is granted."""
+    """A ticket as its record says it; `polled` is the time of its client's latest poll, which is
+    `arrived` until the first, and `slot` and `granted` are None until the ticket is granted."""
 
     id: str
     klass: str
@@ -73,6 +75,7 @@ class TicketRecord:
     device: Optional[str]
     needs_slot: bool
     arrived: int
+    polled: int
     slot: Optional[int]
     granted: Optional[int]
 
@@ -122,6 +125,7 @@ def _text(record: TicketRecord) -> str:
                 protocol.TICKET_DEVICE: record.device,
                 protocol.TICKET_NEEDS_SLOT: record.needs_slot,
                 protocol.TICKET_ARRIVED: record.arrived,
+                protocol.TICKET_POLLED: record.polled,
                 protocol.TICKET_SLOT: record.slot,
                 protocol.TICKET_GRANTED: record.granted,
             }
@@ -147,14 +151,6 @@ def _unlink(path: str) -> None:
         logger.debug("[TICKETS] cannot remove %s: %s", path, err)
 
 
-def _is_text(value: object) -> bool:
-    return isinstance(value, str)
-
-
-def _is_whole(value: object) -> bool:
-    return type(value) is int
-
-
 def _record(data: object, name: str) -> Union[TicketRecord, Unreadable]:
     """The record `data` is, when it is a ticket's, with the identifier `name` the file is named by."""
     if not isinstance(data, dict) or set(data) != set(protocol.TICKET_KEYS) or not _IDENTIFIER.fullmatch(name):
@@ -167,16 +163,17 @@ def _record(data: object, name: str) -> Union[TicketRecord, Unreadable]:
         data[protocol.TICKET_ID] == name
         and data[protocol.TICKET_CLASS] in protocol.CLASSES
         and all(
-            _is_text(data[key])
+            isinstance(data[key], str)
             for key in (protocol.TICKET_KIND, protocol.TICKET_SESSION, protocol.TICKET_PROJECT, protocol.TICKET_CWD)
         )
         and isinstance(command, list)
-        and all(_is_text(part) for part in command)
-        and (device is None or _is_text(device))
+        and all(isinstance(part, str) for part in command)
+        and (device is None or isinstance(device, str))
         and type(data[protocol.TICKET_NEEDS_SLOT]) is bool
-        and _is_whole(data[protocol.TICKET_ARRIVED])
-        and (slot is None or (_is_whole(slot) and slot >= 0))
-        and (granted is None or _is_whole(granted))
+        and is_whole(data[protocol.TICKET_ARRIVED])
+        and is_whole(data[protocol.TICKET_POLLED])
+        and (slot is None or (is_whole(slot) and slot >= 0))
+        and (granted is None or is_whole(granted))
         and (slot is None) == (granted is None)
     )
     if not well_formed:
@@ -192,6 +189,7 @@ def _record(data: object, name: str) -> Union[TicketRecord, Unreadable]:
         device=device,
         needs_slot=data[protocol.TICKET_NEEDS_SLOT],
         arrived=data[protocol.TICKET_ARRIVED],
+        polled=data[protocol.TICKET_POLLED],
         slot=slot,
         granted=granted,
     )
@@ -243,6 +241,7 @@ class TicketStore:
                 device=applicant.device,
                 needs_slot=applicant.needs_slot,
                 arrived=now,
+                polled=now,
                 slot=None,
                 granted=None,
             )
@@ -270,12 +269,19 @@ class TicketStore:
         return Ticket(record, fd, path, applicant)
 
     def record_grant(self, ticket: Ticket, slot: int, at: int) -> Ticket:
-        """Writes the grant of `slot` at `at` into the ticket's record, whole, in the file it is.
+        """Writes the grant of `slot` at `at` into the ticket's record, whole, in the file it is."""
+        return self._rewrite(ticket, dataclasses.replace(ticket.record, slot=slot, granted=at))
+
+    def record_poll(self, ticket: Ticket, at: int) -> Ticket:
+        """Writes `at` as the time of the ticket's latest poll into its record, whole, in the file it is."""
+        return self._rewrite(ticket, dataclasses.replace(ticket.record, polled=at))
+
+    def _rewrite(self, ticket: Ticket, record: TicketRecord) -> Ticket:
+        """Makes `record` the whole content of the ticket's file, through the maker's descriptor.
 
         The flock stays held. The record is written before the file is cut to its length, so a
         record that gets shorter has nothing of the old one after it.
         """
-        record = dataclasses.replace(ticket.record, slot=slot, granted=at)
         data = _text(record).encode("utf-8")
         try:
             _write_all(ticket.fd, data)

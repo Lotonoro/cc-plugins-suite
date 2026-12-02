@@ -15,6 +15,7 @@ from typing import Optional
 from broker import protocol
 from broker.errors import StateError
 from broker.files import write_whole
+from broker.forms import is_whole
 
 
 @dataclass(frozen=True)
@@ -76,8 +77,8 @@ class DecisionStore:
         well_formed = (
             decision in (protocol.DECISION_ADMIT, protocol.DECISION_WAIT)
             and isinstance(reason, str)
-            and (slot is None or (type(slot) is int and slot >= 0))
-            and type(at) is int
+            and (slot is None or (is_whole(slot) and slot >= 0))
+            and is_whole(at)
         )
         if not well_formed:
             raise StateError(f"{self.path} is not a last-decision record")

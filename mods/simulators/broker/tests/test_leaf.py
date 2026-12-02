@@ -351,17 +351,62 @@ class TakeFailureTest(LeafCase):
         self.assertIsNone(self.decisions.read())
         self.assertFalse(self.exists(".last-start"))
 
-    def test_a_history_that_is_not_ours_stops_the_attempt_before_it_takes_a_slot(self) -> None:
+    def test_a_history_that_cannot_be_read_stops_the_attempt_before_it_takes_a_slot(self) -> None:
         leaf = self.leaf()
         ticket = self.enter(leaf)
-        with open(self.history.path, "w", encoding="utf-8") as handle:
-            handle.write("[]")
+        os.makedirs(self.history.path)  # a directory where the record goes
         with self.assertRaises(StateError) as caught:
             leaf.attempt(ticket)
         self.assertIn("history.json", str(caught.exception))
         self.assertFalse(self.slot_is_held(0))
         assert self.family is not None
         self.assertEqual(self.family.names(), ["probe_all"])
+
+
+class AdvisoryHistoryTest(LeafCase):
+    """The history only advises the order and the estimates, so a file that is not one does not stop a run."""
+
+    def break_history(self, text: str = "[]") -> None:
+        os.makedirs(self.state, exist_ok=True)
+        with open(self.history.path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_a_history_that_is_not_ours_does_not_stop_an_attempt_that_is_admitted(self) -> None:
+        leaf = self.leaf()
+        ticket = self.enter(leaf)
+        self.break_history()
+        got = self.attempt(leaf, ticket)
+        self.assertIsInstance(got, Admitted)
+        self.assertEqual(
+            self.history.read(),
+            History(grants=(Grant(EPOCH + 1, "batch", "/tmp/repo/.git", "session-1", EPOCH),), runs={}),
+            "the grant replaced the file whole, which is a history again",
+        )
+
+    def test_a_history_that_is_not_ours_does_not_stop_an_attempt_that_waits_and_is_left_as_it_was(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        ticket = self.enter(leaf)
+        self.break_history("not json")
+        self.assert_waits(self.attempt(leaf, ticket), "the CPU is 10% idle and a run needs 50%")
+        with open(self.history.path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "not json", "a read of it writes nothing")
+
+    def test_the_queue_is_ordered_as_if_the_history_were_empty(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        first = self.enter(leaf)
+        self.clock.advance(1)
+        second = self.enter(leaf, dataclasses.replace(APPLICANT, session="session-2"))
+        self.break_history("[]")
+        self.assertEqual(
+            [leaf.attempt(first).place, leaf.attempt(second).place], [1, 2]  # type: ignore[union-attr]
+        )
+
+    def test_the_length_of_a_run_is_recorded_over_a_history_that_is_not_ours(self) -> None:
+        leaf = self.leaf()
+        ticket = self.enter(leaf)
+        self.break_history('{"grants": 3, "runs": {}}')
+        leaf.finish(ticket, 12)
+        self.assertEqual(self.history.read(), History(grants=(), runs={"test": (12,)}))
 
 
 class GrantTest(LeafCase):
@@ -507,14 +552,49 @@ class GateTest(LeafCase):
 
             setattr(owner, name, spy)
 
-        for name in ("create", "scan", "record_grant"):
+        for name in ("create", "scan", "record_poll", "record_grant"):
             spying(self.tickets, name)
         for name in ("read", "add_grant"):
             spying(self.history, name)
         ticket = self.enter(leaf)
         self.attempt(leaf, ticket)
-        self.assertEqual({name for name, _ in calls}, {"create", "scan", "read", "record_grant", "add_grant"})
+        self.assertEqual(
+            {name for name, _ in calls}, {"create", "scan", "read", "record_poll", "record_grant", "add_grant"}
+        )
         self.assertTrue(all(held for _, held in calls), calls)
+
+    def test_the_poll_is_stamped_before_the_records_are_read_so_a_ticket_is_never_passed_over_at_its_own_poll(
+        self,
+    ) -> None:
+        leaf = self.leaf()
+        ticket = self.enter(leaf)
+        order: List[str] = []
+
+        def noting(owner: object, name: str) -> None:
+            real: Callable[..., object] = getattr(owner, name)
+
+            def note(*args: object) -> object:
+                order.append(name)
+                return real(*args)
+
+            setattr(owner, name, note)
+
+        noting(self.tickets, "record_poll")
+        noting(self.tickets, "scan")
+        self.clock.advance(1000)  # its client was silent for a long time
+        self.attempt(leaf, ticket)
+        self.assertEqual(order, ["record_poll", "scan"])
+
+    def test_a_poll_that_cannot_be_written_stops_the_attempt_before_it_takes_a_slot(self) -> None:
+        leaf = self.leaf()
+        ticket = self.enter(leaf)
+        with mock.patch.object(self.tickets, "record_poll", side_effect=StateError("cannot write the ticket")):
+            with self.assertRaises(StateError):
+                leaf.attempt(ticket)
+        self.assertFalse(self.slot_is_held(0))
+        assert self.family is not None
+        self.assertEqual(self.family.names(), ["probe_all"])
+        self.assertFalse(gate_is_held(self.family))
 
 
 class FinishTest(LeafCase):
@@ -541,19 +621,17 @@ class FinishTest(LeafCase):
         leaf.finish(ticket, 9)
         self.assertEqual(self.history.read().runs, {"drive-start": (9,)})
 
-    def test_a_history_that_is_not_ours_is_a_state_error(self) -> None:
+    def test_a_history_that_cannot_be_read_is_a_state_error(self) -> None:
         leaf = self.leaf()
         ticket = self.enter(leaf)
-        with open(self.history.path, "w", encoding="utf-8") as handle:
-            handle.write("[]")
+        os.makedirs(self.history.path)  # a directory where the record goes
         with self.assertRaises(StateError):
             leaf.finish(ticket, 1)
 
     def test_the_gate_is_let_go_when_it_fails(self) -> None:
         leaf = self.leaf()
         ticket = self.enter(leaf)
-        with open(self.history.path, "w", encoding="utf-8") as handle:
-            handle.write("[]")
+        os.makedirs(self.history.path)
         with self.assertRaises(StateError):
             leaf.finish(ticket, 1)
         assert self.family is not None
@@ -582,6 +660,7 @@ def a_record(identifier: str, **changes: object) -> TicketRecord:
         device=None,
         needs_slot=True,
         arrived=EPOCH - 100,
+        polled=EPOCH - 100,
         slot=None,
         granted=None,
     )
@@ -597,9 +676,9 @@ class QueueOfTest(unittest.TestCase):
         return queue_of(seen, history or History(grants=(), runs={}), held, EPOCH)
 
     def test_a_live_ticket_that_waits_is_queued_with_what_the_order_reads(self) -> None:
-        got = self.queue(Seen("a" * 12, True, a_record("a" * 12, arrived=EPOCH - 7, kind="odd")))
+        got = self.queue(Seen("a" * 12, True, a_record("a" * 12, arrived=EPOCH - 7, polled=EPOCH - 2, kind="odd")))
         self.assertEqual(
-            got.waiting, (Queued("a" * 12, protocol.CLASS_BATCH, "odd", "s", "/p/.git", EPOCH - 7),)
+            got.waiting, (Queued("a" * 12, protocol.CLASS_BATCH, "odd", "s", "/p/.git", EPOCH - 7, EPOCH - 2),)
         )
 
     def test_a_dead_ticket_and_an_unreadable_one_are_not_queued(self) -> None:

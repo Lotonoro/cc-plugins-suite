@@ -1,11 +1,12 @@
 """The take-time leaf: one admission attempt, which is the I/O around the policy core.
 
 A run enters the queue by making its ticket (`enter`) and then attempts again and again with it.
-Under the gate an attempt reads the family's records, the tickets and the history, and calls the
-core. When the core asks for a sample it takes one, inside the gate, and calls the core again; only
-the first ticket in the order is asked, so one sample serves every waiter. On an admit it takes the
-lowest free broker slot, grants the ticket the slot and writes the records. It decides nothing
-itself, so a new admission rule is an edit to the core alone.
+Under the gate an attempt stamps its ticket with the time of the poll, reads the family's records,
+the tickets and the history, and calls the core. When the core asks for a sample it takes one,
+inside the gate, and calls the core again; only the first ticket in the order is asked, so one
+sample serves every waiter. On an admit it takes the lowest free broker slot, grants the ticket the
+slot and writes the records. It decides nothing itself, so a new admission rule is an edit to the
+core alone.
 
 The slot is taken in the process that waited, and the descriptor that holds its flock goes to the
 caller with the ticket's. A take that finds no slot, though the checks passed, is a wait like any
@@ -54,11 +55,16 @@ class Admitted:
 
 @dataclass(frozen=True)
 class Waiting:
-    """The reason the run waits, its ticket's place in the queue and its estimate: seconds, or None."""
+    """The reason the run waits, its ticket's place in the queue and its estimate: seconds, or None.
+
+    `overdue` is true when the estimate is 0 because the holder that frees first is late, and no
+    slot is free.
+    """
 
     reason: str
     place: int
     estimate: Optional[int]
+    overdue: bool = False
 
 
 Attempt = Union[Admitted, Waiting]
@@ -80,7 +86,9 @@ def queue_of(seen: Sequence[Seen], history: History, held: Sequence[bool], now: 
     for each slot a ticket holds, how long it has held it.
 
     A ticket that is dead or cannot be read is not in it, and a ticket that needs no slot does not
-    wait for one. A slot held with no ticket of the broker's holding it is held by the script.
+    wait for one. A slot held with no ticket of the broker's holding it is held by the script. The
+    core reads each waiting ticket's latest poll, and puts a ticket that has not polled for a while
+    in no place of the order.
     """
     waiting: List[Queued] = []
     holders: Dict[int, Holder] = {}
@@ -91,7 +99,9 @@ def queue_of(seen: Sequence[Seen], history: History, held: Sequence[bool], now: 
         if record.slot is None or record.granted is None:
             if record.needs_slot:
                 waiting.append(
-                    Queued(record.id, record.klass, record.kind, record.session, record.project, record.arrived)
+                    Queued(
+                        record.id, record.klass, record.kind, record.session, record.project, record.arrived, record.polled
+                    )
                 )
         elif record.slot < len(held):
             holders[record.slot] = Holder(record.kind, max(0, now - record.granted), record.id)
@@ -139,11 +149,17 @@ class TakeTimeLeaf:
             return self.tickets.create(applicant, self.clock.now())
 
     def attempt(self, ticket: Ticket) -> Attempt:
-        """Makes one attempt for the ticket, which needs a slot, blocking only on the gate."""
+        """Makes one attempt for the ticket, which needs a slot, blocking only on the gate.
+
+        The attempt is the poll of the ticket's client: it stamps the ticket with the time before it
+        reads any record, so the ticket is never passed over at its own poll, and a ticket whose
+        client has stopped polling is.
+        """
         with self.family.gate():
             held = self.family.probe_all()
             last_start = self.family.read_last_start()
             now = self.clock.now()
+            ticket = self.tickets.record_poll(ticket, now)
             queue = queue_of(self.tickets.scan(), self.history.read(), held, now)
             me = ticket.record.id
             first_waits_for = self._first_waits_for()
@@ -200,4 +216,4 @@ class TakeTimeLeaf:
         if position.place == 1:
             self.decisions.write(LastDecision(protocol.DECISION_WAIT, reason, None, self.clock.now()))
         logger.debug("[LEAF] waiting at place %s: %s", position.place, reason)
-        return Waiting(reason, position.place, position.estimate)
+        return Waiting(reason, position.place, position.estimate, position.overdue)

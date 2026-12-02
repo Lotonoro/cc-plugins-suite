@@ -9,6 +9,7 @@ when the script says so or when a CPU sample takes its second. The order of two 
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 import unittest
@@ -30,7 +31,7 @@ from broker.tests.support import (
     scratch_dir,
     stop_process,
 )
-from broker.tickets import Applicant, Ticket, TicketStore
+from broker.tickets import Applicant, Seen, Ticket, TicketStore
 
 BUSY = Measured(10)
 
@@ -118,7 +119,11 @@ class QueueCase(unittest.TestCase):
 
     def grants(self, tickets: Sequence[Ticket], run_seconds: int = 60) -> List[str]:
         """Polls the tickets, the last to arrive first, and ends each run it grants after
-        `run_seconds`, until every ticket is granted; the names in the order they were granted."""
+        `run_seconds`, until every ticket is granted; the names in the order they were granted.
+
+        The tickets still waiting poll every ten seconds while a run lasts, as a waiting run does, so
+        none of them is passed over for want of a poll.
+        """
         waiting = list(tickets)
         granted: List[str] = []
         for _ in range(len(tickets) + 1):
@@ -129,11 +134,21 @@ class QueueCase(unittest.TestCase):
                 if isinstance(got, Admitted):
                     granted.append(self.name_of(ticket))
                     waiting.remove(ticket)
-                    self.clock.advance(run_seconds)
+                    self.run_for(run_seconds, waiting)
                     self.end(got, run_seconds)
                     break
         self.assertEqual(waiting, [], "every ticket was granted")
         return granted
+
+    def run_for(self, seconds: int, waiting: Sequence[Ticket]) -> None:
+        """Lets `seconds` pass with the only slot held, the tickets in `waiting` polling every ten seconds."""
+        left = seconds
+        while left > 0:
+            step = min(protocol.POLL_SECONDS, left)
+            self.clock.advance(step)
+            left -= step
+            for ticket in reversed(waiting):
+                self.assertIsInstance(self.attempt(ticket), Waiting)
 
 
 class SamplingTest(QueueCase):
@@ -238,6 +253,106 @@ class PromotionTest(QueueCase):
             leaf.attempt(w2), Waiting("1 ahead in the queue, and the first waits: all 3 run slots are held", 2, 0)
         )
         self.assertIsInstance(self.attempt(w1), Admitted)  # the same process, at its next attempt
+
+
+class PassedOverTest(QueueCase):
+    """A ticket whose client has stopped polling is passed over, and its client's next poll undoes that.
+
+    A stopped or hung client holds its ticket's flock, so the ticket is alive; only its last poll,
+    which each attempt stamps into the record, shows that nobody is waiting behind it.
+    """
+
+    def line_up(self) -> Tuple[Admitted, Ticket, Ticket]:
+        """The only slot held by a run, and two waiters, of which the first is first in the order."""
+        self.leaf(slots=1)
+        running = self.attempt(self.ticket("running", project="r", session="r"))
+        assert isinstance(running, Admitted)
+        first = self.ticket("first", project="a", session="a")
+        second = self.ticket("second", project="b", session="b")
+        self.assertEqual(self.places(first, second), [1, 2])
+        return running, first, second
+
+    def places(self, *tickets: Ticket) -> List[int]:
+        """The place each ticket is told at its poll, which the slot being held makes a wait."""
+        found = []
+        for ticket in tickets:
+            got = self.attempt(ticket)
+            assert isinstance(got, Waiting), got
+            found.append(got.place)
+        return found
+
+    def record_of(self, ticket: Ticket) -> Seen:
+        (found,) = [seen for seen in self.tickets.scan() if seen.id == ticket.record.id]
+        return found
+
+    def test_a_first_ticket_that_stops_polling_is_passed_over_when_its_last_poll_is_over_three_periods_old(
+        self,
+    ) -> None:
+        _, _, second = self.line_up()
+        told = []
+        for _ in range(6):  # the second waiter polls every ten seconds, and the first has stopped
+            self.clock.advance(10)
+            told.append(self.places(second)[0])
+        # The first's last poll is 10, 20 and 30 seconds old at the first three polls, which is three
+        # periods and not over them, and 40, 50 and 60 at the others.
+        self.assertEqual(told, [2, 2, 2, 1, 1, 1])
+
+    def test_the_next_waiter_is_admitted_when_a_slot_frees_though_the_silent_ticket_is_first_by_the_order(
+        self,
+    ) -> None:
+        running, _, second = self.line_up()
+        self.clock.advance(100)
+        self.end(running, 100)
+        self.assertIsInstance(self.attempt(second), Admitted)
+
+    def test_the_silent_ticket_keeps_its_record_and_its_flock_and_is_not_removed(self) -> None:
+        _, first, second = self.line_up()
+        before = self.record_of(first)
+        self.clock.advance(100)
+        self.places(second)
+        self.assertEqual(self.record_of(first), before)
+        self.assertTrue(before.alive)
+        self.assertTrue(os.path.exists(first.path))
+
+    def test_the_silent_ticket_regains_its_place_when_its_client_polls_again(self) -> None:
+        _, first, second = self.line_up()
+        self.clock.advance(100)
+        self.assertEqual(self.places(second), [1])
+        self.assertEqual(self.places(first), [1])  # its poll stamps it, and then the order is read
+        self.assertEqual(self.places(second), [2])
+
+    def test_a_ticket_that_polls_stays_in_the_order_however_long_it_waits(self) -> None:
+        _, first, second = self.line_up()
+        for _ in range(20):  # more than three hundred seconds, both polling every ten
+            self.clock.advance(10)
+            self.assertEqual(self.places(first, second), [1, 2])
+
+    def test_each_poll_stamps_the_ticket_with_the_time_of_the_poll_and_leaves_the_rest_of_the_record(self) -> None:
+        _, first, second = self.line_up()
+        arrived = first.record.arrived
+        self.clock.advance(10)
+        self.places(first)
+        self.clock.advance(7)
+        self.places(second)
+        stamped = {seen.id: seen.record for seen in self.tickets.scan()}
+        self.assertEqual(stamped[first.record.id].polled, self.clock.now() - 7)  # type: ignore[union-attr]
+        self.assertEqual(stamped[second.record.id].polled, self.clock.now())  # type: ignore[union-attr]
+        self.assertEqual(
+            stamped[first.record.id],
+            dataclasses.replace(first.record, polled=self.clock.now() - 7),
+        )
+        self.assertEqual(stamped[first.record.id].arrived, arrived)  # type: ignore[union-attr]
+
+    def test_an_attempt_that_is_admitted_leaves_the_record_granted_with_the_time_of_its_poll(self) -> None:
+        running, _, second = self.line_up()
+        self.clock.advance(100)
+        self.end(running, 100)
+        got = self.attempt(second)
+        assert isinstance(got, Admitted)
+        (seen,) = [s for s in self.tickets.scan() if s.id == second.record.id]
+        self.assertEqual(seen.record, got.ticket.record)
+        self.assertEqual(got.ticket.record.polled, self.clock.now())
+        self.assertEqual(got.ticket.record.granted, self.clock.now())
 
 
 class FairnessTest(QueueCase):

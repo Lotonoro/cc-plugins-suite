@@ -60,16 +60,30 @@ class ReadTest(HistoryCase):
             ),
         )
 
-    def test_what_is_not_json_is_a_state_error_naming_the_file(self) -> None:
+    def test_a_readable_history_says_nothing_is_unreadable(self) -> None:
+        self.write('{"grants": [], "runs": {}}')
+        self.assertIsNone(self.store.read().unreadable)
+        os.unlink(self.store.path)
+        self.assertIsNone(self.store.read().unreadable)
+
+    def test_what_is_not_json_is_read_as_an_empty_history_that_says_why(self) -> None:
         for what, content in (("text", "not json"), ("empty", "")):
             with self.subTest(what=what):
                 self.write(content)
-                with self.assertRaises(StateError) as caught:
-                    self.store.read()
-                self.assertIn(self.store.path, str(caught.exception))
-                self.assertIn("is not JSON", str(caught.exception))
+                self.assertEqual(self.store.read(), History(grants=(), runs={}, unreadable="is not JSON"))
 
-    def test_json_that_is_not_a_history_is_a_state_error_naming_the_file(self) -> None:
+    def test_bytes_that_are_not_text_are_read_as_an_empty_history_that_says_why(self) -> None:
+        os.makedirs(self.state, exist_ok=True)
+        with open(self.store.path, "wb") as handle:
+            handle.write(b"\xff\xfe\x00")
+        self.assertEqual(self.store.read(), History(grants=(), runs={}, unreadable="is not JSON"))
+
+    def test_reading_a_history_that_is_not_one_writes_nothing(self) -> None:
+        self.write("[]")
+        self.store.read()
+        self.assertEqual(self.text(), "[]")
+
+    def test_json_that_is_not_a_history_is_read_as_an_empty_history_that_says_why(self) -> None:
         good_grant = {"at": 5, "class": "batch", "project": "p", "session": "s", "arrived": 3}
         wrong: Dict[str, object] = {
             "an array": [],
@@ -92,10 +106,9 @@ class ReadTest(HistoryCase):
         for what, data in wrong.items():
             with self.subTest(what=what):
                 self.write(json.dumps(data))
-                with self.assertRaises(StateError) as caught:
-                    self.store.read()
-                self.assertIn(self.store.path, str(caught.exception))
-                self.assertIn("is not a history record", str(caught.exception))
+                self.assertEqual(
+                    self.store.read(), History(grants=(), runs={}, unreadable="is not a history record")
+                )
 
     def test_a_file_that_cannot_be_read_is_a_state_error_naming_it(self) -> None:
         os.makedirs(self.store.path)  # a directory where the record goes
@@ -131,11 +144,16 @@ class AddGrantTest(HistoryCase):
         self.store.add_grant(grant(1))
         self.assertEqual(self.store.read().runs, {"test": (30,)})
 
-    def test_a_file_that_is_not_ours_is_refused_and_left_as_it_was(self) -> None:
+    def test_a_file_that_is_not_ours_is_replaced_whole_by_a_history_of_the_grant(self) -> None:
         self.write("[]")
-        with self.assertRaises(StateError):
-            self.store.add_grant(grant(1))
-        self.assertEqual(self.text(), "[]")
+        self.store.add_grant(grant(1))
+        self.assertEqual(self.store.read(), History(grants=(grant(1),), runs={}))
+        self.assertEqual(json.loads(self.text())["grants"][0]["project"], "project-1")
+
+    def test_a_file_that_is_no_json_is_replaced_whole_by_a_history_of_the_grant(self) -> None:
+        self.write("{")
+        self.store.add_grant(grant(1))
+        self.assertEqual(self.store.read(), History(grants=(grant(1),), runs={}))
 
     def test_a_record_that_cannot_be_written_is_a_state_error_naming_it(self) -> None:
         os.makedirs(self.store.path)
@@ -171,11 +189,17 @@ class AddRunTest(HistoryCase):
         self.store.add_run("test", 30)
         self.assertEqual(self.store.read().grants, (grant(1),))
 
-    def test_a_file_that_is_not_ours_is_refused_and_left_as_it_was(self) -> None:
+    def test_a_file_that_is_not_ours_is_replaced_whole_by_a_history_of_the_run(self) -> None:
         self.write('{"grants": 3, "runs": {}}')
-        with self.assertRaises(StateError):
+        self.store.add_run("test", 1)
+        self.assertEqual(self.store.read(), History(grants=(), runs={"test": (1,)}))
+
+    def test_a_file_that_cannot_be_read_stops_the_write_and_is_left_as_it_was(self) -> None:
+        os.makedirs(self.store.path)
+        with self.assertRaises(StateError) as caught:
             self.store.add_run("test", 1)
-        self.assertEqual(self.text(), '{"grants": 3, "runs": {}}')
+        self.assertIn(self.store.path, str(caught.exception))
+        self.assertTrue(os.path.isdir(self.store.path))
 
 
 class RecordFormTest(HistoryCase):

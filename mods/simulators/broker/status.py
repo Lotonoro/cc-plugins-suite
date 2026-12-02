@@ -8,8 +8,9 @@ applied as the first waiter would apply them to the sample taken here: the verb 
 writes nothing, so it changes no waiter's place.
 
 The text and the JSON are both rendered from one `Report`, so they say the same things. The JSON is
-the contract (`PROTOCOL.md`); the text is for a person, and writes any control character of a command
-or a directory as an escape, so that a ticket stays within its lines.
+the contract (`PROTOCOL.md`): each of its objects has the fields of the published `protocol.*_KEYS`
+tuple, in its order, and no others. The text is for a person, and writes any control character of a
+command or a directory as an escape, so that a ticket stays within its lines.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, TextIO, Tuple
 
 from broker import protocol
-from broker.clock import Clock, duration_text, epoch_of_stamp, local_stamp
+from broker.clock import Clock, epoch_of_stamp, local_stamp
 from broker.decisions import LastDecision
 from broker.history import History
 from broker.leaf import queue_of
@@ -28,7 +29,6 @@ from broker.machine import MachineAdapter
 from broker.policy import Measured, Queue, Sample, explain
 from broker.stateroot import Root
 from broker.tickets import Seen, TicketRecord, Unreadable
-from broker.waiter import estimate_text
 
 # The code points a stream or a reader of lines may not be handed as they are, as (first, last): the
 # control characters, the line and paragraph separators Unicode adds to them, and the surrogates that
@@ -73,12 +73,14 @@ class SlotReport:
 
 @dataclass(frozen=True)
 class TicketReport:
-    """A waiting run: its record, its place, what it waits for and its estimate in seconds."""
+    """A waiting run: its record, its place (None when it is passed over), what it waits for, its
+    estimate in seconds, and whether that estimate is of a holder that is late."""
 
     record: TicketRecord
-    place: int
+    place: Optional[int]
     reason: str
     estimate: Optional[int]
+    overdue: bool
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,8 @@ class UnreadableReport:
 
 @dataclass(frozen=True)
 class Report:
+    """What the status says; `history` is why the history was read as empty, when it was."""
+
     root: str
     family: str
     now: int
@@ -99,6 +103,7 @@ class Report:
     slots: Tuple[SlotReport, ...]
     queue: Tuple[TicketReport, ...]
     unreadable: Tuple[UnreadableReport, ...]
+    history: Optional[str]
     last: Optional[LastDecision]
 
 
@@ -139,12 +144,15 @@ def _report(root: Root, reading: Reading, cpu: Sample, memory: Sample) -> Report
         now=reading.now,
         load=Load(_percent(cpu), _percent(memory)),
         slots=_slots(reading, queue),
-        queue=tuple(TicketReport(records[row.ticket.id], row.place, row.reason, row.estimate) for row in rows),
+        queue=tuple(
+            TicketReport(records[row.ticket.id], row.place, row.reason, row.estimate, row.overdue) for row in rows
+        ),
         unreadable=tuple(
             UnreadableReport(found.id, found.alive, found.record.reason)
             for found in reading.seen
             if isinstance(found.record, Unreadable)
         ),
+        history=reading.history.unreadable,
         last=reading.last,
     )
 
@@ -177,56 +185,83 @@ def _held_for(owner: Optional[str], now: int) -> Optional[int]:
     return None if started is None else max(0, now - started)
 
 
+def _object(keys: Tuple[str, ...], values: Mapping[str, object]) -> Dict[str, object]:
+    """The JSON object whose fields are the published `keys`, in their order, with the report's `values`."""
+    return {key: values[key] for key in keys}
+
+
 def _json(report: Report) -> str:
-    data: Dict[str, object] = {
-        protocol.STATUS_ROOT: report.root,
-        protocol.STATUS_FAMILY: report.family,
-        protocol.STATUS_NOW: report.now,
-        protocol.STATUS_LOAD: {protocol.LOAD_CPU: report.load.cpu, protocol.LOAD_MEMORY: report.load.memory},
-        protocol.STATUS_SLOTS: [
-            {
-                protocol.SLOT_NUMBER: slot.slot,
-                protocol.SLOT_HOLDER: slot.holder,
-                protocol.SLOT_TICKET: slot.ticket,
-                protocol.SLOT_KIND: slot.kind,
-                protocol.SLOT_SECONDS: slot.seconds,
-                protocol.SLOT_OWNER: slot.owner,
-            }
-            for slot in report.slots
-        ],
-        protocol.STATUS_QUEUE: [
-            {
-                protocol.TICKET_ID: item.record.id,
-                protocol.TICKET_CLASS: item.record.klass,
-                protocol.TICKET_KIND: item.record.kind,
-                protocol.TICKET_SESSION: item.record.session,
-                protocol.TICKET_PROJECT: item.record.project,
-                protocol.TICKET_CWD: item.record.cwd,
-                protocol.TICKET_COMMAND: list(item.record.command),
-                protocol.TICKET_ARRIVED: item.record.arrived,
-                protocol.QUEUE_PLACE: item.place,
-                protocol.QUEUE_REASON: item.reason,
-                protocol.QUEUE_ESTIMATE: item.estimate,
-            }
-            for item in report.queue
-        ],
-        protocol.STATUS_UNREADABLE: [
-            {
-                protocol.TICKET_ID: item.id,
-                protocol.UNREADABLE_ALIVE: item.alive,
-                protocol.UNREADABLE_REASON: item.reason,
-            }
-            for item in report.unreadable
-        ],
-        protocol.STATUS_DECISION: None
-        if report.last is None
-        else {
-            protocol.RECORD_DECISION: report.last.decision,
-            protocol.RECORD_REASON: report.last.reason,
-            protocol.RECORD_SLOT: report.last.slot,
-            protocol.RECORD_AT: report.last.at,
+    unreadable = list(report.unreadable)
+    if report.history is not None:
+        unreadable.append(UnreadableReport(protocol.UNREADABLE_HISTORY, False, report.history))
+    last = report.last
+    data = _object(
+        protocol.STATUS_KEYS,
+        {
+            protocol.STATUS_ROOT: report.root,
+            protocol.STATUS_FAMILY: report.family,
+            protocol.STATUS_NOW: report.now,
+            protocol.STATUS_LOAD: _object(
+                protocol.LOAD_KEYS, {protocol.LOAD_CPU: report.load.cpu, protocol.LOAD_MEMORY: report.load.memory}
+            ),
+            protocol.STATUS_SLOTS: [
+                _object(
+                    protocol.SLOT_KEYS,
+                    {
+                        protocol.SLOT_NUMBER: slot.slot,
+                        protocol.SLOT_HOLDER: slot.holder,
+                        protocol.SLOT_TICKET: slot.ticket,
+                        protocol.SLOT_KIND: slot.kind,
+                        protocol.SLOT_SECONDS: slot.seconds,
+                        protocol.SLOT_OWNER: slot.owner,
+                    },
+                )
+                for slot in report.slots
+            ],
+            protocol.STATUS_QUEUE: [
+                _object(
+                    protocol.QUEUE_KEYS,
+                    {
+                        protocol.TICKET_ID: item.record.id,
+                        protocol.TICKET_CLASS: item.record.klass,
+                        protocol.TICKET_KIND: item.record.kind,
+                        protocol.TICKET_SESSION: item.record.session,
+                        protocol.TICKET_PROJECT: item.record.project,
+                        protocol.TICKET_CWD: item.record.cwd,
+                        protocol.TICKET_COMMAND: list(item.record.command),
+                        protocol.TICKET_ARRIVED: item.record.arrived,
+                        protocol.QUEUE_PLACE: item.place,
+                        protocol.QUEUE_REASON: item.reason,
+                        protocol.QUEUE_ESTIMATE: item.estimate,
+                        protocol.QUEUE_OVERDUE: item.overdue,
+                    },
+                )
+                for item in report.queue
+            ],
+            protocol.STATUS_UNREADABLE: [
+                _object(
+                    protocol.UNREADABLE_KEYS,
+                    {
+                        protocol.TICKET_ID: item.id,
+                        protocol.UNREADABLE_ALIVE: item.alive,
+                        protocol.UNREADABLE_REASON: item.reason,
+                    },
+                )
+                for item in unreadable
+            ],
+            protocol.STATUS_DECISION: None
+            if last is None
+            else _object(
+                protocol.RECORD_KEYS,
+                {
+                    protocol.RECORD_DECISION: last.decision,
+                    protocol.RECORD_REASON: last.reason,
+                    protocol.RECORD_SLOT: last.slot,
+                    protocol.RECORD_AT: last.at,
+                },
+            ),
         },
-    }
+    )
     return json.dumps(data, indent=2) + "\n"
 
 
@@ -252,10 +287,12 @@ def _text(report: Report) -> str:
     for slot in report.slots:
         lines.extend(_slot_lines(slot))
     lines.extend(_queue_lines(report))
-    if report.unreadable:
-        lines.append("unreadable tickets:")
+    if report.unreadable or report.history is not None:
+        lines.append("unreadable records:")
         for item in report.unreadable:
             lines.append(f"  ticket {_plain(item.id)} {_plain(item.reason)}; {'alive' if item.alive else 'dead'}")
+        if report.history is not None:
+            lines.append(f"  history {_plain(report.history)}; read as empty")
     lines.append(_decision_line(report.last))
     return "\n".join(lines) + "\n"
 
@@ -273,7 +310,7 @@ def _slot_lines(slot: SlotReport) -> List[str]:
         who = f"ticket {_plain(slot.ticket or '')} ({_plain(slot.kind or '')})"
     else:
         who = protocol.HOLDER_SCRIPT
-    held_for = "" if slot.seconds is None else f" for {duration_text(slot.seconds)}"
+    held_for = "" if slot.seconds is None else f" for {protocol.duration_text(slot.seconds)}"
     lines = [f"  slot {slot.slot}: held by {who}{held_for}"]
     if slot.owner is not None:
         lines.append(f"    owner: {_plain(slot.owner)}")
@@ -286,14 +323,18 @@ def _queue_lines(report: Report) -> List[str]:
     lines = [f"queue: {len(report.queue)} waiting"]
     for item in report.queue:
         record = item.record
+        where = "passed over" if item.place is None else f"place {item.place}"
         lines.append(
-            f"  place {item.place}: ticket {record.id}, {record.klass} {_plain(record.kind)}, "
+            f"  {where}: ticket {record.id}, {record.klass} {_plain(record.kind)}, "
             f"session {_plain(record.session)}, project {_plain(record.project)}, "
-            f"waiting {duration_text(max(0, report.now - record.arrived))}"
+            f"waiting {protocol.duration_text(max(0, report.now - record.arrived))}"
         )
         lines.append(f"    cwd: {_plain(record.cwd)}")
         lines.append(f"    command: {_plain(' '.join(record.command))}")
-        lines.append(f"    waits: {item.reason}; {estimate_text(item.estimate)}")
+        if item.place is None:
+            lines.append(f"    waits: {item.reason}")
+        else:
+            lines.append(f"    waits: {item.reason}; {protocol.estimate_text(item.estimate, item.overdue)}")
     return lines
 
 

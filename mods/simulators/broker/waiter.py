@@ -10,8 +10,9 @@ attempt takes counts: a second of `iostat`, or a wait for the gate.
 
 The waiter holds neither the gate nor a slot while it sleeps, so a script waiter can take any
 free slot, and its own process is the one that takes when its check passes. It holds its ticket,
-which is how the queue knows it is there: it lets the ticket go when it gives up or fails, and
-hands it on with the slot when it is admitted.
+which is how the queue knows it is there, and each attempt stamps the ticket with the time of the
+poll, which is how the queue knows it is still polling: it lets the ticket go when it gives up or
+fails, and hands it on with the slot when it is admitted.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from typing import Optional, TextIO, Union
 
 from broker import protocol
-from broker.clock import Clock, duration_text
+from broker.clock import Clock
 from broker.errors import BrokerError
 from broker.leaf import Admitted, TakeTimeLeaf, Waiting
 from broker.tickets import Applicant, Ticket
@@ -45,15 +46,6 @@ class GaveUp:
 
     waited: int
     reason: str
-
-
-def estimate_text(estimate: Optional[int]) -> str:
-    """What a ticket says of its wait: nothing known yet, a slot free now, or about how long."""
-    if estimate is None:
-        return protocol.ESTIMATE_UNKNOWN
-    if estimate == 0:
-        return protocol.ESTIMATE_NOW
-    return protocol.ESTIMATE_KNOWN.format(duration=duration_text(estimate))
 
 
 class Waiter:
@@ -135,7 +127,9 @@ class Waiter:
             self._say(holder)
         self._say(
             protocol.LINE_TICKET.format(
-                id=ticket.record.id, place=attempt.place, estimate=estimate_text(attempt.estimate)
+                id=ticket.record.id,
+                place=attempt.place,
+                estimate=protocol.estimate_text(attempt.estimate, attempt.overdue),
             )
         )
 
