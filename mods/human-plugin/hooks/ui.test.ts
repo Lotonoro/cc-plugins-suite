@@ -870,28 +870,53 @@ const lineTexts = (column: Node): string[] => (column.children as Node[]).map(li
 // A step's row as the text it draws where it fits its layout width: the glyph, the title, and ` · ` with the ETA.
 const stepLine = (it: TodoItem): string => `${GLYPH[it.state]} ${it.title} · ${it.eta}`
 
+// The lists the width rule is tried on, as layout.test.ts states them with the columns of each one's widest step row (written out and counted there): the short list's is 35, the
+// one with a long queued step 91, the long list's 89, the wide list's 49 (a wide character two columns) and the tiny list's 13. The column is as wide as that row and its margin.
+const stepOf = (title: string, state: TodoItem['state'], eta = 'no ETA'): TodoItem => ({ title, state, eta })
+const SHORT_LIST = [stepOf('M16 run 1 and 2 with tuner', 'in_flight', '~1 h'), ...[1, 2, 3].map(k => stepOf(`q${k}`, 'queued'))]
+const LONG_QUEUED_LIST = [...SHORT_LIST, stepOf('y'.repeat(80), 'queued')]
+const LONG_LIST = [stepOf('x'.repeat(80), 'in_flight', '~1 h')]
+const WIDE_LIST = [stepOf('漢'.repeat(20), 'in_flight', '~1 h')]
+const TINY_LIST = [stepOf('q1', 'queued')]
+// An in-flight step whose row (its glyph and space, the title and ` · no ETA`) is `row` columns, and one queued step of 13: a list whose widest row is `row`, of 13 or more.
+const twoSteps = (row: number): TodoItem[] => [stepOf('a'.repeat(row - 11), 'in_flight'), stepOf('q1', 'queued')]
+const LISTS: [string, TodoItem[], number][] = [
+  ['the short list', SHORT_LIST, 35],
+  ['the short list with a long queued step', LONG_QUEUED_LIST, 91],
+  ['the long list', LONG_LIST, 89],
+  ['the wide list', WIDE_LIST, 49],
+  ['the tiny list', TINY_LIST, 13],
+]
+// The cell of the Claude column's first character, counted from 1 at the band's left edge, read from the drawn tree: the column's box is at the band's right edge, and its text starts
+// after the padding the box keeps.
+const firstCell = (tree: Node, box: Node): number => Number(tree.width) - Number(box.width) + 1 + Number(box.paddingLeft ?? 0)
+
 test('with no Claude items the human list draws the same at a wide band and a narrow one, nothing in it cut', () => {
   const wide = drawn(humans(2), [], 120)
   for (const columns of [90, 300]) sameTree(drawn(humans(2), [], columns), wide)
 })
 
-test('at 120 columns the band is two boxes, the human list 64 wide and the Claude column 56 wide at the right, each with its empty column inside', () => {
-  const tree = drawn(humans(2), queue(1), 120)
-  const [left, right] = columnsOf(tree)
-  expect(tree).toMatchObject({ type: 'Box', flexDirection: 'row', width: 120 })
-  expect(left).toMatchObject({ type: 'Box', flexDirection: 'column', width: 64, paddingRight: 1 })
-  expect(right).toMatchObject({ type: 'Box', flexDirection: 'column', width: 56, paddingLeft: 1 })
-  expect(columnsOf(tree).length).toBe(2)
-  expect(texts(left).join('')).toContain('Human TODO')
-  expect(texts(left).join('')).not.toContain('Agent TODO')
-  expect(lineTexts(right as Node)[0]).toBe('Agent TODO 0 active, 1 queued')
+test('at 120 columns the band is two boxes, each with its empty column inside: the Claude column as wide as its widest step row needs, within the 56 it had and never under 32, and the human list the rest', () => {
+  // [list, the human list's box, the column's box]: the tiny list's row is 13 columns, under the floor; the short list's 35 give the column 36; the long list's row is wider than the 56 it had.
+  for (const [list, human, claude] of [[TINY_LIST, 88, 32], [SHORT_LIST, 84, 36], [LONG_LIST, 64, 56]] as const) {
+    const tree = drawn(humans(2), list, 120)
+    const [left, right] = columnsOf(tree)
+    expect(tree, `${claude}`).toMatchObject({ type: 'Box', flexDirection: 'row', width: 120 })
+    expect(left, `${claude}`).toMatchObject({ type: 'Box', flexDirection: 'column', width: human, paddingRight: 1 })
+    expect(right, `${claude}`).toMatchObject({ type: 'Box', flexDirection: 'column', width: claude, paddingLeft: 1 })
+    expect(columnsOf(tree).length, `${claude}`).toBe(2)
+    expect(texts(left).join(''), `${claude}`).toContain('Human TODO')
+    expect(texts(left).join(''), `${claude}`).not.toContain('Agent TODO')
+  }
+  expect(lineTexts(columnsOf(drawn(humans(2), queue(1), 120))[1] as Node)[0]).toBe('Agent TODO 0 active, 1 queued')
 })
 
 test('the human column holds the rows the human list draws alone in the layout width it keeps beside the column', () => {
   const store = humans(3, true)
-  // The box of 64 beside the column keeps one column empty: its rows are laid out in 63.
-  const alone = drawn(store, [], 63) as Node
+  // The tiny list's row is 13 columns, so beside it the column is its floor of 32 and the human list's box is 88, keeping one column empty: its rows are laid out in 87.
+  const alone = drawn(store, [], 87) as Node
   const left = columnsOf(drawn(store, queue(1), 120))[0] as Node
+  expect(left).toMatchObject({ width: 88, paddingRight: 1 })
   sameTree(left.children, alone.children)
   expect(nodes(left, 'Button').map(b => b.key)).toEqual(nodes(alone, 'Button').map(b => b.key))
 })
@@ -1010,7 +1035,8 @@ test('with a name stated the header is the name and TODO as text, then the count
   sameTree((named.children as Node[]).slice(1), ((columnsOf(drawn(humans(2), todo, 120))[1] as Node).children as Node[]).slice(1))
   // The same column drawn alone, and under another name.
   expect(lineTexts(columnsOf(drawn(humans(0), todo, 120, 50, false, 'Cachier'))[0] as Node)[0]).toBe('Cachier TODO 2 active, 3 queued')
-  expect(lineTexts(columnsOf(drawn(humans(2), todo, 120, 50, false, 'Ada: backend'))[1] as Node)[0]).toBe('Ada: backend TODO 2 active, 3 queued')
+  // A name holding a colon is whole where the column has the room: the long list's column is 56 wide at 120, so the 36-column line is whole in its 55.
+  expect(lineTexts(columnsOf(drawn(humans(2), LONG_LIST, 120, 50, false, 'Ada: backend'))[1] as Node)[0]).toBe('Ada: backend TODO 1 active, 0 queued')
 })
 
 test('a name of 60 columns is cut and the counts are kept whole in the 31 columns beside the human list: `xxxxxx… TODO ` and `1 active, 2 queued`, the counts a button', () => {
@@ -1101,14 +1127,19 @@ test('the queued line counts toward the fold: at maxRows 6 a column of its heade
   expect((columnsOf(drawn(humans(30), flight(5), 120, 6))[0] as Node).children).toHaveLength(6)
 })
 
-test('with no human items and a step in the agent\'s list the column draws alone: 56 wide at the band\'s right edge, nothing to its left', () => {
-  const tree = drawn(humans(0), [...flight(2), ...queue(3)], 120)
-  expect(tree).toMatchObject({ type: 'Box', flexDirection: 'row', justifyContent: 'flex-end', width: 120 })
-  const [only, ...rest] = columnsOf(tree) as [Node, ...Node[]]
-  expect(rest).toEqual([])
-  expect(only).toMatchObject({ type: 'Box', flexDirection: 'column', width: 56 })
-  expect(lineTexts(only)).toEqual(['Agent TODO 2 active, 3 queued', '◐ f1 · eta f1', '◐ f2 · eta f2', '+3 queued'])
-  expect(JSON.stringify(tree)).not.toContain('Human TODO')
+test('with no human items and a step in the agent\'s list the column draws alone at the band\'s right edge, nothing to its left, as wide as its widest step row needs: 32 for rows of 13 columns, 35 for the short list\'s, and the 56 it had for a row wider than that', () => {
+  const small = [...flight(2), ...queue(3)]
+  const cases: [TodoItem[], number][] = [[small, 32], [SHORT_LIST, 35], [LONG_LIST, 56]]
+  for (const [list, width] of cases) {
+    const tree = drawn(humans(0), list, 120)
+    expect(tree, `${width}`).toMatchObject({ type: 'Box', flexDirection: 'row', justifyContent: 'flex-end', width: 120 })
+    const [only, ...rest] = columnsOf(tree) as [Node, ...Node[]]
+    expect(rest, `${width}`).toEqual([])
+    expect(only, `${width}`).toMatchObject({ type: 'Box', flexDirection: 'column', width })
+    expect(only.paddingLeft, `${width}`).toBeUndefined()
+    expect(JSON.stringify(tree), `${width}`).not.toContain('Human TODO')
+  }
+  expect(lineTexts(columnsOf(drawn(humans(0), small, 120))[0] as Node)).toEqual(['Agent TODO 2 active, 3 queued', '◐ f1 · eta f1', '◐ f2 · eta f2', '+3 queued'])
 })
 
 test('the column alone never hides on a narrow band, and keeps 32 columns', () => {
@@ -1117,11 +1148,23 @@ test('the column alone never hides on a narrow band, and keeps 32 columns', () =
   expect(columnsOf(tree)[0]).toMatchObject({ width: 32 })
 })
 
-test('at a bodyColumns of 96, 120 and 155 with both lists drawn, the boxes keep the widths the width rule rules, the human box padded one column on its right and the Claude box one on its left, so the Claude column\'s lines are cut at 31, 55 and 76 columns', () => {
-  for (const [columns, human, claude, cut] of [[96, 64, 32, 31], [120, 64, 56, 55], [155, 78, 77, 76]] as const) {
-    const tree = drawn(humans(2), [...flight(1), ...queue(1)], columns)
+test('at a bodyColumns of 96, 120 and 155 with both lists drawn, the boxes keep the widths the width rule rules, the human box padded one column on its right and the Claude box one on its left, so the Claude column\'s lines are cut at its box less that column', () => {
+  // [the list, the band, the human box, the Claude box]: rows of 13 columns keep the column its floor of 32, which is all it had at 96; a widest row of 35 gives it 36; a row of 89 gives it the 56 and
+  // the 77 it had at 120 and 155, today's widths, where the row is cut.
+  const small = [...flight(1), ...queue(1)]
+  const cases: [TodoItem[], number, number, number][] = [
+    [small, 96, 64, 32],
+    [small, 120, 88, 32],
+    [small, 155, 123, 32],
+    [twoSteps(35), 120, 84, 36],
+    [twoSteps(89), 120, 64, 56],
+    [twoSteps(89), 155, 78, 77],
+  ]
+  for (const [todo, columns, human, claude] of cases) {
+    const cut = claude - 1
+    const tree = drawn(humans(2), todo, columns)
     const [left, right] = columnsOf(tree) as [Node, Node]
-    const where = `${columns}`
+    const where = `${columns}, a Claude box of ${claude}`
     expect(columnsOf(tree), where).toHaveLength(2)
     expect(tree, where).toMatchObject({ type: 'Box', flexDirection: 'row', justifyContent: 'flex-end', width: columns })
     expect(left, where).toMatchObject({ type: 'Box', flexDirection: 'column', width: human, paddingRight: 1 })
@@ -1135,10 +1178,93 @@ test('at a bodyColumns of 96, 120 and 155 with both lists drawn, the boxes keep 
   }
 })
 
+test('the Claude column\'s first character is in the band cell its width puts it in: 216 for the short list at 250, beside the human list and alone; for the tiny list, 220 beside and 219 alone, where the floor clamps; for the long list at 120, 66 beside and 65 alone, where the ceiling clamps', () => {
+  // [the list, the band, the cell beside two human items, the cell alone]
+  const cases: [TodoItem[], number, number, number][] = [
+    [SHORT_LIST, 250, 216, 216],
+    [TINY_LIST, 250, 220, 219],
+    [LONG_LIST, 120, 66, 65],
+  ]
+  for (const [todo, columns, beside, alone] of cases) {
+    const both = drawn(humans(2), todo, columns)
+    expect(firstCell(both, columnsOf(both)[1] as Node), `${columns} beside, ${todo.length} steps`).toBe(beside)
+    const only = drawn(humans(0), todo, columns)
+    expect(firstCell(only, columnsOf(only)[0] as Node), `${columns} alone, ${todo.length} steps`).toBe(alone)
+  }
+})
+
+test('at 250 columns beside the short list the human list is a box of 214 padded one column on its right, its rows laid out in 213, and the column of 36 draws its step row whole, with no row of it ending in an ellipsis', () => {
+  const [left, right] = columnsOf(drawn(humans(2), SHORT_LIST, 250)) as [Node, Node]
+  expect(left).toMatchObject({ width: 214, paddingRight: 1 })
+  expect(right).toMatchObject({ width: 36, paddingLeft: 1 })
+  sameTree(left.children, (drawn(humans(2), [], 213) as Node).children)
+  // Beside two human items the short list's one in-flight row draws, and its three queued steps are the one `+3 queued`.
+  const lines = lineTexts(right)
+  expect(lines).toEqual(['Agent TODO 1 active, 3 queued', '◐ M16 run 1 and 2 with tuner · ~1 h', '+3 queued'])
+  for (const line of lines) expect(line.endsWith('…'), line).toBe(false)
+})
+
+test('a human item whose title is 150 columns draws whole at 250 columns beside the short list, where the half of the band the column had left it a box of 125 and cut it', () => {
+  const title = 'w'.repeat(150)
+  const store: Store = { items: [{ ...at(1, false), title }], next: 2, term: null }
+  const left = columnsOf(drawn(store, SHORT_LIST, 250))[0] as Node
+  expect(left).toMatchObject({ width: 214, paddingRight: 1 })
+  expect(shown(cellsOf(left, 1)[1])).toBe(title)
+  // A box of 125 is laid out in 124, which leaves the title the 102 columns after the id and the control cell.
+  const before = shown(cellsOf(drawn(store, [], 124), 1)[1])
+  expect(before).toBe(`${'w'.repeat(101)}…`)
+})
+
+test('the named list at 250 columns is a column of 36 whose header cuts the name, ending in an ellipsis, before it cuts the counts: `Pangoscale… TODO 1 active, 3 queued`', () => {
+  const name = 'Pangoscale tuner and metronome build'
+  expect(displayColumns(name)).toBe(36)
+  const [left, right] = columnsOf(drawn(humans(2), SHORT_LIST, 250, 50, false, name)) as [Node, Node]
+  expect([left.width, right.width]).toEqual([214, 36])
+  const [heading, counts] = (right.children?.[0] as Node).children as [Node, Node]
+  expect([heading.children, counts.type, counts.key, counts.label]).toEqual([['Pangoscale… TODO '], 'Button', 'claude-header', '1 active, 3 queued'])
+  expect(lineTexts(right)[0]).toBe('Pangoscale… TODO 1 active, 3 queued')
+})
+
+test('the column holds its widest step row whether or not that row draws: the short list with a long queued step is a column of 92 at 250, its 91-column queued row left to `+4 queued` beside two human items and drawn whole beside ten', () => {
+  const two = columnsOf(drawn(humans(2), LONG_QUEUED_LIST, 250))[1] as Node
+  expect(two).toMatchObject({ width: 92, paddingLeft: 1 })
+  expect(lineTexts(two)).toEqual(['Agent TODO 1 active, 4 queued', '◐ M16 run 1 and 2 with tuner · ~1 h', '+4 queued'])
+  const ten = columnsOf(drawn(humans(10), LONG_QUEUED_LIST, 250, 11))[1] as Node
+  expect(ten).toMatchObject({ width: 92, paddingLeft: 1 })
+  expect(lineTexts(ten)).toEqual(['Agent TODO 1 active, 4 queued', '◐ M16 run 1 and 2 with tuner · ~1 h', '○ q1 · no ETA', '○ q2 · no ETA', '○ q3 · no ETA', `○ ${'y'.repeat(80)} · no ETA`])
+})
+
+test('wherever the column is laid out in as many columns as its widest step row, every step row it draws is whole, for each list at every band from 96 to 300, beside two human items and alone', { timeoutMs: 60000 }, () => {
+  let held = 0
+  for (const [name, todo, widest] of LISTS) {
+    const whole = todo.map(stepLine)
+    for (const humanCount of [0, 2]) {
+      for (let columns = 96; columns <= 300; columns++) {
+        const column = columnsOf(drawn(humans(humanCount), todo, columns))[humanCount === 0 ? 0 : 1] as Node
+        if (Number(column.width) - Number(column.paddingLeft ?? 0) < widest) continue
+        held++
+        // The lines after the header are the step rows and the `+N queued` line.
+        for (const line of lineTexts(column).slice(1)) expect(whole.includes(line) || /^\+\d+ queued$/.test(line), `${name}, ${humanCount} human, ${columns}: ${line}`).toBe(true)
+      }
+    }
+  }
+  // The sweep reaches every list at some width, beside the human list and alone, so it holds something.
+  expect(held).toBeGreaterThan(LISTS.length * 2)
+})
+
+test('the pane\'s backlog draws each step of the named lists as the row it always drew: the glyph, the title and the ETA tail, a wide title\'s whole', () => {
+  const rows = (todo: TodoItem[]): string[] => ((backlogPane(table, todo, 250) as Node).children?.slice(1) as Node[]).map(row => shown(row))
+  expect(rows(SHORT_LIST)).toEqual(['◐ M16 run 1 and 2 with tuner · ~1 h', '○ q1 · no ETA', '○ q2 · no ETA', '○ q3 · no ETA'])
+  expect(rows(LONG_QUEUED_LIST)).toEqual(['◐ M16 run 1 and 2 with tuner · ~1 h', '○ q1 · no ETA', '○ q2 · no ETA', '○ q3 · no ETA', `○ ${'y'.repeat(80)} · no ETA`])
+  expect(rows(LONG_LIST)).toEqual([`◐ ${'x'.repeat(80)} · ~1 h`])
+  expect(rows(WIDE_LIST)).toEqual([`◐ ${'漢'.repeat(20)} · ~1 h`])
+})
+
 // The trees the band draws for a list alone, with no padding on any box: the human list of two plain to-dos whose rows fit their lines, each its prefix, its title in a
-// box that shrinks and a control cell of 17 columns (the reply's `✓ replied [↶ 5s]` and the space before it), and the Claude column alone at 120 and at 40.
+// box that shrinks and a control cell of 17 columns (the reply's `✓ replied [↶ 5s]` and the space before it), and the Claude column alone at 120 and at 40, which a row of 13 columns holds in
+// the floor of 32 at both.
 const TODAY_HUMAN = '{"type":"Box","flexDirection":"column","children":[{"type":"Box","children":[{"type":"Box","flexShrink":0,"children":[{"type":"Text","bold":true,"color":"inverseText","backgroundColor":"permission","children":[" Human TODO "]}]},{"type":"Text","children":[" 2 open "]}]},{"type":"Box","key":"item-1","children":[{"type":"Box","flexShrink":0,"children":[{"type":"Text","bold":false,"dimColor":true,"children":["  #1 "]}]},{"type":"Box","flexShrink":1,"children":[{"type":"Button","key":"title-1","plain":true,"label":"Pick a db"}]},{"type":"Box","width":17,"flexShrink":0,"children":[{"type":"Text","children":[" "]},{"type":"Button","key":"done-1","plain":true,"label":"[✓]"}]}]},{"type":"Box","key":"item-2","children":[{"type":"Box","flexShrink":0,"children":[{"type":"Text","bold":false,"dimColor":true,"children":["  #2 "]}]},{"type":"Box","flexShrink":1,"children":[{"type":"Button","key":"title-2","plain":true,"label":"Pick a db"}]},{"type":"Box","width":17,"flexShrink":0,"children":[{"type":"Text","children":[" "]},{"type":"Button","key":"done-2","plain":true,"label":"[✓]"}]}]}]}'
-const TODAY_CLAUDE_120 = '{"type":"Box","flexDirection":"row","justifyContent":"flex-end","width":120,"children":[{"type":"Box","flexDirection":"column","width":56,"children":[{"type":"Box","children":[{"type":"Text","children":["Agent TODO "]},{"type":"Button","key":"claude-header","plain":true,"label":"1 active, 0 queued"}]},{"type":"Box","children":[{"type":"Text","color":"suggestion","children":["◐"]},{"type":"Text","children":[" f1"]},{"type":"Text","dimColor":true,"children":[" · eta f1"]}]}]}]}'
+const TODAY_CLAUDE_120 = '{"type":"Box","flexDirection":"row","justifyContent":"flex-end","width":120,"children":[{"type":"Box","flexDirection":"column","width":32,"children":[{"type":"Box","children":[{"type":"Text","children":["Agent TODO "]},{"type":"Button","key":"claude-header","plain":true,"label":"1 active, 0 queued"}]},{"type":"Box","children":[{"type":"Text","color":"suggestion","children":["◐"]},{"type":"Text","children":[" f1"]},{"type":"Text","dimColor":true,"children":[" · eta f1"]}]}]}]}'
 const TODAY_CLAUDE_40 = '{"type":"Box","flexDirection":"row","justifyContent":"flex-end","width":40,"children":[{"type":"Box","flexDirection":"column","width":32,"children":[{"type":"Box","children":[{"type":"Text","children":["Agent TODO "]},{"type":"Button","key":"claude-header","plain":true,"label":"1 active, 0 queued"}]},{"type":"Box","children":[{"type":"Text","color":"suggestion","children":["◐"]},{"type":"Text","children":[" f1"]},{"type":"Text","dimColor":true,"children":[" · eta f1"]}]}]}]}'
 
 test('a list drawn alone is the tree the band draws with no padding on any box: the human list at 120 and 90 columns with no Claude items, the Claude column at 120 and 40 with no human items', () => {
@@ -1194,11 +1320,11 @@ test('state table row 7: with a column taller than maxRows the human list folds 
   const store = humans(12)
   const human = (todo: TodoItem[]) => columnsOf(drawn(store, todo, 120, 10))[0] as Node
   const rowCount = (column: Node) => (column.children as Node[]).length
-  // Header and 9 in-flight rows are 10 rows: the human list folds where it does today (header, 8 items, summary: 10 rows).
+  // Header and 9 in-flight rows are 10 rows: the human list folds where it does today (header, 8 items, summary: 10 rows). Beside the column of 32 that rows of 13 columns keep it is a box of 88, laid out in 87.
   const same = human(flight(9))
   expect(rowCount(same)).toBe(10)
   expect(nodes(same, 'Button').filter(b => b.key === 'band-more')).toHaveLength(1)
-  sameTree(same.children, drawn(store, [], 63, 10).children)
+  sameTree(same.children, drawn(store, [], 87, 10).children)
   // Header and 10 in-flight rows are 11 rows: one row earlier, the summary the 9th row.
   const earlier = human(flight(10))
   expect(rowCount(earlier)).toBe(9)
@@ -1209,7 +1335,8 @@ test('state table row 7: with a column taller than maxRows the human list folds 
 
 test('with maxRows 10 and a column no taller than maxRows the human list folds as it does with no Claude items', () => {
   const store = humans(12)
-  sameTree((columnsOf(drawn(store, flight(3), 120, 10))[0] as Node).children, drawn(store, [], 63, 10).children)
+  // The human list beside a column of 32 at 120 is a box of 88, laid out in 87.
+  sameTree((columnsOf(drawn(store, flight(3), 120, 10))[0] as Node).children, drawn(store, [], 87, 10).children)
 })
 
 test('with maxRows 10 and 30 in-flight items the column is taller than maxRows and holds every one', () => {
@@ -1246,24 +1373,20 @@ const shown = (node: unknown): string => {
   return n.type === 'Button' ? String(n.label) : (n.children ?? []).map(shown).join('')
 }
 
-// A box of `box` columns for the human list beside the Claude column: the smallest band whose human box is that wide (the column is half the band, rounded down, but no wider
-// than the band less 64, and at least 32).
-const bandFor = (box: number): number => {
-  for (let columns = 96; ; columns++) if (columns - Math.max(32, Math.min(Math.floor(columns / 2), columns - 64)) === box) return columns
-}
-
 // A human list as the band draws it, with the columns its rows are laid out in: beside the Claude column, in a box of `list` columns that keeps one
 // empty, or full width, laid out in all of its `list`. `maxRows` leaves room for every row. A squeezed list is a box of 20 to 63 columns, which the band draws
-// only beside this plugin's docked pane, at `list` and the column's 32.
+// only beside this plugin's docked pane. The column beside it is the one `queue(1)` draws, whose one row is 13 columns, so the column is its floor of 32 at every band and a band of
+// `list` and 32 draws a human box of `list`.
+const COLUMN_FLOOR = 32
 const BESIDE = 'beside the column'
 const FULL = 'full width'
 const SQUEEZED = 'squeezed beside the docked pane'
 type Where = typeof BESIDE | typeof FULL | typeof SQUEEZED
 const humanList = (store: Store, list: number, where: Where, maxRows = 1000): { left: Node; layout: number } =>
   where === BESIDE
-    ? { left: columnsOf(drawn(store, queue(1), bandFor(list), maxRows))[0] as Node, layout: list - 1 }
+    ? { left: columnsOf(drawn(store, queue(1), list + COLUMN_FLOOR, maxRows))[0] as Node, layout: list - 1 }
     : where === SQUEEZED
-      ? { left: columnsOf(drawn(store, queue(1), list + 32, maxRows, true))[0] as Node, layout: list - 1 }
+      ? { left: columnsOf(drawn(store, queue(1), list + COLUMN_FLOOR, maxRows, true))[0] as Node, layout: list - 1 }
       : { left: drawn(store, [], list, maxRows), layout: list }
 
 const U3 = '[↶ 3s]'
@@ -1636,8 +1759,8 @@ const CAPTURED: Store = {
 }
 
 test('in the list of 70 beside the column that a live capture drew, each row is one line of the prefix, a title cut to its room and a control cell, which together are the 69 columns the list is laid out in', () => {
-  // A band of 139 is the smallest whose human list is a box of 70, the Claude column taking half the band, 69.
-  const left = columnsOf(drawn(CAPTURED, [...flight(2), ...queue(3)], 139))[0] as Node
+  // A band of 102 gives the human list a box of 70, the Claude column keeping its floor of 32 for rows of 13 columns.
+  const left = columnsOf(drawn(CAPTURED, [...flight(2), ...queue(3)], 102))[0] as Node
   expect(left).toMatchObject({ width: 70, paddingRight: 1 })
   // The id and the unread mark take 5. #1, #3 and #4 have a control column of 17 (the reply's `✓ replied [↶ 5s]` and the space), leaving their titles 47; #2's
   // label of 24 columns makes it 34 (`✓ Approve the migration ok [↶ 5s]` and the space), leaving 30.
@@ -1656,11 +1779,11 @@ test('in the list of 70 beside the column that a live capture drew, each row is 
   expect(shown(cellsOf(left, 2)[2])).toBe(' [✓ Approve the migration ok]')
 })
 
-test('the human rows are laid out in one column less than their box while the Claude column draws beside them, and in all of it alone: a title cut at the room beside `[✓]` is 41, 41 and 55 columns at a bodyColumns of 96, 120 and 155, and 74, 98 and 133 with no Claude items', () => {
+test('the human rows are laid out in one column less than their box while the Claude column draws beside them, and in all of it alone: a title cut at the room beside `[✓]` is 41, 65 and 100 columns at a bodyColumns of 96, 120 and 155, and 74, 98 and 133 with no Claude items', () => {
   const store: Store = { items: [{ ...at(1, false), title: LONGER }], next: 2, term: null }
   const labelColumns = (left: Node): number => displayColumns(shown(cellsOf(left, 1)[1]))
-  for (const [columns, beside, alone] of [[96, 41, 74], [120, 41, 98], [155, 55, 133]] as const) {
-    // The id takes 5 and `[✓]` with the reply's `✓ replied [↶ 5s]` makes the control column 17: the title keeps the layout width less 22.
+  for (const [columns, beside, alone] of [[96, 41, 74], [120, 65, 98], [155, 100, 133]] as const) {
+    // The id takes 5 and `[✓]` with the reply's `✓ replied [↶ 5s]` makes the control column 17: the title keeps the layout width less 22. The column beside the list is its floor of 32.
     expect(labelColumns(columnsOf(drawn(store, queue(1), columns))[0] as Node), `${columns} beside the column`).toBe(beside)
     expect(labelColumns(drawn(store, [], columns)), `${columns} alone`).toBe(alone)
   }
