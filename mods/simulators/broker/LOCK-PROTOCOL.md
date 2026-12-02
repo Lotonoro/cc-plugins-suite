@@ -10,8 +10,8 @@ deletion log are `PROTOCOL.md`'s.
 
 ## The source
 
-`scripts/sim-lock.sh` in pango at commit `282af324`, the merge of pango PR #622 (commit `522e99df`):
-685 lines, git blob `5120a3abbb0a6eea80e748754903651618d209a2`. Below, `L166` is line 166 of that
+`scripts/sim-lock.sh` in pango at commit `527afda2`, the merge of pango PR #636:
+685 lines, git blob `9f1f729024f4772c5dbe46a1e90446793537cd8a`. Below, `L166` is line 166 of that
 file, `L166-169` lines 166 to 169, and `self-test L428-434` lines of its `--self-test`, which checks
 most of the behaviours described.
 
