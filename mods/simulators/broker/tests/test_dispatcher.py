@@ -15,11 +15,14 @@ import subprocess
 import sys
 import types
 import unittest
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from broker import protocol
 from broker.dispatcher import USAGE, main
+from broker.history import HistoryStore
+from broker.project import project_of
+from broker.stateroot import open_root
 from broker.tests.process_case import ONLY_ON_MACOS, ROOT
 from broker.tests.programs import EXIT_WITH, LEAVE_A_MARK
 from broker.tests.support import (
@@ -33,6 +36,7 @@ from broker.tests.support import (
     starts_like,
     tree,
 )
+from broker.tickets import Applicant
 
 ON_MACOS = unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 
@@ -172,6 +176,7 @@ class RoutingTest(DispatcherCase):
             lines[1],
             "sim-lock: waiting for a simulator run slot: all 3 run slots are held; running now:",
         )
+        self.assertRegex(lines[2], r"^sim-lock: ticket [0-9a-f]{12}: place 1, no estimate yet$")
         self.assertEqual(lines[-1], "sim-lock: gave up after 3600s: all 3 run slots are held")
         self.assertEqual(self.out.getvalue(), "")
 
@@ -318,6 +323,149 @@ class EnvironmentTest(DispatcherCase):
                 self.assertEqual(self.recorded_directory(env), self.dir)
 
 
+class TicketTest(DispatcherCase):
+    """What the run verb makes of the run: its ticket's class, kind, session and project, and its history."""
+
+    def tickets(self) -> List[Dict[str, Any]]:
+        directory = os.path.join(self.root, "state", "tickets")
+        found = []
+        for name in sorted(os.listdir(directory)):
+            with open(os.path.join(directory, name), encoding="utf-8") as handle:
+                found.append(json.load(handle))
+        return found
+
+    def sessions(self) -> List[str]:
+        return [ticket["session"] for ticket in self.tickets()]
+
+    def run_once(self, env: Optional[Dict[str, str]] = None) -> None:
+        self.assertEqual(self.main("run", "--", *self.python(EXIT_WITH, "0"), env=env), 0)
+
+    @ON_MACOS
+    def test_a_run_makes_a_batch_ticket_of_kind_test_that_names_its_directory_and_command_and_its_grant(self) -> None:
+        command = self.python(EXIT_WITH, "0")
+        self.assertEqual(self.main("run", "--", *command), 0)
+        (ticket,) = self.tickets()
+        self.assertEqual((ticket["class"], ticket["kind"]), ("batch", "test"))
+        self.assertEqual((ticket["cwd"], ticket["command"]), (os.getcwd(), command))
+        self.assertEqual((ticket["slot"], ticket["needs_slot"], ticket["device"]), (0, True, None))
+        self.assertEqual(ticket["granted"], self.clock.now())
+
+    @ON_MACOS
+    def test_with_no_session_in_the_environment_the_session_is_the_parent_process_so_two_runs_are_one(self) -> None:
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.sessions(), [str(os.getppid())] * 2)
+
+    @ON_MACOS
+    def test_a_session_the_environment_names_is_the_session(self) -> None:
+        self.env[protocol.SESSION_VARIABLE] = "session-from-claude"
+        self.run_once()
+        self.assertEqual(self.sessions(), ["session-from-claude"])
+
+    @ON_MACOS
+    def test_a_session_set_to_nothing_counts_as_unset(self) -> None:
+        self.env[protocol.SESSION_VARIABLE] = ""
+        self.run_once()
+        self.assertEqual(self.sessions(), [str(os.getppid())])
+
+    @ON_MACOS
+    def test_the_session_is_read_from_the_mapping_and_not_from_the_process_environment(self) -> None:
+        with mock.patch.dict(os.environ, {protocol.SESSION_VARIABLE: "from-the-process"}):
+            self.run_once()
+        self.assertEqual(self.sessions(), [str(os.getppid())])
+
+    @ON_MACOS
+    def test_the_session_variable_is_not_named_as_an_ignored_knob(self) -> None:
+        self.env[protocol.SESSION_VARIABLE] = "s"
+        self.run_once()
+        self.assertEqual(self.err.getvalue(), "")
+
+    @ON_MACOS
+    def test_the_project_is_the_one_the_working_directory_belongs_to(self) -> None:
+        self.run_once()
+        self.assertEqual([ticket["project"] for ticket in self.tickets()], [project_of(os.getcwd())])
+
+    @ON_MACOS
+    def test_a_directory_in_no_repository_is_its_own_project(self) -> None:
+        elsewhere = os.path.join(self.dir, "plain")
+        os.makedirs(elsewhere)
+        before = os.getcwd()
+        os.chdir(elsewhere)
+        self.addCleanup(os.chdir, before)
+        self.run_once()
+        self.assertEqual([ticket["project"] for ticket in self.tickets()], [elsewhere])
+
+    @ON_MACOS
+    def test_a_run_adds_its_grant_and_its_length_to_the_history(self) -> None:
+        self.run_once()
+        history = HistoryStore(os.path.join(self.root, "state")).read()
+        (grant,) = history.grants
+        self.assertEqual((grant.klass, grant.session, grant.project), ("batch", str(os.getppid()), project_of(os.getcwd())))
+        self.assertEqual(dict(history.runs), {"test": (0,)})  # the fake clock does not move while the command runs
+
+
+class StatusVerbTest(DispatcherCase):
+    def test_status_prints_the_state_root_its_slots_its_queue_and_its_load(self) -> None:
+        self.assertEqual(self.main("status"), 0)
+        self.assertEqual(
+            self.out.getvalue().splitlines(),
+            [
+                f"state root: {self.root}",
+                f"family: {self.family}",
+                "load: CPU idle 90%, memory free 60%",
+                "slots:",
+                "  slot 0: free",
+                "  slot 1: free",
+                "  slot 2: free",
+                "queue: empty",
+                "last decision: none recorded yet",
+            ],
+        )
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_status_json_prints_one_object_with_the_published_fields(self) -> None:
+        self.assertEqual(self.main("status", "--json"), 0)
+        data = json.loads(self.out.getvalue())
+        self.assertEqual(tuple(data), protocol.STATUS_KEYS)
+        self.assertEqual(data["state_root"], self.root)
+        self.assertEqual(data["load"], {"cpu_idle_percent": 90, "memory_free_percent": 60})
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_status_lists_a_waiting_run_with_its_session_directory_and_command_in_both_forms(self) -> None:
+        root = open_root(self.root, 12)
+        for slot in range(3):
+            os.makedirs(os.path.dirname(self.family), exist_ok=True)
+            hold_in_another_process(self, self.family if slot == 0 else f"{self.family}.{slot}")
+        applicant = Applicant(
+            pid=1,
+            cwd="/work/app",
+            command=("xcodebuild", "test"),
+            session="session-7",
+            project="/work/app/.git",
+            klass=protocol.CLASS_BATCH,
+            kind=protocol.KIND_TEST,
+        )
+        ticket = root.leaf(self.machine, self.clock).enter(applicant)
+        self.addCleanup(os.close, ticket.fd)
+        self.assertEqual(self.main("status", "--json"), 0)
+        (item,) = json.loads(self.out.getvalue())["queue"]
+        self.assertEqual(
+            (item["id"], item["session"], item["cwd"], item["command"], item["place"]),
+            (ticket.record.id, "session-7", "/work/app", ["xcodebuild", "test"], 1),
+        )
+        self.out.truncate(0)
+        self.out.seek(0)
+        self.assertEqual(self.main("status"), 0)
+        self.assertIn("session session-7", self.out.getvalue())
+        self.assertIn("    command: xcodebuild test", self.out.getvalue())
+
+    def test_status_names_the_ignored_knobs_before_anything_else_as_every_verb_does(self) -> None:
+        self.env["SIM_LOCK_POLL"] = "1"
+        self.assertEqual(self.main("status", "--json"), 0)
+        self.assertTrue(self.err_lines()[0].startswith("sim-lock: ignoring SIM_LOCK_POLL"))
+        json.loads(self.out.getvalue())
+
+
 class ErrorsTest(DispatcherCase):
     def test_no_verb_is_a_usage_error_with_the_usage(self) -> None:
         self.assertEqual(self.main(), protocol.EXIT_USAGE)
@@ -342,8 +490,11 @@ class ErrorsTest(DispatcherCase):
                 self.assertEqual(self.main(*argv), protocol.EXIT_USAGE)
                 self.assertEqual(self.err_lines()[0], "sim-lock: run needs a command")
 
-    def test_status_takes_no_argument(self) -> None:
-        self.assertEqual(self.main("status", "extra"), protocol.EXIT_USAGE)
+    def test_status_takes_no_argument_but_the_json_option(self) -> None:
+        for argv in (["status", "extra"], ["status", "--bogus"], ["status", "--json", "extra"], ["status", "--jsonx"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.main(*argv), protocol.EXIT_USAGE)
+        self.assertFalse(os.path.exists(self.root), "a command line that is wrong is refused before the root is read")
 
     def test_configure_refuses_an_option_it_does_not_have_and_a_value_that_is_not_a_whole_number(self) -> None:
         self.assertEqual(self.main("configure", "--bogus"), protocol.EXIT_USAGE)
@@ -364,6 +515,9 @@ class ErrorsTest(DispatcherCase):
             self.assertIn(verb, USAGE)
         for key in protocol.CONFIG_KEYS:
             self.assertIn("--" + key.replace("_", "-"), USAGE)
+
+    def test_the_usage_names_the_status_verbs_json_option(self) -> None:
+        self.assertIn("broker status [--json]", USAGE)
 
     def test_the_usage_names_the_state_root_setting(self) -> None:
         self.assertIn(protocol.STATE_ROOT_SETTING, USAGE)
@@ -579,31 +733,76 @@ class EntryPointTest(unittest.TestCase):
             check=False,
         )
 
+    def configure(self) -> None:
+        """A root of three slots that admits at any load, whatever machine this is."""
+        done = self.client("configure", "--slots", "3", "--min-idle-percent", "0")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def tickets(self) -> List[Dict[str, Any]]:
+        directory = os.path.join(self.root, "state", "tickets")
+        found = []
+        for name in sorted(os.listdir(directory)):
+            with open(os.path.join(directory, name), encoding="utf-8") as handle:
+                found.append(json.load(handle))
+        return found
+
     def test_configure_then_status_read_and_write_the_root_the_environment_names(self) -> None:
-        configured = self.client("configure", "--min-idle-percent", "0")
+        configured = self.client("configure", "--slots", "3", "--min-idle-percent", "0")
         self.assertEqual((configured.returncode, configured.stderr), (0, ""))
         self.assertEqual(configured.stdout.splitlines()[0], f"wrote {os.path.join(self.root, 'config.json')}")
         read = self.client("status")
         self.assertEqual((read.returncode, read.stderr), (0, ""))
+        lines = read.stdout.splitlines()
+        self.assertEqual(lines[:2], [f"state root: {self.root}", f"family: {os.path.join(self.root, 'family', 'lock')}"])
+        self.assertRegex(lines[2], r"^load: CPU idle (\d+%|not measured), memory free (\d+%|not measured)$")
         self.assertEqual(
-            read.stdout.splitlines(),
+            lines[3:],
             [
-                f"state root: {self.root}",
-                f"family: {os.path.join(self.root, 'family', 'lock')}",
+                "slots:",
+                "  slot 0: free",
+                "  slot 1: free",
+                "  slot 2: free",
+                "queue: empty",
                 "last decision: none recorded yet",
             ],
         )
 
+    def test_status_json_is_one_object_a_program_reads_with_the_real_load_in_it(self) -> None:
+        self.configure()
+        read = self.client("status", "--json")
+        self.assertEqual((read.returncode, read.stderr), (0, ""))
+        data = json.loads(read.stdout)
+        self.assertEqual(tuple(data), protocol.STATUS_KEYS)
+        self.assertEqual(data["state_root"], self.root)
+        for key in protocol.LOAD_KEYS:
+            self.assertTrue(data["load"][key] is None or 0 <= data["load"][key] <= 100, data["load"])
+        self.assertEqual([slot["holder"] for slot in data["slots"]], ["free"] * 3)
+
     @ON_MACOS
     def test_a_run_exits_with_its_commands_status_and_the_next_status_reads_its_admission(self) -> None:
-        self.assertEqual(self.client("configure", "--min-idle-percent", "0").returncode, 0)
+        self.configure()
         ran = self.client("run", "--", "/bin/sh", "-c", "exit 3")
         self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, "", ""))
         read = self.client("status")
         self.assertRegex(
-            read.stdout.splitlines()[2],
+            read.stdout.splitlines()[-1],
             r"^last decision: admit at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d to slot 0: the checks passed$",
         )
+
+    @ON_MACOS
+    def test_two_runs_from_one_parent_are_one_session_when_the_environment_names_none(self) -> None:
+        self.configure()
+        for _ in range(2):
+            self.assertEqual(self.client("run", "--", "/bin/sh", "-c", "exit 0").returncode, 0)
+        self.assertEqual([ticket["session"] for ticket in self.tickets()], [str(os.getpid())] * 2)
+
+    @ON_MACOS
+    def test_a_run_whose_environment_names_a_session_belongs_to_it(self) -> None:
+        self.configure()
+        self.assertEqual(
+            self.client("run", "--", "/bin/sh", "-c", "exit 0", env={protocol.SESSION_VARIABLE: "abc-123"}).returncode, 0
+        )
+        self.assertEqual([ticket["session"] for ticket in self.tickets()], ["abc-123"])
 
     def test_an_unknown_verb_exits_64_with_the_message_and_the_usage_on_stderr(self) -> None:
         got = self.client("launch")

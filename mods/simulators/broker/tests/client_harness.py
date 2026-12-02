@@ -16,12 +16,16 @@ import json
 import os
 import sys
 
+from broker import protocol
 from broker.clock import SystemClock
 from broker.decisions import DecisionStore
 from broker.family import Family
-from broker.leaf import Applicant, TakeTimeLeaf
+from broker.history import HistoryStore
+from broker.leaf import TakeTimeLeaf
 from broker.machine import Machine
+from broker.project import project_of
 from broker.runner import RunLimits, metered_run
+from broker.tickets import Applicant, TicketStore
 from broker.waiter import Timing, Waiter
 
 
@@ -30,14 +34,25 @@ def main() -> None:
     params = json.loads(sys.argv[1])
     command = sys.argv[2:]
     slots = params["slots"]
+    state = params["state"]
     family = Family(params["lock"], slots=slots, window=slots)
     machine = Machine(iostat=["/usr/bin/printf", "%s", " 1 2 90\n"])
     clock = SystemClock()
-    leaf = TakeTimeLeaf(family, 90, params["min_idle"], machine, clock, DecisionStore(params["state"]))
+    leaf = TakeTimeLeaf(
+        family, 90, params["min_idle"], machine, clock, DecisionStore(state), TicketStore(state), HistoryStore(state)
+    )
     timing = Timing(params["poll"], params["timeout"], params["status"])
     waiter = Waiter(leaf, clock, sys.stderr, timing)
     limits = RunLimits(params["run_limit"], params["grace"])
-    applicant = Applicant(pid=os.getpid(), cwd=os.getcwd(), command=command)
+    applicant = Applicant(
+        pid=os.getpid(),
+        cwd=os.getcwd(),
+        command=command,
+        session=str(os.getppid()),
+        project=project_of(os.getcwd()),
+        klass=protocol.CLASS_BATCH,
+        kind=protocol.KIND_TEST,
+    )
     sys.exit(metered_run(waiter, applicant, limits))
 
 

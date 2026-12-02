@@ -11,6 +11,10 @@ carries over from `sim-lock.sh`.
   texts and numbers that the protocol files give, read out of them, and drives the broker's own
   classes on a scratch family with fakes for the clock and the machine, so a code that drifts from
   its file fails the case that drives it. `RunningCase` runs the real wrapper, on macOS only.
+- The queue adds three: `OrderAmongWaitersCase` drives each constraint of `LOCK-PROTOCOL.md`
+  section 5.6 and the order, the aging and the estimates `PROTOCOL.md` describes, `RecordsCase`
+  checks the ticket and the history the code writes against the fields the file lists, and
+  `StatusObjectCase` does the same for the object `status --json` prints.
 
 The unmeasurable-idle fallback is decided and final (pango PR #546, 68e6e8af). Its case carries no
 provisional marker, and the file's own text is checked for none.
@@ -18,6 +22,10 @@ provisional marker, and the file's own text is checked for none.
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import io
+import json
 import os
 import re
 import signal
@@ -26,35 +34,46 @@ import sys
 import threading
 import unittest
 from io import StringIO
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Tuple
 from unittest import mock
 
 from broker import protocol
 from broker.clock import local_stamp
 from broker.decisions import DecisionStore
-from broker.errors import ConfigError
+from broker.errors import ConfigError, StateError
 from broker.family import Family
-from broker.leaf import Admitted, Applicant, TakeTimeLeaf, Waiting
-from broker.policy import Measured, Sample, TimedOut, Unmeasurable
+from broker.history import HistoryStore
+from broker.leaf import Admitted, TakeTimeLeaf, Waiting
+from broker.policy import Grant, Measured, Sample, TimedOut, Unmeasurable
 from broker.runner import RunLimits, metered_run
 from broker.settings import Config, load_config
+from broker.stateroot import open_root
+from broker.status import status
 from broker.tests import programs
 from broker.tests.conformance import (
+    CLIENT_CHECKS,
     CLIENT_PROTOCOL,
+    LOCK_CHECKS,
     LOCK_PROTOCOL,
+    ORDER_CONSTRAINTS,
     REASON_VALUES,
+    Missing,
     client_protocol_differences,
     default_lock,
     default_lock_count,
     family_files,
     fill,
     first_table,
+    flat,
     lock_protocol_differences,
     named,
+    order_constraints,
     read,
     says_default_locks_family_must_be_shared,
     section,
     span_of,
+    spans,
+    tables,
     whole_number,
 )
 from broker.tests.process_case import (
@@ -80,22 +99,161 @@ from broker.tests.support import (
     set_state,
     through_the_data_volume,
 )
+from broker.tickets import Applicant, Ticket, TicketStore
 from broker.waiter import GaveUp, Timing, Waiter
 
 LOCK_TEXT = read(LOCK_PROTOCOL)
 CLIENT_TEXT = read(CLIENT_PROTOCOL)
 
-APPLICANT = Applicant(pid=4242, cwd="/tmp/work", command=("xcodebuild", "test"))
+APPLICANT = Applicant(
+    pid=4242,
+    cwd="/tmp/work",
+    command=("xcodebuild", "test"),
+    session="session-1",
+    project="/tmp/repo/.git",
+    klass=protocol.CLASS_BATCH,
+    kind=protocol.KIND_TEST,
+)
 
 
 class Docs:
     """What the two protocol files say, read out of them for a case to expect."""
 
     @staticmethod
+    def client_reason(phrase: str) -> str:
+        """The text of the row of `PROTOCOL.md`'s reasons whose "When" cell holds `phrase`."""
+        for row in first_table(section(CLIENT_TEXT, "Reasons"), 5):
+            if phrase in row[0]:
+                return span_of(row[1])
+        raise AssertionError(f"the client protocol's reasons have no row with {phrase!r}")
+
+    @staticmethod
     def added_reason() -> str:
-        """The text `PROTOCOL.md` gives its one added reason, with `{seconds}` left in."""
-        (row,) = first_table(section(CLIENT_TEXT, "Reasons"), 1)
-        return span_of(row[1])
+        """The text `PROTOCOL.md` gives the reason for a CPU sample that timed out, `{seconds}` left in."""
+        return Docs.client_reason("outlasted")
+
+    @staticmethod
+    def ahead() -> str:
+        """The reason of a ticket that is not first, `{ahead}` left in."""
+        return Docs.client_reason("is not a wait or there is none")
+
+    @staticmethod
+    def ahead_and_the_first_waits() -> str:
+        """The same, when the last decision is a wait: `{ahead}` and `{reason}` left in."""
+        return Docs.client_reason("is a wait")
+
+    @staticmethod
+    def next_poll() -> str:
+        """The reason the status gives the first ticket when its checks would let it start."""
+        return Docs.client_reason("the status shows the first ticket")
+
+    @staticmethod
+    def passed_over() -> str:
+        """The reason the status gives a ticket that is passed over, `{seconds}` left in."""
+        return Docs.client_reason("is passed over")
+
+    @staticmethod
+    def client_line(phrase: str) -> str:
+        """The text of the row of `PROTOCOL.md`'s lines on stderr whose "When" cell holds `phrase`."""
+        for row in first_table(section(CLIENT_TEXT, "Lines on stderr"), 6):
+            if phrase in row[0]:
+                return span_of(row[1])
+        raise AssertionError(f"the client protocol's lines have no row with {phrase!r}")
+
+    @staticmethod
+    def ticket_line() -> str:
+        """The line a run prints after the holders, with `{id}`, `{place}` and `{estimate}` left in."""
+        return Docs.client_line("the first failed attempt")
+
+    @staticmethod
+    def not_recorded_line() -> str:
+        """The line a run prints when its length could not be recorded, `{reason}` left in."""
+        return Docs.client_line("could not be put in the history")
+
+    @staticmethod
+    def estimates() -> Tuple[str, str, str, str]:
+        """The four forms of `{estimate}`: none yet, a slot free, a late holder, and a time with `{duration}` left in."""
+        found = re.search(
+            r"`\{estimate\}` is `([^`]+)`, `([^`]+)`, `([^`]+)` or `([^`]+)`",
+            flat(section(CLIENT_TEXT, "Lines on stderr")),
+        )
+        assert found is not None, "the lines do not say what {estimate} is"
+        return (found.group(1), found.group(2), found.group(3), found.group(4))
+
+    @staticmethod
+    def queue_number(pattern: str) -> int:
+        """The number that `pattern`'s one group matches in the queue's section of `PROTOCOL.md`."""
+        found = re.search(pattern, flat(section(CLIENT_TEXT, "The queue")))
+        assert found is not None, f"the queue's section has nothing like {pattern!r}"
+        return int(found.group(1))
+
+    @staticmethod
+    def poll_seconds() -> int:
+        """The sleep after a waiter's failed attempt, in seconds, as the file gives it."""
+        return Docs.queue_number(r"start (\d+) seconds plus the attempt's own time apart")
+
+    @staticmethod
+    def passed_over_polls() -> int:
+        """How many poll periods old a ticket's latest poll may be before the ticket is passed over."""
+        return Docs.queue_number(r"more than (\d+) poll periods")
+
+    @staticmethod
+    def passed_over_seconds() -> int:
+        """The same, in seconds."""
+        return Docs.queue_number(r"poll periods \((\d+) seconds\)")
+
+    @staticmethod
+    def aging_seconds() -> int:
+        """How long a batch ticket waits before it has aged."""
+        return Docs.queue_number(r"has waited (\d+) seconds")
+
+    @staticmethod
+    def runs_needed() -> int:
+        """How many runs of a kind the history needs before it gives an estimate."""
+        return Docs.queue_number(r"at least (\d+) runs of its kind")
+
+    @staticmethod
+    def grants_kept() -> int:
+        return Docs.history_kept(protocol.HISTORY_GRANTS, r"latest (\d+) grants")
+
+    @staticmethod
+    def runs_kept() -> int:
+        return Docs.history_kept(protocol.HISTORY_RUNS, r"latest (\d+) runs")
+
+    @staticmethod
+    def history_kept(field: str, pattern: str) -> int:
+        for row in first_table(section(CLIENT_TEXT, "The history"), 2):
+            if span_of(row[0]) == field:
+                found = re.search(pattern, row[1])
+                assert found is not None, f"the history's {field} say nothing like {pattern!r}"
+                return int(found.group(1))
+        raise AssertionError(f"the history has no field {field}")
+
+    @staticmethod
+    def identifier_digits() -> int:
+        """How many hexadecimal digits a ticket's identifier has."""
+        found = re.search(r"(\d+) lowercase hexadecimal digits", flat(section(CLIENT_TEXT, "A ticket")))
+        assert found is not None, "the ticket's identifier is not described"
+        return int(found.group(1))
+
+    @staticmethod
+    def fields(title: str, table: int = 0) -> List[str]:
+        """The names a section's `table`th table lists in its first column, in its order."""
+        parts = tables(section(CLIENT_TEXT, title))
+        return [name for row in parts[table] for name in spans(row[0])]
+
+    @staticmethod
+    def values(title: str, field: str, table: int = 0) -> List[str]:
+        """The code spans in the "Value" cell of the row for `field` in a section's `table`th table."""
+        for row in tables(section(CLIENT_TEXT, title))[table]:
+            if field in spans(row[0]):
+                return spans(row[1])
+        raise AssertionError(f"{title!r} lists no field {field}")
+
+    @staticmethod
+    def order_constraints() -> List[str]:
+        """The constraints on the broker that section 5.6 lists, one clause each."""
+        return order_constraints(LOCK_TEXT)
 
     @staticmethod
     def reason(check: int) -> str:
@@ -205,10 +363,21 @@ LOCK_CHANGES = (
     ("the sample's command", "`iostat -c 2 -w 1 -n 0`", "`iostat -c 2 -w 2 -n 0`", "the CPU sample"),
     ("a provisional marker", "This rule is decided:", "This rule is provisional:", "provisional"),
     ("a section's title", "## 3. Admission", "## 3. Admittance", "no section titled"),
+    ("the title of the order's section", "### 5.6 Order among waiters", "### 5.6 Ordering waiters", "no section titled"),
+    ("where the order is applied", "applies its order under the gate", "applies its order before a waiter enters the gate", "section 5.6"),
+    ("what a waiter behind the first writes", "writes its ticket's poll time", "writes nothing", "section 5.6"),
+    ("what a waiter behind the first does", "reads the records, probes each slot and ticket, and leaves", "reads the records, probes each slot and ticket, and waits at the gate", "section 5.6"),
+    ("what a waiter behind the first probes", "probes each slot and ticket", "probes each slot", "section 5.6"),
+    ("the sample of a waiter behind the first", "taking no sample", "taking its own sample", "section 5.6"),
+    ("what the broker never holds", "never holds a slot, and holds the gate", "may hold a slot, and holds the gate", "section 5.6"),
+    ("how long the broker holds the gate", "holds the gate only for one try", "holds the gate for a waiter's wait", "section 5.6"),
+    ("what a script waiter can take", "so a script waiter can take any free slot", "so a script waiter must wait for a slot", "section 5.6"),
 )
 
 CLIENT_CHANGES = (
     ("the version", "The protocol's version is 1.", "The protocol's version is 2.", "the version"),
+    ("a path that joined version 1", "`state/tickets` and `state/history.json`, which the queue keeps", "`state/tickets` and `state/runs.json`, which the queue keeps", "joined in version 1"),
+    ("a path lost from those that joined version 1", "`state/tickets` and `state/history.json`, which", "`state/tickets`, which", "joined in version 1"),
     ("an exit code", "| 64 |", "| 65 |", "EXIT_USAGE"),
     ("an exit code", "| 75 |", "| 76 |", "EXIT_TIMEOUT"),
     ("an exit code", "| 78 |", "| 77 |", "EXIT_CONFIG"),
@@ -216,14 +385,26 @@ CLIENT_CHANGES = (
     ("an exit code", "| 124 |", "| 125 |", "EXIT_RUN_LIMIT"),
     ("an exit code", "| 126 |", "| 125 |", "EXIT_CANNOT_EXECUTE"),
     ("an exit code", "| 127 |", "| 128 |", "EXIT_NOT_FOUND"),
-    ("a verb", "| `status` |", "| `state` |", "verb"),
+    ("a verb", "| `status [--json]` |", "| `state [--json]` |", "verb"),
+    ("the status verb's option", "`status [--json]`", "`status [--format]`", "status option"),
     ("an option", "[--slots N]", "[--slot N]", "configure option"),
     ("the help flags", "`-h` and `--help`", "`-h` and `--usage`", "help flags"),
     ("the state root's setting", "| `CLAUDE_SIMULATORS_STATE_ROOT` |", "| `CLAUDE_SIM_ROOT` |", "variable"),
     ("the working directory's variable", "| `PWD` |", "| `CWD` |", "variable"),
+    ("the session's variable", "| `CLAUDE_CODE_SESSION_ID` |", "| `CLAUDE_SESSION` |", "variable"),
+    ("the session's stand-in", "the session is the client's parent process", "the session is the client's shell", "parent process"),
     ("the default root", "`Library/Application Support/claude-simulators`", "`Library/Application Support/claude-sims`", "default state root"),
     ("the family variable's code", "the client exits 79", "the client exits 80", "family variable"),
     ("a path in the root", "| `state/last-decision.json` |", "| `state/last.json` |", "root path"),
+    ("the tickets' directory", "| `state/tickets` |", "| `state/queue` |", "root path"),
+    ("the history's file", "| `state/history.json` |", "| `state/runs.json` |", "root path"),
+    ("how far apart a waiter's polls start", "which start 10 seconds plus the attempt's own time apart", "which start 15 seconds plus the attempt's own time apart", "the queue's number"),
+    ("how old a poll may be, in periods", "more than 6 poll periods", "more than 7 poll periods", "the queue's number"),
+    ("how old a poll may be, in seconds", "poll periods (60 seconds)", "poll periods (70 seconds)", "the queue's number"),
+    ("when a batch ticket has aged", "has waited 600 seconds", "has waited 300 seconds", "the queue's number"),
+    ("the runs a median needs", "at least 3 runs of its kind", "at least 5 runs of its kind", "the queue's number"),
+    ("the classes", "`interactive` or `batch`, and of a kind", "`urgent` or `batch`, and of a kind", "class names"),
+    ("the session's variable in its section", "the value of `CLAUDE_CODE_SESSION_ID`", "the value of `SESSION_ID`", "the session's section"),
     ("a setting", "| `min_idle_percent` |", "| `min_idle` |", "setting"),
     ("a default", "| 90 |", "| 60 |", "default"),
     ("a range", "at most 7 digits", "at most 6 digits", "largest"),
@@ -231,11 +412,40 @@ CLIENT_CHANGES = (
     ("a record field", "| `at` |", "| `time` |", "fields are listed"),
     ("a decision value", "`admit` or `wait`", "`admitted` or `wait`", "the field 'decision'"),
     ("the admitted reason", "`the checks passed`", "`ok`", "the field 'reason'"),
+    ("a ticket field", "| `needs_slot` |", "| `needs-slot` |", "ticket fields"),
+    ("the ticket's poll field", "| `polled` |", "| `last_poll` |", "ticket fields"),
+    ("a ticket's class", "| `class` | `interactive` or `batch` |", "| `class` | `interactive` or `bulk` |", "the ticket field 'class'"),
+    ("the identifier's length", "12 lowercase hexadecimal digits", "16 lowercase hexadecimal digits", "ticket identifier"),
+    ("when a ticket's grant is null", "| `granted` | the epoch second of the grant, or `null` while it waits |", "| `granted` | the epoch second of the grant |", "does not say when it is null"),
+    ("a history field", "| `runs` |", "| `lengths` |", "history fields"),
+    ("the grants kept", "the latest 200 grants", "the latest 100 grants", "history kept"),
+    ("the runs kept", "its latest 20 runs", "its latest 10 runs", "history kept"),
+    ("a grant's field", "`session` and `arrived` (the epoch second its ticket was made)", "`session` and `came` (the epoch second its ticket was made)", "a grant is listed"),
+    ("a field of the status object", "| `last_decision` |", "| `decision` |", "status object"),
+    ("a field of a slot", "| `holder` |", "| `owner_kind` |", "status slot"),
+    ("a holder", "or `sim-lock.sh` for any other slot that is held", "or `script` for any other slot that is held", "status holder"),
+    ("a field of a queued ticket", "| `place` |", "| `rank` |", "status queued ticket"),
+    ("the field that marks a late holder", "| `overdue` |", "| `late` |", "status queued ticket"),
+    ("the place of a ticket that is passed over", "or `null` for a ticket that is passed over |", "or `0` for a ticket that is passed over |", "status queued place"),
+    ("a field of an unreadable record", "| `alive` |", "| `held` |", "status unreadable record"),
+    ("what the history is called among the unreadable", "or `state/history.json` for the history", "or `history.json` for the history", "status unreadable id"),
+    ("the fields of the load", "an object of `cpu_idle_percent` and `memory_free_percent`", "an object of `cpu_idle` and `memory_free_percent`", "status load"),
+    ("a key of the example", "\"ticket\": \"3f9a0c5d7e21\",", "\"holder_ticket\": \"3f9a0c5d7e21\",", "status example"),
+    ("a key of a queued ticket in the example", "\"overdue\": false", "\"late\": false", "status example"),
     ("the added reason", "after {seconds}s`", "after {seconds} s`", "sample timeout"),
+    ("the reason behind the first", "`{ahead} ahead in the queue`", "`{ahead} before it in the queue`", "reason behind"),
+    ("the reason when the first waits", "and the first waits: {reason}`", "and the first waits {reason}`", "reason behind the first"),
+    ("the reason of the first ticket", "`its next poll decides`", "`its next poll will decide`", "reason next poll"),
+    ("the reason of a ticket that is passed over", "so it is passed over`", "so it is skipped`", "reason passed over"),
     ("the ignored line", "`sim-lock: ignoring {names}:", "`sim-lock: ignoring {names} :", "line ignored"),
     ("the notice", "the broker's own defaults apply", "the broker's defaults apply", "line unconfigured"),
+    ("the ticket line", "`sim-lock: ticket {id}: place {place}, {estimate}`", "`sim-lock: ticket {id}: at {place}, {estimate}`", "line ticket"),
     ("the cannot-start line", "`sim-lock: {command}: {reason}`", "`sim-lock: {command} - {reason}`", "line cannot start"),
     ("the run-limit line", "of {limit}s and was killed", "of {limit} seconds and was killed", "line run limit"),
+    ("the line for a length not recorded", "`sim-lock: the length of the run was not recorded: {reason}`", "`sim-lock: the run's length was not recorded: {reason}`", "line not recorded"),
+    ("the forms of an estimate", "`no estimate yet`, `a slot is free`", "`no estimate`, `a slot is free`", "estimate forms"),
+    ("the form of an estimate for a late holder", "`any moment now` or", "`very soon` or", "estimate forms"),
+    ("the written form of a duration", "`2m05s` for 125 seconds", "`2m5s` for 125 seconds", "duration"),
 )  # fmt: skip
 
 
@@ -261,11 +471,19 @@ class NegativeControlTest(unittest.TestCase):
         self.changes_are_found(CLIENT_TEXT, CLIENT_CHANGES, client_protocol_differences)
 
     def test_a_file_with_nothing_in_it_differs_in_every_check(self) -> None:
-        self.assertGreaterEqual(len(lock_protocol_differences("")), 9)
-        self.assertGreaterEqual(len(client_protocol_differences("")), 9)
+        for what, checks in (("LOCK-PROTOCOL.md", LOCK_CHECKS), ("PROTOCOL.md", CLIENT_CHECKS)):
+            for check in checks:
+                with self.subTest(file=what, check=check.__name__):
+                    try:
+                        found = check("")
+                    except Missing:
+                        continue  # the check names what it could not find
+                    self.assertTrue(found, "the check passed on a file with nothing in it")
 
     def test_a_change_to_one_thing_is_found_in_that_check_alone(self) -> None:
         found = lock_protocol_differences(LOCK_TEXT.replace("| 75 | the wait reached", "| 76 | the wait reached", 1))
+        self.assertEqual(len(found), 1, found)
+        found = client_protocol_differences(CLIENT_TEXT.replace("has waited 600 seconds", "has waited 300 seconds", 1))
         self.assertEqual(len(found), 1, found)
 
 
@@ -279,6 +497,8 @@ class ConformanceCase(unittest.TestCase):
         self.clock = FakeClock()
         self.machine = FakeMachine(clock=self.clock)
         self.decisions = DecisionStore(self.state)
+        self.tickets = TicketStore(self.state)
+        self.history = HistoryStore(self.state)
         self.family: Optional[SpyFamily] = None
 
     def leaf(
@@ -294,13 +514,34 @@ class ConformanceCase(unittest.TestCase):
         if cpu is not None:
             self.machine.cpu = tuple(cpu)
         self.family = SpyFamily(self.lock, slots=slots, window=window, refuse_takes=refuse_takes)
-        return TakeTimeLeaf(self.family, settle, min_idle, self.machine, self.clock, self.decisions)
+        return TakeTimeLeaf(
+            self.family, settle, min_idle, self.machine, self.clock, self.decisions, self.tickets, self.history
+        )
 
-    def attempt(self, leaf: TakeTimeLeaf) -> object:
-        got = leaf.attempt(APPLICANT)
+    def enter(self, leaf: TakeTimeLeaf, applicant: Applicant = APPLICANT) -> Ticket:
+        """A run's ticket, made as the waiter makes it and held until the test ends."""
+        ticket = leaf.enter(applicant)
+        self.addCleanup(self.close_quietly, ticket.fd)
+        return ticket
+
+    def attempt(self, leaf: TakeTimeLeaf, ticket: Optional[Ticket] = None) -> object:
+        """One attempt, by `ticket` or, with none given, by a ticket made for it."""
+        got = leaf.attempt(ticket or self.enter(leaf))
         if isinstance(got, Admitted):
             self.addCleanup(self.close_quietly, got.fd)
         return got
+
+    def wait_polling(self, seconds: int, leaf: TakeTimeLeaf, *tickets: Ticket) -> None:
+        """Lets `seconds` pass with each of `tickets` polling at every poll period, as a waiter does.
+
+        A CPU sample takes the fake clock's time, so a test that needs the end to the second sets
+        the machine's `sample_seconds` to 0 first.
+        """
+        end = self.clock.now() + seconds
+        while self.clock.now() < end:
+            self.clock.advance(min(Docs.poll_seconds(), end - self.clock.now()))
+            for ticket in tickets:
+                self.attempt(leaf, ticket)
 
     def close_quietly(self, fd: int) -> None:
         try:
@@ -314,6 +555,11 @@ class ConformanceCase(unittest.TestCase):
         assert isinstance(got, Admitted)
         return got.slot
 
+    def assert_waits(self, got: object, reason: str) -> None:
+        self.assertIsInstance(got, Waiting)
+        assert isinstance(got, Waiting)
+        self.assertEqual(got.reason, reason)
+
     def hold(self, *slots: int) -> None:
         for slot in slots:
             hold_in_another_process(self, self.lock if slot == 0 else f"{self.lock}.{slot}")
@@ -325,6 +571,13 @@ class ConformanceCase(unittest.TestCase):
     def write(self, suffix: str, text: str) -> None:
         with open(self.lock + suffix, "w", encoding="utf-8") as handle:
             handle.write(text)
+
+    def written(self, path: str) -> Dict[str, Any]:
+        """The JSON object a record file holds, as the file says it."""
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        assert isinstance(data, dict)
+        return data
 
 
 class AdmissionCase(ConformanceCase):
@@ -339,18 +592,18 @@ class AdmissionCase(ConformanceCase):
 
     def test_the_cpu_check_applies_to_a_lone_run_and_gives_the_files_reason(self) -> None:
         got = self.attempt(self.leaf(cpu=[Measured(49)]))
-        self.assertEqual(got, Waiting(Docs.reason(3).format(idle=49, min_idle=50)))
+        self.assert_waits(got, Docs.reason(3).format(idle=49, min_idle=50))
 
     def test_the_cpu_check_applies_beside_another_run_too(self) -> None:
         self.hold(0)  # no .last-start, so the settle time has passed
         got = self.attempt(self.leaf(cpu=[Measured(10)]))
-        self.assertEqual(got, Waiting(Docs.reason(3).format(idle=10, min_idle=50)))
+        self.assert_waits(got, Docs.reason(3).format(idle=10, min_idle=50))
 
     def test_beside_another_run_a_start_waits_for_the_settle_time_and_samples_nothing(self) -> None:
         self.hold(0)
         self.write(".last-start", f"{EPOCH - 89}\n")
         got = self.attempt(self.leaf())
-        self.assertEqual(got, Waiting(Docs.reason(2).format(settle=90)))
+        self.assert_waits(got, Docs.reason(2).format(settle=90))
         self.assertEqual(self.machine.cpu_calls, 0)
 
     def test_beside_another_run_a_start_90_seconds_after_the_last_goes_ahead(self) -> None:
@@ -366,7 +619,7 @@ class AdmissionCase(ConformanceCase):
         self.hold(0, 1, 2)
         self.write(".last-start", f"{EPOCH - 5}\n")  # unsettled, and the CPU busy, and neither shows
         got = self.attempt(self.leaf(cpu=[Measured(0)]))
-        self.assertEqual(got, Waiting(Docs.reason(1).format(slots=3)))
+        self.assert_waits(got, Docs.reason(1).format(slots=3))
         self.assertEqual(self.machine.cpu_calls, 0)
 
     def test_a_minimum_idle_of_0_skips_the_measurement(self) -> None:
@@ -375,14 +628,14 @@ class AdmissionCase(ConformanceCase):
 
     def test_a_take_that_finds_every_slot_taken_gives_the_all_held_reason(self) -> None:
         got = self.attempt(self.leaf(refuse_takes=1))
-        self.assertEqual(got, Waiting(Docs.reason(5).format(slots=3)))
+        self.assert_waits(got, Docs.reason(5).format(slots=3))
 
     def test_at_most_three_run_at_once(self) -> None:
         leaf = self.leaf()
         for _ in range(3):
             self.assertIsInstance(self.attempt(leaf), Admitted)
             self.clock.advance(100)
-        self.assertEqual(self.attempt(leaf), Waiting(Docs.reason(1).format(slots=3)))
+        self.assert_waits(self.attempt(leaf), Docs.reason(1).format(slots=3))
 
 
 class UnmeasurableIdleFallbackCase(ConformanceCase):
@@ -400,15 +653,18 @@ class UnmeasurableIdleFallbackCase(ConformanceCase):
     def test_a_run_beside_another_waits_with_the_files_reason(self) -> None:
         self.hold(0)
         got = self.attempt(self.leaf(cpu=[Unmeasurable()]))
-        self.assertEqual(got, Waiting(Docs.reason(4)))
+        self.assert_waits(got, Docs.reason(4))
 
     def test_the_reason_never_shows_on_a_lone_run_whatever_the_cpu_does(self) -> None:
         for reading in (Unmeasurable(), Measured(80)):
             with self.subTest(reading=reading):
-                got = self.leaf(cpu=[reading]).attempt(APPLICANT)
+                leaf = self.leaf(cpu=[reading])
+                ticket = leaf.enter(APPLICANT)
+                got = leaf.attempt(ticket)
                 self.assertIsInstance(got, Admitted)
                 assert isinstance(got, Admitted)
                 os.close(got.fd)  # the next run is a lone one again
+                os.close(ticket.fd)
                 self.clock.advance(100)
 
     def test_a_minimum_idle_of_0_needs_no_reading_beside_another_run_either(self) -> None:
@@ -418,13 +674,13 @@ class UnmeasurableIdleFallbackCase(ConformanceCase):
 
     def test_a_lone_run_waits_with_the_client_protocols_reason_when_the_cpu_sample_timed_out(self) -> None:
         got = self.attempt(self.leaf(cpu=[TimedOut(10)]))
-        self.assertEqual(got, Waiting(Docs.added_reason().format(seconds=10)))
+        self.assert_waits(got, Docs.added_reason().format(seconds=10))
         self.assertEqual(self.machine.cpu_calls, 1)
 
     def test_a_run_beside_another_waits_with_the_client_protocols_reason_when_the_sample_timed_out(self) -> None:
         self.hold(0)
         got = self.attempt(self.leaf(cpu=[TimedOut(10)]))
-        self.assertEqual(got, Waiting(Docs.added_reason().format(seconds=10)))
+        self.assert_waits(got, Docs.added_reason().format(seconds=10))
 
     def test_the_client_protocol_says_that_reason_shows_whether_or_not_the_run_is_alone(self) -> None:
         prose = " ".join(section(CLIENT_TEXT, "Reasons").split())
@@ -452,6 +708,12 @@ class WaitingCase(ConformanceCase):
             self.write(".owner" if slot == 0 else f".{slot}.owner", record + "\n")
         return records
 
+    def ticket_line(self, place: int, estimate: str) -> str:
+        """The client protocol's ticket line for the one ticket the run made."""
+        (name,) = os.listdir(self.tickets.directory)
+        identifier = name[: -len(protocol.TICKET_SUFFIX)]
+        return Docs.ticket_line().format(id=identifier, place=place, estimate=estimate)
+
     def test_the_first_failed_attempt_prints_the_waiting_line_and_lists_the_holders_once(self) -> None:
         records = self.write_owners()
         self.hold(0, 1, 2)
@@ -459,9 +721,15 @@ class WaitingCase(ConformanceCase):
         waiter.wait(APPLICANT)
         first, _, gave_up = Docs.waiting_lines()
         reason = Docs.reason(1).format(slots=3)
+        unknown, _, _, _ = Docs.estimates()  # a slot the script holds frees at a time the broker cannot know
         self.assertEqual(
             err.getvalue().splitlines(),
-            [first.format(reason=reason), *["  " + r for r in records], gave_up.format(waited=30, reason=reason)],
+            [
+                first.format(reason=reason),
+                *["  " + r for r in records],
+                self.ticket_line(1, unknown),
+                gave_up.format(waited=30, reason=reason),
+            ],
         )
 
     def test_it_repeats_every_300_seconds_and_gives_up_at_3600_counting_each_attempts_own_time(self) -> None:
@@ -473,11 +741,13 @@ class WaitingCase(ConformanceCase):
         outcome = waiter.wait(APPLICANT)
         first, repeat, gave_up = Docs.waiting_lines()
         reason = Docs.reason(3).format(idle=10, min_idle=50)
+        _, free, _, _ = Docs.estimates()  # a slot is free, and the CPU is what the run waits for
         marks = [309, 617, 925, 1233, 1541, 1849, 2157, 2465, 2773, 3081, 3389]
         self.assertEqual(
             err.getvalue().splitlines(),
             [
                 first.format(reason=reason),
+                self.ticket_line(1, free),
                 *[repeat.format(waited=waited, reason=reason) for waited in marks],
                 gave_up.format(waited=3609, reason=reason),
             ],
@@ -490,9 +760,10 @@ class WaitingCase(ConformanceCase):
         waiter.wait(APPLICANT)
         first, _, gave_up = Docs.waiting_lines()
         reason = Docs.reason(3).format(idle=10, min_idle=50)
+        _, free, _, _ = Docs.estimates()
         self.assertEqual(
             err.getvalue().splitlines(),
-            [first.format(reason=reason), gave_up.format(waited=1002, reason=reason)],
+            [first.format(reason=reason), self.ticket_line(1, free), gave_up.format(waited=1002, reason=reason)],
         )
 
     def test_a_run_admitted_at_its_first_attempt_prints_nothing(self) -> None:
@@ -501,7 +772,50 @@ class WaitingCase(ConformanceCase):
         self.assertIsInstance(outcome, Admitted)
         assert isinstance(outcome, Admitted)
         self.addCleanup(self.close_quietly, outcome.fd)
+        self.addCleanup(self.close_quietly, outcome.ticket.fd)
         self.assertEqual(err.getvalue(), "")
+
+    def test_a_run_behind_another_says_its_place_and_the_estimate_in_the_files_forms(self) -> None:
+        self.hold(0, 1, 2)
+        leaf = self.leaf()
+        self.enter(leaf)  # a run that came first and waits
+        self.clock.advance(1)  # two tickets of one second are told apart by their identifiers, at random
+        waiter, err = self.waiter(leaf, Timing(10, 5, 0))
+        waiter.wait(APPLICANT)
+        unknown, _, _, _ = Docs.estimates()
+        lines = err.getvalue().splitlines()
+        (ticket,) = [line for line in lines if line.startswith(Docs.ticket_line().split("{")[0])]
+        identifier = re.search(r"ticket ([0-9a-f]+):", ticket)
+        assert identifier is not None
+        self.assertEqual(ticket, Docs.ticket_line().format(id=identifier.group(1), place=2, estimate=unknown))
+        self.assertEqual(len(identifier.group(1)), Docs.identifier_digits())
+
+    def test_a_run_waiting_for_a_late_holder_says_the_files_late_form_and_not_that_a_slot_is_free(self) -> None:
+        leaf = self.leaf()
+        for _ in range(3):  # every slot is held by a run of the broker's
+            self.attempt(leaf)
+            self.clock.advance(100)
+        for _ in range(Docs.runs_needed()):  # runs of 50 s, which each of the holders has outlasted
+            self.history.add_run(protocol.KIND_TEST, 50)
+        waiter, err = self.waiter(leaf, Timing(10, 5, 0))
+        waiter.wait(APPLICANT)
+        _, free, late, _ = Docs.estimates()
+        (ticket,) = [line for line in err.getvalue().splitlines() if line.startswith(Docs.ticket_line().split("{")[0])]
+        identifier = re.search(r"ticket ([0-9a-f]+):", ticket)
+        assert identifier is not None
+        self.assertNotEqual(late, free)
+        self.assertEqual(ticket, Docs.ticket_line().format(id=identifier.group(1), place=1, estimate=late))
+
+    def test_a_run_whose_length_cannot_be_recorded_says_so_in_the_files_line_and_keeps_its_status(self) -> None:
+        waiter, err = self.waiter(self.leaf())
+        outcome = waiter.wait(APPLICANT)
+        assert isinstance(outcome, Admitted)
+        self.addCleanup(self.close_quietly, outcome.fd)
+        self.addCleanup(self.close_quietly, outcome.ticket.fd)
+        failure = StateError("cannot write history.json: no space left on device")
+        with mock.patch.object(self.history, "add_run", side_effect=failure):
+            waiter.finish(outcome)
+        self.assertEqual(err.getvalue(), Docs.not_recorded_line().format(reason=failure) + "\n")
 
     def test_a_wait_that_reaches_the_timeout_exits_with_the_files_code_and_the_command_does_not_run(self) -> None:
         self.hold(0, 1, 2)
@@ -510,7 +824,7 @@ class WaitingCase(ConformanceCase):
         script = os.path.join(self.dir, "program.py")
         with open(script, "w", encoding="utf-8") as handle:
             handle.write(programs.LEAVE_A_MARK)
-        applicant = Applicant(pid=1, cwd=self.dir, command=(sys.executable, script, "ran", mark))
+        applicant = dataclasses.replace(APPLICANT, pid=1, cwd=self.dir, command=(sys.executable, script, "ran", mark))
         status = metered_run(waiter, applicant, RunLimits(0, 1))
         self.assertEqual(status, Docs.exit_code("the wait reached"))
         self.assertFalse(os.path.exists(mark))
@@ -876,7 +1190,7 @@ class SharedSlotRuleCase(ConformanceCase):
         self.hold(2)  # a script run, on slot 2 of N = 3, when the broker's c is 2
         self.write(".last-start", f"{EPOCH - 10}\n")
         got = self.attempt(self.leaf(slots=2, window=3))
-        self.assertEqual(got, Waiting(Docs.reason(2).format(settle=90)))
+        self.assert_waits(got, Docs.reason(2).format(settle=90))
 
     def test_the_holder_listing_looks_at_n_slots(self) -> None:
         record = Docs.owner_record(41231, 2, "/tmp/work", "2026-11-25T14:03:11", "xcodebuild test")
@@ -888,7 +1202,7 @@ class SharedSlotRuleCase(ConformanceCase):
     def test_the_all_held_reason_and_the_take_use_the_brokers_count(self) -> None:
         self.hold(0, 1)  # slot 2 is free, and the broker's c is 2
         got = self.attempt(self.leaf(slots=2, window=3))
-        self.assertEqual(got, Waiting(Docs.reason(1).format(slots=2)))
+        self.assert_waits(got, Docs.reason(1).format(slots=2))
         self.assertEqual(self.machine.cpu_calls, 0, "check 1 failed, so nothing was sampled")
 
     def test_a_waiting_broker_run_holds_neither_a_slot_nor_the_gate(self) -> None:
@@ -897,6 +1211,352 @@ class SharedSlotRuleCase(ConformanceCase):
         self.assertFalse(gate_is_held(self.family))
         with self.family.gate():
             self.assertEqual(self.family.probe_all(), (False, False, False))
+
+
+class OrderAmongWaitersCase(ConformanceCase):
+    """Item "Order among waiters": each constraint section 5.6 puts on the broker's order, and the
+    order, the aging and the estimates that `PROTOCOL.md` describes, with their numbers read out of it."""
+
+    def applicant(self, **changes: Any) -> Applicant:
+        return dataclasses.replace(APPLICANT, **changes)
+
+    def two_waiters(self, leaf: TakeTimeLeaf) -> Tuple[Ticket, Ticket]:
+        """Two tickets of one project and session, the second a second after the first."""
+        first = self.enter(leaf)
+        self.clock.advance(1)
+        return first, self.enter(leaf)
+
+    def noting_the_gate(self, owner: object, name: str, seen: List[Tuple[str, bool]]) -> ContextManager[Any]:
+        """A patch of `owner.name` that notes, at each call, whether the gate is held, and calls on."""
+        real = getattr(owner, name)
+        family = self.family
+        assert family is not None
+
+        def noted(*args: Any, **kwargs: Any) -> Any:
+            seen.append((f"{type(owner).__name__}.{name}", gate_is_held(family)))
+            return real(*args, **kwargs)
+
+        return mock.patch.object(owner, name, noted)
+
+    def test_the_order_is_applied_under_the_gate_in_the_same_hold_as_the_admission_checks(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        assert self.family is not None
+        for ticket in self.two_waiters(leaf):
+            with self.subTest(ticket=ticket.record.id), contextlib.ExitStack() as patches:
+                seen: List[Tuple[str, bool]] = []
+                for owner, name in ((self.tickets, "scan"), (self.history, "read"), (self.decisions, "read")):
+                    patches.enter_context(self.noting_the_gate(owner, name, seen))
+                gate = patches.enter_context(mock.patch.object(self.family, "gate", wraps=self.family.gate))
+                leaf.attempt(ticket)
+            self.assertEqual(gate.call_count, 1, "the attempt took the gate more than once")
+            self.assertEqual(
+                sorted(seen),
+                [("DecisionStore.read", True), ("HistoryStore.read", True), ("TicketStore.scan", True)],
+            )
+
+    def test_a_waiter_that_is_not_first_writes_its_tickets_poll_time_reads_the_records_and_leaves_taking_no_sample(
+        self,
+    ) -> None:
+        leaf = self.leaf(cpu=[Measured(80)])  # the first ticket would be admitted
+        first, second = self.two_waiters(leaf)
+        self.clock.advance(7)
+        self.assert_waits(self.attempt(leaf, second), Docs.ahead().format(ahead=1))
+        self.assertEqual(self.machine.cpu_calls, 0)
+        assert self.family is not None
+        self.assertEqual(self.family.names(), ["probe_all"], "the waiter took a slot or wrote a family record")
+        self.assertFalse(gate_is_held(self.family))
+        self.assertEqual(self.written(second.path)[protocol.TICKET_POLLED], second.record.arrived + 7)
+        self.assertEqual(self.written(first.path)[protocol.TICKET_POLLED], first.record.arrived, "the first one's")
+        self.assertIsNone(self.decisions.read(), "the waiter wrote the last decision")
+
+    def test_only_the_first_ticket_writes_the_last_decision_and_the_others_quote_it(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        first, second = self.two_waiters(leaf)
+        busy = Docs.reason(3).format(idle=10, min_idle=50)
+        self.assert_waits(self.attempt(leaf, first), busy)
+        written = self.decisions.read()
+        assert written is not None
+        self.assertEqual((written.decision, written.reason), (protocol.DECISION_WAIT, busy))
+        self.clock.advance(5)
+        self.assert_waits(
+            self.attempt(leaf, second), Docs.ahead_and_the_first_waits().format(ahead=1, reason=busy)
+        )
+        self.assertEqual(self.decisions.read(), written)
+        self.assertEqual(self.machine.cpu_calls, 1, "a waiter behind the first took a sample")
+
+    def test_checks_1_and_2_come_before_the_order_and_the_cpu_check_is_the_first_tickets_alone(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        first, second = self.two_waiters(leaf)
+        with self.subTest(check=3):
+            busy = Docs.reason(3).format(idle=10, min_idle=50)
+            self.assert_waits(self.attempt(leaf, first), busy)
+            self.assert_waits(
+                self.attempt(leaf, second), Docs.ahead_and_the_first_waits().format(ahead=1, reason=busy)
+            )
+        self.hold(0)
+        self.write(".last-start", f"{self.clock.now() - 5}\n")
+        with self.subTest(check=2):
+            for ticket in (first, second):
+                self.assert_waits(self.attempt(leaf, ticket), Docs.reason(2).format(settle=90))
+        self.hold(1, 2)
+        with self.subTest(check=1):
+            for ticket in (first, second):
+                self.assert_waits(self.attempt(leaf, ticket), Docs.reason(1).format(slots=3))
+
+    def test_a_take_that_finds_no_slot_leaves_the_ticket_first_and_its_next_attempt_takes_it(self) -> None:
+        leaf = self.leaf(refuse_takes=1)
+        first, second = self.two_waiters(leaf)
+        failed = Docs.reason(5).format(slots=3)
+        self.assert_waits(self.attempt(leaf, first), failed)
+        self.assert_waits(
+            self.attempt(leaf, second), Docs.ahead_and_the_first_waits().format(ahead=1, reason=failed)
+        )
+        self.assertEqual(self.slot_of(self.attempt(leaf, first)), 0)
+
+    def test_waiting_broker_runs_hold_neither_a_slot_nor_the_gate_so_a_script_waiter_takes_any_free_slot(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        for ticket in self.two_waiters(leaf):
+            self.assertIsInstance(self.attempt(leaf, ticket), Waiting)
+        assert self.family is not None
+        self.assertFalse(gate_is_held(self.family))
+        script = Family(self.lock, slots=3, window=3)
+        taken: List[int] = []
+        for _ in range(3):
+            with script.gate():
+                got = script.take_lowest_free()
+            assert got is not None, "a slot a waiting broker run holds"
+            self.addCleanup(self.close_quietly, got[1])
+            taken.append(got[0])
+        self.assertEqual(taken, [0, 1, 2])
+
+    def test_an_interactive_ticket_goes_before_a_batch_ticket_that_came_first(self) -> None:
+        leaf = self.leaf(cpu=[Measured(80)])
+        batch = self.enter(leaf)
+        self.clock.advance(1)
+        interactive = self.enter(leaf, self.applicant(klass=protocol.CLASS_INTERACTIVE, kind="drive"))
+        self.assert_waits(self.attempt(leaf, batch), Docs.ahead().format(ahead=1))
+        self.assertIsInstance(self.attempt(leaf, interactive), Admitted)
+
+    def test_a_project_granted_a_slot_less_recently_goes_before_one_granted_more_recently(self) -> None:
+        leaf = self.leaf(cpu=[Measured(80)])
+        owner = self.applicant(project="/p/owner", session="owner")
+        self.assertIsInstance(self.attempt(leaf, self.enter(leaf, owner)), Admitted)  # the owner's turn
+        self.clock.advance(100)
+        again = self.enter(leaf, owner)  # the owner's next ticket, which came first
+        self.clock.advance(1)
+        other = self.enter(leaf, self.applicant(project="/p/other", session="other"))
+        self.assert_waits(self.attempt(leaf, again), Docs.ahead().format(ahead=1))
+        self.assertIsInstance(self.attempt(leaf, other), Admitted)
+
+    def test_a_batch_ticket_that_has_waited_the_files_seconds_behind_a_later_interactive_grant_goes_first(self) -> None:
+        aging = Docs.aging_seconds()
+        leaf = self.leaf(cpu=[Measured(80)])
+        batch = self.enter(leaf, self.applicant(project="/p/batch", session="batch"))
+        self.clock.advance(1)
+        interactive = self.applicant(klass=protocol.CLASS_INTERACTIVE, kind="drive", project="/p/i", session="i")
+        self.assertIsInstance(self.attempt(leaf, self.enter(leaf, interactive)), Admitted)  # arrived after the batch one
+        queued = self.enter(leaf, interactive)
+        self.machine.cpu = (Measured(10),)  # from here on nobody is admitted, and the order shows
+        self.machine.sample_seconds = 0  # so that the clock reads the second the test sets
+        busy = Docs.reason(3).format(idle=10, min_idle=50)
+        behind_the_queued = Docs.ahead_and_the_first_waits().format(ahead=1, reason=busy)
+        self.wait_polling(batch.record.arrived + aging - 1 - self.clock.now(), leaf, queued)  # the first, which waits
+        self.assert_waits(self.attempt(leaf, batch), behind_the_queued)  # a second short of aging
+        self.clock.advance(1)
+        self.assert_waits(self.attempt(leaf, batch), busy)  # the first, which samples
+        self.assert_waits(self.attempt(leaf, queued), behind_the_queued)
+
+    def test_a_ticket_whose_latest_poll_is_more_than_the_files_periods_old_is_passed_over_until_it_polls(self) -> None:
+        polls, seconds = Docs.passed_over_polls(), Docs.passed_over_seconds()
+        self.assertEqual(polls * Docs.poll_seconds(), seconds)
+        busy = Docs.reason(3).format(idle=10, min_idle=50)
+        leaf = self.leaf(cpu=[Measured(10)])
+        first, second = self.two_waiters(leaf)  # the first one's client polls no more
+        self.clock.advance(seconds - 1)  # its latest poll is `seconds` old, which is not more than that
+        self.assert_waits(self.attempt(leaf, second), Docs.ahead().format(ahead=1))
+        self.clock.advance(1)
+        self.assert_waits(self.attempt(leaf, second), busy)  # more than that: the second is first, and samples
+        self.assertTrue(os.path.exists(first.path), "the passed-over ticket lost its record")
+        self.assertEqual([seen.alive for seen in self.tickets.scan() if seen.id == first.record.id], [True])
+        self.assert_waits(self.attempt(leaf, first), busy)  # its own poll puts it first again
+        self.assert_waits(
+            self.attempt(leaf, second), Docs.ahead_and_the_first_waits().format(ahead=1, reason=busy)
+        )
+
+    def test_a_ticket_whose_latest_poll_is_after_the_reading_is_not_before_it_and_is_not_passed_over(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        first, second = self.two_waiters(leaf)
+        self.clock.advance(-(Docs.passed_over_seconds() + 100))  # the clock jumps back: the first's poll is ahead
+        self.assert_waits(self.attempt(leaf, second), Docs.ahead().format(ahead=1))
+        self.assertEqual([seen.alive for seen in self.tickets.scan() if seen.id == first.record.id], [True])
+
+    def test_a_passed_over_ticket_goes_ahead_of_no_ticket_and_no_estimate_counts_it(self) -> None:
+        length = 1000
+        leaf = self.leaf()
+        granted: List[int] = []
+        for _ in range(3):  # every slot is held by a run of the broker's
+            got = self.attempt(leaf)
+            assert isinstance(got, Admitted) and got.ticket.record.granted is not None
+            granted.append(got.ticket.record.granted)
+            self.clock.advance(100)
+        for _ in range(Docs.runs_needed()):
+            self.history.add_run(protocol.KIND_TEST, length)
+        self.enter(leaf)  # a ticket ahead of the next one, whose client polls no more
+        self.clock.advance(1)
+        waiting = self.enter(leaf)
+        now = self.clock.now()
+        got = self.attempt(leaf, waiting)
+        assert isinstance(got, Waiting)
+        self.assertEqual(got.estimate, length - (now - granted[1]), "behind the first, it takes the next slot")
+        self.wait_polling(Docs.passed_over_seconds() + 1, leaf, waiting)
+        now = self.clock.now()
+        got = self.attempt(leaf, waiting)
+        assert isinstance(got, Waiting)
+        self.assertEqual(got.estimate, length - (now - granted[0]), "the passed-over ticket takes no slot")
+        self.assertEqual(got.place, 1)
+
+    def test_a_ticket_has_an_estimate_once_the_history_holds_the_files_number_of_runs_of_its_kind(self) -> None:
+        needed = Docs.runs_needed()
+        length = 1000
+        leaf = self.leaf()
+        granted: List[int] = []
+        for _ in range(3):  # every slot is held by a run of the broker's
+            got = self.attempt(leaf)
+            assert isinstance(got, Admitted) and got.ticket.record.granted is not None
+            granted.append(got.ticket.record.granted)
+            self.clock.advance(100)
+        waiting = self.enter(leaf)
+        for _ in range(needed - 1):
+            leaf.finish(waiting, length)
+        got = leaf.attempt(waiting)
+        assert isinstance(got, Waiting)
+        self.assertIsNone(got.estimate, f"an estimate from {needed - 1} runs")
+        leaf.finish(waiting, length)
+        now = self.clock.now()
+        got = leaf.attempt(waiting)
+        assert isinstance(got, Waiting)
+        self.assertEqual(got.estimate, min(max(0, length - (now - at)) for at in granted))
+
+
+class RecordsCase(ConformanceCase):
+    """Item "Records": the ticket and the history the code writes have the fields `PROTOCOL.md` lists."""
+
+    def test_a_ticket_record_has_the_files_fields_and_is_named_by_its_identifier(self) -> None:
+        ticket = self.enter(self.leaf())
+        data = self.written(ticket.path)
+        self.assertEqual(list(data), Docs.fields("A ticket"))
+        self.assertEqual(os.path.basename(ticket.path), data[protocol.TICKET_ID] + ".json")
+        self.assertRegex(data[protocol.TICKET_ID], "^[0-9a-f]{%d}$" % Docs.identifier_digits())
+        self.assertIn(data[protocol.TICKET_CLASS], Docs.values("A ticket", protocol.TICKET_CLASS))
+        for field in (protocol.TICKET_DEVICE, protocol.TICKET_SLOT, protocol.TICKET_GRANTED):
+            self.assertIsNone(data[field], field)  # the fields the file says are null
+        self.assertEqual(data[protocol.TICKET_POLLED], data[protocol.TICKET_ARRIVED])  # the first poll is not yet
+
+    def test_a_poll_is_written_into_the_same_file_whole(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        ticket = self.enter(leaf)
+        before = os.stat(ticket.path).st_ino
+        self.clock.advance(7)
+        self.assertIsInstance(self.attempt(leaf, ticket), Waiting)
+        data = self.written(ticket.path)
+        self.assertEqual(os.stat(ticket.path).st_ino, before)
+        self.assertEqual(list(data), Docs.fields("A ticket"))
+        self.assertEqual(data[protocol.TICKET_POLLED], data[protocol.TICKET_ARRIVED] + 7)
+        self.assertEqual([seen.alive for seen in self.tickets.scan()], [True])  # the flock stayed
+
+    def test_the_grant_is_written_into_the_same_file_whole(self) -> None:
+        leaf = self.leaf()
+        ticket = self.enter(leaf)
+        before = os.stat(ticket.path).st_ino
+        got = self.attempt(leaf, ticket)
+        assert isinstance(got, Admitted)
+        data = self.written(ticket.path)
+        self.assertEqual(os.stat(ticket.path).st_ino, before)
+        self.assertEqual(list(data), Docs.fields("A ticket"))
+        self.assertEqual((data[protocol.TICKET_SLOT], data[protocol.TICKET_GRANTED]), (got.slot, EPOCH + 1))
+
+    def test_the_record_of_a_dead_ticket_stays(self) -> None:
+        ticket = self.leaf().enter(APPLICANT)
+        os.close(ticket.fd)  # the maker ends
+        self.assertTrue(os.path.exists(ticket.path))
+        (seen,) = self.tickets.scan()
+        self.assertFalse(seen.alive)
+
+    def test_the_history_has_the_files_fields_and_keeps_the_files_numbers(self) -> None:
+        os.makedirs(self.state, exist_ok=True)
+        grants, runs = Docs.grants_kept(), Docs.runs_kept()
+        for number in range(grants + 5):
+            self.history.add_grant(Grant(EPOCH + number, protocol.CLASS_BATCH, "/p", "s", EPOCH))
+        for number in range(runs + 5):
+            self.history.add_run(protocol.KIND_TEST, number)
+        data = self.written(self.history.path)
+        self.assertEqual(list(data), Docs.fields("The history"))
+        self.assertEqual(len(data[protocol.HISTORY_GRANTS]), grants)
+        self.assertEqual(list(data[protocol.HISTORY_GRANTS][0]), Docs.values("The history", protocol.HISTORY_GRANTS))
+        self.assertEqual(data[protocol.HISTORY_GRANTS][0][protocol.GRANT_AT], EPOCH + 5)  # oldest first
+        self.assertEqual(data[protocol.HISTORY_RUNS], {protocol.KIND_TEST: list(range(5, runs + 5))})
+
+
+class StatusObjectCase(ConformanceCase):
+    """Item "The status object": `status --json` prints the fields `PROTOCOL.md` lists, in its order."""
+
+    def test_the_object_its_slots_tickets_and_records_have_the_files_fields(self) -> None:
+        root = open_root(os.path.join(self.dir, "root"), 12)
+        leaf = root.leaf(self.machine, self.clock)
+        running = leaf.enter(APPLICANT)
+        self.addCleanup(self.close_quietly, running.fd)
+        got = leaf.attempt(running)
+        assert isinstance(got, Admitted)
+        self.addCleanup(self.close_quietly, got.fd)
+        script_slot = f"{root.config.family}.1"
+        os.makedirs(os.path.dirname(script_slot), exist_ok=True)
+        with open(f"{script_slot}.owner", "w", encoding="utf-8") as handle:
+            handle.write("pid=77 slot=1 cwd=/script started=2026-11-26T17:54:50 command=xcodebuild test\n")
+        hold_in_another_process(self, script_slot)
+        stale = leaf.enter(dataclasses.replace(APPLICANT, session="session-3"))  # whose client polls no more
+        self.addCleanup(self.close_quietly, stale.fd)
+        self.clock.advance(Docs.passed_over_seconds() + 1)
+        waiting = leaf.enter(dataclasses.replace(APPLICANT, session="session-2"))
+        self.addCleanup(self.close_quietly, waiting.fd)
+        with open(os.path.join(os.path.dirname(waiting.path), "0a1b2c3d4e5f.json"), "w", encoding="utf-8") as handle:
+            handle.write("not json")
+        with open(os.path.join(root.state_dir, protocol.HISTORY_FILE), "w", encoding="utf-8") as handle:
+            handle.write("not json")
+        out = io.StringIO()
+        status(root, out, self.machine, self.clock, as_json=True)
+        data = json.loads(out.getvalue())
+        title = "The status object"
+        self.assertEqual(list(data), Docs.fields(title))
+        self.assertEqual(data[protocol.STATUS_NOW], self.clock.now())
+        self.assertEqual(list(data[protocol.STATUS_LOAD]), Docs.values(title, protocol.STATUS_LOAD)[:2])
+        holders = {slot[protocol.SLOT_HOLDER] for slot in data[protocol.STATUS_SLOTS]}
+        self.assertEqual(holders, set(Docs.values(title, protocol.SLOT_HOLDER, 1)))
+        for what, key, table in (
+            ("slot", protocol.STATUS_SLOTS, 1),
+            ("queued ticket", protocol.STATUS_QUEUE, 2),
+            ("unreadable record", protocol.STATUS_UNREADABLE, 3),
+        ):
+            self.assertTrue(data[key], f"the object lists no {what}")
+            for entry in data[key]:
+                with self.subTest(what=what):
+                    self.assertEqual(list(entry), Docs.fields(title, table))
+        self.assertEqual(list(data[protocol.STATUS_DECISION]), Docs.fields("The last decision"))
+        self.assertEqual([item[protocol.UNREADABLE_ALIVE] for item in data[protocol.STATUS_UNREADABLE]], [False, False])
+        self.assertIn(protocol.UNREADABLE_HISTORY, Docs.values(title, protocol.TICKET_ID, 3))
+        self.assertEqual(
+            [item[protocol.TICKET_ID] for item in data[protocol.STATUS_UNREADABLE]],
+            ["0a1b2c3d4e5f", protocol.UNREADABLE_HISTORY],
+        )
+        waits, passed_over = data[protocol.STATUS_QUEUE]  # the ticket in the order, then the one passed over
+        self.assertEqual(waits[protocol.TICKET_ID], waiting.record.id)
+        self.assertEqual(passed_over[protocol.TICKET_ID], stale.record.id)
+        self.assertIsNone(passed_over[protocol.QUEUE_PLACE])
+        self.assertIsNone(passed_over[protocol.QUEUE_ESTIMATE])
+        self.assertEqual(
+            passed_over[protocol.QUEUE_REASON],
+            Docs.passed_over().format(seconds=data[protocol.STATUS_NOW] - stale.record.polled),
+        )
+        self.assertEqual([waits[protocol.QUEUE_PLACE], waits[protocol.QUEUE_OVERDUE]], [1, False])
 
 
 if __name__ == "__main__":

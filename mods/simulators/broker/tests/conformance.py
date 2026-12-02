@@ -15,6 +15,7 @@ writes each as `{name}`: the files' names for them are mapped to the code's belo
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from typing import Callable, Dict, List, Mapping, Sequence, Tuple
@@ -73,18 +74,33 @@ def section(text: str, title: str) -> str:
     return "\n".join(lines[start:])
 
 
-def first_table(block: str, minimum_rows: int = 1) -> List[Row]:
-    """The rows of the first table in `block`, without its header and its rule."""
+def tables(block: str) -> List[List[Row]]:
+    """The rows of each table in `block`, in order, each without its header and its rule."""
+    found: List[List[Row]] = []
     rows: List[Row] = []
     for line in block.splitlines():
         if line.startswith("|"):
             rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
         elif rows:
-            break
-    body = rows[2:]
+            found.append(rows[2:])
+            rows = []
+    if rows:
+        found.append(rows[2:])
+    return found
+
+
+def first_table(block: str, minimum_rows: int = 1) -> List[Row]:
+    """The rows of the first table in `block`, without its header and its rule."""
+    found = tables(block)
+    body = found[0] if found else []
     if len(body) < minimum_rows:
         raise Missing(f"a table of at least {minimum_rows} rows was expected, and {len(body)} found")
     return body
+
+
+def flat(block: str) -> str:
+    """The text of `block` on one line, its line breaks and runs of spaces made single spaces."""
+    return " ".join(block.split())
 
 
 def spans(cell: str) -> List[str]:
@@ -377,6 +393,38 @@ def check_lock_exit_codes(text: str) -> List[str]:
     return exit_codes(first_table(section(text, "5.5 Exit codes"), 6), phrases, "section 5.5 exit")
 
 
+# What section 5.6 binds the broker's order to, one clause each, as the section words them. The
+# script gives no waiter precedence, so these are constraints on the broker and no facts about the
+# script; the conformance cases of "Order among waiters" drive the broker through each of them.
+ORDER_CONSTRAINTS = (
+    "the broker applies its order under the gate, in the same hold as the admission checks",
+    "a waiter that is not first writes its ticket's poll time, reads the records, probes each slot and ticket, "
+    "and leaves, taking no sample",
+    "admission still follows sections 2 and 3",
+    "the broker never holds a slot, and holds the gate only for one try, never across a waiter's wait, "
+    "so a script waiter can take any free slot",
+)
+
+
+def order_constraints(text: str) -> List[str]:
+    """The clauses of the constraints on the broker that section 5.6 lists, in its order."""
+    paragraph = re.search(
+        r"Constraints on the broker, not facts about the script: (.*)\.$",
+        flat(section(text, "5.6 Order among waiters")),
+    )
+    if paragraph is None:
+        raise Missing("section 5.6 lists no constraints on the broker")
+    return [clause.strip().removeprefix("and ") for clause in paragraph.group(1).split(";")]
+
+
+def check_lock_order(text: str) -> List[str]:
+    found: List[str] = []
+    doc = {str(number): clause for number, clause in enumerate(order_constraints(text), start=1)}
+    code = {str(number): clause for number, clause in enumerate(ORDER_CONSTRAINTS, start=1)}
+    compare(found, "section 5.6 constraint", doc, code)
+    return found
+
+
 LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_lock_defaults,
     check_lock_files,
@@ -387,6 +435,7 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_lock_fallback_decided,
     check_lock_waiting_lines,
     check_lock_exit_codes,
+    check_lock_order,
 )
 
 # The checks of PROTOCOL.md --------------------------------------------------------------------------
@@ -394,10 +443,20 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
 
 def check_client_version(text: str) -> List[str]:
     found: List[str] = []
-    stated = re.search(r"The protocol's version is (\d+)\.", section(text, "Version"))
+    block = section(text, "Version")
+    stated = re.search(r"The protocol's version is (\d+)\.", block)
     if stated is None:
         raise Missing("no version is stated")
     compare(found, "the version", {"number": int(stated.group(1))}, {"number": protocol.PROTOCOL_VERSION})
+    joined = re.search(r"Joined in version 1: (.*?)\.(?: |$)", flat(block))
+    if joined is None:
+        raise Missing("the version's section does not say what joined version 1")
+    compare(
+        found,
+        "joined in version 1",
+        {"paths": tuple(spans(joined.group(1)))},
+        {"paths": protocol.JOINED_VERSION_1},
+    )
     return found
 
 
@@ -411,6 +470,9 @@ def check_client_verbs(text: str) -> List[str]:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_CONFIGURE][0])))
         wanted = {"--" + key.replace("_", "-") for key in protocol.CONFIG_KEYS}
         compare(found, "configure option", {o: True for o in options}, {o: True for o in wanted})
+    if protocol.VERB_STATUS in usage:
+        options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_STATUS][0])))
+        compare(found, "status option", {o: True for o in options}, {protocol.STATUS_JSON_OPTION: True})
     if protocol.VERB_HELP in usage:
         compare(
             found,
@@ -423,16 +485,20 @@ def check_client_verbs(text: str) -> List[str]:
 
 def check_client_environment(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "The environment"), 5)
+    rows = first_table(section(text, "The environment"), 6)
     variables = {span_of(row[0]): row for row in rows}
     code = {
         protocol.STATE_ROOT_SETTING,
         protocol.HOME_VARIABLE,
         protocol.PWD_VARIABLE,
+        protocol.SESSION_VARIABLE,
         protocol.FAMILY_VARIABLE,
         protocol.IGNORED_VARIABLE_PREFIX + "*",
     }
     compare(found, "variable", {v: True for v in variables}, {v: True for v in code})
+    session = variables.get(protocol.SESSION_VARIABLE)
+    if session is not None and "parent process" not in session[1]:
+        found.append("the session variable's row does not say that the parent process stands in for it")
     home = variables.get(protocol.HOME_VARIABLE)
     if home is not None:
         compare(
@@ -449,12 +515,14 @@ def check_client_environment(text: str) -> List[str]:
 
 def check_client_root(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "The state root"), 4)
+    rows = first_table(section(text, "The state root"), 6)
     code = {
         protocol.CONFIG_FILE,
         f"{protocol.FAMILY_DIRECTORY}/{protocol.FAMILY_FILE}",
         protocol.STATE_DIRECTORY,
         f"{protocol.STATE_DIRECTORY}/{protocol.LAST_DECISION_FILE}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.TICKETS_DIRECTORY}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.HISTORY_FILE}",
     }
     compare(found, "root path", {span_of(r[0]): True for r in rows}, {p: True for p in code})
     return found
@@ -545,35 +613,225 @@ def check_client_last_decision(text: str) -> List[str]:
     return found
 
 
+def check_client_queue(text: str) -> List[str]:
+    found: List[str] = []
+    block = flat(section(text, "The queue"))
+    stated = {
+        "poll": (r"start (\d+) seconds plus the attempt's own time apart", protocol.POLL_SECONDS),
+        "passed-over polls": (r"more than (\d+) poll periods", protocol.PASSED_OVER_POLLS),
+        "passed-over seconds": (r"poll periods \((\d+) seconds\)", protocol.PASSED_OVER_SECONDS),
+        "aging": (r"has waited (\d+) seconds", protocol.AGING_SECONDS),
+        "history needed": (r"at least (\d+) runs of its kind", protocol.MIN_HISTORY_RUNS),
+    }
+    doc: Dict[str, object] = {}
+    for name, (pattern, _) in stated.items():
+        number = re.search(pattern, block)
+        if number is None:
+            raise Missing(f"the queue gives no number for its {name}")
+        doc[name] = int(number.group(1))
+    compare(found, "the queue's number", doc, {name: number for name, (_, number) in stated.items()})
+    classes = re.search(r"of a class, `(\w+)` or `(\w+)`", block)
+    if classes is None:
+        raise Missing("the queue names no classes")
+    compare(found, "class", {"names": classes.groups()}, {"names": protocol.CLASSES})
+    section(text, "The order")
+    section(text, "Estimates")
+    if protocol.SESSION_VARIABLE not in section(text, "Session and project"):
+        found.append(f"the session's section does not name {protocol.SESSION_VARIABLE}")
+    return found
+
+
+def check_client_ticket(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "A ticket")
+    rows = first_table(block, len(protocol.TICKET_KEYS))
+    fields = {span_of(row[0]): row for row in rows}
+    if [span_of(row[0]) for row in rows] != list(protocol.TICKET_KEYS):
+        found.append(f"ticket fields are listed as {list(fields)}, and the code writes {list(protocol.TICKET_KEYS)}")
+    values = {
+        protocol.TICKET_CLASS: list(protocol.CLASSES),
+        protocol.TICKET_NEEDS_SLOT: ["true", "false"],
+    }
+    for field, wanted in values.items():
+        if field in fields and spans(fields[field][1]) != wanted:
+            found.append(f"the ticket field {field!r} says {spans(fields[field][1])}, and the code {wanted}")
+    for field in (protocol.TICKET_DEVICE, protocol.TICKET_SLOT, protocol.TICKET_GRANTED):
+        if field in fields and "null" not in spans(fields[field][1]):
+            found.append(f"the ticket field {field!r} does not say when it is null")
+    digits = re.search(r"(\d+) lowercase hexadecimal digits", flat(block))
+    if digits is None:
+        raise Missing("the ticket's identifier is not described")
+    compare(found, "ticket identifier", {"digits": int(digits.group(1))}, {"digits": protocol.TICKET_ID_DIGITS})
+    return found
+
+
+def check_client_history(text: str) -> List[str]:
+    found: List[str] = []
+    rows = first_table(section(text, "The history"), 2)
+    fields = {span_of(row[0]): row for row in rows}
+    wanted = [protocol.HISTORY_GRANTS, protocol.HISTORY_RUNS]
+    if list(fields) != wanted:
+        found.append(f"history fields are listed as {list(fields)}, and the code writes {wanted}")
+    kept = {
+        protocol.HISTORY_GRANTS: (r"latest (\d+) grants", protocol.HISTORY_GRANTS_KEPT),
+        protocol.HISTORY_RUNS: (r"latest (\d+) runs", protocol.HISTORY_RUNS_KEPT),
+    }
+    for field, (pattern, count) in kept.items():
+        if field not in fields:
+            continue
+        number = re.search(pattern, fields[field][1])
+        if number is None:
+            raise Missing(f"the history's {field} do not say how many are kept")
+        compare(found, "history kept", {field: int(number.group(1))}, {field: count})
+    grants = fields.get(protocol.HISTORY_GRANTS)
+    if grants is not None and spans(grants[1]) != list(protocol.GRANT_KEYS):
+        found.append(f"a grant is listed as {spans(grants[1])}, and the code writes {list(protocol.GRANT_KEYS)}")
+    return found
+
+
+def _keys(found: List[str], what: str, data: object, code: Sequence[str]) -> None:
+    """Notes an object of the status example whose keys are not the code's, in the code's order."""
+    keys = list(data) if isinstance(data, dict) else data
+    if keys != list(code):
+        found.append(f"status example {what}: its keys are {keys!r}, and the code's {list(code)}")
+
+
+def check_client_status(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "The status object")
+    parts = tables(block)
+    if len(parts) < 4:
+        raise Missing(f"four tables were expected, and {len(parts)} found")
+    for what, table, code in (
+        ("object", parts[0], protocol.STATUS_KEYS),
+        ("slot", parts[1], protocol.SLOT_KEYS),
+        ("queued ticket", parts[2], protocol.QUEUE_KEYS),
+        ("unreadable record", parts[3], protocol.UNREADABLE_KEYS),
+    ):
+        listed = [name for row in table for name in spans(row[0])]
+        if listed != list(code):
+            found.append(f"status {what}: the file lists {listed}, and the code {list(code)}")
+    top = {span_of(row[0]): row for row in parts[0]}
+    load = top.get(protocol.STATUS_LOAD)
+    if load is not None and spans(load[1]) != [*protocol.LOAD_KEYS, "null"]:
+        found.append(f"status load says {spans(load[1])}, and the code {[*protocol.LOAD_KEYS, 'null']}")
+    holder = {span_of(row[0]): row for row in parts[1]}.get(protocol.SLOT_HOLDER)
+    if holder is not None and spans(holder[1]) != list(protocol.HOLDERS):
+        found.append(f"status holder says {spans(holder[1])}, and the code {list(protocol.HOLDERS)}")
+    queued = {span_of(row[0]): row for row in parts[2]}
+    for field, wanted in (
+        (protocol.QUEUE_PLACE, ["null"]),
+        (protocol.QUEUE_ESTIMATE, ["null"]),
+        (protocol.QUEUE_OVERDUE, ["true", "false"]),
+    ):
+        if field in queued and spans(queued[field][1]) != wanted:
+            found.append(f"status queued {field} says {spans(queued[field][1])}, and the code {wanted}")
+    unreadable = {span_of(row[0]): row for row in parts[3]}
+    alive = unreadable.get(protocol.UNREADABLE_ALIVE)
+    if alive is not None and spans(alive[1]) != ["true", "false"]:
+        found.append(f"status alive says {spans(alive[1])}, and the code ['true', 'false']")
+    identifier = unreadable.get(protocol.TICKET_ID)
+    if identifier is not None and protocol.UNREADABLE_HISTORY not in spans(identifier[1]):
+        found.append(f"status unreadable id does not give {protocol.UNREADABLE_HISTORY!r} for the history")
+    example = re.search(r"```json\n(.*?)\n```", block, re.DOTALL)
+    if example is None:
+        raise Missing("the status object has no example")
+    try:
+        data = json.loads(example.group(1))
+    except ValueError as err:
+        found.append(f"status example: it is not JSON: {err}")
+        return found
+    members = data if isinstance(data, dict) else {}
+    _keys(found, "object", data, protocol.STATUS_KEYS)
+    _keys(found, "load", members.get(protocol.STATUS_LOAD), protocol.LOAD_KEYS)
+    _keys(found, "last decision", members.get(protocol.STATUS_DECISION), protocol.RECORD_KEYS)
+    for what, key, code in (
+        ("slot", protocol.STATUS_SLOTS, protocol.SLOT_KEYS),
+        ("queued ticket", protocol.STATUS_QUEUE, protocol.QUEUE_KEYS),
+        ("unreadable record", protocol.STATUS_UNREADABLE, protocol.UNREADABLE_KEYS),
+    ):
+        shown = members.get(key)
+        if not isinstance(shown, list) or not shown:
+            found.append(f"status example {what}: the example shows none")
+            continue
+        for entry in shown:
+            _keys(found, what, entry, code)
+    for slot in members.get(protocol.STATUS_SLOTS) or []:
+        if isinstance(slot, dict) and slot.get(protocol.SLOT_HOLDER) not in protocol.HOLDERS:
+            found.append(f"status example holder: {slot.get(protocol.SLOT_HOLDER)!r} is none of {list(protocol.HOLDERS)}")
+    return found
+
+
 def check_client_reasons(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Reasons"), 1)
-    compare(
-        found,
-        "reason",
-        {"sample timeout": span_of(rows[0][1])},
-        {"sample timeout": protocol.REASON_SAMPLE_TIMED_OUT},
-    )
+    rows = first_table(section(text, "Reasons"), 5)
+    phrases = {
+        "outlasted the machine adapter's timeout": "sample timeout",
+        "is not a wait or there is none": "behind",
+        "is a wait": "behind the first",
+        "the status shows the first ticket": "next poll",
+        "is passed over": "passed over",
+    }
+    doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "reason", found)
+    code = {
+        "sample timeout": protocol.REASON_SAMPLE_TIMED_OUT,
+        "behind": protocol.REASON_BEHIND,
+        "behind the first": protocol.REASON_BEHIND_THE_FIRST,
+        "next poll": protocol.REASON_NEXT_POLL,
+        "passed over": protocol.REASON_PASSED_OVER,
+    }
+    compare(found, "reason", doc, code)
     return found
 
 
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Lines on stderr"), 4)
+    block = section(text, "Lines on stderr")
+    rows = first_table(block, 6)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
+        "the first failed attempt": "ticket",
         "cannot be started": "cannot start",
         "ran over the run limit": "run limit",
+        "could not be put in the history": "not recorded",
     }
     doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "stderr", found)
     code = {
         "ignored": protocol.LINE_IGNORED,
         "unconfigured": protocol.NOTICE_UNCONFIGURED,
+        "ticket": protocol.LINE_TICKET,
         "cannot start": protocol.LINE_CANNOT_START,
         "run limit": protocol.LINE_RUN_LIMIT,
+        "not recorded": protocol.LINE_NOT_RECORDED,
     }
     compare(found, "line", doc, code)
+    prose = flat(block)
+    forms = re.search(r"`\{estimate\}` is `([^`]+)`, `([^`]+)`, `([^`]+)` or `([^`]+)`", prose)
+    if forms is None:
+        raise Missing("the lines do not say what {estimate} is")
+    compare(
+        found,
+        "estimate",
+        {"forms": forms.groups()},
+        {
+            "forms": (
+                protocol.ESTIMATE_UNKNOWN,
+                protocol.ESTIMATE_NOW,
+                protocol.ESTIMATE_OVERDUE,
+                protocol.ESTIMATE_KNOWN,
+            )
+        },
+    )
+    lengths = re.findall(r"`(\w+)` for (\d+) seconds", prose)
+    if len(lengths) < 3:
+        raise Missing(f"three examples of a {{duration}} were expected, and {len(lengths)} found")
+    compare(
+        found,
+        "duration",
+        {seconds: written for written, seconds in lengths},
+        {seconds: protocol.duration_text(int(seconds)) for _, seconds in lengths},
+    )
     return found
 
 
@@ -582,9 +840,13 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_verbs,
     check_client_environment,
     check_client_root,
+    check_client_queue,
     check_client_exit_codes,
     check_client_configuration,
     check_client_last_decision,
+    check_client_ticket,
+    check_client_history,
+    check_client_status,
     check_client_reasons,
     check_client_lines,
 )

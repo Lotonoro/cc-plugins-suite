@@ -3,13 +3,19 @@
 `LOCK-PROTOCOL.md` states the lock family the broker shares with pango's `sim-lock.sh`, and
 `PROTOCOL.md` states the client contract. The conformance test reads both files and fails when
 one of them differs from a constant here. A `{name}` in a text below stands for the value the
-broker puts there, where the script's own texts write `%s` or `${name}`.
+broker puts there, where the script's own texts write `%s` or `${name}`. The two functions at the
+end put a number into the published words of a wait, beside the texts they make them from.
 """
 
 from __future__ import annotations
 
-# The protocol's version, which `PROTOCOL.md` states. A change to the state directory's layout or to
-# a record's form is a breaking change, and raises it.
+from typing import Optional
+
+# The protocol's version, which `PROTOCOL.md` states. A change to the state directory's layout, or to
+# the form or the place of a record that an earlier client reads or writes, is a breaking change, and
+# raises it. A record, a file or a directory that no earlier client reads or writes is an addition,
+# which keeps it: JOINED_VERSION_1 below joined version 1 so. No field is ever added to a
+# record an earlier client reads, the last decision and the configuration included.
 PROTOCOL_VERSION = 1
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
@@ -67,8 +73,137 @@ RECORD_SLOT = "slot"  # the slot taken, or null for a wait
 RECORD_AT = "at"  # the epoch second of the decision
 RECORD_KEYS = (RECORD_DECISION, RECORD_REASON, RECORD_SLOT, RECORD_AT)
 
+# The queue. A run waits as a ticket, one JSON record in the state directory's `tickets` directory,
+# named by the ticket's identifier and held under a flock by the process that made it (and then by
+# the run's wrapper) for as long as the ticket lives. `PROTOCOL.md` states all of it.
+CLASS_INTERACTIVE = "interactive"
+CLASS_BATCH = "batch"
+CLASSES = (CLASS_INTERACTIVE, CLASS_BATCH)
+KIND_TEST = "test"  # the kind of a run the `run` verb makes, which is a batch run
+TICKETS_DIRECTORY = "tickets"
+TICKET_SUFFIX = ".json"
+TICKET_ID_DIGITS = 12  # a ticket's identifier is that many lowercase hexadecimal digits, at random
+TICKET_ID = "id"
+TICKET_CLASS = "class"
+TICKET_KIND = "kind"
+TICKET_SESSION = "session"
+TICKET_PROJECT = "project"
+TICKET_CWD = "cwd"
+TICKET_COMMAND = "command"
+TICKET_DEVICE = "device"  # the device the ticket targets, or null
+TICKET_NEEDS_SLOT = "needs_slot"
+TICKET_ARRIVED = "arrived"  # the epoch second the ticket was made
+TICKET_POLLED = "polled"  # the epoch second of its client's latest poll: its arrival until the first
+TICKET_SLOT = "slot"  # the slot the ticket was granted, or null while it waits
+TICKET_GRANTED = "granted"  # the epoch second of the grant, or null while it waits
+TICKET_KEYS = (
+    TICKET_ID,
+    TICKET_CLASS,
+    TICKET_KIND,
+    TICKET_SESSION,
+    TICKET_PROJECT,
+    TICKET_CWD,
+    TICKET_COMMAND,
+    TICKET_DEVICE,
+    TICKET_NEEDS_SLOT,
+    TICKET_ARRIVED,
+    TICKET_POLLED,
+    TICKET_SLOT,
+    TICKET_GRANTED,
+)
+# The history, one JSON object in the state directory: the latest grants, which the order reads for
+# each project's and each session's last turn, and the latest lengths of the runs of each kind,
+# which the estimates read.
+HISTORY_FILE = "history.json"
+HISTORY_GRANTS = "grants"
+HISTORY_RUNS = "runs"
+HISTORY_GRANTS_KEPT = 200
+HISTORY_RUNS_KEPT = 20  # of each kind
+GRANT_AT = "at"
+GRANT_CLASS = "class"
+GRANT_PROJECT = "project"
+GRANT_SESSION = "session"
+GRANT_ARRIVED = "arrived"  # when the ticket that was granted arrived
+GRANT_KEYS = (GRANT_AT, GRANT_CLASS, GRANT_PROJECT, GRANT_SESSION, GRANT_ARRIVED)
+# The paths in the state root that joined version 1 as additions, which `PROTOCOL.md`'s "Version"
+# lists: the queue's tickets and its history, neither of which an earlier client reads or writes.
+JOINED_VERSION_1 = (f"{STATE_DIRECTORY}/{TICKETS_DIRECTORY}", f"{STATE_DIRECTORY}/{HISTORY_FILE}")
+# A batch ticket that has waited this many seconds, and has seen an interactive ticket that arrived
+# after it granted a slot, goes ahead of every ticket that has not.
+AGING_SECONDS = 600
+# A kind has an estimate once its history holds this many runs.
+MIN_HISTORY_RUNS = 3
+
+# What `status --json` prints: one object, whose fields these are. The option that asks for it is
+# the verb's only one.
+STATUS_JSON_OPTION = "--json"
+STATUS_ROOT = "state_root"
+STATUS_FAMILY = "family"
+STATUS_NOW = "now"  # the epoch second of the reading, which the arrival times and the held times are read against
+STATUS_LOAD = "load"
+STATUS_SLOTS = "slots"
+STATUS_QUEUE = "queue"
+STATUS_UNREADABLE = "unreadable"
+STATUS_DECISION = "last_decision"
+STATUS_KEYS = (
+    STATUS_ROOT,
+    STATUS_FAMILY,
+    STATUS_NOW,
+    STATUS_LOAD,
+    STATUS_SLOTS,
+    STATUS_QUEUE,
+    STATUS_UNREADABLE,
+    STATUS_DECISION,
+)
+LOAD_CPU = "cpu_idle_percent"  # null when it could not be measured
+LOAD_MEMORY = "memory_free_percent"  # null when it could not be measured
+LOAD_KEYS = (LOAD_CPU, LOAD_MEMORY)
+SLOT_NUMBER = "slot"
+SLOT_HOLDER = "holder"
+SLOT_TICKET = "ticket"  # the identifier of the broker's ticket that holds the slot, or null
+SLOT_KIND = "kind"  # that ticket's kind, or null
+SLOT_SECONDS = "seconds"  # how long the holder has held the slot, or null when that is not known
+SLOT_OWNER = "owner"  # the slot's owner record, or null when it has none
+SLOT_KEYS = (SLOT_NUMBER, SLOT_HOLDER, SLOT_TICKET, SLOT_KIND, SLOT_SECONDS, SLOT_OWNER)
+HOLDER_FREE = "free"
+HOLDER_BROKER = "broker"
+HOLDER_SCRIPT = "sim-lock.sh"
+HOLDERS = (HOLDER_FREE, HOLDER_BROKER, HOLDER_SCRIPT)
+# A queued ticket: its record's fields that name the run, then its standing in the order.
+QUEUE_PLACE = "place"  # counted from 1, or null for a ticket that is passed over
+QUEUE_REASON = "reason"
+QUEUE_ESTIMATE = "estimate"  # seconds, or null while there is no estimate yet
+QUEUE_OVERDUE = "overdue"  # true when the estimate is 0 and no slot is free: the holder is late
+QUEUE_KEYS = (
+    TICKET_ID,
+    TICKET_CLASS,
+    TICKET_KIND,
+    TICKET_SESSION,
+    TICKET_PROJECT,
+    TICKET_CWD,
+    TICKET_COMMAND,
+    TICKET_ARRIVED,
+    QUEUE_PLACE,
+    QUEUE_REASON,
+    QUEUE_ESTIMATE,
+    QUEUE_OVERDUE,
+)
+UNREADABLE_ALIVE = "alive"  # whether a process holds the record's flock: never, for the history
+UNREADABLE_REASON = "reason"
+UNREADABLE_KEYS = (TICKET_ID, UNREADABLE_ALIVE, UNREADABLE_REASON)
+# What the history, read as empty because it is no history, is called where it is listed among the
+# unreadable records: its path, which no ticket's identifier can be, since a name has no `/`.
+UNREADABLE_HISTORY = f"{STATE_DIRECTORY}/{HISTORY_FILE}"
+
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10
+# A waiting ticket whose latest poll is more than this many poll periods old is passed over: its
+# client may be stopped or hung, with the ticket's flock held, and nobody waits behind it. A poll
+# period is the sleep after a failed attempt, and polls start a period plus the attempt's own time
+# apart, that of a CPU sample and of a wait for the gate (LOCK-PROTOCOL.md section 5.6): the count
+# leaves room for that time.
+PASSED_OVER_POLLS = 6
+PASSED_OVER_SECONDS = PASSED_OVER_POLLS * POLL_SECONDS
 TIMEOUT_SECONDS = 3600
 RUN_LIMIT_SECONDS = 3600
 STATUS_SECONDS = 300
@@ -81,6 +216,16 @@ LINE_WAITING = MESSAGE_PREFIX + "waiting for a simulator run slot: {reason}; run
 LINE_STILL_WAITING = MESSAGE_PREFIX + "still waiting after {waited}s: {reason}"
 LINE_GAVE_UP = MESSAGE_PREFIX + "gave up after {waited}s: {reason}"
 HOLDER_INDENT = "  "
+# The broker's own line after the holders, once, when a run first waits: its ticket, its place in the
+# order and what it can say of the wait. The script has no such line, so nothing binds its text.
+LINE_TICKET = MESSAGE_PREFIX + "ticket {id}: place {place}, {estimate}"
+ESTIMATE_UNKNOWN = "no estimate yet"
+ESTIMATE_NOW = "a slot is free"  # a slot is free, and the checks and the turn are what the run waits for
+ESTIMATE_OVERDUE = "any moment now"  # every slot is held, and the run that frees first is late
+ESTIMATE_KNOWN = "about {duration} to wait"
+# What a run says, once, when it ends and the length of the run could not be put in the history: the
+# command's status is the run's, whatever this line says.
+LINE_NOT_RECORDED = MESSAGE_PREFIX + "the length of the run was not recorded: {reason}"
 
 # What a state root with no configuration says, once, before its first waiting line: it runs on the
 # broker's own defaults, its own family included. The plan says that such a root says so; the text
@@ -107,11 +252,12 @@ VERB_HELP = "help"
 HELP_FLAGS = ("-h", "--help")
 
 # The client's environment, which the dispatcher alone reads. A variable set to nothing counts as
-# unset. The session's identifier is not read: nothing here consumes it.
+# unset. The session's identifier names the session a run belongs to, for the queue's order.
 HOME_VARIABLE = "HOME"
 PWD_VARIABLE = "PWD"
 STATE_ROOT_SETTING = "CLAUDE_SIMULATORS_STATE_ROOT"
 FAMILY_VARIABLE = "SIM_LOCK_FILE"
+SESSION_VARIABLE = "CLAUDE_CODE_SESSION_ID"
 IGNORED_VARIABLE_PREFIX = "SIM_LOCK_"
 
 # What a client says on stderr when its environment sets `sim-lock.sh`'s knobs, which it does not
@@ -134,8 +280,39 @@ REASON_UNMEASURABLE = "the CPU's idle percentage cannot be measured"
 REASON_SAMPLE_TIMED_OUT = "the CPU sample timed out after {seconds}s"
 # What the last-decision record says when the checks passed.
 REASON_ADMITTED = "the checks passed"
+# The queue's own, which follow the slots and the settle time in the order of the checks: a ticket
+# that is not first in the order waits for the ones ahead of it, and says what the first waits for
+# when the last decision is a wait. The status gives the first ticket the third when the checks it
+# makes with a sample of its own would let that ticket start.
+REASON_BEHIND = "{ahead} ahead in the queue"
+REASON_BEHIND_THE_FIRST = "{ahead} ahead in the queue, and the first waits: {reason}"
+REASON_NEXT_POLL = "its next poll decides"
+# The status's alone, for a ticket in no place of the order: its client has stopped polling.
+REASON_PASSED_OVER = "its client has not polled for {seconds}s, so it is passed over"
 
 # The owner record's form: one line written to the taken slot's `.owner` file (LOCK-PROTOCOL.md
 # section 2.3). `started` is the local time of the admission, in the form below, with no zone.
 OWNER_RECORD = "pid={pid} slot={slot} cwd={cwd} started={started} command={command}"
 OWNER_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
+
+
+def duration_text(seconds: int) -> str:
+    """A length of time in whole seconds as a person reads it: `45s`, `2m05s`, `1h02m`."""
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+
+
+def estimate_text(estimate: Optional[int], overdue: bool) -> str:
+    """What a ticket says of its wait, from its estimate in seconds (None: no estimate yet).
+
+    An estimate of 0 is a slot that is free, unless `overdue` says that every slot is held and the
+    holder that frees first has held its slot past the median length of its kind's runs.
+    """
+    if estimate is None:
+        return ESTIMATE_UNKNOWN
+    if estimate == 0:
+        return ESTIMATE_OVERDUE if overdue else ESTIMATE_NOW
+    return ESTIMATE_KNOWN.format(duration=duration_text(estimate))
