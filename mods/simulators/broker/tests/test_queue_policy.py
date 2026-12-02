@@ -251,66 +251,75 @@ class AgingTest(unittest.TestCase):
 
 
 class PassedOverTest(unittest.TestCase):
-    """A ticket whose last poll is over three poll periods, 30 seconds, old is in no place of the order.
+    """A ticket whose last poll is over six poll periods, 60 seconds, old is in no place of the order.
 
     Its client may be stopped or hung, and then nobody is waiting behind it; the ticket stays a ticket,
     and its client's next poll, which stamps it before the order is read, puts it back.
     """
 
-    def test_a_ticket_polled_just_now_or_thirty_seconds_ago_is_in_the_order(self) -> None:
-        for polled_ago in (0, 10, 30):
+    def test_a_ticket_polled_just_now_or_sixty_seconds_ago_is_in_the_order(self) -> None:
+        for polled_ago in (0, 10, 30, 60):
             with self.subTest(polled_ago=polled_ago):
                 self.assertEqual(order_of(waiting("a", polled_ago=polled_ago)), ["a"])
 
-    def test_a_ticket_polled_over_thirty_seconds_ago_is_in_no_place(self) -> None:
-        for polled_ago in (31, 60, 100_000):
+    def test_a_ticket_polled_over_sixty_seconds_ago_is_in_no_place(self) -> None:
+        for polled_ago in (61, 90, 100_000):
             with self.subTest(polled_ago=polled_ago):
                 self.assertEqual(order_of(waiting("a", polled_ago=polled_ago)), [])
 
-    def test_a_ticket_polled_in_the_future_of_the_clock_is_not_passed_over(self) -> None:
-        self.assertEqual(order_of(waiting("a", polled_ago=-5)), ["a"])
+    def test_a_ticket_polled_in_the_future_of_the_clock_stays_in_the_order_however_far_ahead_it_is(self) -> None:
+        # A clock that jumped back leaves the stamp ahead of it: the poll is not before the reading, so
+        # it is not over the limit, at any distance, the limit itself and the second after it included.
+        for polled_ago in (-5, -60, -61, -100_000):
+            with self.subTest(polled_ago=polled_ago):
+                self.assertEqual(order_of(waiting("a", polled_ago=polled_ago)), ["a"])
+
+    def test_a_ticket_polled_in_the_future_of_the_clock_is_not_listed_as_passed_over(self) -> None:
+        self.assertEqual(policy.passed_over(queue(waiting("a", polled_ago=-100_000)), NOW), [])
 
     def test_the_tickets_behind_a_passed_over_first_move_up(self) -> None:
-        silent = waiting("silent", age=500, polled_ago=60)
+        silent = waiting("silent", age=500, polled_ago=90)
         b, c = waiting("b", session="sb", age=300), waiting("c", session="sc", age=200)
         self.assertEqual(order_of(silent, b, c), ["b", "c"])
 
     def test_the_order_of_the_rest_is_what_it_is_without_the_passed_over_ticket(self) -> None:
-        silent = waiting("silent", "interactive", "z", "sz", age=900, polled_ago=45)
+        silent = waiting("silent", "interactive", "z", "sz", age=900, polled_ago=75)
         rest = [waiting("batch", project="y", session="sy", age=400), waiting("i", "interactive", "x", "sx", age=100)]
         grants = [grant("x", "sx", ago=50, klass="interactive", arrived_ago=60)]
         self.assertEqual(order_of(silent, *rest, grants=grants), order_of(*rest, grants=grants))
 
     def test_a_passed_over_batch_ticket_does_not_age_ahead_of_the_others(self) -> None:
-        silent = waiting("silent", age=900, polled_ago=40)
+        silent = waiting("silent", age=900, polled_ago=70)
         interactive = waiting("interactive", "interactive", age=10)
         passed_by = grant("q", "sq", ago=30, klass="interactive", arrived_ago=880)
         self.assertEqual(order_of(silent, interactive, grants=[passed_by]), ["interactive"])
 
     def test_a_ticket_behind_a_passed_over_one_is_first_and_goes_on_to_the_cpu_stage(self) -> None:
-        silent, behind = waiting("silent", age=500, polled_ago=60), waiting("behind", session="sb", age=300)
+        silent, behind = waiting("silent", age=500, polled_ago=90), waiting("behind", session="sb", age=300)
         self.assertEqual(decide([silent, behind], "behind").verdict, Verdict.SAMPLE)
 
     def test_a_passed_over_ticket_stands_behind_all_of_the_queue(self) -> None:
-        silent, other = waiting("silent", age=500, polled_ago=60), waiting("other", session="so", age=300)
+        silent, other = waiting("silent", age=500, polled_ago=90), waiting("other", session="so", age=300)
         got = policy.standing(RULES, FREE, queue(silent, other), "silent", NOW)
         self.assertEqual((got.place, got.estimate), (2, None))
 
     def test_a_passed_over_ticket_takes_no_slot_in_the_estimates_of_the_others(self) -> None:
         # The slots have 500, 400 and 300 seconds to go. The ticket behind the silent one is the first
         # in the order, and so takes the slot that frees first, and not the next one.
-        silent, next_up = waiting("silent", age=500, polled_ago=60), waiting("next", session="sn", age=300)
+        silent, next_up = waiting("silent", age=500, polled_ago=90), waiting("next", session="sn", age=300)
         given = queue(silent, next_up, holders=runs_held(100, 200, 300), runs=THREE_RUNS)
         self.assertEqual(policy.standing(RULES, FULL, given, "next", NOW).estimate, 300)
 
     def test_the_passed_over_tickets_are_listed_by_arrival_and_identifier(self) -> None:
+        # The identifiers do not sort as the tickets arrived, so that a listing by identifier alone, or by
+        # arrival alone, is not this one: "b" and "c" arrived in the same second, and "a" later than both.
         tickets = [
-            waiting("c", age=100, polled_ago=40),
-            waiting("a", age=300, polled_ago=40),
-            waiting("b", age=300, polled_ago=90),
+            waiting("c", age=300, polled_ago=70),
+            waiting("a", age=100, polled_ago=70),
+            waiting("b", age=300, polled_ago=100),
             waiting("fresh", age=50),
         ]
-        self.assertEqual([t.id for t in policy.passed_over(queue(*tickets), NOW)], ["a", "b", "c"])
+        self.assertEqual([t.id for t in policy.passed_over(queue(*tickets), NOW)], ["b", "c", "a"])
 
 
 class MedianTest(unittest.TestCase):
@@ -604,11 +613,12 @@ class ExplainTest(unittest.TestCase):
         silent = waiting("silent", age=2000, polled_ago=95)  # it arrived first, so it would be first
         self.assertEqual(self.explain([silent, *line_up(2)])[:2], self.explain(line_up(2)))
 
-    def test_a_queue_of_passed_over_tickets_alone_has_only_their_rows(self) -> None:
-        rows = self.explain([waiting("b", age=100, polled_ago=40), waiting("a", age=200, polled_ago=70)])
+    def test_a_queue_of_passed_over_tickets_alone_has_only_their_rows_the_oldest_first(self) -> None:
+        # "b" arrived before "a", so a listing by identifier alone is not this one.
+        rows = self.explain([waiting("a", age=100, polled_ago=90), waiting("b", age=200, polled_ago=70)])
         self.assertEqual([(r.ticket.id, r.place, r.reason) for r in rows], [
-            ("a", None, "its client has not polled for 70s, so it is passed over"),
-            ("b", None, "its client has not polled for 40s, so it is passed over"),
+            ("b", None, "its client has not polled for 70s, so it is passed over"),
+            ("a", None, "its client has not polled for 90s, so it is passed over"),
         ])
 
 

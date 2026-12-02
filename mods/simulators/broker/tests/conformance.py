@@ -617,7 +617,7 @@ def check_client_queue(text: str) -> List[str]:
     found: List[str] = []
     block = flat(section(text, "The queue"))
     stated = {
-        "poll": (r"comes every (\d+) seconds", protocol.POLL_SECONDS),
+        "poll": (r"start (\d+) seconds plus the attempt's own time apart", protocol.POLL_SECONDS),
         "passed-over polls": (r"more than (\d+) poll periods", protocol.PASSED_OVER_POLLS),
         "passed-over seconds": (r"poll periods \((\d+) seconds\)", protocol.PASSED_OVER_SECONDS),
         "aging": (r"has waited (\d+) seconds", protocol.AGING_SECONDS),

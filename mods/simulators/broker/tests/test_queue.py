@@ -285,17 +285,17 @@ class PassedOverTest(QueueCase):
         (found,) = [seen for seen in self.tickets.scan() if seen.id == ticket.record.id]
         return found
 
-    def test_a_first_ticket_that_stops_polling_is_passed_over_when_its_last_poll_is_over_three_periods_old(
+    def test_a_first_ticket_that_stops_polling_is_passed_over_when_its_last_poll_is_over_six_periods_old(
         self,
     ) -> None:
         _, _, second = self.line_up()
         told = []
-        for _ in range(6):  # the second waiter polls every ten seconds, and the first has stopped
+        for _ in range(8):  # the second waiter polls every ten seconds, and the first has stopped
             self.clock.advance(10)
             told.append(self.places(second)[0])
-        # The first's last poll is 10, 20 and 30 seconds old at the first three polls, which is three
-        # periods and not over them, and 40, 50 and 60 at the others.
-        self.assertEqual(told, [2, 2, 2, 1, 1, 1])
+        # The first's last poll is 10, 20, and so on to 60 seconds old at the first six polls, which is
+        # six periods and not over them, and 70 and 80 at the other two.
+        self.assertEqual(told, [2, 2, 2, 2, 2, 2, 1, 1])
 
     def test_the_next_waiter_is_admitted_when_a_slot_frees_though_the_silent_ticket_is_first_by_the_order(
         self,
@@ -323,9 +323,16 @@ class PassedOverTest(QueueCase):
 
     def test_a_ticket_that_polls_stays_in_the_order_however_long_it_waits(self) -> None:
         _, first, second = self.line_up()
-        for _ in range(20):  # more than three hundred seconds, both polling every ten
+        for _ in range(20):  # 200 seconds, over three times the limit, both polling every ten
             self.clock.advance(10)
             self.assertEqual(self.places(first, second), [1, 2])
+
+    def test_a_ticket_stamped_by_a_clock_that_then_jumped_back_stays_first(self) -> None:
+        _, first, second = self.line_up()
+        self.clock.advance(10)
+        self.places(first)  # stamped with the time of that poll
+        self.clock.advance(-(protocol.PASSED_OVER_SECONDS + 100))  # the clock jumps back, past the limit
+        self.assertEqual(self.places(second), [2])  # the first's stamp is ahead of the reading, not old
 
     def test_each_poll_stamps_the_ticket_with_the_time_of_the_poll_and_leaves_the_rest_of_the_record(self) -> None:
         _, first, second = self.line_up()
