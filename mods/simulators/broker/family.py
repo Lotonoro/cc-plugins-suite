@@ -269,12 +269,17 @@ class Family:
         except OSError as err:
             raise FamilyError(f"cannot write the {what} record {path}: {err.strerror or err}") from err
 
-    def _read_owner(self, slot: int) -> Optional[str]:
+    def read_owner(self, slot: int) -> Optional[str]:
+        """The slot's owner record as written, or None when it has none or it cannot be read.
+
+        The file stays after its run ends, so the record is its holder's only while the slot's
+        flock is held. A reader that lists or reports holders reads it under the gate.
+        """
         try:
             with open(self.owner_path(slot), "rb") as handle:
                 return handle.read().decode("utf-8", errors="replace")
         except OSError as err:
-            # The listing is for the reader; a record that is missing or unreadable is not listed.
+            # The reader lists what it finds; a record that is missing or unreadable is not listed.
             logger.debug("[FAMILY] no owner record for slot %s: %s", slot, err)
             return None
 
@@ -289,7 +294,7 @@ class Family:
             for slot in range(self.window):
                 if not self.probe(slot):
                     continue
-                record = self._read_owner(slot)
+                record = self.read_owner(slot)
                 if record is not None:
                     lines.extend(protocol.HOLDER_INDENT + line for line in record.splitlines())
         return lines

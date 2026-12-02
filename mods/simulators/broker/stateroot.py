@@ -1,9 +1,10 @@
 """The open step: a state root's configuration, checked against the family a client was given.
 
-The root is a directory holding `config.json` and one state directory. Opening it loads and
-validates the configuration, and when the dispatcher hands it a family, compares that with the
-configuration's: a client whose environment names another family than its root's would run one
-queue against two families, so it reports both and runs nothing.
+The root is a directory holding `config.json` and one state directory, which holds the last
+decision, the tickets and the history. Opening it loads and validates the configuration, and when
+the dispatcher hands it a family, compares that with the configuration's: a client whose
+environment names another family than its root's would run one queue against two families, so it
+reports both and runs nothing.
 
 It reads no environment and no clock: the dispatcher alone reads the client's environment and
 hands this module the values, so every test of it runs with none.
@@ -20,9 +21,12 @@ from broker.clock import Clock
 from broker.decisions import DecisionStore
 from broker.errors import FamilyDisagreement
 from broker.family import Family
+from broker.history import HistoryStore
 from broker.leaf import TakeTimeLeaf
 from broker.machine import MachineAdapter
+from broker.policy import Rules
 from broker.settings import Config, LoadedConfig, load_config
+from broker.tickets import TicketStore
 
 
 @dataclass(frozen=True)
@@ -60,8 +64,24 @@ class Root:
     def decisions(self) -> DecisionStore:
         return DecisionStore(self.state_dir)
 
+    def tickets(self) -> TicketStore:
+        return TicketStore(self.state_dir)
+
+    def history(self) -> HistoryStore:
+        return HistoryStore(self.state_dir)
+
+    def rules(self) -> Rules:
+        """The rules a run is admitted by here, which a reading of the queue applies as a run would."""
+        family = self.family()
+        return Rules(
+            slots=family.slots,
+            window=family.window,
+            settle_seconds=self.config.settle_seconds,
+            min_idle_percent=self.config.min_idle_percent,
+        )
+
     def leaf(self, machine: MachineAdapter, clock: Clock) -> TakeTimeLeaf:
-        """The take-time leaf over this root's family, decisions and settings."""
+        """The take-time leaf over this root's family, state and settings."""
         return TakeTimeLeaf(
             self.family(),
             self.config.settle_seconds,
@@ -69,6 +89,8 @@ class Root:
             machine,
             clock,
             self.decisions(),
+            self.tickets(),
+            self.history(),
         )
 
     def notice(self) -> Optional[str]:

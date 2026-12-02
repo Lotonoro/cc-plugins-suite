@@ -2,7 +2,8 @@
 
 Every input is a value: which slots are held, the last start, the rules, the time and, once the
 core has asked for one, the CPU sample. No file, process or clock is involved, and the texts are
-written out here, not read from the code, so a changed reason fails a test.
+written out here, not read from the code, so a changed reason fails a test. These tests decide for
+the only ticket of an empty queue, so its turn is first; the queue's order is `test_queue_policy`'s.
 """
 
 from __future__ import annotations
@@ -13,9 +14,10 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from broker import policy
-from broker.policy import Decision, Measured, Rules, TimedOut, Unmeasurable, Verdict
+from broker.policy import Decision, Measured, Queue, Rules, TimedOut, Unmeasurable, Verdict
 
 NOW = 1_000_000
+NO_QUEUE = Queue(waiting=(), grants=(), holders={}, runs={})
 
 
 def rules(
@@ -30,7 +32,7 @@ def decide(
     last_start: Optional[int] = None,
     sample: Optional[policy.Sample] = None,
 ) -> Decision:
-    return policy.decide(rule or rules(), held, last_start, NOW, sample)
+    return policy.decide(rule or rules(), held, last_start, NOW, NO_QUEUE, "me", sample)
 
 
 FREE = (False, False, False)
@@ -85,7 +87,7 @@ class SettleTest(unittest.TestCase):
     def test_a_last_start_in_the_future_stays_unsettled_until_the_clock_passes_it(self) -> None:
         got = decide((True, False, False), last_start=NOW + 10)
         self.assertEqual(got, Decision(Verdict.WAIT, "a run started less than 90s ago"))
-        later = policy.decide(rules(), (True, False, False), NOW + 10, NOW + 100, None)
+        later = policy.decide(rules(), (True, False, False), NOW + 10, NOW + 100, NO_QUEUE, "me")
         self.assertEqual(later.verdict, Verdict.SAMPLE)
 
     def test_the_reason_names_the_configured_settle_time(self) -> None:

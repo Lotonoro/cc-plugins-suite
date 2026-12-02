@@ -8,6 +8,9 @@ runs with none, and a new rule about an environment variable is an edit to this 
 `main` is handed the environment as a mapping, and `entry` is the one place the process's own is
 read. A variable set to nothing counts as unset, as the shell's `${name:-default}` counts it.
 
+A run belongs to the session the environment names (`CLAUDE_CODE_SESSION_ID`), and with none it
+belongs to the session of its parent process, so the runs one parent starts are one session.
+
 A client that sets `SIM_LOCK_FILE` says which family it believes it is on, and a state root that
 names another family runs nothing. Any other `SIM_LOCK_*` variable is a knob of `sim-lock.sh` that
 the broker does not read, and a line says so. The configure verb takes the family as an option and
@@ -30,24 +33,26 @@ from broker import protocol
 from broker.clock import Clock, SystemClock
 from broker.configure import Settings, configure
 from broker.errors import BrokerError, UsageError
-from broker.leaf import Applicant
 from broker.machine import Machine, MachineAdapter
+from broker.project import project_of
 from broker.runner import metered_run
 from broker.stateroot import Root, open_root
 from broker.status import status
+from broker.tickets import Applicant
 from broker.waiter import Waiter
 
 USAGE = f"""\
 usage: broker run [--] COMMAND [ARGUMENT...]
        broker configure [--family PATH] [--shared] [--max-runs N] [--slots N]
                         [--settle-seconds N] [--min-idle-percent N]
-       broker status
+       broker status [--json]
        broker help
 
   run        wait for a simulator run slot, run COMMAND under it, and exit with its status
   configure  write the state root's whole configuration from these options and the defaults,
              then read it back and try its lock files
-  status     print the state root, its family and the last admission decision
+  status     print the state root's slots, the queue of waiting runs, the load and the last
+             admission decision; with --json, one JSON object that says the same
 
 The state root is the directory that {protocol.STATE_ROOT_SETTING} names, and by default
 ~/{os.path.join(*protocol.DEFAULT_ROOT_PARTS)}.
@@ -61,14 +66,17 @@ class Request:
     verb: str
     command: Tuple[str, ...] = ()
     settings: Settings = Settings()
+    as_json: bool = False
 
 
 @dataclass(frozen=True)
 class Environment:
-    """What the dispatcher read: the state root, the family the client was given, what it ignores."""
+    """What the dispatcher read: the state root, the family and the session the client was given,
+    and what it ignores."""
 
     state_root: str
     family: Optional[str]
+    session: Optional[str]
     ignored: Tuple[str, ...]
 
 
@@ -120,9 +128,9 @@ def _parse(argv: Sequence[str]) -> Request:
             raise UsageError("run needs a command")
         return Request(verb, command=tuple(arguments))
     if verb == protocol.VERB_STATUS:
-        if arguments:
-            raise UsageError("status takes no argument")
-        return Request(verb)
+        if arguments not in ([], [protocol.STATUS_JSON_OPTION]):
+            raise UsageError(f"status takes no argument but {protocol.STATUS_JSON_OPTION}")
+        return Request(verb, as_json=bool(arguments))
     if verb == protocol.VERB_CONFIGURE:
         return Request(verb, settings=_settings(arguments))
     raise UsageError(f"unknown verb {verb!r}")
@@ -161,13 +169,15 @@ def _dispatch(
         return 0
     root = open_root(environment.state_root, cores, environment.family)
     if request.verb == protocol.VERB_STATUS:
-        status(root, out)
+        status(root, out, machine, clock, request.as_json)
         return 0
-    return _run(root, request.command, _working_directory(environ), err, machine, clock)
+    session = environment.session or str(os.getppid())
+    return _run(root, request.command, _working_directory(environ), session, err, machine, clock)
 
 
 def _read(environ: Mapping[str, str], takes_family: bool) -> Environment:
-    """The environment's part in a verb: the root, the family the verb takes, and the knobs it ignores."""
+    """The environment's part in a verb: the root, the family the verb takes, the session the run
+    belongs to, and the knobs it ignores."""
     setting = _value(environ, protocol.STATE_ROOT_SETTING)
     state_root = os.path.abspath(setting or _default_root(environ))
     family = _value(environ, protocol.FAMILY_VARIABLE) if takes_family else None
@@ -178,7 +188,7 @@ def _read(environ: Mapping[str, str], takes_family: bool) -> Environment:
         and name.startswith(protocol.IGNORED_VARIABLE_PREFIX)
         and not (takes_family and name == protocol.FAMILY_VARIABLE)
     )
-    return Environment(state_root, family, tuple(ignored))
+    return Environment(state_root, family, _value(environ, protocol.SESSION_VARIABLE), tuple(ignored))
 
 
 def _value(environ: Mapping[str, str], name: str) -> Optional[str]:
@@ -213,12 +223,22 @@ def _run(
     root: Root,
     command: Sequence[str],
     directory: str,
+    session: str,
     err: TextIO,
     machine: MachineAdapter,
     clock: Clock,
 ) -> int:
+    """Waits for a slot as a batch run of kind `test`, which is what the `run` verb makes of a command."""
     waiter = Waiter(root.leaf(machine, clock), clock, err, notice=root.notice())
-    applicant = Applicant(pid=os.getpid(), cwd=directory, command=command)
+    applicant = Applicant(
+        pid=os.getpid(),
+        cwd=directory,
+        command=command,
+        session=session,
+        project=project_of(directory),
+        klass=protocol.CLASS_BATCH,
+        kind=protocol.KIND_TEST,
+    )
     return metered_run(waiter, applicant)
 
 

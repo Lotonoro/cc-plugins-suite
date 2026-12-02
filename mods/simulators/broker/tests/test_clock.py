@@ -8,8 +8,27 @@ import sys
 import time
 import unittest
 
-from broker.clock import SystemClock, local_stamp
+from broker.clock import SystemClock, duration_text, epoch_of_stamp, local_stamp
 from broker.tests.support import EPOCH
+
+
+class DurationTextTest(unittest.TestCase):
+    """How long a wait is said to be: whole seconds below a minute, then minutes, then hours."""
+
+    def test_a_duration_below_a_minute_is_in_seconds(self) -> None:
+        for seconds, text in ((0, "0s"), (1, "1s"), (45, "45s"), (59, "59s")):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(duration_text(seconds), text)
+
+    def test_a_duration_below_an_hour_is_minutes_and_two_digits_of_seconds(self) -> None:
+        for seconds, text in ((60, "1m00s"), (125, "2m05s"), (600, "10m00s"), (3599, "59m59s")):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(duration_text(seconds), text)
+
+    def test_a_duration_of_an_hour_or_more_is_hours_and_two_digits_of_minutes(self) -> None:
+        for seconds, text in ((3600, "1h00m"), (3725, "1h02m"), (86399, "23h59m"), (90000, "25h00m")):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(duration_text(seconds), text)
 
 
 class SystemClockTest(unittest.TestCase):
@@ -63,6 +82,18 @@ class LocalStampTest(unittest.TestCase):
             check=True,
         ).stdout.strip()
         self.assertEqual(local_stamp(EPOCH), printed)
+
+    def test_a_stamp_is_read_back_as_the_epoch_second_it_was_made_from(self) -> None:
+        for zone in ("UTC0", "EST5", "JST-9"):
+            self.at_zone(zone)
+            for epoch in (0, EPOCH, EPOCH + 86400 * 200 + 7):
+                with self.subTest(zone=zone, epoch=epoch):
+                    self.assertEqual(epoch_of_stamp(local_stamp(epoch)), epoch)
+
+    def test_what_is_no_stamp_is_no_epoch_second(self) -> None:
+        for text in ("", "yesterday", "2026-11-25", "2026-11-25T14:00:11Z", "2026-13-45T99:99:99", " 2026-11-25T14:00:11"):
+            with self.subTest(text=text):
+                self.assertIsNone(epoch_of_stamp(text))
 
 
 if __name__ == "__main__":

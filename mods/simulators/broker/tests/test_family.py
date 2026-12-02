@@ -306,6 +306,18 @@ class RecordsTest(FamilyCase):
         with self.assertRaisesRegex(FamilyError, "owner"):
             fam.write_owner(0, "x")
 
+    def test_an_owner_record_is_read_as_written_whatever_the_slots_state(self) -> None:
+        fam = self.family()
+        fam.write_owner(1, "pid=1 slot=1 cwd=/ started=t command=x")
+        self.assertEqual(fam.read_owner(1), "pid=1 slot=1 cwd=/ started=t command=x\n")
+
+    def test_a_slot_with_no_owner_record_reads_none(self) -> None:
+        self.assertIsNone(self.family().read_owner(2))
+
+    def test_an_owner_record_that_cannot_be_read_reads_none(self) -> None:
+        os.mkdir(self.lock + ".owner")
+        self.assertIsNone(self.family().read_owner(0))
+
 
 class HoldersTest(FamilyCase):
     def test_no_one_holding_a_slot_lists_nothing(self) -> None:
