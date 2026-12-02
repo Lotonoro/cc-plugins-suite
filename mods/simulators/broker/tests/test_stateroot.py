@@ -13,7 +13,8 @@ from unittest import mock
 
 from broker import protocol
 from broker.errors import ConfigError, FamilyDisagreement, FamilyError
-from broker.leaf import Admitted, Applicant
+from broker.leaf import Admitted, TakeTimeLeaf
+from broker.policy import Rules
 from broker.settings import Config
 from broker.stateroot import open_root
 from broker.tests.support import (
@@ -29,9 +30,25 @@ from broker.tests.support import (
     starts_like,
     tree,
 )
+from broker.tickets import Applicant
 
 CORES = 12
-APPLICANT = Applicant(pid=1, cwd="/tmp", command=("true",))
+APPLICANT = Applicant(
+    pid=1,
+    cwd="/tmp",
+    command=("true",),
+    session="session-1",
+    project="/tmp/repo/.git",
+    klass=protocol.CLASS_BATCH,
+    kind=protocol.KIND_TEST,
+)
+
+
+def close_quietly(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass  # the test closed it already
 
 
 class RootCase(unittest.TestCase):
@@ -41,6 +58,15 @@ class RootCase(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.dir = scratch_dir(self)
         self.root = os.path.join(self.dir, "root")
+
+    def attempt(self, leaf: TakeTimeLeaf) -> object:
+        """One attempt by a new run of `APPLICANT`; its ticket and any slot it takes are let go at the end."""
+        ticket = leaf.enter(APPLICANT)
+        self.addCleanup(close_quietly, ticket.fd)
+        got = leaf.attempt(ticket)
+        if isinstance(got, Admitted):
+            self.addCleanup(close_quietly, got.fd)
+        return got
 
     def configure(self, **settings: object) -> None:
         os.makedirs(self.root, exist_ok=True)
@@ -78,10 +104,21 @@ class OpenTest(RootCase):
         self.assertEqual(got.state_dir, os.path.join(self.root, "state"))
         self.assertEqual(got.decisions().state_dir, got.state_dir)
 
+    def test_the_tickets_and_the_history_are_in_the_state_directory(self) -> None:
+        got = open_root(self.root, CORES)
+        self.assertEqual(got.tickets().directory, os.path.join(got.state_dir, "tickets"))
+        self.assertEqual(got.history().path, os.path.join(got.state_dir, "history.json"))
+
     def test_the_leaf_decides_with_the_configured_settings_and_the_window(self) -> None:
         self.full_configuration(shared=True, max_runs=3, slots=2, settle_seconds=45, min_idle_percent=60)
         rules = open_root(self.root, CORES).leaf(FakeMachine(), FakeClock()).rules
         self.assertEqual((rules.slots, rules.window, rules.settle_seconds, rules.min_idle_percent), (2, 3, 45, 60))
+
+    def test_the_rules_are_the_ones_the_leaf_decides_by(self) -> None:
+        self.full_configuration(shared=True, max_runs=3, slots=2, settle_seconds=45, min_idle_percent=60)
+        got = open_root(self.root, CORES)
+        self.assertEqual(got.rules(), Rules(slots=2, window=3, settle_seconds=45, min_idle_percent=60))
+        self.assertEqual(got.rules(), got.leaf(FakeMachine(), FakeClock()).rules)
 
     def test_the_family_is_built_with_the_slots_and_the_window_of_the_configuration(self) -> None:
         self.full_configuration(shared=True, max_runs=3, slots=2)
@@ -328,22 +365,28 @@ class IsolationTest(RootCase):
                 handle.write(f"pid=1 slot={slot} cwd=/ started=t command=first-root-run\n")
             hold_in_another_process(self, path)
         full = first.leaf(FakeMachine(), FakeClock())
-        self.assertEqual(full.attempt(APPLICANT).reason, "all 3 run slots are held")  # type: ignore[union-attr]
+        self.assertEqual(self.attempt(full).reason, "all 3 run slots are held")  # type: ignore[attr-defined]
         # The second root sees none of them: it lists no holder and admits a run to its slot 0.
         self.assertEqual(second.family().list_holders(), [])
         free = second.leaf(FakeMachine(), FakeClock())
-        got = free.attempt(APPLICANT)
-        self.assertIsInstance(got, Admitted)
-        os.close(got.fd)  # type: ignore[union-attr]
+        self.assertIsInstance(self.attempt(free), Admitted)
         self.assertEqual(len(first.family().list_holders()), 3)
 
     def test_each_root_keeps_its_own_last_decision(self) -> None:
         first = open_root(os.path.join(self.dir, "first"), CORES)
         second = open_root(os.path.join(self.dir, "second"), CORES)
-        got = first.leaf(FakeMachine(), FakeClock()).attempt(APPLICANT)
-        os.close(got.fd)  # type: ignore[union-attr]
+        self.attempt(first.leaf(FakeMachine(), FakeClock()))
         self.assertIsNotNone(first.decisions().read())
         self.assertIsNone(second.decisions().read())
+
+    def test_each_root_keeps_its_own_tickets_and_history(self) -> None:
+        first = open_root(os.path.join(self.dir, "first"), CORES)
+        second = open_root(os.path.join(self.dir, "second"), CORES)
+        self.attempt(first.leaf(FakeMachine(), FakeClock()))
+        self.assertEqual(len(first.tickets().scan()), 1)
+        self.assertEqual(len(first.history().read().grants), 1)
+        self.assertEqual(second.tickets().scan(), [])
+        self.assertEqual(second.history().read().grants, ())
 
 
 if __name__ == "__main__":

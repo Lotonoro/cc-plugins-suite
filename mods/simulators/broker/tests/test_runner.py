@@ -15,12 +15,13 @@ import signal
 import subprocess
 import sys
 import unittest
-from typing import List, Tuple
+from typing import List, Sequence, Tuple
 
 from broker import protocol
 from broker.decisions import DecisionStore
 from broker.errors import BrokerError
-from broker.leaf import Admitted, Applicant
+from broker.history import HistoryStore
+from broker.leaf import Admitted
 from broker.runner import RunLimits, SignalForwarder, metered_run, run_in_wrapper
 from broker.tests import programs
 from broker.tests.process_case import (
@@ -31,8 +32,21 @@ from broker.tests.process_case import (
     pid_is_alive,
     wait_until,
 )
-from broker.tests.support import hold_in_another_process, scratch_dir
+from broker.tests.support import EPOCH, hold_in_another_process, scratch_dir
+from broker.tickets import Applicant, Seen, TicketRecord, TicketStore
 from broker.waiter import GaveUp
+
+
+def an_applicant(command: Sequence[str]) -> Applicant:
+    return Applicant(
+        pid=1,
+        cwd="/tmp",
+        command=command,
+        session="session-1",
+        project="/tmp/repo/.git",
+        klass=protocol.CLASS_BATCH,
+        kind=protocol.KIND_TEST,
+    )
 
 
 class FakeWrapperProcess:
@@ -49,10 +63,14 @@ class StubWaiter:
     def __init__(self, outcome: object) -> None:
         self.outcome = outcome
         self.applicants: List[Applicant] = []
+        self.finished: List[Admitted] = []
 
     def wait(self, applicant: Applicant) -> object:
         self.applicants.append(applicant)
         return self.outcome
+
+    def finish(self, admitted: Admitted) -> None:
+        self.finished.append(admitted)
 
 
 class SignalForwarderTest(unittest.TestCase):
@@ -84,45 +102,74 @@ class SignalForwarderTest(unittest.TestCase):
 class MeteredRunTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = scratch_dir(self)
-        self.applicant = Applicant(pid=1, cwd="/tmp", command=(sys.executable, "-c", "pass"))
+        self.applicant = an_applicant((sys.executable, "-c", "pass"))
+
+    def admitted(self) -> Admitted:
+        """What a waiter hands over: a slot's descriptor and a granted ticket's, both open."""
+        slot_fd = os.open(os.path.join(self.dir, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)
+        store = TicketStore(os.path.join(self.dir, "state"))
+        ticket = store.record_grant(store.create(self.applicant, EPOCH), 0, EPOCH)
+        return Admitted(slot=0, fd=slot_fd, ticket=ticket)
+
+    def is_closed(self, fd: int) -> bool:
+        try:
+            os.fstat(fd)
+        except OSError as err:
+            return err.errno == errno.EBADF
+        return False
 
     def test_a_wait_that_gave_up_exits_75_and_starts_no_command(self) -> None:
         mark = os.path.join(self.dir, "mark")
-        applicant = Applicant(pid=1, cwd="/tmp", command=(sys.executable, "-c", programs.LEAVE_A_MARK, "ran", mark))
+        applicant = an_applicant((sys.executable, "-c", programs.LEAVE_A_MARK, "ran", mark))
         waiter = StubWaiter(GaveUp(3600, "all 3 run slots are held"))
         self.assertEqual(metered_run(waiter, applicant), protocol.EXIT_TIMEOUT)  # type: ignore[arg-type]
         self.assertFalse(os.path.exists(mark))
+        self.assertEqual(waiter.finished, [])
 
     def test_a_wrapper_that_cannot_be_started_is_a_failure_to_execute_and_the_slot_is_still_closed(self) -> None:
         fd = os.open(os.path.join(self.dir, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)
         with self.assertRaises(BrokerError) as caught:
-            run_in_wrapper(fd, ["tool"], RunLimits(0, 1), python="/nonexistent/python")
+            run_in_wrapper((fd,), ["tool"], RunLimits(0, 1), python="/nonexistent/python")
         self.assertEqual(caught.exception.exit_code, protocol.EXIT_CANNOT_EXECUTE)
         self.assertIn("/nonexistent/python", str(caught.exception))
         os.close(fd)  # the caller closes the slot it was given, so this one is still open
 
     @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
-    def test_the_slot_descriptor_is_closed_when_the_run_ends(self) -> None:
-        fd = os.open(os.path.join(self.dir, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)
-        waiter = StubWaiter(Admitted(slot=0, fd=fd))
+    def test_the_slot_and_the_ticket_descriptors_are_closed_when_the_run_ends(self) -> None:
+        admitted = self.admitted()
+        waiter = StubWaiter(admitted)
         self.assertEqual(metered_run(waiter, self.applicant, RunLimits(0, 1)), 0)  # type: ignore[arg-type]
-        with self.assertRaises(OSError) as caught:
-            os.fstat(fd)
-        self.assertEqual(caught.exception.errno, errno.EBADF)
+        self.assertTrue(self.is_closed(admitted.fd))
+        self.assertTrue(self.is_closed(admitted.ticket.fd))
 
-    def test_the_slot_descriptor_is_closed_when_the_wrapper_cannot_start_too(self) -> None:
-        fd = os.open(os.path.join(self.dir, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)
-        waiter = StubWaiter(Admitted(slot=0, fd=fd))
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
+    def test_a_run_that_ran_is_finished_once_with_what_the_waiter_admitted(self) -> None:
+        admitted = self.admitted()
+        waiter = StubWaiter(admitted)
+        metered_run(waiter, self.applicant, RunLimits(0, 1))  # type: ignore[arg-type]
+        self.assertEqual(waiter.finished, [admitted])
+
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
+    def test_a_run_whose_command_fails_is_finished_too(self) -> None:
+        admitted = self.admitted()
+        waiter = StubWaiter(admitted)
+        applicant = an_applicant((sys.executable, "-c", programs.EXIT_WITH, "7"))
+        self.assertEqual(metered_run(waiter, applicant, RunLimits(0, 1)), 7)  # type: ignore[arg-type]
+        self.assertEqual(waiter.finished, [admitted])
+
+    def test_the_descriptors_are_closed_and_the_run_is_not_finished_when_the_wrapper_cannot_start(self) -> None:
+        admitted = self.admitted()
+        waiter = StubWaiter(admitted)
         with self.assertRaises(BrokerError):
             metered_run(waiter, self.applicant, RunLimits(0, 1), python="/nonexistent/python")  # type: ignore[arg-type]
-        with self.assertRaises(OSError):
-            os.fstat(fd)
+        self.assertTrue(self.is_closed(admitted.fd))
+        self.assertTrue(self.is_closed(admitted.ticket.fd))
+        self.assertEqual(waiter.finished, [])
 
     @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_signal_handlers_the_run_installed_are_put_back_when_it_ends(self) -> None:
         before = [signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
-        fd = os.open(os.path.join(self.dir, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)
-        metered_run(StubWaiter(Admitted(slot=0, fd=fd)), self.applicant, RunLimits(0, 1))  # type: ignore[arg-type]
+        metered_run(StubWaiter(self.admitted()), self.applicant, RunLimits(0, 1))  # type: ignore[arg-type]
         after = [signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
         self.assertEqual(before, after)
 
@@ -234,6 +281,64 @@ class SlotHoldingTest(ClientCase):
         self.assertEqual(code, 0)
         self.assertTrue(pid_is_alive(daemon))
         self.assertFalse(self.slot_is_held(0))
+
+    def tickets(self) -> List[Seen]:
+        return TicketStore(self.state).scan()
+
+    def ticket_is_alive(self) -> bool:
+        (seen,) = self.tickets()
+        return seen.alive
+
+    def test_the_ticket_is_alive_for_the_run_and_dead_after_it_and_its_record_stays(self) -> None:
+        child, _ = self.running_command()
+        (seen,) = self.tickets()
+        self.assertTrue(seen.alive)
+        self.assertIsInstance(seen.record, TicketRecord)
+        record = seen.record
+        assert isinstance(record, TicketRecord)
+        self.assertEqual((record.slot, record.klass, record.kind), (0, "batch", "test"))
+        self.release()
+        self.assertEqual(self.finish(child)[0], 0)
+        (after,) = self.tickets()
+        self.assertFalse(after.alive)
+        self.assertEqual(after.record, record)
+
+    def test_killing_the_client_leaves_the_ticket_alive_until_the_command_ends(self) -> None:
+        child, command = self.running_command()
+        (wrapper_pid,) = children_of(child.pid)
+        self.kill_at_the_end(wrapper_pid)
+        os.kill(child.pid, signal.SIGKILL)
+        child.wait()
+        self.assertTrue(pid_is_alive(command))
+        self.assertTrue(self.ticket_is_alive(), "the ticket died with the client")
+        self.release()
+        self.assertTrue(wait_until(lambda: not pid_is_alive(command)))
+        self.assertTrue(wait_until(lambda: not self.ticket_is_alive()), "the ticket outlived the command")
+
+    def test_killing_the_wrapper_lets_the_ticket_go_as_it_lets_the_slot_go(self) -> None:
+        child, command = self.running_command()
+        (wrapper_pid,) = children_of(child.pid)
+        self.kill_at_the_end(wrapper_pid)
+        os.kill(wrapper_pid, signal.SIGKILL)
+        self.assertEqual(child.wait(timeout=30), 137)
+        self.assertFalse(self.ticket_is_alive())
+        self.assertTrue(pid_is_alive(command))
+
+    def test_a_daemon_the_command_leaves_running_holds_no_ticket(self) -> None:
+        child = self.start(*self.python(programs.LEAVE_A_DAEMON, self.path("daemon-pid")))
+        daemon = self.read_pid("daemon-pid")
+        self.assertEqual(self.finish(child)[0], 0)
+        self.assertTrue(pid_is_alive(daemon))
+        self.assertFalse(self.ticket_is_alive())
+
+    def test_a_run_adds_its_grant_and_its_length_to_the_history(self) -> None:
+        self.assertEqual(self.finish(self.start(*self.python(programs.EXIT_WITH, "0")))[0], 0)
+        history = HistoryStore(self.state).read()
+        (grant,) = history.grants
+        self.assertEqual((grant.klass, grant.session), ("batch", str(os.getpid())))
+        (length,) = history.runs["test"]
+        self.assertGreaterEqual(length, 0)
+        self.assertLess(length, 30)
 
     def test_a_second_run_waits_behind_a_held_slot_and_starts_when_it_frees(self) -> None:
         first, _ = self.running_command(slots=1)
