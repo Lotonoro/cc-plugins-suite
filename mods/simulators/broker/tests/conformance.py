@@ -21,7 +21,6 @@ import re
 from typing import Callable, Dict, List, Mapping, Sequence, Tuple
 
 from broker import machine, protocol
-from broker.clock import duration_text
 from broker.family import Family
 
 DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -399,9 +398,11 @@ def check_lock_exit_codes(text: str) -> List[str]:
 # script; the conformance cases of "Order among waiters" drive the broker through each of them.
 ORDER_CONSTRAINTS = (
     "the broker applies its order under the gate, in the same hold as the admission checks",
-    "a waiter that is not first reads the records and leaves, taking no sample",
+    "a waiter that is not first writes its ticket's poll time, reads the records, probes each slot and ticket, "
+    "and leaves, taking no sample",
     "admission still follows sections 2 and 3",
-    "the broker never holds a slot or the gate for a waiter, so a script waiter can take any free slot",
+    "the broker never holds a slot, and holds the gate only for one try, never across a waiter's wait, "
+    "so a script waiter can take any free slot",
 )
 
 
@@ -442,10 +443,20 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
 
 def check_client_version(text: str) -> List[str]:
     found: List[str] = []
-    stated = re.search(r"The protocol's version is (\d+)\.", section(text, "Version"))
+    block = section(text, "Version")
+    stated = re.search(r"The protocol's version is (\d+)\.", block)
     if stated is None:
         raise Missing("no version is stated")
     compare(found, "the version", {"number": int(stated.group(1))}, {"number": protocol.PROTOCOL_VERSION})
+    joined = re.search(r"Joined in version 1: (.*?)\.(?: |$)", flat(block))
+    if joined is None:
+        raise Missing("the version's section does not say what joined version 1")
+    compare(
+        found,
+        "joined in version 1",
+        {"paths": tuple(spans(joined.group(1)))},
+        {"paths": protocol.JOINED_VERSION_1},
+    )
     return found
 
 
@@ -607,6 +618,8 @@ def check_client_queue(text: str) -> List[str]:
     block = flat(section(text, "The queue"))
     stated = {
         "poll": (r"comes every (\d+) seconds", protocol.POLL_SECONDS),
+        "passed-over polls": (r"more than (\d+) poll periods", protocol.PASSED_OVER_POLLS),
+        "passed-over seconds": (r"poll periods \((\d+) seconds\)", protocol.PASSED_OVER_SECONDS),
         "aging": (r"has waited (\d+) seconds", protocol.AGING_SECONDS),
         "history needed": (r"at least (\d+) runs of its kind", protocol.MIN_HISTORY_RUNS),
     }
@@ -705,9 +718,21 @@ def check_client_status(text: str) -> List[str]:
     holder = {span_of(row[0]): row for row in parts[1]}.get(protocol.SLOT_HOLDER)
     if holder is not None and spans(holder[1]) != list(protocol.HOLDERS):
         found.append(f"status holder says {spans(holder[1])}, and the code {list(protocol.HOLDERS)}")
-    alive = {span_of(row[0]): row for row in parts[3]}.get(protocol.UNREADABLE_ALIVE)
+    queued = {span_of(row[0]): row for row in parts[2]}
+    for field, wanted in (
+        (protocol.QUEUE_PLACE, ["null"]),
+        (protocol.QUEUE_ESTIMATE, ["null"]),
+        (protocol.QUEUE_OVERDUE, ["true", "false"]),
+    ):
+        if field in queued and spans(queued[field][1]) != wanted:
+            found.append(f"status queued {field} says {spans(queued[field][1])}, and the code {wanted}")
+    unreadable = {span_of(row[0]): row for row in parts[3]}
+    alive = unreadable.get(protocol.UNREADABLE_ALIVE)
     if alive is not None and spans(alive[1]) != ["true", "false"]:
         found.append(f"status alive says {spans(alive[1])}, and the code ['true', 'false']")
+    identifier = unreadable.get(protocol.TICKET_ID)
+    if identifier is not None and protocol.UNREADABLE_HISTORY not in spans(identifier[1]):
+        found.append(f"status unreadable id does not give {protocol.UNREADABLE_HISTORY!r} for the history")
     example = re.search(r"```json\n(.*?)\n```", block, re.DOTALL)
     if example is None:
         raise Missing("the status object has no example")
@@ -739,12 +764,13 @@ def check_client_status(text: str) -> List[str]:
 
 def check_client_reasons(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Reasons"), 4)
+    rows = first_table(section(text, "Reasons"), 5)
     phrases = {
         "outlasted the machine adapter's timeout": "sample timeout",
         "is not a wait or there is none": "behind",
         "is a wait": "behind the first",
         "the status shows the first ticket": "next poll",
+        "is passed over": "passed over",
     }
     doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "reason", found)
     code = {
@@ -752,6 +778,7 @@ def check_client_reasons(text: str) -> List[str]:
         "behind": protocol.REASON_BEHIND,
         "behind the first": protocol.REASON_BEHIND_THE_FIRST,
         "next poll": protocol.REASON_NEXT_POLL,
+        "passed over": protocol.REASON_PASSED_OVER,
     }
     compare(found, "reason", doc, code)
     return found
@@ -780,14 +807,21 @@ def check_client_lines(text: str) -> List[str]:
     }
     compare(found, "line", doc, code)
     prose = flat(block)
-    forms = re.search(r"`\{estimate\}` is `([^`]+)`, `([^`]+)` or `([^`]+)`", prose)
+    forms = re.search(r"`\{estimate\}` is `([^`]+)`, `([^`]+)`, `([^`]+)` or `([^`]+)`", prose)
     if forms is None:
         raise Missing("the lines do not say what {estimate} is")
     compare(
         found,
         "estimate",
         {"forms": forms.groups()},
-        {"forms": (protocol.ESTIMATE_UNKNOWN, protocol.ESTIMATE_NOW, protocol.ESTIMATE_KNOWN)},
+        {
+            "forms": (
+                protocol.ESTIMATE_UNKNOWN,
+                protocol.ESTIMATE_NOW,
+                protocol.ESTIMATE_OVERDUE,
+                protocol.ESTIMATE_KNOWN,
+            )
+        },
     )
     lengths = re.findall(r"`(\w+)` for (\d+) seconds", prose)
     if len(lengths) < 3:
@@ -796,7 +830,7 @@ def check_client_lines(text: str) -> List[str]:
         found,
         "duration",
         {seconds: written for written, seconds in lengths},
-        {seconds: duration_text(int(seconds)) for _, seconds in lengths},
+        {seconds: protocol.duration_text(int(seconds)) for _, seconds in lengths},
     )
     return found
 

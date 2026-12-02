@@ -18,8 +18,10 @@ The queue's order is the order the grants will come in, found by making them one
 next grant goes to an interactive ticket before a batch one, within a class to the project, then
 the session, granted least recently, then to the ticket that arrived first. A batch ticket that has
 waited `AGING_SECONDS`, and has been passed over by the grant of an interactive ticket that arrived
-after it, goes ahead of every other, the oldest first. `estimates` plays the same grants against the
-slots' holders and the history of run lengths.
+after it, goes ahead of every other, the oldest first (ADR 0028). A ticket whose client has not
+polled for `PASSED_OVER_SECONDS` is in no place of that order, and the ones behind it move up: its
+client may be stopped, and nobody waits behind a ticket that cannot take its turn. The estimates play
+the same grants against the slots' holders and the history of run lengths.
 
 After an admit the caller takes the slot, and the take can still find none free, as check 5 of
 LOCK-PROTOCOL.md section 3 says: `take_failed` is the decision then.
@@ -85,7 +87,8 @@ class Decision:
 
 @dataclass(frozen=True)
 class Queued:
-    """A ticket waiting for a slot, as the order reads it; `arrived` is an epoch second."""
+    """A ticket waiting for a slot, as the order reads it; `arrived` and `polled`, the time of its
+    client's latest poll, are epoch seconds."""
 
     id: str
     klass: str
@@ -93,6 +96,7 @@ class Queued:
     session: str
     project: str
     arrived: int
+    polled: int
 
 
 @dataclass(frozen=True)
@@ -130,20 +134,29 @@ class Queue:
 
 @dataclass(frozen=True)
 class Standing:
-    """A ticket's place in the order, counted from 1, and its estimate in seconds (None: no estimate)."""
+    """A ticket's place in the order, counted from 1, and its estimate in seconds (None: no estimate).
+
+    `overdue` is true when the estimate is 0 and not because a slot is free: every slot is held, and
+    the run that frees first has held its slot past the median length of its kind's runs.
+    """
 
     place: int
     estimate: Optional[int]
+    overdue: bool = False
 
 
 @dataclass(frozen=True)
 class Row:
-    """A waiting ticket with its place, the reason it waits and its estimate."""
+    """A waiting ticket with its place, the reason it waits and its estimate.
+
+    A ticket that is passed over has no place and no estimate, and its reason says so.
+    """
 
     ticket: Queued
-    place: int
+    place: Optional[int]
     reason: str
     estimate: Optional[int]
+    overdue: bool = False
 
 
 def _wait(reason: str) -> Decision:
@@ -215,14 +228,33 @@ def median(lengths: Sequence[int]) -> Optional[int]:
     return (ordered[middle - 1] + ordered[middle]) // 2
 
 
+def is_passed_over(ticket: Queued, now: int) -> bool:
+    """Whether the ticket's client has stopped polling: its latest poll is over `PASSED_OVER_SECONDS` old.
+
+    A client that is stopped or hung still holds its ticket's flock, so the ticket is alive; only
+    the age of its poll says that nobody is waiting behind it. The client's next poll stamps the
+    ticket before the order is read, and so puts it back.
+    """
+    return now - ticket.polled > protocol.PASSED_OVER_SECONDS
+
+
+def passed_over(queue: Queue, now: int) -> List[Queued]:
+    """The waiting tickets that are in no place of the order, the oldest first."""
+    return sorted(
+        (ticket for ticket in queue.waiting if is_passed_over(ticket, now)),
+        key=lambda ticket: (ticket.arrived, ticket.id),
+    )
+
+
 def order(queue: Queue, now: int) -> List[Queued]:
     """The waiting tickets in the order the grants will come, as made one at a time.
 
     A project or session that was never granted counts as granted before any that was. Each
     grant made here counts as the latest, so a project with three tickets takes its second turn
     after the other projects have had theirs. The grants of the ledger count whichever class they
-    were made to.
+    were made to. A ticket that is passed over is not in the order, and takes no turn in it.
     """
+    waiting = [ticket for ticket in queue.waiting if not is_passed_over(ticket, now)]
     last_project: Dict[str, int] = {}
     last_session: Dict[str, int] = {}
     for grant in queue.grants:
@@ -235,7 +267,7 @@ def order(queue: Queue, now: int) -> List[Queued]:
     )
     aged = {
         ticket.id
-        for ticket in queue.waiting
+        for ticket in waiting
         if ticket.klass == protocol.CLASS_BATCH
         and now - ticket.arrived >= protocol.AGING_SECONDS
         and passed_by is not None
@@ -254,7 +286,7 @@ def order(queue: Queue, now: int) -> List[Queued]:
             ticket.id,
         )
 
-    remaining = list(queue.waiting)
+    remaining = list(waiting)
     ordered: List[Queued] = []
     while remaining:
         granted = min(remaining, key=turn)
@@ -266,55 +298,68 @@ def order(queue: Queue, now: int) -> List[Queued]:
     return ordered
 
 
-def _slot_state(slot: int, held: Sequence[bool], queue: Queue) -> Tuple[Optional[int], int]:
-    """When a slot frees, in seconds from now, or None when that is not known; and the earliest it can."""
+@dataclass(frozen=True)
+class _Slot:
+    """When one of the broker's slots frees, as far as the order can tell.
+
+    `at` is the seconds from now, or None when that is not known, `earliest` the least it can be, and
+    `free` whether nobody holds the slot now.
+    """
+
+    at: Optional[int]
+    earliest: int
+    free: bool = False
+
+
+def _slot_state(slot: int, held: Sequence[bool], queue: Queue) -> _Slot:
     if not held[slot]:
-        return (0, 0)
+        return _Slot(0, 0, free=True)
     holder = queue.holders.get(slot)
     length = None if holder is None else median(queue.runs.get(holder.kind, ()))
     if holder is None or length is None:
-        return (None, 0)
+        return _Slot(None, 0)
     left = max(0, length - holder.seconds)
-    return (left, left)
+    return _Slot(left, left)
 
 
-def _next_free(slots: Sequence[Tuple[Optional[int], int]]) -> Optional[int]:
+def _next_free(slots: Sequence[_Slot]) -> Optional[int]:
     """When the next slot frees, or None when a slot whose time is not known could free before it."""
-    times = [at for at, _ in slots if at is not None]
+    times = [slot.at for slot in slots if slot.at is not None]
     if not times:
         return None
     soonest = min(times)
-    if any(at is None and earliest < soonest for at, earliest in slots):
+    if any(slot.at is None and slot.earliest < soonest for slot in slots):
         return None
     return soonest
 
 
-def _estimates(rules: Rules, held: Sequence[bool], queue: Queue, ordered: Sequence[Queued]) -> Dict[str, Optional[int]]:
+def _estimates(
+    rules: Rules, held: Sequence[bool], queue: Queue, ordered: Sequence[Queued]
+) -> Dict[str, Tuple[Optional[int], bool]]:
+    """Each ordered ticket's estimate: the seconds until a slot frees for it, or None for no estimate,
+    and whether that is 0 for a slot whose holder is late and not for a slot that is free.
+
+    Each ticket in the order takes the broker's slot that frees first, a free slot before a late one,
+    and holds it for the median length of its kind. A slot held for a broker run frees when that run
+    has held it for the median of its kind, or now if it has already; a free slot frees now. A slot
+    the script holds, or a broker run of a kind with too few runs in the history, frees at a time not
+    known, and a ticket has no estimate when such a slot could free before the next known one does.
+    """
     slots = [_slot_state(slot, held, queue) for slot in range(rules.slots)]
-    found: Dict[str, Optional[int]] = {}
+    found: Dict[str, Tuple[Optional[int], bool]] = {}
     sure = True  # a ticket behind one that has no estimate has none either
     for ticket in ordered:
         soonest = _next_free(slots) if sure else None
-        found[ticket.id] = soonest
         if soonest is None:
+            found[ticket.id] = (None, False)
             sure = False
             continue
-        taken = next(slot for slot, (at, _) in enumerate(slots) if at == soonest)
+        due = [number for number, slot in enumerate(slots) if slot.at == soonest]
+        taken = min(due, key=lambda number: (not slots[number].free, number))
+        found[ticket.id] = (soonest, soonest == 0 and not slots[taken].free)
         length = median(queue.runs.get(ticket.kind, ()))
-        slots[taken] = (None, soonest) if length is None else (soonest + length, soonest + length)
+        slots[taken] = _Slot(None, soonest) if length is None else _Slot(soonest + length, soonest + length)
     return found
-
-
-def estimates(rules: Rules, held: Sequence[bool], queue: Queue, now: int) -> Dict[str, Optional[int]]:
-    """Each waiting ticket's estimate: the seconds until a slot frees for it, or None for no estimate.
-
-    Each ticket in the order takes the broker's slot that frees first, and holds it for the median
-    length of its kind. A slot held for a broker run frees when that run has held it for the median
-    of its kind, or now if it has already; a free slot frees now. A slot the script holds, or a
-    broker run of a kind with too few runs in the history, frees at a time not known, and a ticket
-    has no estimate when such a slot could free before the next known one does.
-    """
-    return _estimates(rules, held, queue, order(queue, now))
 
 
 def _place(ordered: Sequence[Queued], me: str) -> int:
@@ -326,9 +371,10 @@ def _place(ordered: Sequence[Queued], me: str) -> int:
 
 
 def standing(rules: Rules, held: Sequence[bool], queue: Queue, me: str, now: int) -> Standing:
-    """The place and estimate of the ticket `me`; one not in the queue stands behind all of it."""
+    """The place and estimate of the ticket `me`; one not in the queue, or passed over, stands behind all of it."""
     ordered = order(queue, now)
-    return Standing(_place(ordered, me), _estimates(rules, held, queue, ordered).get(me))
+    estimate, overdue = _estimates(rules, held, queue, ordered).get(me, (None, False))
+    return Standing(_place(ordered, me), estimate, overdue)
 
 
 def explain(
@@ -342,7 +388,8 @@ def explain(
     """Every waiting ticket, in the order, with what it waits for if the first ticket polled now.
 
     `sample` is the CPU reading the first ticket would meet. A ticket that is not first waits for
-    the ones ahead of it, and for what the first waits for when that is the CPU.
+    the ones ahead of it, and for what the first waits for when that is the CPU. The tickets that
+    are passed over follow, with no place and no estimate, and the age of their last poll as the reason.
     """
     ordered = order(queue, now)
     found = _estimates(rules, held, queue, ordered)
@@ -359,7 +406,10 @@ def explain(
             reason = protocol.REASON_NEXT_POLL
         else:
             reason = first_waits_for
-        rows.append(Row(ticket, place, reason, found[ticket.id]))
+        estimate, overdue = found[ticket.id]
+        rows.append(Row(ticket, place, reason, estimate, overdue))
+    for ticket in passed_over(queue, now):
+        rows.append(Row(ticket, None, protocol.REASON_PASSED_OVER.format(seconds=now - ticket.polled), None))
     return rows
 
 

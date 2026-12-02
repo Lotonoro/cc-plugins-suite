@@ -12,10 +12,16 @@ A text in a code span is exact. In such a text `{name}` stands for the value the
 
 The protocol's version is 1.
 
-A change to the form of a record that exists, or to where a file lives in the state directory, is a
-breaking change, and its migration or drain is decided with that change. An addition is not: a file,
-a record, a verb, an option, a line, or a field of a record that a reader may ignore, is something a
-client without it can do without, and leaves the version as it is.
+An addition is a record, a file or a directory that no earlier client reads or writes, and that
+leaves every record an earlier client does read or write as it was, in form and in place (ADR 0027).
+An addition keeps the version and needs no migration or drain: a client that meets the added state
+treats it by the contract that added it, and a client that predates it ignores it. Every other change
+to the layout of the state directory, or to the form of a record that a client reads or writes, is a
+breaking change, and its migration or drain is decided with that change (ADR 0023). A field added to
+the last decision or to the configuration is one: an earlier client refuses either with a field it
+does not list.
+
+Joined in version 1: `state/tickets` and `state/history.json`, which the queue keeps.
 
 ## Verbs
 
@@ -79,14 +85,22 @@ for none, and is in no place of the order either.
 
 Every waiter reads the queue under the gate at its own poll, which comes every 10 seconds
 (`LOCK-PROTOCOL.md` section 5.1), and applies the order and the admission checks in the same hold of
-the gate. The ticket first in the order alone takes the CPU sample, once the checks that come before
-it have passed, and writes the last decision at each wait; a ticket behind it reads the records,
-says what it waits for and leaves, taking no sample, no slot and no write of the last decision. The
-gate is therefore held for a sample by the first ticket only, however many wait, and a waiter holds
-neither the gate nor a slot while it sleeps. A ticket that is admitted takes its slot in the same
-hold of the gate, and a take that finds no broker slot free, though the checks passed, is a wait
-with the reason of check 1 of `LOCK-PROTOCOL.md` section 3 (check 5 there): the same process keeps
-waiting, and its ticket stays first.
+the gate. In that hold it writes the time of the poll into its ticket's `polled` field before it
+reads the queue, so a ticket is never passed over at its own poll. The ticket first in the order
+alone takes the CPU sample, once the checks that come before it have passed, and writes the last
+decision at each wait; a ticket behind it reads the records, probes each slot and ticket, says what
+it waits for and leaves, taking no sample, no slot and no write of the last decision. The gate is
+therefore held for a sample by the first ticket only, however many wait, and a waiter holds neither
+the gate nor a slot while it sleeps. A ticket that is admitted takes its slot in the same hold of the
+gate, and a take that finds no broker slot free, though the checks passed, is a wait with the reason
+of check 1 of `LOCK-PROTOCOL.md` section 3 (check 5 there): the same process keeps waiting, and its
+ticket stays first.
+
+A ticket that waits for a slot and whose `polled` is more than 3 poll periods (30 seconds) before
+the reading is passed over: its client may be stopped or hung with the flock held, and no run waits
+behind a client that does not poll. It is in no place of the order, as a dead ticket is, so it goes
+ahead of no ticket and no estimate counts it, but it keeps its record and its flock, and it is in its
+place again at its own next poll. The status lists it.
 
 Runs of `sim-lock.sh` are not in the queue. They share the slots through the flocks and the gate,
 and take any slot that is free when their attempt reaches the gate, as often as a broker waiter
@@ -108,17 +122,23 @@ goes to the first of these that applies:
 A grant counts for its project and its session as the latest, whichever class it was made to, so a
 project with three tickets takes its second turn after the other projects have had theirs.
 
-A batch ticket has aged when it has waited 600 seconds and an interactive ticket that arrived after
-it has been granted a slot. It then goes ahead of every ticket that has not aged, so a stream of
-interactive tickets cannot keep a batch ticket from its turn.
+A batch ticket has aged when it has waited 600 seconds since it arrived and an interactive ticket
+that arrived after it has been granted a slot (ADR 0028). An aged ticket goes ahead of every ticket
+that has not aged, the oldest first, so a stream of interactive tickets cannot keep a batch ticket
+from its turn. A batch ticket that no interactive ticket went ahead of does not age.
 
 ### Estimates
 
 An estimate is the seconds until a slot frees for the ticket, and the broker makes it from its own
 history and from nothing else. A free slot frees now. A slot that a run of the broker holds frees
-when the run has lasted the median length of runs of its kind, or now when it has lasted longer. Each
-ticket in the order, from the first, takes the slot that frees first, and holds it for the median
-length of its kind; its estimate is the time that slot frees.
+when the run has lasted the median length of runs of its kind; a run that has lasted that long or
+longer is late, and its slot frees now, as far as the broker can tell. Each ticket in the order, from
+the first, takes the slot that frees first, a free slot before a late one, and holds it for the
+median length of its kind; its estimate is the time that slot frees.
+
+An estimate of 0 is of a slot that is free or of one whose run is late. A waiting run prints the
+first as `a slot is free` and the second as `any moment now`, and the status marks the second with
+`overdue`, so that no run is told a slot is free while every slot is held.
 
 A median needs at least 3 runs of its kind in the history. A slot that a run of a kind with fewer
 holds, and a slot that `sim-lock.sh` holds, free at a time the broker cannot know. A ticket has no
@@ -196,9 +216,10 @@ reads it, to say what the first waits for, and writes nothing.
 One JSON object, in a file named by the ticket's identifier: 12 lowercase hexadecimal digits, chosen
 at random. A ticket is made under the gate, in three steps that leave no reader a record whose flock
 is not yet held: the record is written under a temporary name that begins with a dot, its flock is
-taken, and only then is it renamed into place. When the ticket is granted a slot the client writes
-`slot` and `granted` into the same file, whole, and keeps the flock. The broker removes no record:
-the record of a dead ticket stays where it is.
+taken, and only then is it renamed into place. At each poll the client writes `polled` into the same
+file, under the gate, and when the ticket is granted a slot it writes `slot` and `granted` the same
+way: the whole record, in place, keeping the flock. The broker removes no record in this version: the
+record of a dead ticket stays where it is, so the directory holds one record for each run.
 
 | Field | Value |
 |---|---|
@@ -212,6 +233,7 @@ the record of a dead ticket stays where it is.
 | `device` | the device the run targets, or `null` for a run with none |
 | `needs_slot` | `true` for a ticket that waits for a slot, `false` for one that waits for none |
 | `arrived` | the epoch second the ticket was made |
+| `polled` | the epoch second of the latest poll of the ticket's client, which is the second the ticket was made until its first poll |
 | `slot` | the slot the ticket was granted, or `null` while it waits |
 | `granted` | the epoch second of the grant, or `null` while it waits |
 
@@ -223,8 +245,11 @@ for it. The status lists it, with the reason and whether its flock is held.
 ### The history, `state/history.json`
 
 One JSON object, written whole under the gate, by the client that is granted a slot and by the
-client whose command has ended, and read under the gate. A record that is not JSON, or not of this
-form, makes the client that reads it exit 78, naming the file.
+client whose command has ended, and read under the gate. The order and the estimates read it, and a
+run does without it: a record that is not JSON, or not of this form, is read as an empty history,
+and the next write replaces it whole. The status lists it among the unreadable records. A history
+that cannot be opened or read at all, as a directory in its place cannot be, makes the client that
+meets it exit 78, naming the file.
 
 | Field | Value |
 |---|---|
@@ -249,8 +274,8 @@ gate for one. The verb decides nothing and writes nothing, so it changes no tick
 | `now` | the epoch second of the reading, which the times of the tickets and the slots are read against |
 | `load` | an object of `cpu_idle_percent` and `memory_free_percent`, each a percent, or `null` when it could not be measured |
 | `slots` | every slot of the family's window, in order, each an object of the fields of a slot |
-| `queue` | every ticket that waits for a slot, in the order of the queue, each an object of the fields of a queued ticket |
-| `unreadable` | every record in the tickets directory that cannot be read as a ticket, each an object of the fields of an unreadable record |
+| `queue` | every ticket that waits for a slot, in the order of the queue, then the tickets that are passed over, the oldest first, each an object of the fields of a queued ticket |
+| `unreadable` | every record in the tickets directory that cannot be read as a ticket, and the history when it cannot be read as one, each an object of the fields of an unreadable record |
 | `last_decision` | the last decision, an object of the fields of that record, or `null` when there is none |
 
 The fields of a slot:
@@ -269,21 +294,23 @@ The fields of a queued ticket:
 | Field | Value |
 |---|---|
 | `id`, `class`, `kind`, `session`, `project`, `cwd`, `command`, `arrived` | the field of the same name in the ticket's record |
-| `place` | the ticket's place in the order, counted from 1 |
+| `place` | the ticket's place in the order, counted from 1, or `null` for a ticket that is passed over |
 | `reason` | what the ticket waits for if the first ticket polled now with the sample of `load`: a reason of the next section |
-| `estimate` | the seconds until a slot frees for the ticket, or `null` for no estimate |
+| `estimate` | the seconds until a slot frees for the ticket, or `null` for no estimate, as for a ticket that is passed over |
+| `overdue` | `true` when the estimate is 0 because the slot the ticket takes is held by a run that is late, and `false` otherwise |
 
 The fields of an unreadable record:
 
 | Field | Value |
 |---|---|
-| `id` | the record's identifier, which is its file's name without its `.json` |
-| `alive` | `true` when a process holds the record's flock, `false` when none does |
+| `id` | the record's identifier, which is its file's name without its `.json`, or `state/history.json` for the history |
+| `alive` | `true` when a process holds the record's flock, `false` when none does, and for the history |
 | `reason` | why the record cannot be read, in words for a reader |
 
 For example, with a run of the broker and a run of `sim-lock.sh` holding two slots, one batch run
-waiting for the CPU, and a dead record in the tickets directory that is not JSON (the values are
-illustrative, and the owner records show the machine's local time):
+waiting for the CPU, another whose client has stopped polling, a dead record in the tickets directory
+that is not JSON, and a history that is not JSON either (the values are illustrative, and the owner
+records show the machine's local time):
 
 ```json
 {
@@ -332,12 +359,32 @@ illustrative, and the owner records show the machine's local time):
       "arrived": 1795715950,
       "place": 1,
       "reason": "the CPU is 38% idle and a run needs 50%",
-      "estimate": 0
+      "estimate": 0,
+      "overdue": false
+    },
+    {
+      "id": "d52e7f10a4b8",
+      "class": "batch",
+      "kind": "test",
+      "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f",
+      "project": "/work/app/.git",
+      "cwd": "/work/app",
+      "command": ["xcodebuild", "test"],
+      "arrived": 1795715700,
+      "place": null,
+      "reason": "its client has not polled for 300s, so it is passed over",
+      "estimate": null,
+      "overdue": false
     }
   ],
   "unreadable": [
     {
       "id": "0a1b2c3d4e5f",
+      "alive": false,
+      "reason": "is not JSON"
+    },
+    {
+      "id": "state/history.json",
       "alive": false,
       "reason": "is not JSON"
     }
@@ -360,7 +407,8 @@ which overruns only on a badly loaded Mac, so a run waits with this reason wheth
 alone. The next two are the queue's: they come after checks 1 and 2 of that section, which every
 ticket waits for alike, and before the CPU check, which only the first ticket makes. `{ahead}` is
 the number of tickets before the ticket in the order, and `{reason}` is what the last decision says
-the first waits for. The last is the status's, for the first ticket.
+the first waits for. The last two are the status's: the first is for the first ticket, and the
+second for a ticket that is passed over, where `{seconds}` is the time since its client last polled.
 
 | When | Text |
 |---|---|
@@ -368,6 +416,7 @@ the first waits for. The last is the status's, for the first ticket.
 | the ticket is not first in the order, and the last decision is not a wait or there is none | `{ahead} ahead in the queue` |
 | the ticket is not first in the order, and the last decision is a wait | `{ahead} ahead in the queue, and the first waits: {reason}` |
 | the status shows the first ticket, and the checks it makes with the sample of its own would let that ticket start | `its next poll decides` |
+| the status shows a ticket that is passed over | `its client has not polled for {seconds}s, so it is passed over` |
 
 ## Lines on stderr
 
@@ -384,6 +433,8 @@ a usage error then prints the usage. The broker's own lines are these.
 | the command ran over the run limit | `sim-lock: command ran over the run limit of {limit}s and was killed; its simulator may still be booted, so delete it` |
 | the command has ended and the length of the run could not be put in the history; the status of the run is the command's | `sim-lock: the length of the run was not recorded: {reason}` |
 
-`{estimate}` is `no estimate yet`, `a slot is free` or `about {duration} to wait`. `{duration}` is
-`45s` for 45 seconds, `2m05s` for 125 seconds and `1h02m` for 3720 seconds: whole seconds under a
-minute, minutes and seconds under an hour, and hours and minutes from an hour on.
+`{estimate}` is `no estimate yet`, `a slot is free`, `any moment now` or `about {duration} to wait`.
+`a slot is free` is for a slot that is free, and `any moment now` for a slot whose run is late (see
+"Estimates"). `{duration}` is `45s` for 45 seconds, `2m05s` for 125 seconds and `1h02m` for 3720
+seconds: whole seconds under a minute, minutes and seconds under an hour, and hours and minutes from
+an hour on.

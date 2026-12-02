@@ -104,6 +104,7 @@ class StoreCase(unittest.TestCase):
             protocol.TICKET_DEVICE: None,
             protocol.TICKET_NEEDS_SLOT: True,
             protocol.TICKET_ARRIVED: NOW,
+            protocol.TICKET_POLLED: NOW,
             protocol.TICKET_SLOT: None,
             protocol.TICKET_GRANTED: None,
         }
@@ -143,10 +144,17 @@ class CreateTest(StoreCase):
                 device="udid-1",
                 needs_slot=True,
                 arrived=NOW,
+                polled=NOW,
                 slot=None,
                 granted=None,
             ),
         )
+
+    def test_a_new_ticket_counts_as_polled_when_it_arrives(self) -> None:
+        ticket = self.made(now=NOW + 7)
+        self.assertEqual((ticket.record.arrived, ticket.record.polled), (NOW + 7, NOW + 7))
+        (found,) = self.seen()
+        self.assertEqual(found.record.polled, NOW + 7)  # type: ignore[union-attr]
 
     def test_the_makers_handle_carries_the_applicant_it_was_made_for(self) -> None:
         ticket = self.made()
@@ -171,11 +179,13 @@ class CreateTest(StoreCase):
                 "device": None,
                 "needs_slot": False,
                 "arrived": NOW,
+                "polled": NOW,
                 "slot": None,
                 "granted": None,
             },
         )
         self.assertEqual(set(data), set(protocol.TICKET_KEYS))
+        self.assertEqual(list(data), list(protocol.TICKET_KEYS), "the keys are written in the published order")
 
     def test_the_flock_is_held_by_the_descriptor_it_returns_and_by_nothing_else(self) -> None:
         ticket = self.made()
@@ -398,6 +408,11 @@ class UnreadableTest(StoreCase):
             "needs_slot that is no boolean": {**good, "needs_slot": "yes"},
             "an arrival that is a boolean": {**good, "arrived": True},
             "an arrival that is text": {**good, "arrived": "now"},
+            "a missing poll time": {k: v for k, v in good.items() if k != "polled"},
+            "a poll time that is a boolean": {**good, "polled": True},
+            "a poll time that is text": {**good, "polled": "now"},
+            "a poll time that is not whole": {**good, "polled": 1.5},
+            "a poll time that is null": {**good, "polled": None},
             "a slot that is negative": {**good, "slot": -1, "granted": NOW},
             "a slot that is a boolean": {**good, "slot": True, "granted": NOW},
             "a slot without a grant time": {**good, "slot": 0},
@@ -420,7 +435,9 @@ class UnreadableTest(StoreCase):
                 os.unlink(self.path_of(name))
 
     def test_a_well_formed_record_reads_back_whole(self) -> None:
-        self.write_record("aaaaaaaaaaaa", self.valid("aaaaaaaaaaaa", slot=2, granted=NOW + 5, device="d", needs_slot=False))
+        self.write_record(
+            "aaaaaaaaaaaa", self.valid("aaaaaaaaaaaa", slot=2, granted=NOW + 5, device="d", needs_slot=False, polled=NOW + 3)
+        )
         (found,) = self.seen()
         self.assertEqual(
             found.record,
@@ -435,6 +452,7 @@ class UnreadableTest(StoreCase):
                 device="d",
                 needs_slot=False,
                 arrived=NOW,
+                polled=NOW + 3,
                 slot=2,
                 granted=NOW + 5,
             ),
@@ -522,6 +540,91 @@ class GrantTest(StoreCase):
         os.close(ticket.fd)
         with self.assertRaises(StateError) as caught:
             self.store.record_grant(ticket, 0, NOW)
+        self.assertIn(ticket.path, str(caught.exception))
+
+
+class PollTest(StoreCase):
+    """A poll is written as a grant is: into the file the ticket is, through its maker's descriptor."""
+
+    def test_the_poll_is_written_into_the_record_and_read_back(self) -> None:
+        ticket = self.made()
+        polled = self.store.record_poll(ticket, NOW + 30)
+        self.assertEqual(polled.record.polled, NOW + 30)
+        self.assertEqual(polled.record, dataclasses.replace(ticket.record, polled=NOW + 30))
+        (found,) = self.seen()
+        self.assertEqual(found.record, polled.record)
+
+    def test_nothing_of_the_record_but_the_poll_time_changes(self) -> None:
+        ticket = self.made()
+        polled = self.store.record_poll(ticket, NOW + 30)
+        self.assertEqual(
+            dataclasses.replace(polled.record, polled=ticket.record.polled), ticket.record, "a poll time apart"
+        )
+        self.assertEqual((polled.record.arrived, polled.record.slot, polled.record.granted), (NOW, None, None))
+
+    def test_a_poll_of_a_granted_ticket_keeps_its_grant(self) -> None:
+        granted = self.store.record_grant(self.made(), 1, NOW + 5)
+        polled = self.store.record_poll(granted, NOW + 9)
+        self.assertEqual((polled.record.slot, polled.record.granted, polled.record.polled), (1, NOW + 5, NOW + 9))
+        (found,) = self.seen()
+        self.assertEqual(found.record, polled.record)
+
+    def test_a_grant_after_a_poll_keeps_the_poll(self) -> None:
+        polled = self.store.record_poll(self.made(), NOW + 9)
+        granted = self.store.record_grant(polled, 0, NOW + 9)
+        self.assertEqual((granted.record.polled, granted.record.slot, granted.record.granted), (NOW + 9, 0, NOW + 9))
+        (found,) = self.seen()
+        self.assertEqual(found.record, granted.record)
+
+    def test_the_handle_goes_on_with_the_same_descriptor_path_and_applicant(self) -> None:
+        ticket = self.made()
+        polled = self.store.record_poll(ticket, NOW + 10)
+        self.assertEqual((polled.fd, polled.path, polled.applicant), (ticket.fd, ticket.path, ticket.applicant))
+
+    def test_the_record_stays_the_same_file_and_its_flock_stays_held(self) -> None:
+        ticket = self.made()
+        before = os.stat(ticket.path).st_ino
+        self.store.record_poll(ticket, NOW + 10)
+        self.assertEqual(os.stat(ticket.path).st_ino, before)
+        self.assertFalse(can_lock_exclusively(ticket.path))
+        (found,) = self.seen()
+        self.assertTrue(found.alive)
+
+    def test_a_poll_that_makes_the_record_shorter_leaves_nothing_of_the_old_one_after_it(self) -> None:
+        ticket = self.made(now=1_000_000_000)
+        before = os.path.getsize(ticket.path)
+        self.store.record_poll(ticket, 5)
+        self.assertLess(os.path.getsize(ticket.path), before)
+        (found,) = self.seen()
+        self.assertEqual(found.record.polled, 5)  # type: ignore[union-attr]
+
+    def test_a_poll_that_makes_the_record_longer_is_whole_too(self) -> None:
+        ticket = self.made(now=5)
+        self.store.record_poll(ticket, 1_000_000_000_000)
+        (found,) = self.seen()
+        self.assertEqual(found.record.polled, 1_000_000_000_000)  # type: ignore[union-attr]
+
+    def test_a_poll_mends_a_record_that_had_become_unreadable(self) -> None:
+        ticket = self.made()
+        with open(ticket.path, "w", encoding="utf-8") as handle:
+            handle.write("garbage")
+        self.assertIsInstance(self.seen()[0].record, Unreadable)
+        self.store.record_poll(ticket, NOW + 10)
+        self.assertEqual(self.seen()[0].record, dataclasses.replace(ticket.record, polled=NOW + 10))
+
+    def test_each_poll_replaces_the_last(self) -> None:
+        ticket = self.made()
+        for at in (NOW + 10, NOW + 20, NOW + 30):
+            ticket = self.store.record_poll(ticket, at)
+        (found,) = self.seen()
+        self.assertEqual(found.record.polled, NOW + 30)  # type: ignore[union-attr]
+        self.assertEqual(self.text_of(ticket.path).count("\n"), 1, "one line, however many polls")
+
+    def test_a_record_that_cannot_be_written_is_a_state_error_naming_it(self) -> None:
+        ticket = self.made()
+        os.close(ticket.fd)
+        with self.assertRaises(StateError) as caught:
+            self.store.record_poll(ticket, NOW + 10)
         self.assertIn(ticket.path, str(caught.exception))
 
 

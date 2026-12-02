@@ -211,21 +211,42 @@ class TicketLineTest(WaiterCase):
         self.wait(self.waiter(timing=Timing(10, 10, 0), cpu=[Measured(10)]))
         self.assertIn(self.ticket_line(1, "a slot is free"), self.lines())
 
-    def test_an_estimate_is_said_in_minutes_and_seconds(self) -> None:
-        # One slot, held by a broker run that has had it for 40 seconds, of a kind that has run three
-        # times for 100 seconds: this run waits about a minute.
+    def hold_the_only_slot_for(self, seconds: int) -> None:
+        """The only slot, held by a broker run of the kind `test` that was granted it `seconds` ago, of
+        a kind that has run three times for 100 seconds."""
         family = Family(self.lock, slots=1, window=1)
-        holder = self.tickets.create(dataclasses.replace(APPLICANT, session="other"), EPOCH - 50)
+        holder = self.tickets.create(dataclasses.replace(APPLICANT, session="other"), EPOCH - seconds - 10)
         self.addCleanup(os.close, holder.fd)
         with family.gate():
             taken = family.take_lowest_free()
         assert taken is not None
         self.addCleanup(os.close, taken[1])
-        self.tickets.record_grant(holder, taken[0], EPOCH - 40)
+        self.tickets.record_grant(holder, taken[0], EPOCH - seconds)
         for _ in range(3):
             self.history.add_run("test", 100)
+
+    def test_an_estimate_is_said_in_minutes_and_seconds(self) -> None:
+        # The holder has had the slot for 40 seconds of the 100 its kind lasts: this run waits about a minute.
+        self.hold_the_only_slot_for(40)
         self.wait(self.waiter(timing=Timing(10, 10, 0), slots=1))
         self.assertIn(self.ticket_line(1, "about 1m00s to wait"), self.lines())
+
+    def test_a_holder_that_has_run_past_its_kinds_median_is_said_to_be_due_any_moment_now(self) -> None:
+        # Every slot is held, so no slot is free: the line says the holder is late, not that a slot is free.
+        self.hold_the_only_slot_for(150)
+        self.wait(self.waiter(timing=Timing(10, 10, 0), slots=1))
+        self.assertIn(self.ticket_line(1, "any moment now"), self.lines())
+        self.assertNotIn(self.ticket_line(1, "a slot is free"), self.lines())
+
+    def test_a_holder_that_has_run_exactly_its_kinds_median_is_due_any_moment_now(self) -> None:
+        self.hold_the_only_slot_for(100)
+        self.wait(self.waiter(timing=Timing(10, 10, 0), slots=1))
+        self.assertIn(self.ticket_line(1, "any moment now"), self.lines())
+
+    def test_a_holder_a_second_short_of_its_kinds_median_is_a_second_to_wait(self) -> None:
+        self.hold_the_only_slot_for(99)
+        self.wait(self.waiter(timing=Timing(10, 10, 0), slots=1))
+        self.assertIn(self.ticket_line(1, "about 1s to wait"), self.lines())
 
     def test_a_run_behind_another_says_its_place_and_that_one_is_ahead(self) -> None:
         # Another run's ticket, made first and held by this process, is ahead in the queue.
@@ -312,13 +333,24 @@ class FinishTest(WaiterCase):
         waiter = self.waiter()
         got = self.wait(waiter)
         assert isinstance(got, Admitted)
-        with open(self.history.path, "w", encoding="utf-8") as handle:
-            handle.write("[]")
+        os.unlink(self.history.path)  # the grant made it
+        os.makedirs(self.history.path)  # a directory where the record goes
         waiter.finish(got)
         self.assertEqual(
             self.lines(),
-            [f"sim-lock: the length of the run was not recorded: {self.history.path} is not a history record"],
+            [f"sim-lock: the length of the run was not recorded: cannot read {self.history.path}: Is a directory"],
         )
+
+    def test_a_history_that_is_not_ours_does_not_stop_the_length_being_recorded(self) -> None:
+        waiter = self.waiter()
+        got = self.wait(waiter)
+        assert isinstance(got, Admitted)
+        with open(self.history.path, "w", encoding="utf-8") as handle:
+            handle.write("[]")
+        self.clock.advance(5)
+        waiter.finish(got)
+        self.assertEqual(self.err.getvalue(), "")
+        self.assertEqual(self.history.read().runs, {"test": (5,)})
 
 
 class PollTest(WaiterCase):

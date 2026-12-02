@@ -1,4 +1,4 @@
-"""Tests for the queue in the policy core: the order, aging, estimates and a ticket's standing.
+"""Tests for the queue in the policy core: the order, aging, passing over, estimates and a ticket's standing.
 
 Every input is a value: the waiting tickets, the grants already made, who holds each slot, the
 history of run lengths and the time. No file, process or clock is involved, and the texts are written
@@ -37,10 +37,18 @@ def waiting(
     session: Optional[str] = None,
     age: int = 100,
     kind: str = "test",
+    polled_ago: int = 0,
 ) -> Queued:
-    """A ticket called `name` that arrived `age` seconds ago; its session is its name unless given."""
+    """A ticket called `name` that arrived `age` seconds ago and was last polled `polled_ago` seconds
+    ago; its session is its name unless given."""
     return Queued(
-        id=name, klass=klass, kind=kind, session=session or name, project=project, arrived=NOW - age
+        id=name,
+        klass=klass,
+        kind=kind,
+        session=session or name,
+        project=project,
+        arrived=NOW - age,
+        polled=NOW - polled_ago,
     )
 
 
@@ -242,6 +250,69 @@ class AgingTest(unittest.TestCase):
         self.assertEqual(order_of(old, new, grants=grants), ["new", "old"])
 
 
+class PassedOverTest(unittest.TestCase):
+    """A ticket whose last poll is over three poll periods, 30 seconds, old is in no place of the order.
+
+    Its client may be stopped or hung, and then nobody is waiting behind it; the ticket stays a ticket,
+    and its client's next poll, which stamps it before the order is read, puts it back.
+    """
+
+    def test_a_ticket_polled_just_now_or_thirty_seconds_ago_is_in_the_order(self) -> None:
+        for polled_ago in (0, 10, 30):
+            with self.subTest(polled_ago=polled_ago):
+                self.assertEqual(order_of(waiting("a", polled_ago=polled_ago)), ["a"])
+
+    def test_a_ticket_polled_over_thirty_seconds_ago_is_in_no_place(self) -> None:
+        for polled_ago in (31, 60, 100_000):
+            with self.subTest(polled_ago=polled_ago):
+                self.assertEqual(order_of(waiting("a", polled_ago=polled_ago)), [])
+
+    def test_a_ticket_polled_in_the_future_of_the_clock_is_not_passed_over(self) -> None:
+        self.assertEqual(order_of(waiting("a", polled_ago=-5)), ["a"])
+
+    def test_the_tickets_behind_a_passed_over_first_move_up(self) -> None:
+        silent = waiting("silent", age=500, polled_ago=60)
+        b, c = waiting("b", session="sb", age=300), waiting("c", session="sc", age=200)
+        self.assertEqual(order_of(silent, b, c), ["b", "c"])
+
+    def test_the_order_of_the_rest_is_what_it_is_without_the_passed_over_ticket(self) -> None:
+        silent = waiting("silent", "interactive", "z", "sz", age=900, polled_ago=45)
+        rest = [waiting("batch", project="y", session="sy", age=400), waiting("i", "interactive", "x", "sx", age=100)]
+        grants = [grant("x", "sx", ago=50, klass="interactive", arrived_ago=60)]
+        self.assertEqual(order_of(silent, *rest, grants=grants), order_of(*rest, grants=grants))
+
+    def test_a_passed_over_batch_ticket_does_not_age_ahead_of_the_others(self) -> None:
+        silent = waiting("silent", age=900, polled_ago=40)
+        interactive = waiting("interactive", "interactive", age=10)
+        passed_by = grant("q", "sq", ago=30, klass="interactive", arrived_ago=880)
+        self.assertEqual(order_of(silent, interactive, grants=[passed_by]), ["interactive"])
+
+    def test_a_ticket_behind_a_passed_over_one_is_first_and_goes_on_to_the_cpu_stage(self) -> None:
+        silent, behind = waiting("silent", age=500, polled_ago=60), waiting("behind", session="sb", age=300)
+        self.assertEqual(decide([silent, behind], "behind").verdict, Verdict.SAMPLE)
+
+    def test_a_passed_over_ticket_stands_behind_all_of_the_queue(self) -> None:
+        silent, other = waiting("silent", age=500, polled_ago=60), waiting("other", session="so", age=300)
+        got = policy.standing(RULES, FREE, queue(silent, other), "silent", NOW)
+        self.assertEqual((got.place, got.estimate), (2, None))
+
+    def test_a_passed_over_ticket_takes_no_slot_in_the_estimates_of_the_others(self) -> None:
+        # The slots have 500, 400 and 300 seconds to go. The ticket behind the silent one is the first
+        # in the order, and so takes the slot that frees first, and not the next one.
+        silent, next_up = waiting("silent", age=500, polled_ago=60), waiting("next", session="sn", age=300)
+        given = queue(silent, next_up, holders=runs_held(100, 200, 300), runs=THREE_RUNS)
+        self.assertEqual(policy.standing(RULES, FULL, given, "next", NOW).estimate, 300)
+
+    def test_the_passed_over_tickets_are_listed_by_arrival_and_identifier(self) -> None:
+        tickets = [
+            waiting("c", age=100, polled_ago=40),
+            waiting("a", age=300, polled_ago=40),
+            waiting("b", age=300, polled_ago=90),
+            waiting("fresh", age=50),
+        ]
+        self.assertEqual([t.id for t in policy.passed_over(queue(*tickets), NOW)], ["a", "b", "c"])
+
+
 class MedianTest(unittest.TestCase):
     def test_fewer_than_three_runs_have_no_median(self) -> None:
         for lengths in ((), (5,), (5, 7)):
@@ -259,6 +330,18 @@ class MedianTest(unittest.TestCase):
         self.assertIsNone(policy.median((1, 2)))
 
 
+def rows_of(
+    tickets: Sequence[Queued],
+    held: Sequence[bool] = FULL,
+    holders: Optional[Holders] = None,
+    runs: Optional[Runs] = None,
+    rules: Rules = RULES,
+) -> List[policy.Row]:
+    """What the status says of `tickets`: a row for each, in the order the queue puts them."""
+    given = queue(*tickets, holders=holders, runs=THREE_RUNS if runs is None else runs)
+    return policy.explain(rules, held, None, NOW, given, Measured(100))
+
+
 def estimates(
     tickets: Sequence[Queued],
     held: Sequence[bool] = FULL,
@@ -267,9 +350,7 @@ def estimates(
     rules: Rules = RULES,
 ) -> List[Optional[int]]:
     """The estimates of `tickets`, in the order the queue puts them."""
-    given = queue(*tickets, holders=holders, runs=THREE_RUNS if runs is None else runs)
-    found = policy.estimates(rules, held, given, NOW)
-    return [found[t.id] for t in policy.order(given, NOW)]
+    return [row.estimate for row in rows_of(tickets, held, holders, runs, rules)]
 
 
 def runs_held(*seconds: int, kind: str = "test") -> Holders:
@@ -292,6 +373,43 @@ class EstimateTest(unittest.TestCase):
 
     def test_a_run_held_past_its_kinds_median_is_due_now(self) -> None:
         self.assertEqual(estimates(line_up(1), holders=runs_held(900, 900, 900)), [0])
+
+    def test_a_run_held_past_its_kinds_median_is_overdue_and_a_free_slot_is_not(self) -> None:
+        # Both have an estimate of nothing to wait for, and only one of them is a slot that is free.
+        (overdue,) = rows_of(line_up(1), holders=runs_held(900, 900, 900))
+        (free,) = rows_of(line_up(1), held=(True, True, False), holders=runs_held(100, 200))
+        self.assertEqual((overdue.estimate, overdue.overdue), (0, True))
+        self.assertEqual((free.estimate, free.overdue), (0, False))
+
+    def test_a_run_that_has_held_its_slot_the_median_is_overdue_and_one_a_second_short_is_not(self) -> None:
+        one = Rules(slots=1, window=1, settle_seconds=90, min_idle_percent=50)
+        (at_it,) = rows_of(line_up(1), held=(True,), holders=runs_held(600), rules=one)
+        (short,) = rows_of(line_up(1), held=(True,), holders=runs_held(599), rules=one)
+        self.assertEqual((at_it.estimate, at_it.overdue), (0, True))
+        self.assertEqual((short.estimate, short.overdue), (1, False))
+
+    def test_a_free_slot_is_taken_before_an_overdue_one_whatever_their_numbers(self) -> None:
+        # Slot 0 is overdue and slot 1 is free: the first ticket takes the free one, and the second the
+        # overdue one, so it is the second that waits for a run that is late.
+        first, second = rows_of(line_up(2), held=(True, False, True), holders=runs_held(900, 0, 100))
+        self.assertEqual((first.estimate, first.overdue), (0, False))
+        self.assertEqual((second.estimate, second.overdue), (0, True))
+
+    def test_only_a_ticket_that_takes_a_slot_due_now_is_overdue(self) -> None:
+        # The slots have 500 seconds to go and are overdue twice over: the third ticket waits for the
+        # first slot a run frees on time, after the two that take the overdue ones.
+        got = rows_of(line_up(3), holders=runs_held(100, 900, 900))
+        self.assertEqual([(row.estimate, row.overdue) for row in got], [(0, True), (0, True), (500, False)])
+        got = rows_of(line_up(1), holders=runs_held(100, 200, 300))
+        self.assertEqual([(row.estimate, row.overdue) for row in got], [(300, False)])
+
+    def test_a_ticket_with_no_estimate_is_not_overdue(self) -> None:
+        got = rows_of(line_up(2), holders=runs_held(100, 100, 100), runs={"test": (600, 600)})
+        self.assertEqual([(row.estimate, row.overdue) for row in got], [(None, False), (None, False)])
+
+    def test_a_slot_the_script_holds_is_not_overdue(self) -> None:
+        (row,) = rows_of(line_up(1), holders={})
+        self.assertEqual((row.estimate, row.overdue), (None, False))
 
     def test_a_holder_of_a_kind_with_too_few_runs_leaves_no_estimate(self) -> None:
         got = estimates(line_up(2), holders=runs_held(100, 100, 100), runs={"test": (600, 600)})
@@ -333,10 +451,8 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(got, [300])
 
     def test_each_estimate_is_given_by_ticket_and_only_for_the_tickets_waiting(self) -> None:
-        tickets = line_up(2)
-        given = queue(*tickets, holders=runs_held(100, 200, 300), runs=THREE_RUNS)
-        found = policy.estimates(RULES, FULL, given, NOW)
-        self.assertEqual(found, {"t1": 300, "t2": 400})
+        got = rows_of(line_up(2), holders=runs_held(100, 200, 300))
+        self.assertEqual({row.ticket.id: row.estimate for row in got}, {"t1": 300, "t2": 400})
 
     def test_the_kind_of_each_ticket_sets_how_long_it_holds_the_slot_it_takes(self) -> None:
         runs = {"test": (600, 600, 600), "drive-start": (30, 30, 30)}
@@ -361,9 +477,17 @@ class StandingTest(unittest.TestCase):
     def test_the_standing_carries_the_tickets_estimate(self) -> None:
         self.assertEqual(self.standing("t2").estimate, 400)
 
+    def test_the_standing_says_whether_the_estimate_is_for_a_slot_that_is_overdue(self) -> None:
+        overdue = queue(*line_up(2), holders=runs_held(900, 900, 900), runs=THREE_RUNS)
+        free = queue(*line_up(2), holders=runs_held(100, 200), runs=THREE_RUNS)
+        self.assertEqual(policy.standing(RULES, FULL, overdue, "t1", NOW), policy.Standing(1, 0, True))
+        self.assertEqual(policy.standing(RULES, (True, True, False), free, "t1", NOW), policy.Standing(1, 0, False))
+        self.assertEqual(self.standing("t2"), policy.Standing(2, 400, False))
+
     def test_a_ticket_that_is_not_in_the_queue_stands_behind_every_one_that_is(self) -> None:
         got = self.standing("missing")
         self.assertEqual((got.place, got.estimate), (4, None))
+        self.assertFalse(got.overdue)
 
 
 def decide(
@@ -467,7 +591,25 @@ class ExplainTest(unittest.TestCase):
 
     def test_a_free_slot_gives_the_first_row_an_estimate_of_nothing_to_wait_for(self) -> None:
         rows = self.explain(line_up(2), held=(True, False, True))
-        self.assertEqual(rows[0].estimate, 0)
+        self.assertEqual((rows[0].estimate, rows[0].overdue), (0, False))
+
+    def test_a_passed_over_ticket_is_listed_after_the_others_with_no_place_and_no_estimate(self) -> None:
+        silent = waiting("silent", age=500, polled_ago=95)
+        rows = self.explain([silent, *line_up(2)])
+        self.assertEqual([(r.ticket.id, r.place) for r in rows], [("t1", 1), ("t2", 2), ("silent", None)])
+        self.assertEqual(rows[-1].reason, "its client has not polled for 95s, so it is passed over")
+        self.assertEqual((rows[-1].estimate, rows[-1].overdue), (None, False))
+
+    def test_the_rows_of_the_others_are_as_if_the_passed_over_ticket_were_not_there(self) -> None:
+        silent = waiting("silent", age=2000, polled_ago=95)  # it arrived first, so it would be first
+        self.assertEqual(self.explain([silent, *line_up(2)])[:2], self.explain(line_up(2)))
+
+    def test_a_queue_of_passed_over_tickets_alone_has_only_their_rows(self) -> None:
+        rows = self.explain([waiting("b", age=100, polled_ago=40), waiting("a", age=200, polled_ago=70)])
+        self.assertEqual([(r.ticket.id, r.place, r.reason) for r in rows], [
+            ("a", None, "its client has not polled for 70s, so it is passed over"),
+            ("b", None, "its client has not polled for 40s, so it is passed over"),
+        ])
 
 
 if __name__ == "__main__":

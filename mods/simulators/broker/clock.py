@@ -4,7 +4,7 @@ The take-time leaf and the waiter are given a `Clock`, so a test moves time by h
 minutes takes no time. `SystemClock` is the real one. The epoch second is a whole number, as
 `date +%s` prints it, which is what the last-start file holds. The functions below the clocks put a
 time in the words a person reads, and back: a stamp for an epoch second and the epoch second a
-stamp says, and a length for a number of seconds.
+stamp says.
 """
 
 from __future__ import annotations
@@ -40,12 +40,3 @@ def epoch_of_stamp(text: str) -> Optional[int]:
         return int(time.mktime(time.strptime(text, protocol.OWNER_TIME_FORMAT)))
     except (ValueError, OverflowError):  # not a stamp, or one the platform's time cannot hold
         return None
-
-
-def duration_text(seconds: int) -> str:
-    """A length of time in whole seconds as a person reads it: `45s`, `2m05s`, `1h02m`."""
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m{seconds % 60:02d}s"
-    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"

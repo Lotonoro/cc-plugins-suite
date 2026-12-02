@@ -8,27 +8,8 @@ import sys
 import time
 import unittest
 
-from broker.clock import SystemClock, duration_text, epoch_of_stamp, local_stamp
+from broker.clock import SystemClock, epoch_of_stamp, local_stamp
 from broker.tests.support import EPOCH
-
-
-class DurationTextTest(unittest.TestCase):
-    """How long a wait is said to be: whole seconds below a minute, then minutes, then hours."""
-
-    def test_a_duration_below_a_minute_is_in_seconds(self) -> None:
-        for seconds, text in ((0, "0s"), (1, "1s"), (45, "45s"), (59, "59s")):
-            with self.subTest(seconds=seconds):
-                self.assertEqual(duration_text(seconds), text)
-
-    def test_a_duration_below_an_hour_is_minutes_and_two_digits_of_seconds(self) -> None:
-        for seconds, text in ((60, "1m00s"), (125, "2m05s"), (600, "10m00s"), (3599, "59m59s")):
-            with self.subTest(seconds=seconds):
-                self.assertEqual(duration_text(seconds), text)
-
-    def test_a_duration_of_an_hour_or_more_is_hours_and_two_digits_of_minutes(self) -> None:
-        for seconds, text in ((3600, "1h00m"), (3725, "1h02m"), (86399, "23h59m"), (90000, "25h00m")):
-            with self.subTest(seconds=seconds):
-                self.assertEqual(duration_text(seconds), text)
 
 
 class SystemClockTest(unittest.TestCase):

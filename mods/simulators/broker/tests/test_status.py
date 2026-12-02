@@ -107,6 +107,14 @@ class StatusCase(unittest.TestCase):
         self.addCleanup(close_quietly, got.fd)
         return got
 
+    def poll(self, ticket: Ticket) -> None:
+        """The run's client polls: its ticket is stamped with the time, as each of its attempts stamps it.
+
+        An attempt would also write the last decision, which these tests read, so the stamp is made alone.
+        """
+        with self.root.family().gate():
+            self.root.tickets().record_poll(ticket, self.clock.now())
+
     def script_holds(self, slot: int, record: Optional[str]) -> None:
         """A run of `sim-lock.sh` that holds the slot, with the owner record it wrote, if any."""
         os.makedirs(os.path.dirname(self.family), exist_ok=True)
@@ -292,7 +300,9 @@ class QueueTest(StatusCase):
     def test_a_waiting_run_is_listed_with_its_place_its_run_and_what_it_waits_for(self) -> None:
         self.hold_every_slot()
         ticket = self.enter(session="session-9", command=("xcodebuild", "-scheme", "App", "test"))
-        self.clock.advance(65)
+        self.clock.advance(60)
+        self.poll(ticket)  # the run polls every ten seconds, and a minute on it has polled again
+        self.clock.advance(5)
         lines = self.lines()
         at = lines.index("queue: 1 waiting")
         self.assertEqual(
@@ -326,6 +336,7 @@ class QueueTest(StatusCase):
                 "place": 1,
                 "reason": "all 3 run slots are held",
                 "estimate": None,
+                "overdue": False,
             },
         )
 
@@ -388,6 +399,87 @@ class QueueTest(StatusCase):
         self.enter(session="a")
         self.assertEqual(self.data()["queue"][0]["estimate"], 60)
         self.assertIn("    waits: all 1 run slots are held; about 1m00s to wait", self.lines())
+
+    def test_a_holder_past_its_kinds_median_is_said_to_be_due_any_moment_now_and_no_slot_is_free(self) -> None:
+        self.reopen(slots=1)
+        self.fill_history({"test": (100, 100, 100)})
+        self.start_run(session="holder")
+        self.clock.advance(150)
+        self.enter(session="a")
+        (item,) = self.data()["queue"]
+        self.assertEqual((item["estimate"], item["overdue"]), (0, True))
+        self.assertIn("    waits: all 1 run slots are held; any moment now", self.lines())
+        self.assertNotIn("a slot is free", self.text())
+
+    def test_a_free_slot_is_said_to_be_free_and_is_not_overdue(self) -> None:
+        self.machine.cpu = (Measured(10),)
+        self.enter(session="a")
+        (item,) = self.data()["queue"]
+        self.assertEqual((item["estimate"], item["overdue"]), (0, False))
+        self.assertIn(f"    waits: {BUSY}; a slot is free", self.lines())
+
+    def test_a_run_that_has_not_polled_for_over_three_poll_periods_is_listed_after_the_others_with_no_place(
+        self,
+    ) -> None:
+        self.hold_every_slot()
+        silent = self.enter(session="silent")
+        self.clock.advance(1)
+        polling = self.enter(session="polling")
+        for _ in range(4):
+            self.clock.advance(10)
+            self.poll(polling)
+        listed = self.data()["queue"]
+        self.assertEqual([(item["id"], item["place"]) for item in listed], [(polling.record.id, 1), (silent.record.id, None)])
+        self.assertEqual(
+            (listed[1]["reason"], listed[1]["estimate"], listed[1]["overdue"]),
+            ("its client has not polled for 41s, so it is passed over", None, False),
+        )
+        self.assertEqual(tuple(listed[1]), protocol.QUEUE_KEYS)
+
+    def test_a_run_that_has_not_polled_is_in_the_text_as_passed_over_and_with_no_estimate(self) -> None:
+        self.hold_every_slot()
+        silent = self.enter(session="silent")
+        self.clock.advance(31)
+        lines = self.lines()
+        at = lines.index("queue: 1 waiting")
+        self.assertEqual(
+            lines[at : at + 5],
+            [
+                "queue: 1 waiting",
+                f"  passed over: ticket {silent.record.id}, batch test, session silent, project /work/app/.git, waiting 31s",
+                "    cwd: /work/app",
+                "    command: xcodebuild test",
+                "    waits: its client has not polled for 31s, so it is passed over",
+            ],
+        )
+
+    def test_a_run_that_polled_thirty_seconds_ago_is_still_in_its_place(self) -> None:
+        self.hold_every_slot()
+        self.enter(session="a")
+        self.clock.advance(30)
+        (item,) = self.data()["queue"]
+        self.assertEqual(item["place"], 1)
+
+    def test_a_run_that_polls_again_is_back_in_its_place(self) -> None:
+        self.hold_every_slot()
+        silent = self.enter(session="silent")
+        self.clock.advance(1)
+        other = self.enter(session="other")
+        self.clock.advance(60)
+        self.poll(other)
+        self.assertEqual([(i["id"], i["place"]) for i in self.data()["queue"]], [(other.record.id, 1), (silent.record.id, None)])
+        self.poll(silent)
+        self.assertEqual([(i["id"], i["place"]) for i in self.data()["queue"]], [(silent.record.id, 1), (other.record.id, 2)])
+
+    def test_the_runs_behind_a_run_that_has_not_polled_are_placed_as_if_it_were_not_there(self) -> None:
+        self.hold_every_slot()
+        self.enter(session="silent")
+        self.clock.advance(1)
+        behind = self.enter(session="behind")
+        self.clock.advance(40)
+        self.poll(behind)
+        got = [item for item in self.data()["queue"] if item["id"] == behind.record.id]
+        self.assertEqual((got[0]["place"], got[0]["reason"]), (1, "all 3 run slots are held"))
 
     def test_a_kind_with_fewer_than_three_runs_has_no_estimate(self) -> None:
         self.reopen(slots=1)
@@ -463,16 +555,66 @@ class UnreadableTest(StatusCase):
             handle.write(text)
         return path
 
+    def put_history(self, text: str) -> str:
+        os.makedirs(self.root.state_dir, exist_ok=True)
+        with open(self.root.history().path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return self.root.history().path
+
     def test_a_record_that_is_not_a_ticket_is_listed_with_why_and_whether_it_is_held(self) -> None:
         self.put("0123456789ab.json", "not json")
         path = self.put("ba9876543210.json", "[]")
         hold_in_another_process(self, path)
         lines = self.lines()
-        at = lines.index("unreadable tickets:")
+        at = lines.index("unreadable records:")
         self.assertEqual(
             lines[at + 1 : at + 3],
             ["  ticket 0123456789ab is not JSON; dead", "  ticket ba9876543210 is not a ticket record; alive"],
         )
+
+    def test_a_history_that_is_not_ours_is_listed_with_why_and_is_read_as_empty(self) -> None:
+        for text, reason in (("not json", "is not JSON"), ("[]", "is not a history record")):
+            with self.subTest(reason=reason):
+                self.put_history(text)
+                lines = self.lines()
+                at = lines.index("unreadable records:")
+                self.assertEqual(lines[at + 1], f"  history {reason}; read as empty")
+
+    def test_the_json_lists_a_history_that_is_not_ours_after_the_tickets_by_its_path(self) -> None:
+        self.put("0123456789ab.json", "not json")
+        self.put_history("[]")
+        listed = self.data()["unreadable"]
+        self.assertEqual([tuple(item) for item in listed], [tuple(protocol.UNREADABLE_KEYS)] * 2)
+        self.assertEqual(
+            listed,
+            [
+                {"id": "0123456789ab", "alive": False, "reason": "is not JSON"},
+                {"id": "state/history.json", "alive": False, "reason": "is not a history record"},
+            ],
+        )
+
+    def test_a_ticket_file_named_history_is_not_taken_for_the_history(self) -> None:
+        self.put("history.json", "not json")
+        self.assertEqual(self.data()["unreadable"], [{"id": "history", "alive": False, "reason": "is not JSON"}])
+        self.assertIn("  ticket history is not JSON; dead", self.lines())
+
+    def test_a_status_over_a_history_that_is_not_ours_goes_on_and_writes_nothing(self) -> None:
+        self.machine.cpu = (Measured(10),)
+        first = self.enter(session="a")
+        self.clock.advance(1)
+        self.enter(session="b")
+        path = self.put_history("not json")
+        self.text()
+        self.data()
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "not json")
+        self.assertEqual([item["place"] for item in self.data()["queue"]], [1, 2])
+        self.assertEqual(self.data()["queue"][0]["id"], first.record.id)
+
+    def test_a_history_that_cannot_be_read_at_all_is_a_state_error_naming_the_file(self) -> None:
+        os.makedirs(self.root.history().path)  # a directory where the record goes
+        with self.assertRaisesRegex(StateError, "history.json"):
+            self.text()
 
     def test_the_json_lists_the_same_two_with_their_reasons(self) -> None:
         self.put("0123456789ab.json", "not json")
@@ -495,7 +637,7 @@ class UnreadableTest(StatusCase):
 
     def test_a_status_with_no_unreadable_record_has_no_such_section(self) -> None:
         self.enter()
-        self.assertNotIn("unreadable tickets:", self.text())
+        self.assertNotIn("unreadable records:", self.text())
         self.assertEqual(self.data()["unreadable"], [])
 
 
@@ -528,13 +670,6 @@ class DecisionTest(StatusCase):
         with open(self.root.decisions().path, "w", encoding="utf-8") as handle:
             handle.write("not json")
         with self.assertRaisesRegex(StateError, "last-decision.json"):
-            self.text()
-
-    def test_a_history_that_is_not_ours_is_a_state_error_naming_the_file(self) -> None:
-        os.makedirs(self.root.state_dir)
-        with open(self.root.history().path, "w", encoding="utf-8") as handle:
-            handle.write("[]")
-        with self.assertRaisesRegex(StateError, "history.json"):
             self.text()
 
     def check(self, decision: str, reason: str, slot: object, line: str) -> None:
@@ -618,6 +753,26 @@ class JsonTest(StatusCase):
         self.assertIsInstance(json.loads(out.getvalue()), dict)
         self.assertTrue(out.getvalue().isascii(), "the JSON is ASCII, so no stream can fail to encode it")
 
+    def test_the_fields_of_each_object_are_the_published_ones_in_their_order_and_no_others(self) -> None:
+        # The published tuple decides the fields: reversed and one short, the objects follow it. The
+        # last decision's `RECORD_KEYS` is left out, since the record's own reader reads them too.
+        self.busy_root()
+        os.makedirs(self.root.tickets().directory, exist_ok=True)
+        with open(os.path.join(self.root.tickets().directory, "0123456789ab.json"), "w", encoding="utf-8") as handle:
+            handle.write("not json")
+        found: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
+            "STATUS_KEYS": lambda data: data,
+            "LOAD_KEYS": lambda data: data["load"],
+            "SLOT_KEYS": lambda data: data["slots"][0],
+            "QUEUE_KEYS": lambda data: data["queue"][0],
+            "UNREADABLE_KEYS": lambda data: data["unreadable"][0],
+        }
+        for name, pick in found.items():
+            with self.subTest(keys=name):
+                changed = tuple(reversed(getattr(protocol, name)))[:-1]
+                with mock.patch.object(protocol, name, changed):
+                    self.assertEqual(tuple(pick(self.data())), changed)
+
 
 class GateTest(StatusCase):
     @contextmanager
@@ -693,8 +848,8 @@ class GateTest(StatusCase):
 
     def test_the_gate_is_let_go_when_the_reading_fails(self) -> None:
         os.makedirs(self.root.state_dir)
-        with open(self.root.history().path, "w", encoding="utf-8") as handle:
-            handle.write("[]")
+        with open(self.root.decisions().path, "w", encoding="utf-8") as handle:
+            handle.write("not json")
         with self.assertRaises(StateError):
             self.text()
         self.assertFalse(gate_is_held(self.root.family()))

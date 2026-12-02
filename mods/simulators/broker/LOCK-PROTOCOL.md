@@ -363,6 +363,7 @@ script's behaviour and is not carried over: the order in which the broker's own 
 slot is not set here.
 
 Constraints on the broker, not facts about the script: the broker applies its order under the gate,
-in the same hold as the admission checks; a waiter that is not first reads the records and leaves,
-taking no sample; admission still follows sections 2 and 3; and the broker never holds a slot or the
-gate for a waiter, so a script waiter can take any free slot.
+in the same hold as the admission checks; a waiter that is not first writes its ticket's poll time,
+reads the records, probes each slot and ticket, and leaves, taking no sample; admission still follows
+sections 2 and 3; and the broker never holds a slot, and holds the gate only for one try, never
+across a waiter's wait, so a script waiter can take any free slot.
