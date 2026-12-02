@@ -17,6 +17,7 @@ from typing import Optional
 from broker import protocol
 from broker.errors import ConfigError
 from broker.family import collides_with
+from broker.forms import is_whole
 
 
 def default_family(root: str) -> str:
@@ -31,7 +32,7 @@ def default_slots(cores: int, shared: bool, max_runs: int) -> int:
 
 
 def _whole(key: str, value: object, minimum: int, maximum: Optional[int], what: str) -> int:
-    if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
+    if not is_whole(value) or value < minimum or (maximum is not None and value > maximum):
         raise ConfigError(f"{key} must be {what}, not {value!r}")
     return value
 

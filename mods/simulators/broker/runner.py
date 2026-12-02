@@ -2,10 +2,11 @@
 
 One process does all of it, as `sim-lock.sh` does, so a take-time check that fails leaves the
 process that failed still waiting, and the process's exit is the session's notice that the run
-ended. After the waiter admits it, the client holds the slot's flock on a descriptor and starts the
-wrapper with that descriptor inherited, so the client and the wrapper both hold the flock. It then
-waits until the wrapper is gone. Killing the client therefore leaves the slot held until the
-command's group leader has exited, and killing the wrapper frees it.
+ended. After the waiter admits it, the client holds the slot's flock and its ticket's on two
+descriptors and starts the wrapper with both inherited, so the client and the wrapper both hold
+the flocks. It then waits until the wrapper is gone. Killing the client therefore leaves the slot
+held and the ticket alive until the command's group leader has exited, and killing the wrapper
+frees both. The command gets neither descriptor, so a daemon it leaves holds neither.
 
 Before admission nothing handles INT, TERM or HUP, as in the script: the process ends by the
 signal. After it, the client passes each to the wrapper, which sends it to the command's group,
@@ -25,7 +26,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 from broker import protocol, wrapper
 from broker.errors import WrapperError
-from broker.leaf import Applicant
+from broker.tickets import Applicant
 from broker.waiter import GaveUp, Waiter
 
 logger = logging.getLogger(__name__)
@@ -84,23 +85,24 @@ def _interrupt_ends_the_process() -> Iterator[None]:
 
 
 def run_in_wrapper(
-    slot_fd: int,
+    held: Sequence[int],
     command: Sequence[str],
     limits: RunLimits,
     python: str = sys.executable,
 ) -> int:
-    """Runs `command` under the wrapper, which inherits the slot's descriptor; returns the status.
+    """Runs `command` under the wrapper, which inherits the descriptors `held`; returns the status.
 
-    The caller keeps and closes its own descriptor. The status is the command's, 128+N when signal
-    N killed it, and 124 when it ran past the limit; a wrapper that cannot be started is a
-    WrapperError.
+    The descriptors are the run's slot and ticket, whose flocks the wrapper then holds for as long
+    as the command's leader lives. The caller keeps and closes its own. The status is the command's,
+    128+N when signal N killed it, and 124 when it ran past the limit; a wrapper that cannot be
+    started is a WrapperError.
     """
     forwarder = SignalForwarder()
     with _handlers(forwarder):
         try:
             process = subprocess.Popen(
                 wrapper.argv(limits.run_limit_seconds, limits.kill_grace_seconds, command, python),
-                pass_fds=(slot_fd,),
+                pass_fds=tuple(held),
             )
         except OSError as err:
             raise WrapperError(f"cannot start the wrapper {python}: {err.strerror or err}") from err
@@ -117,13 +119,18 @@ def metered_run(
 ) -> int:
     """Waits for a slot, runs the applicant's command under it, and returns the run's exit status.
 
-    75 when the wait reached the timeout, and the command did not run.
+    75 when the wait reached the timeout, and the command did not run. A command that ran has its
+    length recorded, whatever its status, once it is over and before the slot and the ticket are let
+    go.
     """
     with _interrupt_ends_the_process():
         outcome = waiter.wait(applicant)
     if isinstance(outcome, GaveUp):
         return protocol.EXIT_TIMEOUT
     try:
-        return run_in_wrapper(outcome.fd, applicant.command, limits, python)
+        status = run_in_wrapper((outcome.fd, outcome.ticket.fd), applicant.command, limits, python)
+        waiter.finish(outcome)
+        return status
     finally:
         os.close(outcome.fd)
+        os.close(outcome.ticket.fd)

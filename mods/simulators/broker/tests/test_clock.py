@@ -8,7 +8,7 @@ import sys
 import time
 import unittest
 
-from broker.clock import SystemClock, local_stamp
+from broker.clock import SystemClock, epoch_of_stamp, local_stamp
 from broker.tests.support import EPOCH
 
 
@@ -63,6 +63,18 @@ class LocalStampTest(unittest.TestCase):
             check=True,
         ).stdout.strip()
         self.assertEqual(local_stamp(EPOCH), printed)
+
+    def test_a_stamp_is_read_back_as_the_epoch_second_it_was_made_from(self) -> None:
+        for zone in ("UTC0", "EST5", "JST-9"):
+            self.at_zone(zone)
+            for epoch in (0, EPOCH, EPOCH + 86400 * 200 + 7):
+                with self.subTest(zone=zone, epoch=epoch):
+                    self.assertEqual(epoch_of_stamp(local_stamp(epoch)), epoch)
+
+    def test_what_is_no_stamp_is_no_epoch_second(self) -> None:
+        for text in ("", "yesterday", "2026-11-25", "2026-11-25T14:00:11Z", "2026-13-45T99:99:99", " 2026-11-25T14:00:11"):
+            with self.subTest(text=text):
+                self.assertIsNone(epoch_of_stamp(text))
 
 
 if __name__ == "__main__":
