@@ -83,8 +83,9 @@ daemon the command leaves behind does not hold it. A ticket whose flock nobody h
 is in no place of the order from the next reading of the queue. A ticket that needs no slot waits
 for none, and is in no place of the order either.
 
-Every waiter reads the queue under the gate at its own poll, which comes every 10 seconds
-(`LOCK-PROTOCOL.md` section 5.1), and applies the order and the admission checks in the same hold of
+A waiter's polls are its attempts, which start 10 seconds plus the attempt's own time apart
+(`LOCK-PROTOCOL.md` section 5.6); those 10 seconds are a poll period. Every waiter reads the queue
+under the gate at its own poll, and applies the order and the admission checks in the same hold of
 the gate. In that hold it writes the time of the poll into its ticket's `polled` field before it
 reads the queue, so a ticket is never passed over at its own poll. The ticket first in the order
 alone takes the CPU sample, once the checks that come before it have passed, and writes the last
@@ -96,11 +97,13 @@ gate, and a take that finds no broker slot free, though the checks passed, is a 
 of check 1 of `LOCK-PROTOCOL.md` section 3 (check 5 there): the same process keeps waiting, and its
 ticket stays first.
 
-A ticket that waits for a slot and whose `polled` is more than 3 poll periods (30 seconds) before
+A ticket that waits for a slot and whose `polled` is more than 6 poll periods (60 seconds) before
 the reading is passed over: its client may be stopped or hung with the flock held, and no run waits
-behind a client that does not poll. It is in no place of the order, as a dead ticket is, so it goes
-ahead of no ticket and no estimate counts it, but it keeps its record and its flock, and it is in its
-place again at its own next poll. The status lists it.
+behind a client that does not poll. A poll period does not count the attempt's own time, that of a
+sample and of a wait for the gate, and the threshold is sized to leave room for it. A ticket that is
+passed over is in no place of the order, as a dead ticket is, so it goes ahead of no ticket and no
+estimate counts it, but it keeps its record and its flock, and it is in its place again at its own
+next poll. The status lists it.
 
 Runs of `sim-lock.sh` are not in the queue. They share the slots through the flocks and the gate,
 and take any slot that is free when their attempt reaches the gate, as often as a broker waiter

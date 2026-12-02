@@ -198,8 +198,11 @@ UNREADABLE_HISTORY = f"{STATE_DIRECTORY}/{HISTORY_FILE}"
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10
 # A waiting ticket whose latest poll is more than this many poll periods old is passed over: its
-# client may be stopped or hung, with the ticket's flock held, and nobody waits behind it.
-PASSED_OVER_POLLS = 3
+# client may be stopped or hung, with the ticket's flock held, and nobody waits behind it. A poll
+# period is the sleep after a failed attempt, and polls start a period plus the attempt's own time
+# apart, that of a CPU sample and of a wait for the gate (LOCK-PROTOCOL.md section 5.6): the count
+# leaves room for that time.
+PASSED_OVER_POLLS = 6
 PASSED_OVER_SECONDS = PASSED_OVER_POLLS * POLL_SECONDS
 TIMEOUT_SECONDS = 3600
 RUN_LIMIT_SECONDS = 3600

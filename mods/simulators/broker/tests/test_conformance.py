@@ -189,8 +189,8 @@ class Docs:
 
     @staticmethod
     def poll_seconds() -> int:
-        """How often a waiter polls."""
-        return Docs.queue_number(r"comes every (\d+) seconds")
+        """The sleep after a waiter's failed attempt, in seconds, as the file gives it."""
+        return Docs.queue_number(r"start (\d+) seconds plus the attempt's own time apart")
 
     @staticmethod
     def passed_over_polls() -> int:
@@ -398,9 +398,9 @@ CLIENT_CHANGES = (
     ("a path in the root", "| `state/last-decision.json` |", "| `state/last.json` |", "root path"),
     ("the tickets' directory", "| `state/tickets` |", "| `state/queue` |", "root path"),
     ("the history's file", "| `state/history.json` |", "| `state/runs.json` |", "root path"),
-    ("how often the queue is read", "which comes every 10 seconds", "which comes every 15 seconds", "the queue's number"),
-    ("how old a poll may be, in periods", "more than 3 poll periods", "more than 4 poll periods", "the queue's number"),
-    ("how old a poll may be, in seconds", "poll periods (30 seconds)", "poll periods (40 seconds)", "the queue's number"),
+    ("how far apart a waiter's polls start", "which start 10 seconds plus the attempt's own time apart", "which start 15 seconds plus the attempt's own time apart", "the queue's number"),
+    ("how old a poll may be, in periods", "more than 6 poll periods", "more than 7 poll periods", "the queue's number"),
+    ("how old a poll may be, in seconds", "poll periods (60 seconds)", "poll periods (70 seconds)", "the queue's number"),
     ("when a batch ticket has aged", "has waited 600 seconds", "has waited 300 seconds", "the queue's number"),
     ("the runs a median needs", "at least 3 runs of its kind", "at least 5 runs of its kind", "the queue's number"),
     ("the classes", "`interactive` or `batch`, and of a kind", "`urgent` or `batch`, and of a kind", "class names"),
@@ -1382,6 +1382,13 @@ class OrderAmongWaitersCase(ConformanceCase):
         self.assert_waits(
             self.attempt(leaf, second), Docs.ahead_and_the_first_waits().format(ahead=1, reason=busy)
         )
+
+    def test_a_ticket_whose_latest_poll_is_after_the_reading_is_not_before_it_and_is_not_passed_over(self) -> None:
+        leaf = self.leaf(cpu=[Measured(10)])
+        first, second = self.two_waiters(leaf)
+        self.clock.advance(-(Docs.passed_over_seconds() + 100))  # the clock jumps back: the first's poll is ahead
+        self.assert_waits(self.attempt(leaf, second), Docs.ahead().format(ahead=1))
+        self.assertEqual([seen.alive for seen in self.tickets.scan() if seen.id == first.record.id], [True])
 
     def test_a_passed_over_ticket_goes_ahead_of_no_ticket_and_no_estimate_counts_it(self) -> None:
         length = 1000

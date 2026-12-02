@@ -418,45 +418,45 @@ class QueueTest(StatusCase):
         self.assertEqual((item["estimate"], item["overdue"]), (0, False))
         self.assertIn(f"    waits: {BUSY}; a slot is free", self.lines())
 
-    def test_a_run_that_has_not_polled_for_over_three_poll_periods_is_listed_after_the_others_with_no_place(
+    def test_a_run_that_has_not_polled_for_over_six_poll_periods_is_listed_after_the_others_with_no_place(
         self,
     ) -> None:
         self.hold_every_slot()
         silent = self.enter(session="silent")
         self.clock.advance(1)
         polling = self.enter(session="polling")
-        for _ in range(4):
+        for _ in range(7):
             self.clock.advance(10)
             self.poll(polling)
         listed = self.data()["queue"]
         self.assertEqual([(item["id"], item["place"]) for item in listed], [(polling.record.id, 1), (silent.record.id, None)])
         self.assertEqual(
             (listed[1]["reason"], listed[1]["estimate"], listed[1]["overdue"]),
-            ("its client has not polled for 41s, so it is passed over", None, False),
+            ("its client has not polled for 71s, so it is passed over", None, False),
         )
         self.assertEqual(tuple(listed[1]), protocol.QUEUE_KEYS)
 
     def test_a_run_that_has_not_polled_is_in_the_text_as_passed_over_and_with_no_estimate(self) -> None:
         self.hold_every_slot()
         silent = self.enter(session="silent")
-        self.clock.advance(31)
+        self.clock.advance(61)
         lines = self.lines()
         at = lines.index("queue: 1 waiting")
         self.assertEqual(
             lines[at : at + 5],
             [
                 "queue: 1 waiting",
-                f"  passed over: ticket {silent.record.id}, batch test, session silent, project /work/app/.git, waiting 31s",
+                f"  passed over: ticket {silent.record.id}, batch test, session silent, project /work/app/.git, waiting 1m01s",
                 "    cwd: /work/app",
                 "    command: xcodebuild test",
-                "    waits: its client has not polled for 31s, so it is passed over",
+                "    waits: its client has not polled for 61s, so it is passed over",
             ],
         )
 
-    def test_a_run_that_polled_thirty_seconds_ago_is_still_in_its_place(self) -> None:
+    def test_a_run_that_polled_sixty_seconds_ago_is_still_in_its_place(self) -> None:
         self.hold_every_slot()
         self.enter(session="a")
-        self.clock.advance(30)
+        self.clock.advance(60)
         (item,) = self.data()["queue"]
         self.assertEqual(item["place"], 1)
 
@@ -465,7 +465,7 @@ class QueueTest(StatusCase):
         silent = self.enter(session="silent")
         self.clock.advance(1)
         other = self.enter(session="other")
-        self.clock.advance(60)
+        self.clock.advance(70)
         self.poll(other)
         self.assertEqual([(i["id"], i["place"]) for i in self.data()["queue"]], [(other.record.id, 1), (silent.record.id, None)])
         self.poll(silent)
@@ -476,7 +476,7 @@ class QueueTest(StatusCase):
         self.enter(session="silent")
         self.clock.advance(1)
         behind = self.enter(session="behind")
-        self.clock.advance(40)
+        self.clock.advance(70)
         self.poll(behind)
         got = [item for item in self.data()["queue"] if item["id"] == behind.record.id]
         self.assertEqual((got[0]["place"], got[0]["reason"]), (1, "all 3 run slots are held"))

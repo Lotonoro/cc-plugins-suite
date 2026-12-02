@@ -63,10 +63,10 @@ class EstimateTextTest(unittest.TestCase):
 class PassedOverTest(unittest.TestCase):
     """A ticket is passed over when its last poll is older than this many of the waiter's poll periods."""
 
-    def test_the_limit_is_three_poll_periods(self) -> None:
-        self.assertEqual(protocol.PASSED_OVER_POLLS, 3)
-        self.assertEqual(protocol.PASSED_OVER_SECONDS, 3 * protocol.POLL_SECONDS)
-        self.assertEqual(protocol.PASSED_OVER_SECONDS, 30)
+    def test_the_limit_is_six_poll_periods(self) -> None:
+        self.assertEqual(protocol.PASSED_OVER_POLLS, 6)
+        self.assertEqual(protocol.PASSED_OVER_SECONDS, 6 * protocol.POLL_SECONDS)
+        self.assertEqual(protocol.PASSED_OVER_SECONDS, 60)
 
 
 if __name__ == "__main__":
