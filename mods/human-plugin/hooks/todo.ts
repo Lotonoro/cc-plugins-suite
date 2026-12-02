@@ -151,8 +151,8 @@ export const etaTail = (item: TodoItem): string => `${SEPARATOR}${item.eta}`
 // The glyph each state is drawn with, wherever the list is shown. A done entry is never stored, so done has none.
 export const GLYPH = { in_flight: '◐', queued: '○' } as const satisfies Record<TodoItem['state'], string>
 
-// A step's row as the column and the pane draw it, in the order they draw it: its glyph, its title part (a space and the title) and its ETA tail. The views that draw a row and the band's
-// width rule, which measures it, all take its text from here, so the format of a row is set once. The glyph and the title part are the row's head (stepHead).
+// A step's row as the column and the pane draw it, in the order they draw it: its glyph, its title part (a space and the title) and its ETA tail. The column, the pane and the width rule,
+// which measures it, all take its text from here, so the format of a row is set once. The glyph and the title part are the row's head (stepHead).
 export type StepParts = { glyph: string; title: string; tail: string }
 export const stepParts = (item: TodoItem): StepParts => ({ glyph: GLYPH[item.state], title: ` ${item.title}`, tail: etaTail(item) })
 

@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { ETA_MAX, GLYPH, HEADING, HEADING_TAIL, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL, bandCountsText, countsText, etaTail, headingOf, inDisplayOrder, normalizeTodo, parseTodo, stepHead, stepParts, todoLine, todoReply } from './todo'
 import { displayColumns } from './columns'
+import { HEAD_MIN, TITLE_MIN } from './layout'
 import type { TodoItem } from '../types'
 
 const write = (entries: unknown): TodoItem[] | null => {
@@ -296,6 +297,7 @@ test('the head of a step with no title is its glyph and the space before the tit
     expect(head, state).toBe(`${GLYPH[state]} `)
     expect(displayColumns(head), state).toBe(displayColumns(GLYPH[state]) + displayColumns(' '))
     expect(displayColumns(head), state).toBe(2)
+    expect(HEAD_MIN, state).toBe(displayColumns(head) + TITLE_MIN)
   }
 })
 

@@ -235,11 +235,11 @@ export type RowLayout = {
 }
 
 // The columns the title keeps before the control is given less.
-const TITLE_MIN = 10
+export const TITLE_MIN = 10
 
 // The columns a backlog row's head keeps before its ETA tail is cut: the head of a step with no title, its glyph and the space before the title (stepHead), the wider of the two states', and the
 // title floor. A head shorter than this keeps only its own width.
-const HEAD_MIN = Math.max(...(Object.keys(GLYPH) as (keyof typeof GLYPH)[]).map(state => displayColumns(stepHead({ title: '', state, eta: '' })))) + TITLE_MIN
+export const HEAD_MIN = Math.max(...(Object.keys(GLYPH) as (keyof typeof GLYPH)[]).map(state => displayColumns(stepHead({ title: '', state, eta: '' })))) + TITLE_MIN
 
 // The columns of the tail's separator, read from the tail's own format.
 const SEPARATOR_COLUMNS = displayColumns(etaTail({ title: '', state: 'queued', eta: '' }))
