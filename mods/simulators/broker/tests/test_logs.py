@@ -182,9 +182,11 @@ class EventsTest(unittest.TestCase):
         self.assertEqual(protocol.DELETION_REASONS, ("dead ticket", "retry"))
         self.assertEqual(len(set(protocol.SWEEP_EVENTS)), len(protocol.SWEEP_EVENTS))
 
-    def test_the_reason_of_a_lease_is_a_reason_the_decision_gives_and_the_file_does_not_list_yet(self) -> None:
+    def test_the_reason_and_the_event_of_a_lease_are_given_by_the_code_and_the_file_does_not_list_them_yet(self) -> None:
         self.assertEqual(protocol.DELETION_LEASE_EXPIRED, "lease past its deadline")
         self.assertNotIn(protocol.DELETION_LEASE_EXPIRED, protocol.DELETION_REASONS)
+        self.assertEqual(protocol.EVENT_LEASE_CHANGED, "lease changed")
+        self.assertNotIn(protocol.EVENT_LEASE_CHANGED, protocol.SWEEP_EVENTS)
 
 
 if __name__ == "__main__":
