@@ -1,7 +1,8 @@
-"""Tests for a ticket's scratch directory: made for a run, removed by the sweep.
+"""Tests for a ticket's scratch directory: made for a run.
 
-Each test makes and removes real directories, in a parent of its own under a scratch directory, so
-the directory a real client makes under /tmp is never the one a test touches.
+Each test makes real directories, in a parent of its own under a scratch directory, so the directory
+a real client makes under /tmp is never the one a test touches. The sweep's removal of one is tested
+with the sweep.
 """
 
 from __future__ import annotations
@@ -53,43 +54,6 @@ class ScratchTest(unittest.TestCase):
 
     def test_a_scratch_error_is_a_state_error_so_the_client_exits_as_it_does_for_one(self) -> None:
         self.assertTrue(issubclass(ScratchError, StateError))
-
-    def test_removing_a_directory_removes_it_and_all_that_is_in_it(self) -> None:
-        path = self.scratch.make(TICKET)
-        os.makedirs(os.path.join(path, "avd", "x.avd"))
-        with open(os.path.join(path, "avd", "x.avd", "file"), "w", encoding="utf-8") as handle:
-            handle.write("x")
-        self.scratch.remove(path)
-        self.assertFalse(os.path.lexists(path))
-        self.assertTrue(os.path.isdir(self.parent))
-
-    def test_removing_a_directory_that_is_not_there_is_not_an_error(self) -> None:
-        self.scratch.remove(devices.scratch_path(TICKET, self.parent))
-
-    def test_a_link_in_its_place_is_left_alone_and_what_it_leads_to_is_kept(self) -> None:
-        elsewhere = os.path.join(os.path.dirname(self.parent), "elsewhere")
-        os.makedirs(elsewhere)
-        with open(os.path.join(elsewhere, "mine"), "w", encoding="utf-8") as handle:
-            handle.write("mine")
-        os.makedirs(self.parent)
-        path = devices.scratch_path(TICKET, self.parent)
-        os.symlink(elsewhere, path)
-        with self.assertRaises(ScratchError):
-            self.scratch.remove(path)
-        self.assertTrue(os.path.islink(path))
-        self.assertTrue(os.path.exists(os.path.join(elsewhere, "mine")))
-
-    def test_a_directory_that_cannot_be_removed_is_a_scratch_error_naming_it(self) -> None:
-        path = self.scratch.make(TICKET)
-        inner = os.path.join(path, "inner")
-        os.makedirs(inner)
-        with open(os.path.join(inner, "file"), "w", encoding="utf-8") as handle:
-            handle.write("x")
-        os.chmod(inner, 0o500)
-        self.addCleanup(os.chmod, inner, 0o700)
-        with self.assertRaises(ScratchError) as caught:
-            self.scratch.remove(path)
-        self.assertIn(path, str(caught.exception))
 
     def test_the_default_parent_is_the_published_one(self) -> None:
         self.assertEqual(Scratch().parent, protocol.SCRATCH_PARENT)
