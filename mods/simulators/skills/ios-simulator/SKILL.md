@@ -1,0 +1,409 @@
+---
+name: ios-simulator
+description: Validate, check, manually test, drive or run the tests of an iOS or iPadOS app on a simulator — build, install and launch it, tap, type, swipe, read the screen, take screenshots, change Dynamic Type, dark mode, contrast, orientation or window size, fold or unfold the iPhone Duo, and check audio behaviour through audio files. Use whenever an iOS app's behaviour has to be seen working, not only compiled, and before any `xcodebuild test`.
+---
+
+# iOS simulator
+
+AXe drives the app and stock `simctl` and `devicectl` do the rest. The simulators broker, which every
+session on the machine shares, decides when a simulator may start. This file holds only the rules
+this skill adds. Every other fact has one home, read in place:
+
+- **Driving an app:** AXe's bundled skill, `SKILL.md` in `libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/`
+  beside the resolved `axe`, whose path the presence check prints, and its `references/`:
+  `agent-reference.md` (limits, reply fields, refusal codes), `batch-reference.md`,
+  `device-reference.md` (the iPhone Duo's screens, hinge and rotation) and `settings-reference.md`.
+  Where it and this file disagree, this file wins; the overrides are listed below.
+- **AXe's commands, options and exit behaviour:** `axe --help` and `axe <command> --help`.
+- **What was measured:** `measurements.md` beside this file, taken on one Mac at the versions each
+  block names. Its `## M6` gives the stock commands that took effect and their invocations, and its
+  `## Limits` gives what fails or misleads, each with its evidence. Read `measurements.md`'s
+  `## Limits` before driving.
+- **The broker's verbs, exit codes and lines:** `${CLAUDE_PLUGIN_ROOT}/broker/PROTOCOL.md`.
+
+## Presence check, first
+
+```bash
+AXE=$(realpath "$(command -v axe)")
+echo "AXE_SKILL=$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
+ls "$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
+axe describe-ui --help | grep -- --agent
+ls -d /usr/bin/timeout "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
+axe --version
+xcodebuild -version
+```
+
+If any check fails, stop: report each check's output, with `axe --version`'s, to the user. Only
+Homebrew's layout of AXe was measured. A version other than `measurements.md`'s (Xcode 27.2 `27B52`,
+AXe 2.0.4) is reported to the user as unverified, and you go on.
+
+## Where this file overrides the bundled skill
+
+- Its Step 1 installs or upgrades AXe with Homebrew. The presence check replaces it: never install or
+  upgrade anything.
+- Its Step 2 picks a booted simulator. Use only the UDID of the simulator you created, or of the one
+  you attached (§ A persistent device the user keeps); never `booted`, `all`, a simulator's name, or
+  `axe list-simulators` to choose a device.
+- Its recovery for `cleanupUncertain` and a quarantine has you check the device and delete the file
+  at `quarantine.recordPath`. Do neither: stop all input on that simulator, then end its lease with
+  `drive end`, which shuts down and deletes a simulator you created and is not input, so it discards
+  any held touch or key. Report the reply to the user, and that the simulator was deleted. On an
+  attached simulator, stop input, end its lease and tell the user.
+- Its screenshot example writes `shot.png` in the working directory. Write each screenshot under a
+  temporary directory of your own (`mktemp -d`), with a name unique within it. Copy only the ones a
+  pull request needs to where the project's rules put evidence, under the names and sizes they set.
+- Its settings rule "restore what you change" applies only while later checks on the same simulator
+  need the default. Deleting the simulator discards every setting, so restore nothing before the delete.
+  An attached simulator is never deleted: restore every setting you changed on it before you end its
+  lease.
+- Its `device-reference.md` teaches selected input with `--input-mode selected`. It refused every
+  input on `iOS-26-5` and `iOS-27-2`: never use it.
+- Physical devices are out of scope.
+
+## The broker
+
+The broker's client is `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"`; write it with that path in
+every call. It hands the command it runs the name the simulator must bear, and its sweep deletes
+what a run or a drive leaves behind once nobody owns it.
+
+- **A call that waits for a slot** runs the client under `/usr/bin/timeout 540`, in a foreground Bash
+  call with the tool's timeout at its maximum, 600000 ms. The 540 s bound the wait and the command
+  together, so the call returns within the tool's limit. The client starts a run only when a slot is
+  free and the CPU is idle enough, even when no run holds a slot, and a wait writes its lines on
+  stderr before the command's output: `sim-lock: waiting for a simulator run slot: <reason>; running now:`
+  with each holder under it, and `sim-lock: ticket <id>: place <N>, <estimate>`. Report the wait, its
+  reasons, place and estimate to the user.
+- **Exit 124 means the call's bound cut it:** nothing is leased, and a simulator its command had made
+  goes at the next sweep, so shut down and delete nothing by hand. Tell the user you are still
+  waiting, with the reasons, and run the same call again. When a waiting line lists no holder, or
+  after 60 minutes of such calls (a limit this skill sets), run
+  `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the user; after the
+  60 minutes, stop.
+- **Exit 78 with `run configure first`** means the broker on this machine is not set up for leases.
+  Never run `configure`: its settings are the user's. Report the line to the user and stop. Any other
+  exit the client gives with a `sim-lock:` line, 78 and 79 included, is reported to the user as it
+  printed, and you stop.
+- **A lease** keeps the simulator `drive start` or `drive attach` gave you until the `deadline:` it
+  printed, an epoch second. Before a step that uses the simulator, compare `date +%s` with the
+  deadline; within 600 s of it, run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive renew <lease>`,
+  which prints the new deadline. A renew that exits 89 found the lease reclaimed: report it to the
+  user and start again from loop step 2, once; if that drive is reclaimed too, report it and stop. A
+  `drive end` that exits 89 is reported and starts nothing; one that exits 90 is reported with its
+  line, and the simulator goes at the next sweep.
+
+## The loop
+
+1. **Build** with `xcodebuild build`, `-destination 'generic/platform=iOS Simulator'` and a
+   `-derivedDataPath` of your own. The `.app` is under that path's `Build/Products/Debug-iphonesimulator/`.
+2. **Create, boot and install through the broker, in one call as § The broker says,** that echoes the
+   UDID `simctl create` returned and sends the boot's progress to a log of its own:
+
+   ```bash
+   /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive start -- bash -c '
+   set -euo pipefail
+   u=$(xcrun simctl create "$CLAUDE_SIMULATORS_DEVICE" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-2)
+   echo "UDID $u"
+   b=$CLAUDE_SIMULATORS_SCRATCH/bootstatus.log
+   echo "BOOTLOG $b"
+   xcrun simctl boot "$u"
+   xcrun simctl bootstatus "$u" -b > "$b" 2>&1
+   xcrun simctl install "$u" <path/to/App.app>'
+   ```
+
+   The simulator bears the name the broker hands the command. Take the UDID from the line that
+   begins `UDID `, never from a fixed line; on success the call ends with four lines, `device:`,
+   `scratch:`, `lease:` and `deadline:`. Record the UDID, the lease and the deadline.
+
+   A plain iPhone 17 is the default device type. The default runtime is
+   `com.apple.CoreSimulator.SimRuntime.iOS-27-2`, the one measured, where `xcrun simctl list runtimes`
+   lists it; otherwise use the newest installed iOS runtime whose `supportedDeviceTypes` in
+   `xcrun simctl list runtimes -j` lists the device type, and report it to the user as unmeasured.
+   Take other device types and runtimes from `xcrun simctl list devicetypes` and
+   `xcrun simctl list runtimes`, by identifier. `list runtimes` tells two runtimes of one version
+   apart by build and identifier, and `xcrun simctl list devices` heads both groups with the same
+   version.
+
+   Create, boot and install took 21 to 41 s for one simulator, and at most 79 s for two under heavy
+   load (`measurements.md`, § How long the locked calls took). If the call exits non-zero after its
+   `UDID` line, it made no lease, and the sweep deletes that simulator: run the call again, once. The
+   boot's progress is in the file its `BOOTLOG` line names.
+3. **Launch** with `xcrun simctl launch <UDID> <bundle-id>`, passing launch arguments after the
+   bundle id, or child environment as `SIMCTL_CHILD_<NAME>=<value>` before the command, when the app
+   has a test mode (`xcrun simctl help launch`). § App state says how to start in a known state.
+4. **Drive** as the bundled `SKILL.md` teaches. Every command that reads or acts on a device names
+   your UDID: `--udid <UDID>` for `axe`, `--device <UDID>` for `devicectl`, the device argument for
+   `simctl`.
+5. **End:** `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive end <lease>`, which shuts the
+   simulator down and deletes it.
+
+Scratch scripts, fixtures and probe apps you write live under `mktemp -d`, never in a repository.
+
+## Driving rules
+
+- **Waiting for a screen to be drawn.** After a launch or a navigation, poll
+  `axe describe-ui --agent --view reading --udid <UDID>` until a row of the element the screen draws
+  last is present, at most 20 reads, and report the screen if it never appears. When you do not
+  know which element is drawn last, poll for the one you need next (not measured). A read that
+  fails with `observationFailed`, or whose capture's `applicationPID` is not the app's pid, is no
+  verdict: read again. Act or screenshot from the capture that held the element. Never take two
+  equal screenshots as a drawn screen: they match while a spinner shows and between the stages of a
+  staged draw.
+- **Never rely on `screenHash` for settled or changed.** It reported no change before a staged draw
+  finished, and a score session saw it change on a screen that was not moving; the cause is
+  unmeasured. Compare the labels or values you expect in `describe-ui --agent` instead: after a
+  command with no agent form, where the content may still be moving, read until they are there,
+  within the same 20 reads (Q16 needed 5 to 13 for the element drawn last), and report the screen if they never appear.
+- **Refs expire.** A capture's `expiresInSeconds` says how long its snapshot lasts. On
+  `snapshotMissing` or `snapshotExpired`, run `describe-ui --agent` again and act on its fresh refs.
+- **Scrolling.** `axe swipe --agent --snapshot-id <S> --ref <scroll area> --direction up --distance D`
+  moves the content about 280×D−10 pt in a 400 pt area, the same each time, so `--distance 1` never
+  pages a full screen. To reach a row, swipe and read the returned capture until the row appears, a
+  bounded number of times. `--until-label`, `--until-id` and `--max-swipes` work only on the legacy
+  coordinate swipe, which has momentum, so its distance cannot be predicted; with `--agent` they are
+  refused as `invalidArguments`.
+- **A window not at the screen's top-left corner**, such as an iPad window that floats or is not the
+  left or top tile: agent taps by selector or ref are refused with `displayChanged` or
+  `targetCovered`, which here mean nothing or something else is at the point AXe computed, not that
+  the display changed, and legacy `tap --id` taps the wrong place and exits 0 (`--label` was not
+  tried). Tap by coordinates, `axe tap --agent --snapshot-id <S> -x X -y Y`, at the window's origin
+  on the screen (its top-left corner in a screenshot, in pixels divided by the scale) plus the
+  element's window-relative frame centre (from
+  `axe describe-ui --agent --snapshot-id <S> --read-ref <ref>`). First check the point with
+  `axe describe-ui --point X,Y`, which takes screen points: it must return the element you mean. A
+  tap on a window that is not in front only raises it, and with two app windows open
+  `describe-ui --agent` reads one app: terminate the other.
+- **Web content, Safari's included,** is one opaque `WebView` row to AXe: a page element has no ref,
+  and a selector or ref tap returns `targetMissing`. Read the page from a screenshot, find an
+  element with `axe describe-ui --point X,Y`, which reaches the page and returns its role, label and
+  frame, and tap it by coordinates. Safari's own controls have refs.
+- A `slider` row whose value reads `nan` is not an app defect: AXe reads `nan` for every SwiftUI
+  element with `.accessibilityAdjustableAction`, whatever its value. When the value matters, read it
+  with XCUITest on a simulator of its own (§ XCUITest and AXe never share a simulator).
+- Never `axe agent`, which sends the goal to an outside AI service.
+
+## Screenshots, colour and drawn frames
+
+- **A colour or contrast check reads a screenshot from `xcrun simctl io <UDID> screenshot --type=png <file>`,
+  never `axe screenshot`.** `axe screenshot` shifted the sRGB colour #E8590C to #FB4B00, and both
+  PNGs carry the same sRGB profile, so no profile check shows the shift. That rests on one colour
+  off the gray axis, in light mode, on an iPhone 17. Use `axe screenshot` for layout only.
+- **Measure colour with `scripts/pixelprobe.swift` beside this file:**
+  `swift "${CLAUDE_SKILL_DIR}/scripts/pixelprobe.swift" <command> …`. Rectangles are in
+  points, with `--scale` the screenshot's pixels per point (3 on an iPhone 17); every command's
+  `--scale` defaults to 1, which reads points as pixels, so always pass it. It reads only the
+  pixels the PNG holds, has no alpha, and knows no text size: whether 4.5:1 or 3:1 applies is your
+  call.
+  - `contrast <hexA> <hexB>`: the WCAG ratio of two colours, with the AA and AAA verdicts.
+  - `ink <png> --rect x,y,w,h --scale S`: for text, the region's most frequent colour as background,
+    the most contrasting colour with at least 0.3 % of its pixels as ink, and their ratio.
+    Anti-aliased thin text may never reach its true ink colour, so the ratio can understate it.
+  - `dominant <png> --rect x,y,w,h --scale S`: a region's most frequent colours, for a solid area.
+    `contrast <png> --rect … --rect2 …` compares two regions' dominant colours: never use it over
+    text, where it compares the background with itself.
+  - `regions <png> --color RRGGBB --tol T --min-area A --scale S`: each connected area of a colour
+    as x, y, w, h in points; `--min-area` alone counts pixels (default 100). Same-coloured areas
+    that touch come back as one, and gradients, images and anti-aliased edges need `--tol`.
+- **An accessibility frame is not the drawn frame.** A button's frame takes in its padding, a text's
+  frame leaves out its background, and an `accessibilityHidden` view has no agent row. Agent rows
+  carry no frames; the legacy `axe describe-ui --udid <UDID>` does. To find a drawn area that no
+  element describes, run `regions` on a simctl screenshot and tap its centre by coordinates.
+- **The home indicator is in a simctl screenshot only right after a launch.** On an iPhone 17,
+  iPhone 17e and iPad (A16) on `iOS-27-2`, it was in captures begun up to 1.54 s after
+  `simctl launch` started, and in none begun 2.0 s or later, after a tap, a swipe or a
+  `describe-ui` read included. Neither `prefersHomeIndicatorAutoHidden` nor
+  `persistentSystemOverlays(.hidden)` kept it out of the early captures, and
+  `simctl status_bar override` has no setting for it. Take a screenshot that must not show it 5 s
+  or more after `simctl launch` returns. On the iPad (A16), a mark within 27 pt of the bottom-right
+  corner, read as the window's resize grip, stayed in every later screenshot unless the app set
+  `prefersHomeIndicatorAutoHidden`: leave the bottom 27 pt out of a comparison there. This was
+  measured on a static white screen; a return from the background, a shown keyboard and a held
+  touch were not tried. The iPhone 17e rests on one capture with the indicator, with no burst and
+  no landscape run. The runs began at 1-minute load averages of 178 to 323, so the 2 s may differ
+  on an idle Mac (`measurements.md`, Q33).
+- **The status bar strip to leave out of a screenshot is the safe area's top inset**, not UIKit's
+  `statusBarFrame`. On an iPhone 17 the inset is 62 pt and the status bar frame 54 pt tall; on an
+  iPhone 17e (47 pt), iPhone SE (3rd generation) (20 pt) and iPad (A16) (32 pt) the two match, and
+  an iPhone 17 in landscape has none. Read the inset from the legacy
+  `axe describe-ui --udid <UDID>` as the frame's y of an element the app pins to the top of its
+  safe area, the smallest y among elements that are not full-screen containers: the tree holds no
+  status bar element. An element drawn under the status bar has y 0 too, so it does not give the
+  inset. In pixels the inset is its points times the scale, 186 px on an iPhone 17. Measured on
+  `iOS-27-2` with the app filling the screen and a probe app that pins such an element; for an app
+  with none, take the inset above for the device. No other device was measured, nor a taller
+  in-call or hotspot status bar, nor a tiled or floating iPad window, where `describe-ui`'s y is
+  relative to the window and a screenshot crop to the screen (`measurements.md`, Q34).
+
+## App state
+
+- **Launch arguments put the app in a known state.** `-<key> <value>` after the bundle id sets that
+  app's own UserDefaults key, an `@AppStorage` key included, for that launch. `axe settings set`
+  changes system settings, such as text size and appearance. Neither replaces the other.
+- **Seeding app data:**
+  1. Launch the app once, then `xcrun simctl terminate <UDID> <bundle-id>`.
+  2. Find its data container with `xcrun simctl get_app_container <UDID> <bundle-id> data`, after
+     the last install: each `simctl install` of another build moved it to a new path (every install
+     measured changed the binary or the version).
+  3. Copy the fixture files, documents included, into it, such as its `Documents/`.
+  4. Launch again, with launch arguments naming the files by their paths inside the container when
+     the app reads them by name.
+- **Installing another build over the app**, with `simctl install` and the same bundle id, keeps
+  its defaults, its files (`Documents/`, `Library/Caches/` and `tmp/`), its keychain items and its
+  app group, whatever the version, a downgrade included, and ends the app if it is running. To start
+  without its defaults and files, run `xcrun simctl uninstall <UDID> <bundle-id>` before the install.
+  The uninstall leaves the keychain items the app wrote, and its app group while another installed
+  app shares the group. Measured on one iPhone 17 on `iOS-27-2`, with an ad-hoc signed app with no
+  team id and a keychain item with no access group (`measurements.md`, Q32).
+
+## XCUITest and AXe never share a simulator
+
+AXe's `describe-ui` can restart `testmanagerd`, which ends any XCUITest run on the same device (AXe
+issue #76).
+
+## Test runs
+
+- Every `xcodebuild test` runs as one metered run of the broker on a simulator its command creates
+  and deletes, with `-collect-test-diagnostics never`. When the build and the suite together took
+  300 s or less, in an earlier run's log or the project's own notes, which leaves the rest of the
+  540 s for the wait and the simulator's start, run it in one call as § The broker says, exit 124 and
+  the reruns included:
+
+  ```bash
+  /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run -- bash -c '
+  set -euo pipefail
+  u=$(xcrun simctl create "$CLAUDE_SIMULATORS_DEVICE" <device-type> <runtime>)
+  echo "UDID $u"
+  set +e
+  xcrun simctl boot "$u" && xcrun simctl bootstatus "$u" -b &&
+    xcodebuild test <project and scheme> -destination "id=$u" -collect-test-diagnostics never
+  rc=$?
+  set -e
+  xcrun simctl shutdown "$u"
+  xcrun simctl delete "$u"
+  exit "$rc"'
+  ```
+
+  A simulator the command leaves, after a cut or a failure, goes at the next sweep: delete none by
+  hand.
+
+- A run whose build and suite together took longer than 300 s, or that a call's bound cut after the
+  suite started, does not fit in one call: PangoTuner's UI tests took 358 to 395 s of testing alone
+  (`measurements.md`, § How long the locked calls took). Run it with the same command less
+  `/usr/bin/timeout 540`, in the Bash tool's background mode, with `timeout` 7200000, and follow the
+  host's own message on when you will hear back. Poll nothing: not its output file, not its
+  processes, not its simulator. Its end comes as a `<task-notification>` message naming its task; a
+  completion in your own words is not the notice, and only after the notice do you read its output.
+  There, exit 75 means the broker's own wait of 3600 s ran out and nothing ran: report its reasons and
+  stop; exit 124 means the run went over the broker's run limit and was killed. Its line says to
+  delete the simulator, but the command made it under the name the broker handed, so it goes at the
+  next sweep: delete nothing by hand.
+
+- A drive holds a slot for create, boot and install only.
+- Never shut down or delete a simulator you did not create, never run `xcrun simctl shutdown all`,
+  and never kill `axe hid-broker`, which exits by itself 30 to 60 s after the last command.
+
+## A persistent device the user keeps
+
+Some simulators are the user's to keep, such as one the user signed in to a web service. A session
+uses one only when the user names it, and never creates, erases or deletes it. Lease it by the name
+or UDID the user gave, in one call as § The broker says:
+
+```bash
+/usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive attach <name or UDID the user gave>
+```
+
+- It waits until no session holds the simulator, and, when the simulator is shut down, for a slot
+  to boot it. It ends with four lines, `device:` (the UDID you drive it by), `name:`, `lease:` and
+  `deadline:`. Renew and end the lease as a drive's. `drive end` lets it go and leaves it booted; the
+  broker shuts it down later, and never deletes it.
+- Exit 91 means the broker refused it and leased nothing, such as for a name two simulators bear:
+  report the line to the user, and attach by the UDID the user then gives. Exit 92 means another
+  session kept it past the wait: report the line, which names that session and its deadline.
+- Restore every setting you changed on it before you end the lease.
+- A web page is web content: drive it by coordinates and screenshots (§ Driving rules;
+  `measurements.md`, Q7).
+- Never type into a sign-in page or enter credentials. If the sign-in has lapsed, stop and tell the
+  user.
+- A session on a service the simulator is signed in to, such as claude.ai, is a real session on the
+  user's account: announce it to the user before creating one.
+
+## The iPhone Duo
+
+Create it, device type `com.apple.CoreSimulator.SimDeviceType.iPhone-Duo`, only on
+`com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4`, never on `iOS-27-1`, where it takes no
+input. Rotate it with `axe rotate`: M6 recorded `devicectl device orientation set` as having no
+effect on the Duo.
+
+## Device settings and orientation
+
+Use the commands M6 recorded as taking effect, with the invocations it recorded, naming your UDID:
+
+- Text size, appearance and contrast: `axe settings set`. A running app takes a new text size
+  without a relaunch. Accessibility sizes AX1 to AX5 are `--text-size accessibility-medium`,
+  `accessibility-large`, `accessibility-extra-large`, `accessibility-extra-extra-large` and
+  `accessibility-extra-extra-extra-large`.
+- Orientation on a plain iPhone: `xcrun devicectl device orientation set`.
+- Window size, on the iPhone Duo only: `xcrun devicectl device appResize start` and `set`, after
+  `axe rotate left`, since `start` refuses the Duo's default landscape. `start` runs until it is
+  interrupted: run it with `&` in a call that prints `$!`, and end it with SIGINT by that printed
+  PID once you are done.
+- Opening a URL: `xcrun simctl openurl`.
+
+**A narrow iPad window is 375 pt wide at the least**, compact width, on the two iPad types measured
+(Pro 13-inch M5 on iOS 27.2, mini 5th generation on iOS 26.5); no 320 pt iPad window was found, so
+report 320 pt as not covered. `appResize` fails on an iPad. A window's controls are the three
+dots at its top-left. Shrink a floating window with its bottom-right corner grabber (`axe drag`) to
+its 375×486 floor, or long-press the green dot (`axe tap -x X -y Y --hold 1.2`) for Enter Slide Over
+or Fill & Arrange, whose thirds are 375 pt wide. Tap in such a window as the rule for a window not at
+the screen's top-left says. Never turn on Display Zoom: under it AXe's taps, touches and agent reads
+fail.
+
+## Audio-file tests
+
+Audio behaviour is validated through files. A simulator's audio uses the Mac's default input and
+output, so never install a loopback device or change the Mac's audio devices.
+
+- **The app's side.** The app accepts a test-only launch setting, an argument or environment
+  variable, that names an input WAV and an output file. Under it, the app takes its input from the
+  WAV instead of the microphone and writes its result, such as detected pitch or click times, to the
+  output file. An app without such a setting needs one added before an audio behaviour can be
+  checked.
+- **The order:**
+  1. Install the app (loop step 2).
+  2. Grant the microphone with `xcrun simctl privacy <UDID> grant microphone <bundle-id>` before any
+     launch: a permission change can end a running app.
+  3. Seed the input WAV as § App state says, and launch with the setting naming paths inside the
+     data container.
+  4. Drive the app with AXe if the behaviour needs it. If the app exits, through a crash or a
+     permission change, launch it again with the setting.
+  5. Copy the output file out of the data container and check its contents against what the input
+     should produce.
+
+## Recovery
+
+When `axe doctor --udid <UDID>` reports the simulator not ready, end its lease and start again from
+loop step 2, once; if that fails too, end the second lease, then report the error to the user. An
+attached simulator is never deleted: when it is not ready, stop input, end its lease and tell the
+user.
+
+## XcodeBuildMCP
+
+Optional, for builds only. Nothing here depends on it, and never use its tools that create or boot a
+simulator or run tests: they run outside the broker.
+
+## Limits
+
+- **No contact patch or pressure:** a touch has no radius or force, and at most two contacts.
+- **A cancelled press:** a second `axe touch -x X -y Y --down` moves the same touch, so `--down`,
+  `--down` elsewhere and `--up` there is a press released outside the control. A button or list row
+  does not fire, a `UISwitch` toggles on every release, and UIKit's `touchCancel` never arrives.
+  While a touch is held the tree cannot be read: `describe-ui --agent` fails and `axe button` is
+  refused, while `describe-ui --point` and `axe screenshot` work. Always send `--up`.
+- **A pressed state while a touch is held shows only in a screenshot diff.** Take two resting
+  screenshots, which must match, then one between `--down` and `--up`, all three with
+  `axe screenshot`, which works while a touch is held: a simctl screenshot's colours differ from
+  it. Compare a crop with a
+  margin around the control, counting pixels that differ by 16 levels or more: a press changed by as
+  little as 18 levels, and a glass control drew past its frame. The diff shows that pixels changed,
+  not the app's pressed state.
+- Anything that needs a real device or signing, such as the real microphone and speaker path, and
+  audio latency, glitches and real-time performance, is out of scope.

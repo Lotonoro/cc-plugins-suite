@@ -1,0 +1,334 @@
+---
+name: android-emulator
+description: Validate, check, manually test, drive or run the instrumented tests of an Android app on an emulator — build, install and launch it, tap, type, swipe, read the screen, take screenshots, change font scale, dark mode, orientation or display size, open a URL, and check audio behaviour through audio files. Use whenever an Android app's behaviour has to be seen working, not only compiled, and before any `am instrument` or connected-device test run.
+---
+
+# Android emulator
+
+Stock SDK tools do everything: `avdmanager` makes the AVD, `emulator` runs it headless and `adb`
+drives it. The simulators broker, which every session on the machine shares, decides when an
+emulator may start. This file holds only the rules this skill adds. Every other fact has one home,
+read in place:
+
+- **Options and exit behaviour:** `adb help`, `emulator -help-all` and `emulator -help-<option>`,
+  `avdmanager --help` and `avdmanager --help <action>`, the console's `help`, and the `--help` of each
+  `adb shell` tool.
+- **What was measured:** `measurements.md` beside this file: the invocations that worked
+  (M3 to M15), the load, isolation and lock results (M1, M2, M7, M8, M11 to M13, M16), and `## Limits`,
+  what fails or misleads, each with its evidence. Read its `## Limits` before driving. It was
+  taken on one Mac, at the emulator, adb and image versions each run names.
+- **The broker's verbs, exit codes and lines:** `${CLAUDE_PLUGIN_ROOT}/broker/PROTOCOL.md`.
+
+## Presence check, first
+
+```bash
+SDK=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
+JDK=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
+echo "SDK=$SDK"
+echo "JDK=$JDK"
+ls -d "$SDK/platform-tools/adb" "$SDK/emulator/emulator" "$SDK/cmdline-tools/latest/bin/avdmanager" "$JDK/bin/java" /usr/bin/timeout "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
+ls -d "$SDK"/system-images/android-*/google_apis/arm64-v8a
+grep -H Pkg.Revision "$SDK"/system-images/android-*/google_apis/arm64-v8a/source.properties
+"$SDK/emulator/emulator" -version | head -1
+"$SDK/platform-tools/adb" version
+```
+
+The SDK is `ANDROID_HOME` when it is set, otherwise the Homebrew location `measurements.md` was taken
+at; the JDK 17 that `avdmanager` needs is `JAVA_HOME` when it is set, otherwise Homebrew's. Only
+those two Homebrew locations were measured. The scripts below take the same two.
+
+Every route in this file starts with this check, the tuner's own test route included. Run the block as
+a Bash call of its own, with nothing added to it: its output is the check's result.
+If any check fails, stop: report to the user each failed line exactly as it printed, with the
+versions. Never install or upgrade anything: no `sdkmanager` install, no `brew`, no package manager,
+no Maestro or mobile-mcp. Report the emulator and adb versions and the image you will use with its
+revision. A version other than `measurements.md`'s (emulator 37.2.12.0, adb 1.0.41) is reported to
+the user as unverified, and you go on, with the tools' own help as the authority for an option.
+
+Choose the image from the app's `minSdk`, read in its build file, and the arm64-v8a Google APIs images
+the check listed. By default, use the highest installed one. When the check is about the lowest
+supported level, use the one at the app's `minSdk`, or the lowest installed above it. API 26 is the
+floor the measured apps need, and the floor M6 booted. Only API 26 and API 36 were measured; report any
+other you use to the user as unmeasured. When no installed image is at or above the app's `minSdk`, the
+check has failed. The image is named by its package path, such as
+`system-images;android-36;google_apis;arm64-v8a`.
+
+## The broker
+
+The broker's client is `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"`; write it with that path in
+every call. It hands the command it runs the name the emulator's AVD must bear and a scratch
+directory of the run's own, and its sweep stops and deletes what a run or a drive leaves behind once
+nobody owns it.
+
+- **A call that waits for a slot** runs the client under `/usr/bin/timeout 540`, in a foreground Bash
+  call with the tool's timeout at its maximum, 600000 ms. The 540 s bound the wait and the command
+  together, so the call returns within the tool's limit. The client starts a run only when a slot is
+  free and the CPU has room, and a wait writes its lines on stderr before the command's output:
+  `sim-lock: waiting for a simulator run slot: <reason>; running now:` with each holder under it, and
+  `sim-lock: ticket <id>: place <N>, <estimate>`. Report the wait, its reasons, place and estimate to
+  the user.
+- **Exit 124 means the call's bound cut it:** nothing is leased, and whatever its command had made
+  goes at the next sweep, so stop and delete nothing by hand. Tell the user you are still waiting,
+  with the reasons, and run the same call again. When a waiting line lists no holder, or after 60
+  minutes of such calls (a limit this skill sets), run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status`
+  and report its output to the user; after the 60 minutes, stop.
+- **Exit 78 with `run configure first`** means the broker on this machine is not set up for leases.
+  Never run `configure`: its settings are the user's. Report the line to the user and stop. Any other
+  exit the client gives with a `sim-lock:` line, 78 and 79 included, is reported to the user as it
+  printed, and you stop.
+- **A lease** keeps the emulator `drive start` made until the `deadline:` it printed, an epoch second.
+  Before a step that uses the emulator, compare `date +%s` with the deadline; within 600 s of it,
+  run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive renew <lease>`, which prints the new
+  deadline. A renew that exits 89 found the lease reclaimed, and its emulator gone or going: report it
+  to the user and start again from loop step 2, once; if that drive is reclaimed too, report it and
+  stop. A `drive end` that exits 89 is reported and starts nothing; one that exits 90 is reported
+  with its line, and the emulator goes at the next sweep.
+
+## The scripts
+
+The scripts beside this file, in `${CLAUDE_SKILL_DIR}/scripts/`, do every step that reaches a process
+the session started. Run them as they are, never a copy or an edit. Each one's header says what it
+does, takes and prints; when a script fails and its output does not show why, read it before you
+run anything again.
+
+- `startup.sh <image> <apk>`, the command `drive start` runs: starts a private adb server, creates
+  the AVD under the name the broker hands it, in the run's scratch directory, boots it headless,
+  confirms by the console that the emulator on the reported port runs that AVD, waits for the boot
+  and installs the APK. It writes the session's state file, `state` in the scratch directory, and
+  prints each record as a `NAME=value` line.
+- `check.sh <state file>`, sourced first by every call that reaches your adb server or your emulator:
+  it reads the state file, prints each process's line when it is alive with its recorded name and
+  start time, and ends the call otherwise, before any command after it reaches a server or a device
+  that is no longer yours.
+- `stop-adb.sh <state file>`: stops your adb server, by its recorded PID, only while that PID is
+  still the server.
+- `restart-adb.sh <state file>`: § Recovery.
+- `test-run.sh`: § Tests.
+
+What the scripts cannot show: an adb server on a bound port exits at once (M12), hence the check
+after `sleep 2`, at most three ports (a limit this skill sets). The emulator is recorded only once it
+has reported its console, because by then it has replaced itself with `qemu-system-aarch64-headless`
+under the same PID and start time (M15). The 50 s boot budget is M1's longest boot plus half.
+
+`avdmanager create` prints a pair of `Error: Could not load devices from …/devices.xml` lines on
+stderr for each installed image and creates the AVD all the same: its exit status, not those lines,
+tells success from failure. The device reads `offline` to adb for about 12 s after the console
+answers, and `getprop` then reads empty: the boot is still under way, not failed.
+
+## The loop
+
+1. **Build** the debug APK with the project's own build. Run Gradle with `--no-daemon`: a daemon your
+   build leaves running outlives your session.
+2. **Start** the emulator through the broker, in one call as § The broker says:
+
+   ```bash
+   /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive start -- bash "${CLAUDE_SKILL_DIR}/scripts/startup.sh" '<image>' <path/to/app-debug.apk>
+   ```
+
+   On success it ends with four lines: `device:`, `scratch:`, `lease:` and `deadline:`. Your state
+   file is `state` in the printed scratch directory; every later call names it by that full path.
+   Record the lease and the deadline. Exit 3 with `TUNER_RUNNING` created nothing: § The tuner's
+   runs. Any other non-zero exit leaves no lease, and the sweep stops what it started: § Recovery.
+
+   The broker holds a slot for the startup only, and you drive outside it: M2 measured an idle
+   emulator at 0.07 cores on average, on a loaded Mac: the run's load average ranged from 4.3 to 296.
+3. **Launch** with `am start -S -W -n <package>/<activity>`, passing `--es <key> <value>` extras when
+   the app has a test mode.
+4. **Look** with `exec-out uiautomator dump --compressed /dev/tty` (§ Driving rules), then **act** on
+   an element's bounds from the latest dump, and look again. Take a screenshot when the check is
+   visual: `exec-out screencap -p > "$D/<name>.png"`, then read the file.
+5. Every one of these calls sources `check.sh` first and passes your port and serial:
+
+   ```bash
+   . "${CLAUDE_SKILL_DIR}/scripts/check.sh" <scratch>/state
+   "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell am start -S -W -n com.example.app/.MainActivity
+   "$ADB" -P "$ADB_PORT" -s "$SERIAL" exec-out uiautomator dump --compressed /dev/tty
+   ```
+
+   One `adb` call per device command, each with its own words: a quoted shell string holds no `;`.
+6. **Tear down**, in two calls: `bash "${CLAUDE_SKILL_DIR}/scripts/stop-adb.sh" <scratch>/state`, then
+   `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive end <lease>`, which stops the emulator and
+   removes the scratch directory, AVD and state file included. Nothing reads the state file after
+   the end. The emulator's console kill is not part of the teardown, and neither is `avdmanager`:
+   one whose `ANDROID_AVD_HOME` names a missing directory creates `~/.android/avd`.
+
+Scratch scripts, fixtures, dumps and screenshots live in your scratch directory, never in a repository.
+
+## Isolation and safety
+
+What M11 recorded:
+
+- A private adb server port lists every emulator on the Mac: yes
+- A new emulator registers with the server ANDROID_ADB_SERVER_PORT names: yes
+- What keeps one session's commands off another session's emulator: the confirmed serial
+
+So:
+
+- Every `adb` call passes your server's port with `-P`. A bare `adb` starts a server on 5037, and
+  while anything listens there the tuner's instrumented runs refuse. `adb help` and
+  `adb version` reach no server and need neither `-P` nor a check.
+- Every other `adb` call follows `check.sh` in the same call. Assume nothing about a port with no
+  server: an `adb` call there may start a server of its own, so every call carries `-P` and comes
+  after the check.
+- Every device command passes `-s` with your confirmed serial. A serial names only a port; it is yours
+  because the console there named your AVD while your emulator's PID was alive with its record. When
+  the emulator's check fails, the serial is no longer yours, since another session's emulator may hold
+  that port now: send nothing through it and follow § Recovery.
+- Before you signal a PID, read its name and start time again in the same call; if either differs
+  from the record, the PID has been reused: send no signal and report it.
+- Never run `adb kill-server`, never kill an emulator or `qemu-system-*` process, yours included,
+  which `drive end` stops, never run `pkill` or `killall`, never delete an AVD, and never act on a
+  serial you have not confirmed.
+- Never start an emulator with `-port`: on a taken console port it boots, and nothing shows it has a
+  console (M12). Never with `-allow-host-audio`.
+- The emulator writes in `~/.android` whatever `ANDROID_AVD_HOME` says: `modem-nv-ram-<console port>`
+  in every measured run, and `emu-last-feature-flags.protobuf` and `emu-update-last-check.ini` in a
+  first run (`measurements.md`'s M10 and `## Limits`). They are shared files, not yours to delete.
+- An emulator can end itself under host load, its hang detector killing it (M8-1). After that every
+  `adb` call answers `device 'emulator-<port>' not found` at once; the process check, not the answer,
+  shows it.
+
+## Driving rules
+
+- **Dumps.** The compressed dump is the default: on a view that never goes idle it returned the tree
+  where the full dump returned none (M4). If a node you need is missing from it on a view that is idle,
+  take the full dump, `exec-out uiautomator dump /dev/tty`. A dump that gets no tree still exits 0,
+  printing `ERROR: could not get idle state.` after about 11 s: check the output for a `<hierarchy`,
+  not the exit status. When neither form gives a tree, `shell dumpsys activity top` did on both kinds
+  of never-idle view (M4); report the limit, and fall back to screenshots if that fails too. Through
+  `/dev/tty` the line `UI hierchary dumped to: /dev/tty` follows the XML. Pipe a dump into nothing and
+  keep its output whole on its call: the bounds you tap come from that output, and a filter drops the
+  `<hierarchy` you check for.
+- **Taps** go to the centre of an element's bounds in the latest dump:
+  `shell input tap <x> <y>`, with `x` the mean of the bounds' left and right and `y` of their top and
+  bottom. Dump bounds and taps share the display's pixel space (M3).
+- **After a swipe or any gesture**, dump until two dumps in a row match, then act, at most 5 dumps (a
+  limit this skill sets); if they never match, report it.
+- **Text.** `shell input text` takes ASCII letters, digits and punctuation, and `%s` for a space; it
+  refuses any non-ASCII character, exiting 255 (M3). Report such text as a limit.
+- **Keys:** `shell input keyevent KEYCODE_BACK` and `KEYCODE_HOME`; **swipes:**
+  `shell input swipe <x1> <y1> <x2> <y2> <ms>` (M3).
+
+## Device settings
+
+Use M9's invocations, each through `-s`, and set each back before the emulator is deleted:
+
+- Font scale: `shell settings put system font_scale <scale>`; back with `font_scale 1.0`.
+- Dark mode: `shell cmd uimode night yes`; back with `night no`. Confirm it with `shell am get-config`,
+  which reports the night mode: an app that does not restyle looks the same (M9).
+- Orientation: `shell settings put system accelerometer_rotation 0`, then, at least 1.5 s later, in
+  another call, `shell settings put system user_rotation 1` (landscape; 0 is portrait). Read both back
+  with `shell settings get system <name>`: puts 42 ms apart did not both hold (M9). Back with
+  `user_rotation 0`, then `accelerometer_rotation 1`, spaced and read back the same way.
+- Display size: `shell wm size <w>x<h>`; back with `shell wm size reset`.
+- A URL: `shell am start -a android.intent.action.VIEW -d <url>`.
+
+## Audio-file tests
+
+Audio is validated through files. The emulator's microphone and speaker are not used.
+
+- **The app's side.** The app takes a test-only launch setting, as intent extras, naming an input WAV
+  and an output file in its private storage. Under it the app reads the WAV in place of the microphone
+  and writes its result to the file. An app with no such setting needs one added first.
+- **The order**, every step after `check.sh` in its call:
+  1. Install the app (loop step 2).
+  2. Grant the microphone before the launch, which M5 found ends no running app:
+     `shell pm grant <package> android.permission.RECORD_AUDIO`.
+  3. Copy the WAV into the app's private storage: `push <wav> /data/local/tmp/<name>.wav`, then
+     `shell run-as <package> cp /data/local/tmp/<name>.wav files/<name>.wav`.
+  4. Launch with the extras: `shell am start -S -W -n <package>/<activity> --es <key> <value> …`.
+  5. Drive if the behaviour needs it. If the app exits, launch it again with the extras.
+  6. Read the output back, `shell run-as <package> cat files/<output>`, until it is there, at most 10
+     reads 1 s apart (a limit this skill sets), and check it against what the WAV should produce.
+
+## Tests
+
+- **A project's own documented route** for its instrumented tests is used as documented. The tuner's
+  `run-managed-device-test.sh` is one: § The tuner's runs.
+- **Otherwise**, run them on an emulator of their own, in one metered run from the AVD's creation to
+  the emulator's end, never by Gradle's connected or managed-device tasks. Build the app and test
+  APKs (`assembleDebug assembleDebugAndroidTest`), then run `test-run.sh`, which starts the emulator
+  as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options you give
+  after the component, stops the emulator and the adb server, and exits with the instrumentation's
+  status. Run it as loop step 2 runs the startup, the bound, exit 124 and the reruns included, when
+  the suite took 300 s or less in an earlier run's log or the project's own notes, which leaves the
+  rest of the 540 s for the wait and the startup:
+
+  ```bash
+  /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run -- bash "${CLAUDE_SKILL_DIR}/scripts/test-run.sh" '<image>' <path/to/app-debug.apk> <path/to/app-debug-androidTest.apk> <test-package>/<runner>
+  ```
+
+  A suite that took longer, or that a call's bound cut after the suite started, runs by the same
+  command less `/usr/bin/timeout 540`, in the Bash tool's background mode, with `timeout` 7200000;
+  follow the host's own message on when you will hear back. Poll nothing: not its output file, not
+  its processes. Its end comes as a `<task-notification>` message naming its task; a completion in
+  your own words is not the notice, and only after the notice do you read its output. There, exit 75
+  means the broker's own wait of 3600 s ran out and nothing ran: report its reasons and stop; exit 124
+  means the suite ran over the broker's run limit and was killed. Its line says to delete the
+  simulator, but the emulator bears the name the broker handed, so it goes at the next sweep: stop
+  and delete nothing by hand.
+
+  Judge the run by its result lines, not by the exit status, which M14 recorded only for a passing run:
+  `OK (<n> tests)`, or `FAILURES!!!` with `Tests run:`. Report the count. `-e class <class>`, given after the
+  component, narrows the run (M14).
+
+## The tuner's runs
+
+The tuner's `run-managed-device-test.sh`, in pango, runs a Gradle-managed emulator on adb's port 5037
+and refuses to start while another of its runs holds its lock, while a Gradle-managed device's
+emulator runs, or while anything listens on 5037. Whether a tuner run passes beside a session's
+emulator in both orders is not measured (M16), so:
+
+- **Before your emulator starts**, `startup.sh` exits 3 with `TUNER_RUNNING`, creating nothing, while a
+  process executes that script; one whose arguments only name it does not count. Wait in one call,
+  with the tool's timeout at 600000 ms, for at most 540 s, checking every 5 s:
+
+  ```bash
+  for I in $(seq 108)
+  do
+  ps -axo command= | grep -E '^([^ ]*/)?((ba|z)?sh +)?[^ ]*run-managed-device-test\.sh( |$)' > /dev/null || { echo "TUNER_GONE"; exit 0; }
+  sleep 5
+  done
+  echo "TUNER_STILL_RUNNING"
+  ```
+
+  After `TUNER_GONE`, run loop step 2 again. After `TUNER_STILL_RUNNING`, run the wait again; once
+  20 minutes have passed, report to the user that a tuner run holds the machine. Both times are limits
+  this skill sets.
+- **To run the tuner's tests**, tear your emulator down first, then run the script as the tuner's
+  README gives it, under pango's own lock, `scripts/sim-lock.sh` in pango; this project's case alone
+  uses that lock. Keep its output on the call's own output,
+  not redirected to a file: its line naming the adb server it starts on 5037 and its result line are
+  the record that the server is the tuner's and of the count. Its runs took 176 s and 130 s from
+  their start (M16), which with the lock's wait does not fit in one call, so start it in the Bash
+  tool's background mode, with `timeout` 7200000, and follow the host's own message on when you will
+  hear back. Poll nothing: not its output file, not its processes. Its end comes as a
+  `<task-notification>` message naming its task; a completion in your own words is not the notice,
+  and only after the notice do you read its output. If it refuses naming a lock holder, an emulator
+  or a listener you did not start, stop none of them: run it again 2 minutes later, waiting in one
+  call with `for I in $(seq 24); do sleep 5; done`, and after 30 minutes report what the refusal
+  named to the user (both limits this skill sets). Report the executed count its result line gives.
+
+## Recovery
+
+- **The emulator.** When the startup's identity confirmation fails, the startup exits non-zero for
+  another reason, the emulator stops answering through its serial, `check.sh` ends a call at the
+  emulator's line, or the boot does not complete by its deadline (`BOOT_TIMEOUT`): tear down (loop
+  step 6) if the startup printed a lease, and start again from loop step 2, once. A startup that
+  failed has stopped its own adb server and left no lease, and the sweep stops its emulator. If the
+  second start fails too, tear down what it leased and report the error to the user.
+- **The adb server.** When `check.sh` ends a call at the adb server's line, restart the server with
+  `bash "${CLAUDE_SKILL_DIR}/scripts/restart-adb.sh" <scratch>/state`, outside the broker, since a
+  server start is not the load the broker meters. It tries your recorded port first, which the
+  emulator announced itself to, then the next free one, at most three; records the new server;
+  confirms the console's `avd name` again; and waits at most 30 s for the server to list your serial
+  (a limit this skill sets). If it fails, follow the emulator's recovery above.
+
+## Limits
+
+`measurements.md`'s `## Limits` gives what fails or misleads, with its evidence. Out of scope, and
+reported as limits: physical devices; the real microphone and speaker path, and audio latency,
+glitches and real-time performance; Google Play services flows that need a signed-in account (the
+Google APIs image has no Play Store); text `input text` cannot type; and running a project's
+Gradle-managed devices from this skill, which a project's own route does. Only the SDK and JDK
+locations above were measured; any other is unmeasured.
