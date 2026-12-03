@@ -90,6 +90,7 @@ CLASS_INTERACTIVE = "interactive"
 CLASS_BATCH = "batch"
 CLASSES = (CLASS_INTERACTIVE, CLASS_BATCH)
 KIND_TEST = "test"  # the kind of a run the `run` verb makes, which is a batch run
+KIND_STARTUP = "startup"  # the kind of a run `drive start` makes, which is an interactive run
 TICKETS_DIRECTORY = "tickets"
 TICKET_SUFFIX = ".json"
 TICKET_ID_DIGITS = 12  # a ticket's identifier is that many lowercase hexadecimal digits, at random
@@ -392,6 +393,32 @@ STEP_DELETIONS = 2  # a device the sweep meant to delete is still there
 STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove is still there
 SWEEP_STEPS = (STEP_LISTING, STEP_DELETIONS, STEP_REMOVALS)
 EXIT_SWEEP_NOT_RUN = 88
+
+# The drive verbs, which `PROTOCOL.md` states. `drive start` runs its command as the startup of a
+# device and, when the command succeeds, makes the device's lease; `drive renew` moves the lease's
+# deadline; `drive end` makes it due and runs a sweep. A lease is named by its device. The verbs print
+# these lines on stdout, one to a line, and `drive start` prints its four in this order.
+VERB_DRIVE = "drive"
+DRIVE_START = "start"
+DRIVE_RENEW = "renew"
+DRIVE_END = "end"
+DRIVE_ACTIONS = (DRIVE_START, DRIVE_RENEW, DRIVE_END)
+LINE_DRIVE_DEVICE = "device: {device}"
+LINE_DRIVE_SCRATCH = "scratch: {scratch}"
+LINE_DRIVE_LEASE = "lease: {lease}"
+LINE_DRIVE_DEADLINE = "deadline: {deadline}"
+DRIVE_START_LINES = (LINE_DRIVE_DEVICE, LINE_DRIVE_SCRATCH, LINE_DRIVE_LEASE, LINE_DRIVE_DEADLINE)
+# What a drive verb refuses with. Neither code is in the sweep's range, 80 to 88.
+EXIT_RECLAIMED = 89  # `drive renew` or `drive end` found no live lease of the name it was given
+EXIT_NOT_ENDED = 90  # `drive end` made its lease due, and the lease is still there
+TEXT_NOT_LIVE = "the lease {lease} is not live: its deadline has passed, or none was made"
+LINE_NOT_LIVE = MESSAGE_PREFIX + TEXT_NOT_LIVE
+TEXT_NOT_ENDED = "the lease {lease} is due and its device stays until the next sweep: {reason}"
+LINE_NOT_ENDED = MESSAGE_PREFIX + TEXT_NOT_ENDED
+# The reasons the last line gives: the sweep that `drive end` runs did not take the sweep lock in
+# SWEEP_WAIT_SECONDS, or it ran and the lease is still there.
+NOT_ENDED_NO_SWEEP = "another sweep held the sweep lock for {seconds}s"
+NOT_ENDED_LEFT = "the sweep did not end it"
 
 # The client's environment, which the dispatcher alone reads. A variable set to nothing counts as
 # unset. The session's identifier names the session a run belongs to, for the queue's order.

@@ -16,9 +16,9 @@ from typing import Dict, List, Set
 DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 READS = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
-# The modules that carry out a verb: `broker.configure`, `broker.status`, the runner of `run` and the
-# sweep of `sweep`.
-VERB_MODULES = {"broker.configure", "broker.status", "broker.runner", "broker.sweep"}
+# The modules that carry out a verb: `broker.configure`, `broker.status`, the runner of `run`, the
+# sweep of `sweep` and the lease verbs of `drive`.
+VERB_MODULES = {"broker.configure", "broker.status", "broker.runner", "broker.sweep", "broker.drive"}
 
 
 def production_sources() -> Dict[str, str]:
@@ -142,6 +142,7 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(imports("import broker.configure\n") & VERB_MODULES, {"broker.configure"})
         self.assertEqual(imports("from broker.runner import metered_run\n") & VERB_MODULES, {"broker.runner"})
         self.assertEqual(imports("from broker.sweep import Sweep\n") & VERB_MODULES, {"broker.sweep"})
+        self.assertEqual(imports("from broker.drive import Drive\n") & VERB_MODULES, {"broker.drive"})
 
 
 if __name__ == "__main__":
