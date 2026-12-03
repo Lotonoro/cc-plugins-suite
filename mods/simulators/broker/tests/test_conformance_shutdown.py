@@ -23,7 +23,7 @@ import json
 import os
 import sys
 import unittest
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from broker import devices, protocol
