@@ -409,6 +409,12 @@ LINE_RUN_LIMIT = (
     + "command ran over the run limit of {limit}s and was killed; "
     + "its simulator may still be booted, so delete it"
 )
+# The same limit, for the boot of `drive attach`: the simulator is the user's, and is never to be deleted.
+LINE_BOOT_LIMIT = (
+    MESSAGE_PREFIX
+    + "command ran over the run limit of {limit}s and was killed; "
+    + "the simulator is not leased, and is left as it is"
+)
 
 # The client's verbs. The first word of a command line is one of these, or a request for the usage.
 VERB_RUN = "run"
@@ -430,19 +436,38 @@ SWEEP_STEPS = (STEP_LISTING, STEP_DELETIONS, STEP_REMOVALS)
 EXIT_SWEEP_NOT_RUN = 88
 
 # The drive verbs, which `PROTOCOL.md` states. `drive start` runs its command as the startup of a
-# device and, when the command succeeds, makes the device's lease; `drive renew` moves the lease's
-# deadline; `drive end` makes it due and runs a sweep. A lease is named by its device. The verbs print
-# these lines on stdout, one to a line, and `drive start` prints its four in this order.
+# device and, when the command succeeds, makes the device's lease; `drive attach` leases a device that
+# exists already, booting it first when it is not booted; `drive renew` moves the lease's deadline;
+# `drive end` makes it due and runs a sweep. A lease is named by its device. The verbs print these lines
+# on stdout, one to a line, and `drive start` and `drive attach` print theirs in this order.
 VERB_DRIVE = "drive"
 DRIVE_START = "start"
+DRIVE_ATTACH = "attach"
 DRIVE_RENEW = "renew"
 DRIVE_END = "end"
-DRIVE_ACTIONS = (DRIVE_START, DRIVE_RENEW, DRIVE_END)
+DRIVE_ACTIONS = (DRIVE_START, DRIVE_ATTACH, DRIVE_RENEW, DRIVE_END)
 LINE_DRIVE_DEVICE = "device: {device}"
+LINE_DRIVE_NAME = "name: {name}"
 LINE_DRIVE_SCRATCH = "scratch: {scratch}"
 LINE_DRIVE_LEASE = "lease: {lease}"
 LINE_DRIVE_DEADLINE = "deadline: {deadline}"
 DRIVE_START_LINES = (LINE_DRIVE_DEVICE, LINE_DRIVE_SCRATCH, LINE_DRIVE_LEASE, LINE_DRIVE_DEADLINE)
+DRIVE_ATTACH_LINES = (LINE_DRIVE_DEVICE, LINE_DRIVE_NAME, LINE_DRIVE_LEASE, LINE_DRIVE_DEADLINE)
+# What `drive attach` refuses with, before it makes a ticket, and what it exits with when it stops waiting for
+# the device's holder. Neither code is one of the sweep's, 80 to 88, or the other drive verbs', 89 and 90.
+EXIT_ATTACH_REFUSED = 91
+EXIT_ATTACH_HELD = 92
+TEXT_ATTACH_PREFIXED = (
+    "the simulator {name} ({identifier}) bears the prefix {prefix}: it is one the broker made, which a sweep "
+    "deletes, and is not attached"
+)
+TEXT_ATTACH_AMBIGUOUS = "{count} simulators are named {name}: attach one by its identifier, one of {identifiers}"
+TEXT_ATTACH_NONE = "no simulator has the identifier or the name {argument}"
+TEXT_ATTACH_UNLISTED = "the simulators cannot be listed: {reason}"
+TEXT_ATTACH_NO_TOOL = "no tool lists simulators"
+# How long the command that boots the device may run under the wrapper before it is killed, which is the run
+# limit of that run: a boot takes about 25 seconds.
+BOOT_TIMEOUT_SECONDS = 120
 # What a drive verb refuses with. Neither code is in the sweep's range, 80 to 88.
 EXIT_RECLAIMED = 89  # `drive renew` or `drive end` found no live lease of the name it was given
 EXIT_NOT_ENDED = 90  # `drive end` made its lease due, and the lease is still there

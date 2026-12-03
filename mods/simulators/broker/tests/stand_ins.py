@@ -5,15 +5,17 @@ The real adapters run these as they would run the tool, by its name on the path,
 `Xcrun` is `xcrun simctl`, whose simulators are a JSON file, and `Ps` is `ps`, whose table is a file
 of lines. Each writes every call it gets down in a file, one call to a line.
 
-`xcrun` knows four calls, `simctl list devices --json`, `simctl delete IDENTIFIER`, `simctl shutdown
-IDENTIFIER` and `simctl create NAME TYPE RUNTIME`, which makes a simulator of the identifier `UDID-NAME`
-and prints it; any other exits 64. A shutdown is the tool's own: it puts a simulator that is booted in
-the state `Shutdown`, fails with the tool's status 164 for one that is not or is not there, and shuts
-down every simulator that is booted when it is given `all` or `booted`, so that a call that did so shows
-in the world and not only in the calls.
+`xcrun` knows five calls, `simctl list devices --json`, `simctl delete IDENTIFIER`, `simctl shutdown
+IDENTIFIER`, `simctl bootstatus IDENTIFIER -b` and `simctl create NAME TYPE RUNTIME`, which makes a
+simulator of the identifier `UDID-NAME` and prints it; any other exits 64. A shutdown is the tool's own:
+it puts a simulator that is booted in the state `Shutdown`, fails with the tool's status 164 for one that
+is not or is not there, and shuts down every simulator that is booted when it is given `all` or
+`booted`, so that a call that did so shows in the world and not only in the calls. A `bootstatus` with
+the boot flag is the tool's own too: it puts a simulator that is shut down in the state `Booted` and
+leaves one that is booted as it is, and fails with the status 164 for one that is not there.
 
 A file that a test makes in a stand-in's directory changes the calls that follow, for `xcrun` of a
-kind of call, `list`, `delete`, `shutdown` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
+kind of call, `list`, `delete`, `shutdown`, `bootstatus` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
 `<kind>.hang` makes it start a `sleep` of its own and wait for two minutes, writing its own process
 id and the `sleep`'s in `<kind>.pids`, and `<kind>.block` makes it wait until a file named `release`
 is there, which `release()` makes. A call that hangs ends by the timeout the adapter gives it, which
@@ -103,6 +105,19 @@ elif len(args) == 3 and args[:2] == ["simctl", "shutdown"]:
             sys.stderr.write("Unable to shutdown device in current state: " + found[0]["state"] + chr(10))
             sys.exit(164)
         found[0]["state"] = "Shutdown"
+    save(world)
+elif len(args) == 4 and args[:2] == ["simctl", "bootstatus"] and args[3] == "-b":
+    misbehave("bootstatus")
+    world = load()
+    found = [d for runtime in world["devices"].values() for d in runtime if d["udid"] == args[2]]
+    if not found:
+        sys.stderr.write("Invalid device: " + args[2] + chr(10))
+        sys.exit(164)
+    if found[0]["state"] == "Booted":
+        sys.stdout.write("Device already booted, nothing to do." + chr(10))
+    else:
+        found[0]["state"] = "Booted"
+        sys.stdout.write("Status=0, isTransitioning=NO" + chr(10))
     save(world)
 elif len(args) == 5 and args[:2] == ["simctl", "create"]:
     misbehave("create")
@@ -206,6 +221,10 @@ class Xcrun:
     def shut_down(self) -> List[str]:
         """The targets the calls to shut down were given, in order: an identifier, or `all` or `booted`."""
         return [call[2] for call in self.calls() if call[:2] == ["simctl", "shutdown"]]
+
+    def boots(self) -> List[str]:
+        """The identifiers the calls to boot were given, in order."""
+        return [call[2] for call in self.calls() if call[:2] == ["simctl", "bootstatus"]]
 
     def make(self, control: str) -> None:
         """Makes the file `control` in the stand-in's directory, as `list.fail` does."""

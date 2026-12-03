@@ -32,11 +32,11 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 from broker import devices, protocol, wrapper
 from broker.errors import WrapperError
-from broker.leaf import Admitted
+from broker.leaf import Admitted, Cleared
 from broker.scratch import Scratch
 from broker.tickets import Applicant, Ticket
 from broker.waiter import GaveUp, Waiter
@@ -46,10 +46,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class RunLimits:
-    """How long a command may run, and how long its leader has between TERM and KILL."""
+    """How long a command may run, how long its leader has between TERM and KILL, and what is said at the limit."""
 
     run_limit_seconds: int = protocol.RUN_LIMIT_SECONDS  # 0 for no limit
     kill_grace_seconds: int = protocol.KILL_GRACE_SECONDS
+    limit_line: str = protocol.LINE_RUN_LIMIT  # with `{limit}` in it
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,15 @@ def _interrupt_ends_the_process() -> Iterator[None]:
         signal.signal(signal.SIGINT, previous)
 
 
+def wait_in_the_queue(waiter: Waiter, applicant: Applicant) -> Union[Admitted, Cleared, GaveUp]:
+    """The waiter's wait for the applicant, in which INT ends the process, as it does while a run waits.
+
+    A run under a slot waits so, and so does a client that waits for a device and takes no slot.
+    """
+    with _interrupt_ends_the_process():
+        return waiter.wait(applicant)
+
+
 def run_in_wrapper(
     held: Sequence[int],
     command: Sequence[str],
@@ -127,7 +137,7 @@ def run_in_wrapper(
     with _handlers(forwarder):
         try:
             process = subprocess.Popen(
-                wrapper.argv(limits.run_limit_seconds, limits.kill_grace_seconds, command, python),
+                wrapper.argv(limits.run_limit_seconds, limits.kill_grace_seconds, command, python, limits.limit_line),
                 pass_fds=tuple(held),
                 env=environment,
             )
@@ -163,8 +173,7 @@ def metered_run(
     """
     if not applicant.needs_slot:
         raise ValueError("a run under a slot is made of an applicant that needs one")
-    with _interrupt_ends_the_process():
-        outcome = waiter.wait(applicant)
+    outcome = wait_in_the_queue(waiter, applicant)
     if isinstance(outcome, GaveUp):
         return protocol.EXIT_TIMEOUT
     assert isinstance(outcome, Admitted), "an applicant that needs a slot is admitted with one"

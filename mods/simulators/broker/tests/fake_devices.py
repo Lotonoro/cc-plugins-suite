@@ -18,7 +18,7 @@ import os
 import unittest
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from broker import protocol
 from broker.clock import Clock
@@ -33,13 +33,17 @@ from broker.tests.support import gate_is_held
 class FakeTool:
     """A device tool: `devices` is what it lists, and a successful deletion takes the device off it.
 
-    `calls` is every call as text, `list`, `delete NAME` or `shutdown NAME`, in order. `listing_failure`
-    makes every listing fail, and `deletion_failures` makes the deletion of a device by name fail and leave
-    the device listed, as `shutdown_failures` does a shutdown. A successful shutdown leaves the device
-    listed, in the state `Shutdown`. A tool of emulators refuses a shutdown, as the real adapter does.
-    `during_list` runs once the listing has been taken and before it is returned, so a test can change the
-    world in the sweep's time between its reading and its acting. When a `family` is given, every call notes
-    whether the family's gate was held in it.
+    `calls` is every call as text, `list`, `delete NAME`, `shutdown NAME` or `boot-command NAME`, in order.
+    `listing_failure` makes every listing fail, and `deletion_failures` makes the deletion of a device by name
+    fail and leave the device listed, as `shutdown_failures` does a shutdown. A successful shutdown leaves the
+    device listed, in the state `Shutdown`. A tool of emulators refuses a shutdown and a boot, as the real
+    adapter does. `during_list` runs once the listing has been taken and before it is returned, so a test can
+    change the world in the sweep's time between its reading and its acting. When a `family` is given, every
+    call notes whether the family's gate was held in it.
+
+    The command that boots a device is data: `boot_commands` gives it by the device's name, and a device it
+    does not name gets one that exits 0; `boot_failures` makes the tool refuse to give one. The tool boots
+    nothing, so a test that stands in for a boot puts the device in the state `Booted` with `set_state`.
     """
 
     def __init__(self, tool: str, devices: Sequence[Device] = (), family: Optional[Family] = None) -> None:
@@ -49,6 +53,8 @@ class FakeTool:
         self.listing_failure: Optional[Failure] = None
         self.deletion_failures: Dict[str, Failure] = {}
         self.shutdown_failures: Dict[str, Failure] = {}
+        self.boot_commands: Dict[str, Tuple[str, ...]] = {}
+        self.boot_failures: Dict[str, Failure] = {}
         self.during_list: Optional[Callable[[], None]] = None
         self.during_delete: Optional[Callable[[Device], None]] = None
         self.during_shutdown: Optional[Callable[[Device], None]] = None
@@ -58,6 +64,20 @@ class FakeTool:
     def add(self, device: Device) -> None:
         assert device.tool == self.tool, "a tool lists only its own devices"
         self.devices.append(device)
+
+    def set_state(self, identifier: str, state: str) -> None:
+        """Puts the device of the identifier in `state`, as a boot or a shutdown that the tool did not make would."""
+        (found,) = [device for device in self.devices if device.udid == identifier]
+        self.devices = [dataclasses.replace(kept, state=state) if kept == found else kept for kept in self.devices]
+
+    def boot_command(self, device: Device) -> Union[Tuple[str, ...], Failure]:
+        self.calls.append(f"boot-command {device.name}")
+        if self.tool == protocol.TOOL_EMULATOR:
+            return Failure(f"refused: {device.name!r} is an emulator, which the broker does not attach")
+        failure = self.boot_failures.get(device.name)
+        if failure is not None:
+            return failure
+        return self.boot_commands.get(device.name, ("/usr/bin/true",))
 
     def list(self) -> Union[Listing, Failure]:
         self.calls.append("list")

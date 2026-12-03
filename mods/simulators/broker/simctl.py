@@ -1,5 +1,5 @@
-"""The simulator adapter: the simulators `xcrun simctl` knows, with the state each is in, and the deletion
-and the shutdown of one.
+"""The simulator adapter: the simulators `xcrun simctl` knows, with the state each is in, and the deletion,
+the shutdown and the boot of one.
 
 The listing is the JSON `simctl list devices --json` prints, whole: a call that fails, outlasts its
 timeout or prints anything this reads differently is a `Failure`, never a listing with no devices.
@@ -7,7 +7,8 @@ A device is deleted by the identifier the listing gave it, and only when it bear
 `simctl delete` deletes a booted simulator too, so nothing here shuts one down first. A device is
 shut down by its identifier too, and only an identifier: `simctl shutdown` takes `all` and `booted`
 where it takes one, which would shut down every simulator of every user of this Mac, so a target that
-is not the shape of a simulator's identifier is refused before the tool is called.
+is not the shape of a simulator's identifier is refused before the tool is called. A boot is the same:
+its command names the identifier and nothing else, and is the caller's to run.
 
 The tool is a parameter so that tests run a stand-in, and it is found as the script's own tools are,
 by its name on the path.
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import List, Sequence, Union
+from typing import List, Sequence, Tuple, Union
 
 from broker import protocol, tools
 from broker.devicetools import Deleted, Failure, Listing, ShutDown, failure_of, refusal
@@ -27,7 +28,9 @@ COMMAND = ("xcrun", "simctl")
 LIST = ("list", "devices", "--json")
 DELETE = "delete"
 SHUTDOWN = "shutdown"
-# The shape of the identifier of a simulator: a UUID. The only target a shutdown is given.
+BOOTSTATUS = "bootstatus"  # with the flag below, it boots the device when it is not booted and returns once it is
+BOOT_FLAG = "-b"
+# The shape of the identifier of a simulator: a UUID. The only target a shutdown or a boot is given.
 _UDID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 
 
@@ -75,13 +78,34 @@ class Simctl:
 
         The device stays listed, in the state `Shutdown`. Its name is no part of the call, whatever it is.
         """
-        if device.tool != self.tool:
-            return Failure(f"refused: {device.name!r} is not a simulator")
-        if len(device.handle) != 1 or _UDID.fullmatch(device.handle[0]) is None:
-            return Failure(f"refused: {device.name!r} has no identifier to be shut down by")
-        result = tools.run([*self.command, SHUTDOWN, device.handle[0]], self.shutdown_seconds)
+        target = _identifier(device, "shut down")
+        if isinstance(target, Failure):
+            return target
+        result = tools.run([*self.command, SHUTDOWN, target], self.shutdown_seconds)
         failure = failure_of(result, self.command[0])
         return ShutDown() if failure is None else failure
+
+    def boot_command(self, device: Device) -> Union[Tuple[str, ...], Failure]:
+        """The command that boots the simulator, when it is not booted, and returns once it has booted.
+
+        The command is the caller's to run, under the wrapper, which gives it its limit and kills its group:
+        a boot is the heavy part of an attach, and runs as the command of a startup. The simulator's
+        identifier is its only target, as for a shutdown.
+        """
+        target = _identifier(device, "booted")
+        if isinstance(target, Failure):
+            return target
+        return (*self.command, BOOTSTATUS, target, BOOT_FLAG)
+
+
+def _identifier(device: Device, what: str) -> Union[str, Failure]:
+    """The identifier a simulator is `what` by, or why it has none: only a simulator, with one identifier that
+    has the shape of a simulator's, is ever a target of a shutdown or a boot."""
+    if device.tool != protocol.TOOL_SIMCTL:
+        return Failure(f"refused: {device.name!r} is not a simulator")
+    if len(device.handle) != 1 or _UDID.fullmatch(device.handle[0]) is None:
+        return Failure(f"refused: {device.name!r} has no identifier to be {what} by")
+    return device.handle[0]
 
 
 def _parse(text: str) -> Union[Listing, Failure]:

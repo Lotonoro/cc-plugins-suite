@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import unittest
 from typing import Any, Dict, List, Tuple
 from unittest import mock
@@ -57,10 +58,13 @@ A_STARTUP = Applicant(
 
 
 class DriveVerbCase(DispatcherCase):
-    def hold_every_slot(self) -> None:
+    def hold_every_slot(self) -> "List[subprocess.Popen[str]]":
+        """Every slot held by a process of the test's, in the order of the slots: they end with the test, or when
+        the test stops one."""
         os.makedirs(os.path.dirname(self.family), exist_ok=True)
-        for slot in range(3):
-            hold_in_another_process(self, self.family if slot == 0 else f"{self.family}.{slot}")
+        return [
+            hold_in_another_process(self, self.family if slot == 0 else f"{self.family}.{slot}") for slot in range(3)
+        ]
 
     def hold_the_sweep_lock(self) -> "Any":
         os.makedirs(os.path.join(self.root, "state"), exist_ok=True)
@@ -179,7 +183,7 @@ class ConfiguredCase(DriveVerbCase):
 class CommandLineTest(DriveVerbCase):
     def test_a_drive_that_names_no_action_or_one_it_does_not_have_is_a_usage_error(self) -> None:
         for argv, message in (
-            (["drive"], "sim-lock: drive needs start, renew or end"),
+            (["drive"], "sim-lock: drive needs start, attach, renew or end"),
             (["drive", "launch"], "sim-lock: unknown drive action 'launch'"),
             (["drive", "-h"], "sim-lock: unknown drive action '-h'"),
         ):
@@ -209,13 +213,16 @@ class CommandLineTest(DriveVerbCase):
         self.assertEqual(self.err_lines()[0], "sim-lock: drive renew takes the name of one lease")
         self.assertFalse(os.path.exists(self.root))
 
-    def test_the_usage_names_the_three_verbs_and_the_two_codes(self) -> None:
+    def test_the_usage_names_the_four_actions_and_the_four_codes(self) -> None:
         for text in (
             "broker drive start [--] COMMAND [ARGUMENT...]",
+            "broker drive attach DEVICE",
             "broker drive renew LEASE",
             "broker drive end LEASE",
             f"{protocol.EXIT_RECLAIMED}",
             f"{protocol.EXIT_NOT_ENDED}",
+            f"{protocol.EXIT_ATTACH_REFUSED}",
+            f"{protocol.EXIT_ATTACH_HELD}",
         ):
             self.assertIn(text, USAGE)
 

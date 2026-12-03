@@ -3,11 +3,12 @@
 A device tool is an adapter at the edge, one for the tool that makes simulators and one for the
 emulators the process table shows. Each lists the devices it knows, with the name each bears, and
 deletes one it listed. A tool that can also shuts a device down, which leaves the device listed and
-shut down; one that cannot refuses. A listing is whole or it is a `Failure`: a call that failed,
-outlasted its timeout or printed what the adapter cannot read is never an empty listing, because the
-sweep retires a dead ticket once its device is gone from the listing, and a device that could not be
-listed is not gone. A tool never deletes a device that does not bear the prefix, whatever it is
-asked: the sweep decides, and this is the second lock on the same door.
+shut down, and says which command boots one, which the caller runs; one that cannot refuses both.
+A listing is whole or it is a `Failure`: a call that failed, outlasted its timeout or printed what the
+adapter cannot read is never an empty listing, because the sweep retires a dead ticket once its device
+is gone from the listing, and a device that could not be listed is not gone. A tool never deletes a
+device that does not bear the prefix, whatever it is asked: the sweep decides, and this is the second
+lock on the same door.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ class Failure:
 
 
 class DeviceTool(Protocol):
-    """What the sweep runner needs of a tool; tests give it a fake."""
+    """What the sweep runner and the attach verb need of a tool; tests give them a fake."""
 
     tool: str
 
@@ -56,6 +57,8 @@ class DeviceTool(Protocol):
     def delete(self, device: Device) -> Union[Deleted, Failure]: ...
 
     def shutdown(self, device: Device) -> Union[ShutDown, Failure]: ...
+
+    def boot_command(self, device: Device) -> Union[Tuple[str, ...], Failure]: ...
 
 
 def brief(text: str) -> str:
