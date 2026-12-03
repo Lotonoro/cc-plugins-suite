@@ -183,12 +183,26 @@ class SweepProcessCase(ClientCase):
         with open(self.path(name), encoding="utf-8") as handle:
             return handle.read().strip()
 
+    def named_by_this_test(self, pid: int) -> bool:
+        """Whether the process is one this test's run started: its command line holds the test's directory.
+
+        The command has it as the argument after its script, the wrapper and the client have the command's
+        words in theirs, and a process of another test, or of another session, has not.
+        """
+        named = subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+        return pid > 1 and self.dir in named.stdout
+
+    def end(self, *pids: int) -> None:
+        """Sends KILL to processes this test's run started, after seeing that each one is such a process."""
+        for pid in pids:
+            self.assertTrue(self.named_by_this_test(pid), f"process {pid} is not one this test's run started")
+            os.kill(pid, signal.SIGKILL)
+
     def kill_if_still_the_command(self, pid: int) -> None:
         """Ends a command a failed test left running: the process the command wrote down, if it is still the test's."""
-        named = subprocess.run(["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
-        if self.dir in named.stdout:
+        if self.named_by_this_test(pid):
             try:
-                os.killpg(pid, signal.SIGKILL)  # a command leads its own group
+                os.kill(pid, signal.SIGKILL)  # its `sleep` ends with its own loop's next turn
             except (ProcessLookupError, PermissionError):
                 pass
 
@@ -261,8 +275,7 @@ class KilledRunsCase(SweepProcessCase):
     def test_a_run_whose_wrapper_and_command_are_killed_mid_run_leaves_its_device_until_the_next_client_call(self) -> None:
         run = self.run_that_made_a_device()
         wrapper = parent_of(run.command)
-        os.kill(wrapper, signal.SIGKILL)
-        os.kill(run.command, signal.SIGKILL)
+        self.end(wrapper, run.command)
         run.client.wait(timeout=30)  # the client ends once its wrapper is gone
         self.assertEqual(self.xcrun.devices(), [(run.device, run.udid)])
         self.assertEqual(self.records(), [run.device[len(protocol.DEVICE_PREFIX) :]])
@@ -286,8 +299,7 @@ class KilledRunsCase(SweepProcessCase):
     def test_a_run_killed_right_after_its_command_made_its_device_has_it_deleted_the_same_way(self) -> None:
         run = self.run_that_made_a_device()
         wrapper = parent_of(run.command)
-        for pid in (run.client.pid, wrapper, run.command):
-            os.kill(pid, signal.SIGKILL)
+        self.end(run.client.pid, wrapper, run.command)
         run.client.wait(timeout=30)
         self.assertTrue(wait_until(lambda: self.gone(wrapper, run.command), within=30.0))
         self.assertEqual(self.xcrun.devices(), [(run.device, run.udid)])

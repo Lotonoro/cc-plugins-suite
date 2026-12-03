@@ -18,8 +18,8 @@ the sweep that sees the run dead.
 A listing that fails or times out for any tool ends the sweep, and nothing is deleted, since the
 devices it did not list could be anything. A sweep never fails a command: whatever goes wrong is
 logged and ends the sweep, and the sweep verb's status says which steps did not finish. Each device
-tool is a port (`broker.devicetools`), and so are the leases, which are another sub-plan's: a
-`LeaseSource` says which are kept and whether one is still as the decision found it.
+tool is a port (`broker.devicetools`), and so is where the leases are read: a `LeaseSource` says
+which leases there are and whether one is still as the decision found it.
 """
 
 from __future__ import annotations
