@@ -5,8 +5,12 @@ The real adapters run these as they would run the tool, by its name on the path,
 `Xcrun` is `xcrun simctl`, whose simulators are a JSON file, and `Ps` is `ps`, whose table is a file
 of lines. Each writes every call it gets down in a file, one call to a line.
 
+`xcrun` knows three calls, `simctl list devices --json`, `simctl delete IDENTIFIER` and `simctl create
+NAME TYPE RUNTIME`, which makes a simulator of the identifier `UDID-NAME` and prints it; any other
+exits 64.
+
 A file that a test makes in a stand-in's directory changes the calls that follow, for `xcrun` of a
-kind of call, `list` or `delete`: `<kind>.fail` makes it print a line on stderr and exit 70,
+kind of call, `list`, `delete` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
 `<kind>.hang` makes it start a `sleep` of its own and wait for two minutes, writing its own process
 id and the `sleep`'s in `<kind>.pids`, and `<kind>.block` makes it wait until a file named `release`
 is there, which `release()` makes. A call that hangs ends by the timeout the adapter gives it, which
@@ -61,6 +65,13 @@ def load():
         return json.load(handle)
 
 
+def save(world):
+    path = os.path.join(HOME, "world.json")
+    with open(path + "." + str(os.getpid()), "w") as handle:
+        json.dump(world, handle)
+    os.rename(path + "." + str(os.getpid()), path)
+
+
 args = sys.argv[1:]
 note(json.dumps(args))
 if args == ["simctl", "list", "devices", "--json"]:
@@ -71,10 +82,16 @@ elif len(args) == 3 and args[:2] == ["simctl", "delete"]:
     world = load()
     for runtime in world["devices"]:
         world["devices"][runtime] = [d for d in world["devices"][runtime] if d["udid"] != args[2]]
-    path = os.path.join(HOME, "world.json")
-    with open(path + ".part", "w") as handle:
-        json.dump(world, handle)
-    os.rename(path + ".part", path)
+    save(world)
+elif len(args) == 5 and args[:2] == ["simctl", "create"]:
+    misbehave("create")
+    world = load()
+    udid = "UDID-" + args[2]
+    world["devices"][sorted(world["devices"])[0]].append(
+        {{"name": args[2], "udid": udid, "state": "Shutdown", "isAvailable": True}}
+    )
+    save(world)
+    sys.stdout.write(udid + chr(10))
 else:
     sys.stderr.write("stand-in xcrun: not a call it knows" + chr(10))
     sys.exit(64)

@@ -52,6 +52,12 @@ class XcrunTest(unittest.TestCase):
         self.assertEqual(self.xcrun.devices(), [("b", "UDID-2")])
         self.assertEqual(self.xcrun.deleted(), ["UDID-1"])
 
+    def test_a_creation_makes_the_simulator_and_prints_its_identifier(self) -> None:
+        got = self.run_it("simctl", "create", "claude-sim-0123456789ab", "iPhone 16", "iOS-18-0")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual((got.status, got.out), (0, "UDID-claude-sim-0123456789ab\n"))
+        self.assertEqual(self.xcrun.devices(), [("claude-sim-0123456789ab", "UDID-claude-sim-0123456789ab")])
+
     def test_every_call_is_written_down_with_its_arguments_in_order(self) -> None:
         self.run_it(*LIST)
         self.run_it("simctl", "delete", "UDID-1")

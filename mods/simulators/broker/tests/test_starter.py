@@ -11,14 +11,17 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 from broker import protocol, wrapper
 from broker.starter import BOOT, DetachedSweep, NoSweep
 from broker.stateroot import Root, open_root
-from broker.tests.support import EPOCH, FakeClock, scratch_dir
+from broker.tests.process_case import wait_until
+from broker.tests.support import EPOCH, FakeClock, process_exists, scratch_dir
 
 STAND_IN = """\
 #!/usr/bin/python3
@@ -169,6 +172,23 @@ class DetachedSweepTest(StarterCase):
         starter.start(self.root, self.environ())
         self.assertEqual(len(starter.children), 1)
         self.assertIsNone(starter.children[0].poll())
+
+    def test_a_child_that_has_ended_is_reaped_at_once_though_the_client_lives_and_starts_nothing_else(self) -> None:
+        starter = self.start()
+        pid = starter.children[0].pid
+        self.record()
+        self.assertTrue(process_exists(pid))
+        with open(self.release, "w", encoding="utf-8"):
+            pass
+        self.assertTrue(
+            wait_until(lambda: not process_exists(pid), within=10.0), "the child that ended is still in the process table"
+        )
+
+    def test_a_thread_that_cannot_be_made_is_no_error_and_the_child_is_started_and_noted_all_the_same(self) -> None:
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            starter = self.start()
+        self.assertEqual(len(starter.children), 1)
+        self.assertEqual(len(self.sweep_log()), 1)
 
     def test_an_interpreter_that_cannot_be_started_is_no_error_leaves_no_child_and_notes_nothing(self) -> None:
         starter = DetachedSweep(python="/nonexistent/python", clock=self.clock)
