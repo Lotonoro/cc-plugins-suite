@@ -11,6 +11,11 @@ The child runs as `python -I -c BOOT`, as the wrapper does: isolated, with the p
 on the path by hand. A child that cannot be started is no failure of the client's: it is the sweep
 that does not run, and the next client call starts another.
 
+A run's client lives as long as its command does, so a child that has ended would stay in the process
+table, defunct, for that long. A thread of the client that does nothing but wait for the child reaps
+it at once. The thread is a daemon, so a client that ends before its sweep does is not kept by it, and
+the sweep, in a session of its own, goes on.
+
 A start is noted in the sweep log with the process id of the child, once the child is running. The
 note is for a person who wonders what sweeps ran, and for a test, which has no other way to find a
 sweep that outlives the client that started it.
@@ -21,6 +26,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+import threading
 from typing import List, Mapping, Protocol
 
 from broker import protocol, wrapper
@@ -55,8 +61,8 @@ class NoSweep:
 
 
 class DetachedSweep:
-    """The real starter. `children` holds the processes it started that may still run, so that none is
-    dropped unreaped while the client lives; the client never waits for one."""
+    """The real starter. `children` holds the processes it started that may still run; each is reaped
+    by a thread of its own when it ends, and the client never waits for one."""
 
     def __init__(self, python: str = sys.executable, clock: Clock = SystemClock()) -> None:
         self.python = python
@@ -90,4 +96,8 @@ class DetachedSweep:
             logger.debug("[STARTER] cannot start the sweep: %s", err.strerror or err)
             return
         self.children.append(child)
+        try:
+            threading.Thread(target=child.wait, name="sweep-reaper", daemon=True).start()
+        except RuntimeError as err:  # no thread to be had: the child is reaped when the client ends, or at its next start
+            logger.debug("[STARTER] cannot reap the sweep as it ends: %s", err)
         SweepLog(root.state_dir).note(self._clock.now(), protocol.EVENT_STARTED, f"{protocol.DETAIL_PID}{child.pid}")
