@@ -830,6 +830,18 @@ class RemoveDirectoryTest(unittest.TestCase):
     def test_a_path_that_is_not_there_is_no_error(self) -> None:
         remove_directory(os.path.join(scratch_dir(self), "gone"))
 
+    def test_a_directory_that_cannot_be_removed_raises_what_the_system_says_and_is_left(self) -> None:
+        path = os.path.join(scratch_dir(self), "claude-sim-0123456789ab")
+        inner = os.path.join(path, "inner")
+        os.makedirs(inner)
+        with open(os.path.join(inner, "file"), "w", encoding="utf-8") as handle:
+            handle.write("x")
+        os.chmod(inner, 0o500)
+        self.addCleanup(os.chmod, inner, 0o700)
+        with self.assertRaises(PermissionError):
+            remove_directory(path)
+        self.assertTrue(os.path.exists(os.path.join(inner, "file")))
+
 
 class RealAdaptersTest(SweepCase):
     """The sweep over the real adapters, on stand-ins for the tools they run, with every call written down."""

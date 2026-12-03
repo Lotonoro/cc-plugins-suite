@@ -34,7 +34,7 @@ class StateError(BrokerError):
 
 
 class ScratchError(StateError):
-    """A ticket's scratch directory cannot be made or removed."""
+    """A ticket's scratch directory cannot be made."""
 
 
 class WrapperError(BrokerError):
