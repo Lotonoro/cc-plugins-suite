@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 import unittest
-from typing import Callable, List, Optional, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple, Union
 
 from broker import devices, emulators, protocol
 from broker.devicetools import Deleted, Failure, Listing
@@ -28,6 +28,7 @@ NAME = devices.device_name(TICKET)
 STARTED = "Tue Dec 2 20:31:07 2026"
 SDK = "/opt/android-sdk/emulator"
 QEMU = f"{SDK}/qemu/darwin-aarch64/qemu-system-aarch64-headless"
+HANGS = "<hangs>"  # an out of `ps_sequence` that is a call which outlasts any time it is given
 
 
 def row(pid: int, command: str, started: str = "Tue Dec  2 20:31:07 2026") -> str:
@@ -64,17 +65,20 @@ class PsStandIn(unittest.TestCase):
     def ps_sequence(self, *outs: Optional[str]) -> List[str]:
         """A stand-in whose nth call prints the nth of `outs`, and the last for each call after it.
 
-        An out that is None is a call that fails, with a line on stderr and status 2, and an empty one is
-        the call of `ps` for an id that no process has, which prints nothing and ends 1.
+        An out that is None is a call that fails, with a line on stderr and status 2, an empty one is
+        the call of `ps` for an id that no process has, which prints nothing and ends 1, and `HANGS` is
+        a call that does not end until it is killed.
         """
         source = (
-            "import json, sys\n"
+            "import json, sys, time\n"
             f"with open({self.calls!r}, 'a') as handle:\n"
             "    handle.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             f"with open({self.calls!r}) as handle:\n"
             "    number = len(handle.read().splitlines())\n"
             f"outs = {list(outs)!r}\n"
             "out = outs[min(number, len(outs)) - 1]\n"
+            f"if out == {HANGS!r}:\n"
+            "    time.sleep(30)\n"
             "if out is None:\n"
             "    sys.stderr.write('ps: Operation not permitted\\n')\n"
             "    sys.exit(2)\n"
@@ -383,11 +387,21 @@ class SignalTest(PsStandIn):
     def setUp(self) -> None:
         super().setUp()
         self.sent: List[Tuple[int, int]] = []
+        self.reads_at_a_signal: List[int] = []
         self.ended: Set[int] = set()
         self.ticker = Ticker()
 
     def kill(self, pid: int, sig: int) -> None:
         self.sent.append((pid, sig))
+        self.reads_at_a_signal.append(self.reads())
+
+    def reads(self) -> int:
+        """How many times the stand-in `ps` has been called."""
+        try:
+            with open(self.calls, encoding="utf-8") as handle:
+                return len(handle.read().splitlines())
+        except FileNotFoundError:
+            return 0
 
     def exists(self, pid: int) -> bool:
         return pid not in self.ended
@@ -414,6 +428,30 @@ class SignalTest(PsStandIn):
 
     def verified(self, command: str = f"{QEMU} -avd {NAME}") -> List[str]:
         return self.ps(out=f"Tue Dec  2 20:31:07 2026 {command}\n")
+
+    def after_the_wait_the_read_gives(self, last: Optional[str]) -> Union[Deleted, Failure]:
+        """What the deletion gives for a process that stays through the wait for the term, when the read
+        just before the kill gives `last`, an out of `ps_sequence`.
+
+        The sleep lets the whole of the wait pass at once, so the wait is two reads long, after the
+        first one that verifies the process before the term: the read before the kill is the fourth.
+        Each call starts over, so a test may make it more than once.
+        """
+        if os.path.exists(self.calls):
+            os.remove(self.calls)
+        self.sent.clear()
+        self.reads_at_a_signal.clear()
+        self.ticker.time = 0.0
+        emulator = f"Tue Dec  2 20:31:07 2026 {QEMU} -avd {NAME}\n"
+        adapter = Emulators(
+            ps=self.ps_sequence(emulator, emulator, emulator, last),
+            delete_seconds=3,
+            kill=self.kill,
+            exists=lambda pid: True,
+            monotonic=self.ticker.monotonic,
+            sleep=lambda seconds: self.ticker.sleep(3),
+        )
+        return adapter.delete(self.device())
 
     def test_the_process_is_read_again_by_its_id_in_the_call_that_stops_it(self) -> None:
         self.adapter(self.verified()).delete(self.device(pid=4242))
@@ -514,11 +552,58 @@ class SignalTest(PsStandIn):
         self.assertEqual(got, Deleted())
         self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
 
-    def test_a_read_that_fails_while_the_process_is_waited_for_is_no_sign_that_it_ended(self) -> None:
+    def test_a_read_that_fails_while_the_process_is_waited_for_is_no_sign_that_it_ended_and_no_kill_is_sent(self) -> None:
         ps = self.ps_sequence(f"Tue Dec  2 20:31:07 2026 {QEMU} -avd {NAME}\n", None)
         got = self.adapter(ps, exists=lambda pid: True).delete(self.device())
+        self.assertEqual(
+            got,
+            Failure(
+                "process 4242 could not be read again before a kill, so none was sent: "
+                "exit status 2: ps: Operation not permitted"
+            ),
+        )
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+        self.assertGreaterEqual(self.ticker.time, 1.0)  # the third of its 3 seconds was waited for the term all the same
+
+    def test_a_read_that_times_out_before_a_kill_sends_no_kill_and_is_a_timeout(self) -> None:
+        got = self.after_the_wait_the_read_gives(HANGS)
+        self.assertEqual(
+            got,
+            Failure("process 4242 could not be read again before a kill, so none was sent: timed out after 2s", timed_out=True),
+        )
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+
+    def test_a_kill_is_sent_after_a_read_just_before_it_that_shows_the_emulator_that_was_listed(self) -> None:
+        got = self.after_the_wait_the_read_gives(f"Tue Dec  2 20:31:07 2026 {QEMU} -avd {NAME}\n")
         self.assertEqual(got, Failure("process 4242 is still running after a kill", timed_out=True))
         self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM, signal.SIGKILL])
+        self.assertEqual(self.reads_at_a_signal, [1, 4])  # the read before the term, and a fourth after the wait's two
+
+    def test_no_kill_is_sent_when_the_read_just_before_it_fails(self) -> None:
+        got = self.after_the_wait_the_read_gives(None)
+        self.assertIsInstance(got, Failure)
+        assert isinstance(got, Failure)
+        self.assertFalse(got.timed_out)
+        self.assertIn("so none was sent: exit status 2: ps: Operation not permitted", got.reason)
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+
+    def test_no_kill_is_sent_to_a_process_the_read_just_before_it_finds_gone(self) -> None:
+        self.assertEqual(self.after_the_wait_the_read_gives(""), Deleted())
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+
+    def test_no_kill_is_sent_to_a_process_the_read_just_before_it_finds_ended_and_not_collected(self) -> None:
+        self.assertEqual(self.after_the_wait_the_read_gives("Tue Dec  2 20:31:07 2026 <defunct>\n"), Deleted())
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+
+    def test_no_kill_is_sent_to_a_process_the_read_just_before_it_shows_to_have_taken_the_id_since(self) -> None:
+        for what, last in (
+            ("another start time", f"Wed Dec  3 09:00:00 2026 {QEMU} -avd {NAME}\n"),
+            ("another command", "Tue Dec  2 20:31:07 2026 /bin/sleep 60\n"),
+            ("another name", f"Tue Dec  2 20:31:07 2026 {QEMU} -avd Pixel_8\n"),
+        ):
+            with self.subTest(what=what):
+                self.assertEqual(self.after_the_wait_the_read_gives(last), Deleted())
+                self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
 
     def test_a_process_that_was_not_collected_when_it_was_read_first_is_deleted_and_never_signalled(self) -> None:
         got = self.adapter(self.ps(out="Tue Dec  2 20:31:07 2026 <defunct>\n")).delete(self.device())

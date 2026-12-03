@@ -222,8 +222,9 @@ by any path that has no space in it, and has `-avd` and then the device's name a
 arguments. The table shows a command's path and its arguments alike, joined by spaces, so a
 program whose path has a space in it is not found. A simulator is deleted by `xcrun simctl delete`
 with the identifier its listing gave it, and an emulator by TERM to its process, and KILL if it
-stays, once its process has been read again by its identifier and has the start time and the name
-it was listed with. An emulator whose process has ended, though its parent has not yet collected
+stays, each sent once its process has been read again by its identifier, just before the signal,
+and has the start time and the name it was listed with. A read that fails sends no signal and
+fails the deletion. An emulator whose process has ended, though its parent has not yet collected
 it, counts as stopped. A call of a tool that outlasts its time is killed with its process group and
 reaped: a listing after 10 seconds and a deletion after 60 seconds.
 
