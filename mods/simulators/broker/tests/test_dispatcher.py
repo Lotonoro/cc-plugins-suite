@@ -31,7 +31,7 @@ from broker.simctl import Simctl
 from broker.stateroot import open_root
 from broker.starter import DetachedSweep
 from broker.sweep import NoLeases
-from broker.tests.fake_devices import FakeLeases, FakeTool, SpyStarter
+from broker.tests.fake_devices import FakeLeases, FakeTool, SpyStarter, every_deletion_is_logged
 from broker.tests.process_case import ONLY_ON_MACOS, ROOT
 from broker.tests.programs import EXIT_WITH, LEAVE_A_MARK, WRITE_THE_ENVIRONMENT
 from broker.tests.support import (
@@ -70,6 +70,8 @@ class DispatcherCase(unittest.TestCase):
         self.scratch_parent = os.path.join("/tmp", os.path.basename(self.dir), "scratch")
         self.sims = FakeTool(protocol.TOOL_SIMCTL)
         self.emulators = FakeTool(protocol.TOOL_EMULATOR)
+        state_dirs = [os.path.join(self.root, protocol.STATE_DIRECTORY)]
+        self.addCleanup(every_deletion_is_logged, self, (self.emulators, self.sims), state_dirs)  # before the directory goes
         self.leases = FakeLeases()
         self.starter = SpyStarter(self.out, self.err)
         self.kit = DeviceKit(

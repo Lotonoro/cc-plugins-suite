@@ -4,14 +4,21 @@ A `FakeTool` is a tool with a machine of its own: the devices it lists now, whic
 remove, a note of every call it was made, and the failures a test scripts. It refuses an unprefixed
 target as the real adapters do, after noting the call, so a test can say that the sweep never even
 asked. `FakeLeases` holds the lease records a test keeps and says whether one is as it was decided.
+`every_deletion_is_logged` is what the cases that sweep with fakes check once each test is over, so
+that a deletion with no line in the deletion log fails whatever the test was about.
 """
 
 from __future__ import annotations
 
 import io
+import json
+import os
+import unittest
+from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Union
 
+from broker import protocol
 from broker.devicetools import Deleted, Failure, Listing, refusal
 from broker.family import Family
 from broker.policy import Device, Lease
@@ -133,3 +140,25 @@ class SpyStarter:
 
 def names(devices: Sequence[Device]) -> Set[str]:
     return {device.name for device in devices}
+
+
+def every_deletion_is_logged(case: unittest.TestCase, tools: Sequence[FakeTool], state_dirs: Sequence[str]) -> None:
+    """Fails the test unless each deletion a tool was asked for is a line of the deletion log of a state directory.
+
+    A line names the tool and the device, and has a time and one of the reasons the protocol lists. A
+    device that was asked for twice has two lines, and a log that was never written has none. The
+    directories are those of every state root the test swept.
+    """
+    lines: List[Dict[str, Any]] = []
+    for state_dir in state_dirs:
+        try:
+            with open(os.path.join(state_dir, protocol.DELETION_LOG_FILE), encoding="utf-8") as handle:
+                lines.extend(json.loads(line) for line in handle.read().splitlines())
+        except FileNotFoundError:
+            pass
+    for tool in tools:
+        logged = Counter(line[protocol.LOG_DEVICE] for line in lines if line[protocol.LOG_TOOL] == tool.tool)
+        case.assertEqual(Counter(tool.deleted()) - logged, Counter(), f"{tool.tool} deletions with no line in the log")
+    for line in lines:
+        case.assertIsInstance(line[protocol.LOG_AT], int)
+        case.assertIn(line[protocol.LOG_REASON], protocol.DELETION_REASONS)
