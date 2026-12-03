@@ -14,9 +14,10 @@ from typing import Optional
 # The protocol's version, which `PROTOCOL.md` states. A change to the state directory's layout, or to
 # the form or the place of a record that an earlier client reads or writes, is a breaking change, and
 # raises it. A record, a file or a directory that no earlier client reads or writes is an addition,
-# which keeps it: JOINED_VERSION_1 below joined version 1 so. No field is ever added to a
-# record an earlier client reads, the last decision and the configuration included.
-PROTOCOL_VERSION = 1
+# which keeps it: JOINED_VERSION_1 below joined version 1 so. A field added to a record an earlier
+# client reads, the last decision and the configuration included, is a breaking change, since that
+# client refuses a field it does not list: version 2 added the configuration's KEY_LEASE_CAP.
+PROTOCOL_VERSION = 2
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
 # LOCK-PROTOCOL.md section 5.5 binds them. 64 and 78 follow sysexits.h's EX_USAGE and EX_CONFIG,
@@ -45,6 +46,11 @@ CORES_PER_SLOT = 4
 # The limits a configuration's whole numbers keep to: "at most 7 digits" and "at most 3 digits".
 MAX_SETTLE_SECONDS = 9_999_999
 MAX_MIN_IDLE_PERCENT = 999
+# The lease cap: how long a lease lasts from its start or its latest renewal, in seconds, and the
+# range the configuration holds it to.
+DEFAULT_LEASE_CAP_SECONDS = 3600
+MIN_LEASE_CAP_SECONDS = 60
+MAX_LEASE_CAP_SECONDS = 86400
 
 # The state root's layout. `PROTOCOL.md` states it.
 DEFAULT_ROOT_PARTS = ("Library", "Application Support", "claude-simulators")
@@ -60,7 +66,11 @@ KEY_MAX_RUNS = "max_runs"
 KEY_SLOTS = "slots"
 KEY_SETTLE = "settle_seconds"
 KEY_MIN_IDLE = "min_idle_percent"
-CONFIG_KEYS = (KEY_FAMILY, KEY_SHARED, KEY_MAX_RUNS, KEY_SLOTS, KEY_SETTLE, KEY_MIN_IDLE)
+KEY_LEASE_CAP = "lease_cap_seconds"
+CONFIG_KEYS = (KEY_FAMILY, KEY_SHARED, KEY_MAX_RUNS, KEY_SLOTS, KEY_SETTLE, KEY_MIN_IDLE, KEY_LEASE_CAP)
+# The setting that version 2 added to the configuration, which is a breaking change: `PROTOCOL.md`'s
+# "Version" says so, with its migration and its drain.
+CHANGED_VERSION_2 = KEY_LEASE_CAP
 
 # The last-decision record: one JSON object in the state directory, written under the gate by the
 # waiter that made the decision.

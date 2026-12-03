@@ -71,6 +71,9 @@ class DefaultsTest(unittest.TestCase):
             (False, 3, 3, 90, 50),
         )
 
+    def test_the_default_lease_cap_is_an_hour(self) -> None:
+        self.assertEqual(Config.defaults(ROOT, cores=12).lease_cap_seconds, 3600)
+
     def test_the_default_family_is_inside_the_root(self) -> None:
         self.assertEqual(default_family("/a/b"), "/a/b/family/lock")
 
@@ -84,7 +87,13 @@ class DefaultsTest(unittest.TestCase):
 
     def test_a_mapping_takes_every_default_from_the_defaults_and_writes_none_of_its_own(self) -> None:
         marker = Config(
-            family="/marker/lock", slots=4, shared=False, max_runs=7, settle_seconds=11, min_idle_percent=13
+            family="/marker/lock",
+            slots=4,
+            shared=False,
+            max_runs=7,
+            settle_seconds=11,
+            min_idle_percent=13,
+            lease_cap_seconds=77,
         )
         with mock.patch.object(Config, "defaults", return_value=marker):
             self.assertEqual(parse({}), marker)
@@ -109,6 +118,7 @@ class FromMappingTest(unittest.TestCase):
                 "slots": 3,
                 "settle_seconds": 30,
                 "min_idle_percent": 0,
+                "lease_cap_seconds": 7200,
             }
         )
         self.assertEqual(
@@ -120,8 +130,13 @@ class FromMappingTest(unittest.TestCase):
                 max_runs=3,
                 settle_seconds=30,
                 min_idle_percent=0,
+                lease_cap_seconds=7200,
             ),
         )
+
+    def test_a_file_of_version_1_that_leaves_the_lease_cap_out_gets_the_default(self) -> None:
+        got = parse({"slots": 2, "settle_seconds": 30})
+        self.assertEqual(got.lease_cap_seconds, 3600)
 
     def test_a_missing_slot_count_is_the_default_for_the_machine(self) -> None:
         self.assertEqual(parse({}, cores=24).slots, 6)
@@ -141,7 +156,7 @@ class FromMappingTest(unittest.TestCase):
             parse({"slotz": 4})
 
     def test_a_whole_number_setting_refuses_text_floats_and_booleans(self) -> None:
-        for key in ("max_runs", "slots", "settle_seconds", "min_idle_percent"):
+        for key in ("max_runs", "slots", "settle_seconds", "min_idle_percent", "lease_cap_seconds"):
             for value in ("3", 3.0, True, None, [3]):
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(ConfigError, key):
                     parse({key: value})
@@ -264,6 +279,18 @@ class LimitsTest(unittest.TestCase):
         for value in (1000, -1):
             with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "min_idle_percent"):
                 parse({"min_idle_percent": value})
+
+    def test_a_lease_cap_of_60_to_86400_seconds(self) -> None:
+        for value in (60, 3600, 86400):
+            with self.subTest(value=value):
+                self.assertEqual(parse({"lease_cap_seconds": value}).lease_cap_seconds, value)
+        for value in (59, 0, -1, 86401):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "lease_cap_seconds"):
+                parse({"lease_cap_seconds": value})
+
+    def test_the_refusal_of_a_lease_cap_says_the_range(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "lease_cap_seconds must be a whole number of 60 to 86400, not 59"):
+            parse({"lease_cap_seconds": 59})
 
 
 class DefaultLockFamilyTest(unittest.TestCase):
@@ -501,7 +528,7 @@ class DefaultLockFamilyTest(unittest.TestCase):
 
 class SerializationTest(unittest.TestCase):
     def test_a_configuration_reads_back_equal(self) -> None:
-        original = base(family="/tmp/x/lock", shared=True, max_runs=4, slots=2, settle_seconds=7)
+        original = base(family="/tmp/x/lock", shared=True, max_runs=4, slots=2, settle_seconds=7, lease_cap_seconds=90)
         self.assertEqual(parse(json.loads(original.to_json())), original)
 
     def test_the_json_names_every_setting_in_a_fixed_order_and_ends_in_a_newline(self) -> None:
@@ -509,7 +536,7 @@ class SerializationTest(unittest.TestCase):
         self.assertTrue(text.endswith("\n"))
         self.assertEqual(
             list(json.loads(text)),
-            ["family", "shared", "max_runs", "slots", "settle_seconds", "min_idle_percent"],
+            ["family", "shared", "max_runs", "slots", "settle_seconds", "min_idle_percent", "lease_cap_seconds"],
         )
 
 

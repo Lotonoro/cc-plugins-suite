@@ -532,7 +532,8 @@ LOCK_CHANGES = (
 )
 
 CLIENT_CHANGES = (
-    ("the version", "The protocol's version is 1.", "The protocol's version is 2.", "the version"),
+    ("the version", "The protocol's version is 2.", "The protocol's version is 3.", "the version"),
+    ("the setting version 2 added", "the configuration has the setting `lease_cap_seconds`", "the configuration has the setting `lease_cap`", "changed in version 2"),
     ("a path that joined version 1", "`state/tickets` and `state/history.json`, which the queue keeps", "`state/tickets` and `state/runs.json`, which the queue keeps", "joined in version 1"),
     ("a path lost from those that joined version 1", "`state/tickets` and `state/history.json`, which", "`state/tickets`, which", "joined in version 1"),
     ("an exit code", "| 64 |", "| 65 |", "EXIT_USAGE"),
@@ -545,6 +546,7 @@ CLIENT_CHANGES = (
     ("a verb", "| `status [--json]` |", "| `state [--json]` |", "verb"),
     ("the status verb's option", "`status [--json]`", "`status [--format]`", "status option"),
     ("an option", "[--slots N]", "[--slot N]", "configure option"),
+    ("the lease cap's option", "[--lease-cap-seconds N]", "[--lease-cap N]", "configure option"),
     ("the help flags", "`-h` and `--help`", "`-h` and `--usage`", "help flags"),
     ("the state root's setting", "| `CLAUDE_SIMULATORS_STATE_ROOT` |", "| `CLAUDE_SIM_ROOT` |", "variable"),
     ("the working directory's variable", "| `PWD` |", "| `CWD` |", "variable"),
@@ -565,6 +567,9 @@ CLIENT_CHANGES = (
     ("a setting", "| `min_idle_percent` |", "| `min_idle` |", "setting"),
     ("a default", "| 90 |", "| 60 |", "default"),
     ("a range", "at most 7 digits", "at most 6 digits", "largest"),
+    ("the lease cap's default", "| 3600 | a whole number from 60 to 86400 |", "| 7200 | a whole number from 60 to 86400 |", "default"),
+    ("the lease cap's least", "a whole number from 60 to 86400", "a whole number from 30 to 86400", "lease cap range"),
+    ("the lease cap's most", "a whole number from 60 to 86400", "a whole number from 60 to 90000", "lease cap range"),
     ("the slots' default", "`max(3, cores / 4)`", "`max(3, cores / 3)`", "default slots"),
     ("a record field", "| `at` |", "| `time` |", "fields are listed"),
     ("a decision value", "`admit` or `wait`", "`admitted` or `wait`", "the field 'decision'"),

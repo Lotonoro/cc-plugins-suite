@@ -145,11 +145,17 @@ class RoutingTest(DispatcherCase):
         os.makedirs(shared)
         argv = [
             "configure", "--family", os.path.join(shared, "lock"), "--shared", "--max-runs", "3",
-            "--slots", "2", "--settle-seconds", "45", "--min-idle-percent", "60",
+            "--slots", "2", "--settle-seconds", "45", "--min-idle-percent", "60", "--lease-cap-seconds", "600",
         ]  # fmt: skip
         self.assertEqual(self.main(*argv), 0)
         output = self.out.getvalue()
-        for line in ("shared with sim-lock.sh: yes", "slots: 2", "settle seconds: 45", "minimum idle percent: 60"):
+        for line in (
+            "shared with sim-lock.sh: yes",
+            "slots: 2",
+            "settle seconds: 45",
+            "minimum idle percent: 60",
+            "lease cap seconds: 600",
+        ):
             self.assertIn(line, output)
 
     def test_the_configure_verb_works_on_a_root_whose_configuration_the_loader_refuses(self) -> None:

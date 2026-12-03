@@ -51,7 +51,7 @@ from broker.waiter import Waiter
 USAGE = f"""\
 usage: broker run [--] COMMAND [ARGUMENT...]
        broker configure [--family PATH] [--shared] [--max-runs N] [--slots N]
-                        [--settle-seconds N] [--min-idle-percent N]
+                        [--settle-seconds N] [--min-idle-percent N] [--lease-cap-seconds N]
        broker status [--json]
        broker sweep [--no-wait]
        broker help

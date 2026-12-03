@@ -457,6 +457,15 @@ def check_client_version(text: str) -> List[str]:
         {"paths": tuple(spans(joined.group(1)))},
         {"paths": protocol.JOINED_VERSION_1},
     )
+    changed = re.search(r"Changed in version 2: the configuration has the setting `(\w+)`", flat(block))
+    if changed is None:
+        raise Missing("the version's section does not say what version 2 changed in the configuration")
+    compare(
+        found,
+        "changed in version 2",
+        {"setting": changed.group(1)},
+        {"setting": protocol.CHANGED_VERSION_2},
+    )
     return found
 
 
@@ -703,6 +712,7 @@ def check_client_configuration(text: str) -> List[str]:
         protocol.KEY_MAX_RUNS: protocol.DEFAULT_MAX_RUNS,
         protocol.KEY_SETTLE: protocol.DEFAULT_SETTLE_SECONDS,
         protocol.KEY_MIN_IDLE: protocol.DEFAULT_MIN_IDLE_PERCENT,
+        protocol.KEY_LEASE_CAP: protocol.DEFAULT_LEASE_CAP_SECONDS,
     }
     compare(
         found,
@@ -737,6 +747,16 @@ def check_client_configuration(text: str) -> List[str]:
         if digits is None:
             raise Missing(f"the range of {key} does not say how many digits")
         compare(found, "largest", {key: 10 ** int(digits.group(1)) - 1}, {key: limit})
+    if protocol.KEY_LEASE_CAP in by_key:
+        bounds = re.search(r"from (\d+) to (\d+)", by_key[protocol.KEY_LEASE_CAP][3])
+        if bounds is None:
+            raise Missing("the range of the lease cap is not 'from N to M'")
+        compare(
+            found,
+            "lease cap range",
+            {"bounds": (int(bounds.group(1)), int(bounds.group(2)))},
+            {"bounds": (protocol.MIN_LEASE_CAP_SECONDS, protocol.MAX_LEASE_CAP_SECONDS)},
+        )
     return found
 
 

@@ -10,7 +10,7 @@ A text in a code span is exact. In such a text `{name}` stands for the value the
 
 ## Version
 
-The protocol's version is 1.
+The protocol's version is 2.
 
 An addition is a record, a file or a directory that no earlier client reads or writes, and that
 leaves every record an earlier client does read or write as it was, in form and in place.
@@ -24,6 +24,16 @@ does not list.
 Joined in version 1: `state/tickets` and `state/history.json`, which the queue keeps, and
 `state/sweep.lock`, `state/deletions.log` and `state/sweep.log`, which the sweep keeps.
 
+Changed in version 2: the configuration has the setting `lease_cap_seconds`, which version 1's has
+not, and that is a breaking change. It needs no migration: a client of version 2 reads a file of
+version 1, which leaves the setting out, as the setting's default, and `configure` of version 2
+writes it. The drain is the refusal: a client of version 1 refuses a file that names the setting,
+and exits 78 naming it, so a root that a client of version 2 has configured is closed to every
+client of version 1. A root with no configuration is not closed: a client of version 1 runs on it
+with the broker's own defaults, and its sweep reads no lease, so it deletes the device of a dead
+ticket whatever lease names it. A root that a client of version 1 may use is therefore configured
+by a client of version 2 before a client of version 2 makes a lease on it.
+
 ## Verbs
 
 Every verb enters through one dispatcher, which reads the command line before it reads anything
@@ -32,7 +42,7 @@ else, so a command line that is wrong is refused whatever the environment holds.
 | Verb | What it does |
 |---|---|
 | `run [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as a batch run of kind `test`, runs the command under it, and exits with the command's status; everything after `run`, or after a `--` that follows it, is the command |
-| `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
+| `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N] [--lease-cap-seconds N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
 | `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
 | `sweep [--no-wait]` | deletes the devices of runs that are over and retires their tickets (see "The sweep"), and returns once a sweep has run; it waits up to 60 seconds for a sweep that is running, and with `--no-wait` it does not wait; it exits with the code of "Exit codes" that names the steps it did not finish |
 | `help` | prints the usage; `-h` and `--help` do the same |
@@ -285,6 +295,7 @@ client that meets such a file exits 78 naming it.
 | `slots` | the number of slots the broker takes | `max(3, cores / 4)`, at most `max_runs` on a shared family | a positive whole number, at most `max_runs` on a shared family |
 | `settle_seconds` | from the last start to a start beside another run | 90 | a whole number of at most 7 digits |
 | `min_idle_percent` | the idle CPU a run needs | 50 | a whole number of at most 3 digits |
+| `lease_cap_seconds` | how long a lease lasts from its start or its latest renewal | 3600 | a whole number from 60 to 86400 |
 
 The timeout, the run limit, the repeat, the poll and the kill grace are constants, `LOCK-PROTOCOL.md`'s
 defaults, and no setting.
