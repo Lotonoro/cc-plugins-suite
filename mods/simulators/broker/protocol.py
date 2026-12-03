@@ -182,7 +182,7 @@ HOLDER_BROKER = "broker"
 HOLDER_SCRIPT = "sim-lock.sh"
 HOLDERS = (HOLDER_FREE, HOLDER_BROKER, HOLDER_SCRIPT)
 # A queued ticket: its record's fields that name the run, then its standing in the order.
-QUEUE_PLACE = "place"  # counted from 1, or null for a ticket that is passed over
+QUEUE_PLACE = "place"  # counted from 1, or null for a ticket in no place of the order
 QUEUE_REASON = "reason"
 QUEUE_ESTIMATE = "estimate"  # seconds, or null while there is no estimate yet
 QUEUE_OVERDUE = "overdue"  # true when the estimate is 0 and no slot is free: the holder is late
@@ -364,6 +364,11 @@ HOLDER_INDENT = "  "
 # The broker's own line after the holders, once, when a run first waits: its ticket, its place in the
 # order and what it can say of the wait. The script has no such line, so nothing binds its text.
 LINE_TICKET = MESSAGE_PREFIX + "ticket {id}: place {place}, {estimate}"
+# A ticket that is in no place of the order, since it waits for a device that is held, says these two when
+# it first waits, in place of the first and of the third: it waits for no slot, so no holders of slots
+# are listed. Its repeats and its giving up are the lines above.
+LINE_WAITING_UNPLACED = MESSAGE_PREFIX + "waiting: {reason}"
+LINE_TICKET_UNPLACED = MESSAGE_PREFIX + "ticket {id}: no place in the queue while the device is held"
 ESTIMATE_UNKNOWN = "no estimate yet"
 ESTIMATE_NOW = "a slot is free"  # a slot is free, and the checks and the turn are what the run waits for
 ESTIMATE_OVERDUE = "any moment now"  # every slot is held, and the run that frees first is late
@@ -484,6 +489,14 @@ REASON_BEHIND_THE_FIRST = "{ahead} ahead in the queue, and the first waits: {rea
 REASON_NEXT_POLL = "its next poll decides"
 # The status's alone, for a ticket in no place of the order: its client has stopped polling.
 REASON_PASSED_OVER = "its client has not polled for {seconds}s, so it is passed over"
+# What a ticket that waits for a device that is held says, in the order the device can be held: by a
+# session whose lease runs to `{deadline}`, the epoch second; by a session that has no lease yet, since
+# it is starting the device; and by a lease that is past its deadline, which a sweep has yet to carry
+# out the end of. A ticket that waits for a held device is in no place of the order and waits for this
+# alone, before every check of a slot.
+REASON_DEVICE_HELD = "the device is held by session {session} until {deadline}"
+REASON_DEVICE_BOOTING = "the device is held by session {session}, which is booting it"
+REASON_DEVICE_ENDED = "the lease on the device has ended, and a sweep has not carried out its end"
 
 # The owner record's form: one line written to the taken slot's `.owner` file (LOCK-PROTOCOL.md
 # section 2.3). `started` is the local time of the admission, in the form below, with no zone.

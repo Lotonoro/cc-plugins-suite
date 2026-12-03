@@ -75,14 +75,16 @@ class SlotReport:
 
 @dataclass(frozen=True)
 class TicketReport:
-    """A waiting run: its record, its place (None when it is passed over), what it waits for, its
-    estimate in seconds, and whether that estimate is of a holder that is late."""
+    """A waiting run: its record, its place (None when it is in no place of the order: its client has
+    stopped polling, which `passed_over` says, or it waits for a held device or needs no slot), what it waits
+    for, its estimate in seconds, and whether that estimate is of a holder that is late."""
 
     record: TicketRecord
     place: Optional[int]
     reason: str
     estimate: Optional[int]
     overdue: bool
+    passed_over: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,7 @@ def _percent(sample: Sample) -> Optional[int]:
 
 
 def _report(root: Root, reading: Reading, leases: LeaseReading, cpu: Sample, memory: Sample) -> Report:
-    queue = queue_of(reading.seen, reading.history, reading.held, reading.now)
+    queue = queue_of(reading.seen, reading.history, reading.held, reading.now, leases.held)
     records = {found.id: found.record for found in reading.seen if isinstance(found.record, TicketRecord)}
     rows = explain(root.rules(), reading.held, reading.last_start, reading.now, queue, cpu)
     return Report(
@@ -150,7 +152,8 @@ def _report(root: Root, reading: Reading, leases: LeaseReading, cpu: Sample, mem
         load=Load(_percent(cpu), _percent(memory)),
         slots=_slots(reading, queue),
         queue=tuple(
-            TicketReport(records[row.ticket.id], row.place, row.reason, row.estimate, row.overdue) for row in rows
+            TicketReport(records[row.ticket.id], row.place, row.reason, row.estimate, row.overdue, row.passed_over)
+            for row in rows
         ),
         leases=leases.held,
         unreadable=tuple(
@@ -352,7 +355,10 @@ def _queue_lines(report: Report) -> List[str]:
     lines = [f"queue: {len(report.queue)} waiting"]
     for item in report.queue:
         record = item.record
-        where = "passed over" if item.place is None else f"place {item.place}"
+        if item.place is not None:
+            where = f"place {item.place}"
+        else:
+            where = "passed over" if item.passed_over else "no place"
         lines.append(
             f"  {where}: ticket {record.id}, {record.klass} {_plain(record.kind)}, "
             f"session {_plain(record.session)}, project {_plain(record.project)}, "

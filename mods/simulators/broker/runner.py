@@ -36,6 +36,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Seque
 
 from broker import devices, protocol, wrapper
 from broker.errors import WrapperError
+from broker.leaf import Admitted
 from broker.scratch import Scratch
 from broker.tickets import Applicant, Ticket
 from broker.waiter import GaveUp, Waiter
@@ -156,11 +157,17 @@ def metered_run(
     recorded, while the slot and the ticket are still held: the one place a client can make a record
     that takes over from the ticket, with the ticket alive until it is made. A failure of it ends the
     run with that failure, the descriptors closed, and the command's status is lost.
+
+    The command runs under a slot, so an applicant that needs none is no run for this: it is a ValueError,
+    raised before any ticket is made.
     """
+    if not applicant.needs_slot:
+        raise ValueError("a run under a slot is made of an applicant that needs one")
     with _interrupt_ends_the_process():
         outcome = waiter.wait(applicant)
     if isinstance(outcome, GaveUp):
         return protocol.EXIT_TIMEOUT
+    assert isinstance(outcome, Admitted), "an applicant that needs a slot is admitted with one"
     try:
         environment = None if handoff is None else handoff.environment(outcome.ticket.record.id)
         status = run_in_wrapper((outcome.fd, outcome.ticket.fd), applicant.command, limits, python, environment)

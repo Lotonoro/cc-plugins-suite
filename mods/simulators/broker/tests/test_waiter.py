@@ -21,8 +21,9 @@ from broker.decisions import DecisionStore
 from broker.errors import StateError
 from broker.family import Family
 from broker.history import HistoryStore
-from broker.leaf import Admitted, TakeTimeLeaf
-from broker.policy import Measured, Sample
+from broker.leaf import Admitted, Cleared, TakeTimeLeaf, Waiting
+from broker.leases import Lease, LeaseStore
+from broker.policy import Holding, Measured, Sample
 from broker.tests.support import (
     EPOCH,
     FakeClock,
@@ -75,12 +76,16 @@ class WaiterCase(unittest.TestCase):
         cpu: Optional[List[Sample]] = None,
         slots: int = 3,
         after_first_attempt: Optional[Callable[[], None]] = None,
+        leases: Optional[LeaseStore] = None,
+        keep_waiting: Optional[Callable[[Waiting], bool]] = None,
     ) -> Waiter:
         if cpu is not None:
             self.machine.cpu = tuple(cpu)
         family = SpyFamily(self.lock, slots=slots, window=slots, refuse_takes=refuse_takes)
-        leaf = TakeTimeLeaf(family, 90, 50, self.machine, self.clock, self.decisions, self.tickets, self.history)
-        return Waiter(leaf, self.clock, self.err, timing, notice, after_first_attempt)
+        leaf = TakeTimeLeaf(
+            family, 90, 50, self.machine, self.clock, self.decisions, self.tickets, self.history, leases
+        )
+        return Waiter(leaf, self.clock, self.err, timing, notice, after_first_attempt, keep_waiting)
 
     def hold_all_slots(self) -> Children:
         """Three other runs, each holding a slot and with an owner record, as the script's runs do."""
@@ -106,10 +111,12 @@ class WaiterCase(unittest.TestCase):
     def lines(self) -> List[str]:
         return self.err.getvalue().splitlines()
 
-    def wait(self, waiter: Waiter, applicant: Applicant = APPLICANT) -> Union[Admitted, GaveUp]:
+    def wait(self, waiter: Waiter, applicant: Applicant = APPLICANT) -> Union[Admitted, Cleared, GaveUp]:
         got = waiter.wait(applicant)
         if isinstance(got, Admitted):
             self.addCleanup(self.close_quietly, got.fd)
+            self.addCleanup(self.close_quietly, got.ticket.fd)
+        if isinstance(got, Cleared):
             self.addCleanup(self.close_quietly, got.ticket.fd)
         return got
 
@@ -516,6 +523,172 @@ class AfterTheFirstAttemptTest(WaiterCase):
         got = self.wait(self.waiter())
         self.assertIsInstance(got, Admitted)
         self.assertEqual(self.clock.sleeps, [10])
+
+
+DEVICE = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
+BOOT = ("xcrun", "simctl", "bootstatus", DEVICE, "-b")
+ATTACH = dataclasses.replace(
+    APPLICANT,
+    klass=protocol.CLASS_INTERACTIVE,
+    kind=protocol.KIND_STARTUP,
+    session="attacher",
+    command=BOOT,
+    device=DEVICE,
+)
+BOOTED = dataclasses.replace(ATTACH, needs_slot=False)
+HELD = f"the device is held by session holder until {EPOCH + 600}"
+
+
+class DeviceWaitCase(WaiterCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.leases = LeaseStore(self.state, self.clock)
+
+    def hold_device(self, deadline: int = EPOCH + 600) -> Lease:
+        held = Lease(DEVICE, "a" * 12, "holder", "/p", BOOT, deadline, protocol.DISPOSITION_SHUTDOWN)
+        self.leases.write(held)
+        return held
+
+    def alive(self) -> List[bool]:
+        return [seen.alive for seen in self.tickets.scan()]
+
+    def clear_at_sleep(self, held: Lease, sleeps: int) -> None:
+        """Clears the lease during the waiter's `sleeps`th sleep, as the end of a lease does."""
+
+        def clear(count: int) -> None:
+            if count == sleeps:
+                self.leases.clear(held)
+
+        self.clock.on_sleep = clear
+
+
+class DeviceWaitTest(DeviceWaitCase):
+    """A ticket that waits for a device is in no place, and says so, and lists no holders of slots."""
+
+    def test_a_ticket_that_needs_no_slot_and_waits_for_no_device_is_cleared_and_prints_nothing(self) -> None:
+        got = self.wait(self.waiter(leases=self.leases), BOOTED)
+        self.assertIsInstance(got, Cleared)
+        self.assertEqual(self.err.getvalue(), "")
+        self.assertEqual(self.alive(), [True])  # its ticket stays alive, for the caller to close
+
+    def test_the_hook_after_the_first_attempt_is_called_once_for_a_ticket_that_is_cleared(self) -> None:
+        calls: List[int] = []
+        self.wait(self.waiter(leases=self.leases, after_first_attempt=lambda: calls.append(1)), BOOTED)
+        self.assertEqual(calls, [1])
+
+    def test_a_ticket_that_waits_for_a_held_device_says_what_it_waits_for_and_that_it_has_no_place(self) -> None:
+        self.hold_device()
+        got = self.wait(self.waiter(timing=Timing(10, 25, 0), leases=self.leases), BOOTED)
+        self.assertEqual(got, GaveUp(30, HELD))
+        (mine,) = self.tickets.scan()
+        self.assertEqual(
+            self.lines(),
+            [
+                f"sim-lock: waiting: {HELD}",
+                f"sim-lock: ticket {mine.id}: no place in the queue while the device is held",
+                f"sim-lock: gave up after 30s: {HELD}",
+            ],
+        )
+
+    def test_it_lists_no_holders_of_slots_for_it_waits_for_none_though_every_slot_is_held(self) -> None:
+        self.hold_all_slots()
+        self.hold_device()
+        self.wait(self.waiter(timing=Timing(10, 10, 0), leases=self.leases), ATTACH)
+        self.assertEqual([line.startswith("sim-lock: ") for line in self.lines()], [True, True, True])
+        self.assertEqual(self.lines()[0], f"sim-lock: waiting: {HELD}")
+
+    def test_it_is_cleared_at_its_poll_after_the_lease_is_gone_and_says_nothing_more(self) -> None:
+        self.clear_at_sleep(self.hold_device(), 2)
+        got = self.wait(self.waiter(leases=self.leases), BOOTED)
+        self.assertIsInstance(got, Cleared)
+        self.assertEqual(self.clock.sleeps, [10, 10])
+        self.assertEqual(len(self.lines()), 2)  # the waiting line and the ticket line
+
+    def test_it_is_admitted_with_a_slot_once_the_lease_is_gone_when_it_needs_one(self) -> None:
+        self.clear_at_sleep(self.hold_device(), 1)
+        got = self.wait(self.waiter(leases=self.leases), ATTACH)
+        self.assertIsInstance(got, Admitted)
+        self.assertEqual(got.slot, 0)  # type: ignore[union-attr]
+
+    def test_a_ticket_that_waits_for_a_slot_after_its_device_is_free_says_so_in_the_lines_of_a_slot(self) -> None:
+        self.clear_at_sleep(self.hold_device(), 1)
+        self.hold_all_slots()
+        self.wait(self.waiter(timing=Timing(10, 25, 5), leases=self.leases), ATTACH)
+        self.assertEqual(self.lines()[0], f"sim-lock: waiting: {HELD}")
+        self.assertIn(f"sim-lock: still waiting after 10s: {ALL_HELD}", self.lines())
+        self.assertEqual(self.lines()[-1], f"sim-lock: gave up after 30s: {ALL_HELD}")
+
+
+class KeepWaitingTest(DeviceWaitCase):
+    """The hook a client gives the waiter to end a wait that must not go on: asked after each failed attempt."""
+
+    def keeper(self, go_on: int = 0) -> Callable[[Waiting], bool]:
+        """A hook that notes what it was asked, and when, and says to go on for the first `go_on` times."""
+        self.asked: List[Waiting] = []
+        self.times: List[int] = []
+
+        def keep(waiting: Waiting) -> bool:
+            self.asked.append(waiting)
+            self.times.append(self.clock.now() - EPOCH)
+            return len(self.asked) <= go_on
+
+        return keep
+
+    def test_it_is_asked_after_each_failed_attempt_with_what_the_attempt_said_and_what_holds_the_device(self) -> None:
+        self.hold_device()
+        got = self.wait(self.waiter(leases=self.leases, keep_waiting=self.keeper(go_on=2)), BOOTED)
+        self.assertEqual(got, GaveUp(20, HELD))
+        self.assertEqual(self.times, [0, 10, 20])
+        self.assertEqual([w.reason for w in self.asked], [HELD, HELD, HELD])
+        self.assertEqual({w.holding for w in self.asked}, {Holding("holder", EPOCH + 600)})
+        self.assertEqual(self.lines()[-1], f"sim-lock: gave up after 20s: {HELD}")
+
+    def test_it_is_asked_after_the_lines_and_the_hook_of_the_first_attempt(self) -> None:
+        self.hold_device()
+        order: List[str] = []
+
+        def first() -> None:
+            order.append(f"first after {len(self.lines())} lines")
+
+        def keep(waiting: Waiting) -> bool:
+            order.append("keep")
+            return False
+
+        self.wait(self.waiter(leases=self.leases, after_first_attempt=first, keep_waiting=keep), BOOTED)
+        self.assertEqual(order, ["first after 2 lines", "keep"])
+
+    def test_a_wait_it_ended_lets_the_ticket_go_as_a_wait_that_timed_out_does(self) -> None:
+        self.hold_device()
+        got = self.wait(self.waiter(leases=self.leases, keep_waiting=self.keeper()), BOOTED)
+        self.assertEqual(got, GaveUp(0, HELD))
+        self.assertEqual(self.alive(), [False])
+
+    def test_the_timeout_ends_the_wait_whatever_it_says(self) -> None:
+        self.hold_device()
+        keep = self.keeper(go_on=100)
+        got = self.wait(self.waiter(timing=Timing(10, 25, 0), leases=self.leases, keep_waiting=keep), BOOTED)
+        self.assertEqual(got, GaveUp(30, HELD))
+        self.assertEqual(self.times, [0, 10, 20, 30])
+
+    def test_it_is_not_asked_when_the_ticket_is_admitted(self) -> None:
+        keep = self.keeper(go_on=100)
+        self.assertIsInstance(self.wait(self.waiter(leases=self.leases, keep_waiting=keep), ATTACH), Admitted)
+        self.assertEqual(self.asked, [])
+
+    def test_it_is_not_asked_when_the_ticket_is_cleared(self) -> None:
+        keep = self.keeper(go_on=100)
+        self.assertIsInstance(self.wait(self.waiter(leases=self.leases, keep_waiting=keep), BOOTED), Cleared)
+        self.assertEqual(self.asked, [])
+
+    def test_a_ticket_that_has_its_slot_and_is_booting_the_device_holds_it_against_another_attach(self) -> None:
+        self.assertIsInstance(self.wait(self.waiter(leases=self.leases), ATTACH), Admitted)
+        got = self.wait(self.waiter(timing=Timing(10, 10, 0), leases=self.leases), BOOTED)
+        self.assertEqual(got, GaveUp(10, "the device is held by session attacher, which is booting it"))
+
+    def test_no_hook_changes_nothing_a_waiter_does_for_a_device(self) -> None:
+        self.hold_device()
+        got = self.wait(self.waiter(timing=Timing(10, 25, 0), leases=self.leases), BOOTED)
+        self.assertEqual(got, GaveUp(30, HELD))
 
 
 if __name__ == "__main__":
