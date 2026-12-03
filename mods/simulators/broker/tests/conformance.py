@@ -483,6 +483,42 @@ VERSION_RULES = {
     "that refusal exits with the code of a configuration it cannot use and the line that says to run configure first": (
         f"and exits {protocol.EXIT_CONFIG} with the line of \"Lines on stderr\" that says to run `configure` first."
     ),
+    "a value added to a field of a lease is a breaking change, since an earlier client reads the lease as a record it cannot read": (
+        "So is a value added to a field of a lease: an earlier client reads the lease as a record that cannot be read."
+    ),
+    "the value version 3 added is one that version 2's disposition has not": (
+        f"a lease's `disposition` may be `{protocol.CHANGED_VERSION_3}`, which version 2's may not,"
+    ),
+    "a lease of that disposition that no session holds is kept as a release record": (
+        "and a lease of that disposition that no session holds is kept as a release record"
+    ),
+    "that is a breaking change, since a client of version 2 reads such a lease as a record it cannot read": (
+        "That is a breaking change, since a client of version 2 reads such a lease as a record that cannot be "
+        "read as a lease."
+    ),
+    "a record of version 2 is a record of version 3, so there is no migration": (
+        "It needs no migration: a record of version 2 is a record of version 3."
+    ),
+    "a client of version 2 lists the record among the unreadable records": (
+        "The drain is that reading: a client of version 2 lists the record among the unreadable records"
+    ),
+    "a client of version 2 leaves the device of such a record alone and never clears the record": (
+        ", leaves the device it names alone, and never clears it."
+    ),
+    "a lease of the disposition shutdown has one field more than version 2's, as a part of the form of version 3, and a lease of the disposition delete is the record version 2 made": (
+        "A lease of that disposition has one field more than a lease of version 2 has, "
+        f"`{protocol.LEASE_BOOTED_AT}`, as a part of the form that version 3 gives it: it adds nothing to what the "
+        f"change breaks, and a lease whose disposition is `{protocol.DISPOSITION_DELETE}` has no such field and is the "
+        "record version 2 made."
+    ),
+    "the lines of the deletion log of the action shutdown are an addition, which a client of version 2 passes over": (
+        f"The deletion log also gets lines of the action `{protocol.ACTION_SHUTDOWN}`, which are an addition: a client "
+        "of version 2 reads the lines of the action it writes, and passes over the rest."
+    ),
+    "the event of the sweep log that version 3 added is an addition, since no client reads a line of the log by its event": (
+        f"The sweep log also gets the event `{protocol.EVENT_LEFT_BOOTED}`, which is an addition too: no client reads a "
+        "line of the sweep log by its event."
+    ),
 }
 
 
@@ -520,6 +556,15 @@ def check_client_version(text: str) -> List[str]:
         {"setting": changed.group(1)},
         {"setting": protocol.CHANGED_VERSION_2},
     )
+    changed_three = re.search(r"Changed in version 3: a lease's `disposition` may be `(\w+)`", flat(block))
+    if changed_three is None:
+        raise Missing("the version's section does not say what version 3 changed in a lease")
+    compare(
+        found,
+        "changed in version 3",
+        {"disposition": changed_three.group(1)},
+        {"disposition": protocol.CHANGED_VERSION_3},
+    )
     prose = flat(block)
     for rule, words in VERSION_RULES.items():
         if words not in prose:
@@ -529,8 +574,10 @@ def check_client_version(text: str) -> List[str]:
 
 DRIVE_VERBS = tuple(f"{protocol.VERB_DRIVE} {action}" for action in protocol.DRIVE_ACTIONS)
 DRIVE_START_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_START}"
+DRIVE_ATTACH_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_ATTACH}"
 DRIVE_END_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_END}"
-# What the row of `drive start` says of a state root whose configuration does not name the lease cap.
+# What the row of `drive start`, and that of `drive attach`, say of a state root whose configuration does not name
+# the lease cap.
 DRIVE_START_REFUSED = (
     f"on a state root whose configuration does not name `{protocol.KEY_LEASE_CAP}` it is refused first"
 )
@@ -544,7 +591,7 @@ def _verb_of(usage: str) -> str:
 
 def check_client_verbs(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Verbs"), 8)
+    rows = first_table(section(text, "Verbs"), 9)
     usage = {_verb_of(span_of(row[0])): row for row in rows}
     code_verbs = {
         protocol.VERB_RUN,
@@ -558,6 +605,7 @@ def check_client_verbs(text: str) -> List[str]:
     runs = {
         protocol.VERB_RUN: (protocol.CLASS_BATCH, protocol.KIND_TEST),
         DRIVE_START_VERB: (protocol.CLASS_INTERACTIVE, protocol.KIND_STARTUP),
+        DRIVE_ATTACH_VERB: (protocol.CLASS_INTERACTIVE, protocol.KIND_STARTUP),
     }
     for verb, wanted in runs.items():
         if verb in usage:
@@ -565,11 +613,12 @@ def check_client_verbs(text: str) -> List[str]:
             if made is None:
                 raise Missing(f"the row of {verb} does not say what run it makes of its command")
             compare(found, f"the run of {verb}", {"class and kind": made.groups()}, {"class and kind": wanted})
-    if DRIVE_START_VERB in usage and DRIVE_START_REFUSED not in usage[DRIVE_START_VERB][1]:
-        found.append(
-            f"the row of {DRIVE_START_VERB} does not say that it is refused first when the cap is not named: "
-            f"{DRIVE_START_REFUSED!r}"
-        )
+    for verb in (DRIVE_START_VERB, DRIVE_ATTACH_VERB):
+        if verb in usage and DRIVE_START_REFUSED not in usage[verb][1]:
+            found.append(
+                f"the row of {verb} does not say that it is refused first when the cap is not named: "
+                f"{DRIVE_START_REFUSED!r}"
+            )
     if DRIVE_END_VERB in usage:
         waits = re.search(r"waiting up to (\d+) seconds", usage[DRIVE_END_VERB][1])
         if waits is None:
@@ -663,17 +712,25 @@ def check_client_exit_codes(text: str) -> List[str]:
         "ran no sweep": "EXIT_SWEEP_NOT_RUN",
         "found no live lease": "EXIT_RECLAIMED",
         "is still there after its sweep": "EXIT_NOT_ENDED",
+        "refused its simulator": "EXIT_ATTACH_REFUSED",
+        "gave up waiting": "EXIT_ATTACH_HELD",
     }
-    table = first_table(section(text, "Exit codes"), 13)
+    table = first_table(section(text, "Exit codes"), 15)
     found = exit_codes(table, phrases, "exit")
     config = [row for row in table if row[0] == str(protocol.EXIT_CONFIG)]
     if config and "scratch directory cannot be made" not in config[0][1]:
         found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a scratch directory that cannot be made")
-    refused = "a `drive start` found a state root whose configuration does not name the lease cap"
+    refused = (
+        "a `drive start` or a `drive attach` found a state root whose configuration does not name the lease cap"
+    )
     if config and refused not in config[0][1]:
-        found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a drive start that finds the lease cap not named")
+        found.append(
+            f"exit {protocol.EXIT_CONFIG}: the row does not name a drive start or a drive attach that finds the lease "
+            "cap not named"
+        )
     found.extend(_sweep_exit_codes(table))
     found.extend(_drive_exit_codes(table))
+    found.extend(_attach_exit_codes(table))
     return found
 
 
@@ -688,6 +745,36 @@ def _drive_exit_codes(table: Sequence[Row]) -> List[str]:
     found: List[str] = []
     compare(found, "drive end wait in its code", {"seconds": int(waits.group(1))}, {"seconds": protocol.SWEEP_WAIT_SECONDS})
     return found
+
+
+def _attach_exit_codes(table: Sequence[Row]) -> List[str]:
+    """What the rows of the two codes of a `drive attach` say: the sweep it waits after a lease's deadline, and what
+    the code of a lease that is left says of a release record."""
+    rows = [row for row in table if "gave up waiting" in row[1]]
+    if len(rows) != 1:
+        raise Missing(f"one row of the code of an attach that gave up was expected, and {len(rows)} found")
+    waits = re.search(r"one sweep \((\d+) seconds\) after the deadline", rows[0][1])
+    if waits is None:
+        raise Missing("the row of the code of an attach that gave up does not say how long after the deadline it waits")
+    found: List[str] = []
+    compare(found, "attach wait in its code", {"seconds": int(waits.group(1))}, {"seconds": protocol.SWEEP_WAIT_SECONDS})
+    left = [row for row in table if "is still there after its sweep" in row[1]]
+    if left and "unless the record has become a release record" not in left[0][1]:
+        found.append(f"exit {protocol.EXIT_NOT_ENDED}: the row does not say that a release record is no lease that is left")
+    return found
+
+
+# What the sweep's row of the exit codes says of the steps that a shutdown and a release do not finish, in the words
+# it says it in: the rule, and the words. A case in `test_conformance_shutdown` drives each.
+SWEEP_EXIT_RULES = {
+    "a deletion or a shutdown that did not happen is the deletion step": (
+        f"plus {protocol.STEP_DELETIONS} when a deletion or a shutdown it meant to make did not happen"
+    ),
+    "a lease that is not released is a record that is still there": (
+        f"and plus {protocol.STEP_REMOVALS} when a record or a scratch directory it meant to remove, or a lease it "
+        "meant to release, is still there"
+    ),
+}
 
 
 def _sweep_exit_codes(table: Sequence[Row]) -> List[str]:
@@ -714,6 +801,9 @@ def _sweep_exit_codes(table: Sequence[Row]) -> List[str]:
             raise Missing(f"the sweep's row of exit codes gives no number for its {name}")
         doc[name] = int(number.group(1))
     compare(found, "sweep step", doc, {name: number for name, (_, number) in stated.items()})
+    for rule, words in SWEEP_EXIT_RULES.items():
+        if words not in flat(row[1]):
+            found.append(f"the sweep's row of exit codes does not say that {rule}: {words!r}")
     return found
 
 
@@ -773,6 +863,49 @@ LEASE_RULES = {
     "a record that cannot be read is changed by no client": "no change touches a record that cannot be read as a lease",
 }
 
+# What the leases' section says of a lease whose disposition is `shutdown` and of the release record it
+# becomes, in the words it says it in: the rule, and the words. A case in `test_conformance_attach` drives each.
+SHUTDOWN_LEASE_RULES = {
+    "a lease of the disposition shutdown keeps a device that is not the broker's to delete": (
+        "keeps a device that is not the broker's to delete: one that existed before the lease did, which bears no "
+        "prefix, and which is shut down and never deleted"
+    ),
+    "such a lease that is not live is released, not cleared, with the lock held and only when it is the record that was read": (
+        "When such a lease is not live it is not cleared but released, with the flock on "
+        f"`{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}` held, if it is still the record that was read, into a "
+        "release record"
+    ),
+    "a release record is a lease of the same device that no session holds, with empty fields and an empty command": (
+        "A release record is a lease of the same device that no session holds: its `ticket`, `session` and `cwd` are "
+        "empty strings, its `command` is an empty list, its `disposition` is "
+        f"`{protocol.DISPOSITION_SHUTDOWN}`"
+    ),
+    "a lease of the disposition shutdown has a field that the other has not, which is empty while a session holds the lease and in a release record is the device's boot time": (
+        f"A lease of this disposition has a field that a lease of the other has not, `{protocol.LEASE_BOOTED_AT}`: it is "
+        "an empty string while a session holds the lease, and in a release record it is the time the listing gave for "
+        "the device's last boot when the record was made (see \"The sweep\")"
+    ),
+    "while a release record is live a client that makes a lease of the device takes it over whole, with the lock held, and the device needs no start": (
+        "While a release record is live the device is left as it is, and a client that makes a lease of that device "
+        "takes the record over, with the lock held, replacing it whole; the device needs no start"
+    ),
+    "a release record that is not live is not taken over, so that a take-over and a shutdown never meet": (
+        "A release record that is not live is not taken over, however little time has passed since its deadline: "
+        "from the deadline on only a sweep acts on it, so that a take-over and a shutdown never meet"
+    ),
+    "a lease that a session holds is not taken over, live or not": (
+        "A lease that a session holds is not taken over either, live or not: it stands in the way until it has been "
+        "released"
+    ),
+    "a release record is no lease to renew or to end": (
+        "A release record is no lease to renew or to end: a `drive renew` or a `drive end` of its device finds no "
+        "live lease"
+    ),
+    "a lease of that disposition whose device is gone is cleared, as any lease that is not live is": (
+        "A lease of this disposition whose device is gone is cleared, as any lease that is not live is"
+    ),
+}
+
 # What the leases' section says of the drive verbs and a lease, in the words it says it in: the rule, and
 # the words. A case in `test_conformance_drive` drives each.
 DRIVE_RULES = {
@@ -817,6 +950,9 @@ DRIVE_RULES = {
     "neither a drive renew nor a drive end is refused for a configuration that does not name the lease cap": (
         "Neither is refused for a configuration that does not name the lease cap"
     ),
+    "a drive attach is refused on such a root in the same way, before it waits for anything": (
+        "A `drive attach` is refused there in the same way, before it waits for anything"
+    ),
 }
 
 
@@ -826,6 +962,7 @@ def check_client_leases(text: str) -> List[str]:
     stated: Dict[str, Tuple[str, object]] = {
         "lock": (r"with the flock on `([^`]+)` held", f"{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}"),
         "wait": (r"waits for the lock for up to (\d+) seconds", protocol.LEASE_LOCK_WAIT_SECONDS),
+        "release": (r"its deadline is (\d+) seconds from the time the lock is held", protocol.RELEASE_SECONDS),
     }
     doc: Dict[str, object] = {}
     for name, (pattern, wanted) in stated.items():
@@ -834,9 +971,183 @@ def check_client_leases(text: str) -> List[str]:
             raise Missing(f"the leases' section says nothing like {pattern!r}")
         doc[name] = int(number.group(1)) if isinstance(wanted, int) else number.group(1)
     compare(found, "leases", doc, {name: wanted for name, (_, wanted) in stated.items()})
-    for rule, words in {**LEASE_RULES, **DRIVE_RULES}.items():
+    for rule, words in {**LEASE_RULES, **DRIVE_RULES, **SHUTDOWN_LEASE_RULES}.items():
         if words not in prose:
             found.append(f"the leases' section does not say that {rule}: {words!r}")
+    return found
+
+
+# What the section of the attach says of it, in the words it says it in: the rule, and the words. A case in
+# `test_conformance_attach_verb` drives each, except those of a client that is killed and of what a boot writes, which
+# need a client of their own and are driven in `test_attach_process`.
+ATTACH_RULES = {
+    "the lease of an attach is one of the shutdown disposition, and the simulator is never deleted": (
+        f"Its lease is one whose disposition is `{protocol.DISPOSITION_SHUTDOWN}` (see \"Leases\"), so the broker shuts "
+        "the simulator down some time after the lease has ended, and never deletes it"
+    ),
+    "the device is an identifier in any letter case or a name, and the identifier is taken first": (
+        "`DEVICE` is the identifier of a simulator, in any letter case, or its name. The attach reads the listing that "
+        "a sweep reads (see \"The sweep\"), and takes the simulator that has the identifier, or else the one that bears "
+        "the name"
+    ),
+    "a simulator with the prefix, a name two bear, one that none has and a listing that fails are refused": (
+        f"It refuses a simulator whose name has the prefix `{protocol.DEVICE_PREFIX}`, which is one the broker made and a "
+        "sweep deletes; a name that two simulators bear, which it asks to be given as an identifier; a `DEVICE` that is "
+        "neither the identifier nor the name of a simulator; and a listing that does not come"
+    ),
+    "a refusal leases nothing, exits with its code and prints one line of the prefix and one of the texts": (
+        "A refusal leases nothing, exits with the code of \"Exit codes\" for an attach that is refused, and prints one "
+        "line on stderr, `sim-lock: ` and one of these texts"
+    ),
+    "the first look is made before a ticket or a sweep": (
+        "The first look at the simulator is made before the attach makes a ticket or starts a sweep"
+    ),
+    "the texts name a simulator as the listing gives it, the identifiers in its order joined by a comma, and the device as given": (
+        "In these texts `{name}` and `{identifier}` are a simulator's name and identifier as the listing gives them, "
+        "`{prefix}` is the prefix, `{identifiers}` are the identifiers of the simulators that bear the name, in the "
+        "order of the listing and joined by `, `, `{count}` is their number, `{argument}` is `DEVICE` as it was given, "
+        "and `{reason}` is what the failed listing said"
+    ),
+    "the ticket names the device by its identifier as the listing gives it": (
+        "in a ticket whose `device` is the simulator's identifier as the listing gives it"
+    ),
+    "the ticket needs a slot unless the simulator is booted": (
+        f"The ticket's `needs_slot` is `false` when the listing shows the simulator `{protocol.STATE_BOOTED}`, and "
+        "`true` when it shows it in any other state"
+    ),
+    "a simulator that is booted waits for its holder alone, with no slot and no CPU sample": (
+        "for its holder alone, taking no slot and no CPU sample"
+    ),
+    "a simulator that is no longer booted once its holder is gone is waited for again as one that is not": (
+        "Once nobody holds it the attach lists the simulators again, and a simulator that is no longer booted, because a "
+        "sweep has shut it down meanwhile, is waited for again as one that is not"
+    ),
+    "a simulator that is not booted waits for its holder and then for a slot": (
+        "A simulator that is not booted is waited for as any interactive run is, for its holder and then for a slot"
+    ),
+    "the boot runs under the slot and the wrapper as a drive start's command does": (
+        "Once the ticket is admitted its command runs under the slot and the wrapper, as a `drive start`'s does"
+    ),
+    "the lease is made when the boot has exited 0, with the slot and the ticket still held": (
+        "When the command exits 0 the attach makes its lease with the slot and the ticket still held, so that the "
+        "simulator has an owner at every moment, as a drive's device has"
+    ),
+    "a boot that exits with another status leaves no lease and its status is the attach's": (
+        "A boot that exits with another status leaves no lease, and its status is the attach's"
+    ),
+    "a boot over its limit is killed, and the wrapper says so in the line for the boot of an attach": (
+        "A boot that runs over its limit is killed, and the wrapper says so with the line of \"Lines on stderr\" for the "
+        "boot of an attach, which does not tell its reader to delete the simulator"
+    ),
+    "a client that is killed while the boot runs leaves the slot and the ticket held until the boot has ended, makes no lease, and the simulator it booted stays booted and is shut down by no sweep": (
+        "A client that is killed while the boot runs leaves the slot and the ticket held until the boot has ended, as "
+        "for any run, and makes no lease: the simulator that the boot leaves booted has none, stays booted, and is shut "
+        "down by no sweep, since a sweep shuts down only the device of a release record"
+    ),
+    "the lease is made by taking the simulator over, and has the fields the file gives it": (
+        "the attach makes its lease by taking the simulator over, with the lease lock held. The lease's `device` is the "
+        "simulator's identifier, its `ticket`, `session`, `cwd` and `command` are the ticket's, its `disposition` is "
+        f"`{protocol.DISPOSITION_SHUTDOWN}`, and its deadline is the lease cap from the time the attach makes it"
+    ),
+    "a release record that is live is replaced whole and the simulator needs no boot": (
+        "A release record that is live is replaced whole, and the simulator needs no boot for it"
+    ),
+    "a record in the way sends the attach back to wait in a ticket of its own": (
+        "A lease that a session holds, and a release record that has reached its deadline, are in the way (see "
+        "\"Leases\"): the attach then waits for the simulator again, in a ticket of its own, as it did at first"
+    ),
+    "the wait for a lease is bounded": (
+        "The wait for a lease is bounded, so that a holder that renews for ever cannot hold an attach for ever"
+    ),
+    "the bound is one sweep after the first deadline, or after the time the lease was found past it, and renewals move nothing": (
+        "after the lease's deadline as it was when the attach first found the simulator held, or after the time the "
+        "attach found the lease past its deadline, and the renewals that come later move it nowhere"
+    ),
+    "a simulator that a ticket is booting has no deadline and is waited for to the timeout": (
+        "A simulator that a ticket is booting has no deadline: its attach waits as long as a run waits for a slot"
+    ),
+    "an attach that waits for a lease past its deadline starts a sweep at each attempt after the first": (
+        "An attach that waits for a lease that is past its deadline starts a sweep at each of its attempts after the "
+        "first (see \"The sweep\"), which carries out the end of the lease"
+    ),
+    "a bound that is reached leaves nothing leased and exits with the code for an attach that gave up": (
+        "When the bound is reached with the simulator still held the attach leases nothing, and exits with the code of "
+        "\"Exit codes\" for an attach that gave up, after the line of giving up that a run's wait prints, whose reason is "
+        "the one the last attempt waited with (see \"Reasons\"): for a lease that is live it names the session that "
+        "holds the simulator and the deadline its lease runs to"
+    ),
+    "a wait that reaches the timeout for a slot with the simulator free exits with the timeout's code": (
+        "A wait that reaches the timeout for a slot, with the simulator free, exits with the code of the timeout, as a "
+        "run's does"
+    ),
+    "a lease that is made prints the lines and exits 0": (
+        "When the lease is made the attach prints the lines of \"Lines on stdout\" and exits 0"
+    ),
+    "a renewal moves the deadline of the lease as it moves any lease's": (
+        "`drive renew` moves the deadline of its lease as it moves any lease's"
+    ),
+    "an end makes the lease due and the sweep releases it, the simulator staying booted and listed while the record is live": (
+        "`drive end` makes the lease due, and the sweep that it runs releases the lease into a release record (see \"The "
+        "sweep\"): the simulator stays booted and listed for as long as the record is live, and an attach of it in that "
+        "time takes the record over with no boot"
+    ),
+    "once the record is not live the next sweep shuts the simulator down, clears the record and deletes nothing, unless the simulator was booted again since": (
+        "Once the record is not live the next sweep shuts the simulator down, clears the record and deletes nothing, "
+        "unless the simulator was booted again since (see \"The sweep\")"
+    ),
+    "a lease that is not live is released whichever of an end and a sweep carries out its end": (
+        "A lease that is not live is released in the same way whichever of a `drive end` and a sweep carries out its end"
+    ),
+    "a simulator that no one has attached is left as it was found": (
+        "A simulator that no one has attached is left as it was found: no sweep shuts it down or deletes it"
+    ),
+}
+
+# The words of the table of the attach's refusals that name the row, against the text of the code each gives.
+ATTACH_REFUSALS = {
+    "bears the prefix": ("prefixed", protocol.TEXT_ATTACH_PREFIXED),
+    "two simulators bear the name": ("ambiguous", protocol.TEXT_ATTACH_AMBIGUOUS),
+    "no simulator has the identifier": ("none", protocol.TEXT_ATTACH_NONE),
+    "cannot be listed": ("unlisted", protocol.TEXT_ATTACH_UNLISTED),
+    "no tool lists simulators": ("no tool", protocol.TEXT_ATTACH_NO_TOOL),
+}
+
+
+def check_client_attach(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "Attaching a device")
+    prose = flat(block)
+    for rule, words in ATTACH_RULES.items():
+        if words not in prose:
+            found.append(f"the attach's section does not say that {rule}: {words!r}")
+    phrases = {phrase: name for phrase, (name, _) in ATTACH_REFUSALS.items()}
+    doc = keyed([(by_phrase(row[0], phrases), span_of(row[1])) for row in first_table(block, len(phrases))], "attach refusal", found)
+    compare(found, "attach refusal", doc, {name: shown for name, shown in ATTACH_REFUSALS.values()})
+    stated: Dict[str, Tuple[str, object]] = {
+        "boot limit": (r"for no longer than (\d+) seconds", protocol.BOOT_TIMEOUT_SECONDS),
+        "sweep": (r"The bound is one sweep, (\d+) seconds, after", protocol.SWEEP_WAIT_SECONDS),
+        "timeout": (r"until the timeout of (\d+) seconds", protocol.TIMEOUT_SECONDS),
+        "command": (
+            r"whose command is `([^`]+)`",
+            " ".join([*simctl.COMMAND, simctl.BOOTSTATUS, "{identifier}", simctl.BOOT_FLAG]),
+        ),
+    }
+    shown: Dict[str, object] = {}
+    for name, (pattern, wanted) in stated.items():
+        match = re.search(pattern, prose)
+        if match is None:
+            raise Missing(f"the attach's section says nothing like {pattern!r}")
+        shown[name] = int(match.group(1)) if isinstance(wanted, int) else match.group(1)
+    compare(found, "attach", shown, {name: wanted for name, (_, wanted) in stated.items()})
+    made = re.search(r"An attach waits as an? (\w+) run of kind `(\w+)`", prose)
+    if made is None:
+        raise Missing("the attach's section does not say what run an attach makes")
+    compare(
+        found,
+        "the run of an attach",
+        {"class and kind": made.groups()},
+        {"class and kind": (protocol.CLASS_INTERACTIVE, protocol.KIND_STARTUP)},
+    )
     return found
 
 
@@ -857,13 +1168,118 @@ SWEEP_LEASE_RULES = {
         "`lease past its deadline` all the same"
     ),
     "the time is read after the leases": "reads the time after it has read the leases",
-    "a lease is read again before its device is deleted": "it reads the lease's record again, with the lease lock held",
+    "a lease is read again before its device is deleted": (
+        "before it deletes the device of a lease it reads the lease's record again, with the lease lock held"
+    ),
     "a lease that changed keeps its device and its record": "it leaves the device and the lease, says so in the sweep log",
     "a lease that changed is a deletion that did not happen": "counts the deletion among those that did not happen",
     "a lease that is not live is cleared once its device is gone": "A lease that is not live and whose device is not in the latest listing is cleared first",
     "a lease is cleared only when it is the record that was read": "if it is still the record the sweep read",
     "a ticket that a lease names is not retired": "unless a lease that is live or one that cannot be read names it",
     "a record that cannot be read is never cleared": "is never retired or cleared",
+}
+
+# What the sweep's section says of the leases of a shutdown and of what a sweep shuts down, in the words it says
+# it in: the rule, and the words. A case in `test_conformance_shutdown` drives each.
+SWEEP_SHUTDOWN_RULES = {
+    "a sweep also ends the leases of attached devices, releasing them and shutting down the device of a release record unless it was booted again, and deletes no such device": (
+        "A sweep also ends the leases of attached devices: it releases them, and shuts down the device of a release "
+        "record once its deadline has passed, unless the device has been booted again since, and it deletes no such "
+        "device"
+    ),
+    "a sweep never deletes the device that a lease of the disposition shutdown names, whatever it is called": (
+        f"and never one that a lease whose disposition is `{protocol.DISPOSITION_SHUTDOWN}` names, whatever it is called"
+    ),
+    "a listing that fails ends the sweep before it deletes, shuts down or releases anything": (
+        "each end the sweep before it deletes, shuts down or releases anything"
+    ),
+    "the end of a lease of the disposition shutdown is no deletion": (
+        f"The end of a lease whose disposition is `{protocol.DISPOSITION_SHUTDOWN}` is no deletion"
+    ),
+    "such a lease that is not live, with its device in the listing, is released whatever state the device is in": (
+        "When such a lease is not live and its device is in the listing, whatever state the device is in, the sweep "
+        "releases the lease"
+    ),
+    "a release reads the lease's record again with the lock held and replaces it by a release record that keeps the device as it is, and its boot time": (
+        "it reads the lease's record again, with the lease lock held, and when that is still the record it read, it "
+        "replaces it by a release record, which keeps the device as it is, and the device's boot time (see below)"
+    ),
+    "a lease that changed before its release is left, said so in the sweep log, and counted among the records not removed": (
+        "When that is not the record it read, it leaves the lease, says so in the sweep log, and counts the release "
+        "among the records it did not remove"
+    ),
+    "a release record that is not live has its device shut down when the listing shows it booted with the boot time the record kept": (
+        f"A release record that is not live has its device shut down when the listing shows the device "
+        f"`{protocol.STATE_BOOTED}` and gives the boot time that the record kept"
+    ),
+    "the record is read again, with the lock held, before the device is shut down": (
+        "Before the sweep shuts the device down it reads the record again, with the lease lock held"
+    ),
+    "a record that changed keeps its device and its record and counts a shutdown that did not happen": (
+        "it leaves the device and the record, says so in the sweep log, and counts the shutdown among the deletions "
+        "that did not happen"
+    ),
+    "a shutdown that fails or times out leaves the device booted and the record, and the next sweep tries it again": (
+        "A shutdown that fails or times out leaves the device booted and the record in place, and the next sweep "
+        "tries it again"
+    ),
+    "a device in a state other than booted and shutdown keeps its record for the next sweep": (
+        f"A device that the listing shows in a state other than `{protocol.STATE_BOOTED}` and `{protocol.STATE_SHUTDOWN}`, "
+        "as one that is starting or stopping is, is left with its record for the next sweep"
+    ),
+    "a sweep shuts down no device but the one of a release record that is not live": (
+        "A sweep shuts down no device but one that a release record that is not live names: not a booted device that "
+        "no lease names, and not one whose lease a session holds or whose release record is live"
+    ),
+    "the boot time of a simulator is the text of its entry's lastBootedAt or else its lastUsedAt, as the listing wrote it": (
+        f"The boot time of a simulator is the text of `{protocol.LISTING_BOOT_TIME_KEYS[0]}` in its entry of the "
+        f"listing or, when the entry has no such text, of `{protocol.LISTING_BOOT_TIME_KEYS[1]}`, as the listing wrote it"
+    ),
+    "two boot times are the same when their texts are, and a sweep reads none as a time": (
+        "Two boot times are the same when their texts are the same, and a sweep reads none as a time"
+    ),
+    "a simulator whose entry has neither as a text has no boot time, which is the same as no other, a missing one included": (
+        "A simulator whose entry has neither as a text has no boot time, and no boot time is the same as another, a "
+        "missing one included"
+    ),
+    "a device listed booted whose release record is not live is left booted when its boot time is not the one the record kept or either has none, and the record is cleared with the lock held and the sweep log says so": (
+        f"A device that the listing shows `{protocol.STATE_BOOTED}`, whose release record is not live, is left booted "
+        "when its boot time is not the one the record kept, and when it has none or the record kept none: it was "
+        "booted again after the record was made, or a sweep cannot tell that it was not, and it is not the sweep's to "
+        "shut down. The sweep says so in the sweep log and clears the record, with the lease lock held, if it is still "
+        "the record it read"
+    ),
+    "the boot time guards against shutting down a device that someone booted again, and has limits": (
+        "The boot time guards against shutting down a device that someone booted again, and has limits"
+    ),
+    "a boot after the deadline of an attach's lease and before the sweep that releases it is the boot the record keeps, and the device is shut down once the record is not live": (
+        "A boot that someone makes after the deadline of an attach's lease and before the sweep that releases the lease "
+        "is the boot that the release record keeps: the device is shut down once the record is not live"
+    ),
+    "a boot in the seconds between a sweep's listing and its call of the shutdown is not seen, and the device is shut down": (
+        "A boot in the seconds between a sweep's listing and its call of the shutdown is not seen, and the device is "
+        "shut down"
+    ),
+    "a boot time that changes while the device stays booted, from its use, is the same as a boot to the sweep, which leaves the device booted and clears the record": (
+        "A boot time that changes while the device stays booted, from its use and not from a boot, is the same as a "
+        "boot to the sweep: it leaves the device booted and clears the record, so that the guard errs toward leaving "
+        "a device booted"
+    ),
+    "the sweep reads the states booted and shutdown only": (
+        f"of which the sweep reads `{protocol.STATE_BOOTED}` and `{protocol.STATE_SHUTDOWN}` only"
+    ),
+    "the shutdown names the device's identifier and no other target": (
+        "with the identifier its listing gave it and no other target, though the tool also takes `all` and `booted`"
+    ),
+    "an emulator is never shut down": "an emulator is never shut down",
+    "a sweep that has deleted a device or shut one down lists again": (
+        "When a sweep has deleted a device or shut one down it lists again"
+    ),
+    "a release record that is not live is cleared when the latest listing shows its device shut down": (
+        "A release record that is not live is cleared in the same way when the latest listing shows its device "
+        f"`{protocol.STATE_SHUTDOWN}`"
+    ),
+    "each deletion and each shutdown is logged in the deletion log": "Each deletion and each shutdown is logged in",
 }
 
 
@@ -875,6 +1291,10 @@ SWEEP_START_RULES = {
         "attempt printed is out"
     ),
     "status and a drive renew start one after their output": "`status` and `drive renew` start one after their output",
+    "a drive attach starts one after its first attempt and after each later one that finds its lease past its deadline": (
+        "A `drive attach` starts one after its first attempt, whether or not the attempt takes a slot, and another "
+        "after each later attempt that finds the lease it waits for past its deadline"
+    ),
     "a drive renew or a drive end that finds no live lease starts one after its line": (
         "A `drive renew` or a `drive end` that finds no live lease starts one after its line on stderr"
     ),
@@ -888,7 +1308,7 @@ SWEEP_START_RULES = {
 def check_client_sweep(text: str) -> List[str]:
     found: List[str] = []
     prose = flat(section(text, "The sweep"))
-    for rule, words in {**SWEEP_LEASE_RULES, **SWEEP_START_RULES}.items():
+    for rule, words in {**SWEEP_LEASE_RULES, **SWEEP_SHUTDOWN_RULES, **SWEEP_START_RULES}.items():
         if words not in prose:
             found.append(f"the sweep does not say that {rule}: {words!r}")
     stated: Dict[str, Tuple[str, object]] = {
@@ -896,6 +1316,7 @@ def check_client_sweep(text: str) -> List[str]:
         "wait": (r"waits for the lock for up to (\d+) seconds", protocol.SWEEP_WAIT_SECONDS),
         "listing timeout": (r"a listing after (\d+) seconds", protocol.LISTING_TIMEOUT_SECONDS),
         "deletion timeout": (r"a deletion after (\d+) seconds", protocol.DELETION_TIMEOUT_SECONDS),
+        "shutdown timeout": (r"a shutdown after (\d+) seconds", protocol.SHUTDOWN_TIMEOUT_SECONDS),
     }
     doc: Dict[str, object] = {}
     for name, (pattern, wanted) in stated.items():
@@ -924,6 +1345,15 @@ def check_client_sweep(text: str) -> List[str]:
         "sweep deletion",
         {"simulator": deleting.group(1)},
         {"simulator": " ".join([*simctl.COMMAND, simctl.DELETE])},
+    )
+    shutting = re.search(r"shut down by `([^`]+)` with the identifier", prose)
+    if shutting is None:
+        raise Missing("the sweep does not name the command that shuts down a simulator")
+    compare(
+        found,
+        "sweep shutdown",
+        {"simulator": shutting.group(1)},
+        {"simulator": " ".join([*simctl.COMMAND, simctl.SHUTDOWN])},
     )
     emulator = re.search(
         r"starts with a program named `([^`]+)`, or with a program whose name starts with `([^`]+)`, "
@@ -1024,9 +1454,54 @@ def check_client_last_decision(text: str) -> List[str]:
     return found
 
 
+# What the queue says of a ticket that names a device or needs no slot, in the words it says it in: the
+# rule, and the words. A case in `test_conformance_device_queue` drives each.
+QUEUE_DEVICE_RULES = {
+    "a ticket waits for the device it names": "waits for the device as well as for its place",
+    "a ticket that needs no slot waits for none": "a ticket whose `needs_slot` is `false` waits for no slot",
+    "a lease holds its device until a sweep has carried out its end": (
+        "while a lease keeps it, to the lease's deadline and until a sweep has carried out the end of the lease"
+    ),
+    "a ticket with its slot that names a device is starting it": (
+        "while a ticket that has its slot and names the device is starting it"
+    ),
+    "a release record holds its device from its deadline": (
+        "and from its deadline, until a sweep has shut the device down, by a release record"
+    ),
+    "a release record whose deadline has not come holds nothing": (
+        "A release record whose deadline has not come holds nothing, since the next attach takes it over"
+    ),
+    "a ticket for a held device is in no place of the order": (
+        "is in no place of the order, as one that is passed over is"
+    ),
+    "it waits for the holder alone": (
+        "it waits for the holder alone, so no check of a slot, of the settle time or of the CPU is made for it, "
+        "whatever the slots are"
+    ),
+    "every other ticket is placed as if it were not there": (
+        "every other ticket is placed, estimated and admitted as if it were not there"
+    ),
+    "it keeps what its arrival gives it": (
+        "It keeps what its arrival gives it, so it is in the order again at its first poll after its device is free"
+    ),
+    "a ticket that needs no slot is cleared": (
+        "is cleared at its first poll with its device free, whatever the slots, the settle time and the CPU are"
+    ),
+    "a cleared ticket takes and writes nothing of a grant": (
+        "it takes no slot, and no grant, history, last start or owner record is written for it"
+    ),
+    "the status lists the tickets in no place after the others": (
+        "lists the tickets that are in no place after those that are, the oldest first"
+    ),
+}
+
+
 def check_client_queue(text: str) -> List[str]:
     found: List[str] = []
     block = flat(section(text, "The queue"))
+    for rule, words in QUEUE_DEVICE_RULES.items():
+        if words not in block:
+            found.append(f"the queue does not say that {rule}: {words!r}")
     stated = {
         "poll": (r"start (\d+) seconds plus the attempt's own time apart", protocol.POLL_SECONDS),
         "passed-over polls": (r"more than (\d+) poll periods", protocol.PASSED_OVER_POLLS),
@@ -1115,10 +1590,17 @@ def _example_lines(block: str, what: str) -> List[object]:
 
 
 def _log_lines(
-    found: List[str], what: str, lines: Sequence[object], keys: Sequence[str], allowed: Mapping[str, Sequence[str]]
+    found: List[str],
+    what: str,
+    lines: Sequence[object],
+    keys: Sequence[str],
+    allowed: Mapping[str, Sequence[str]],
+    first: int = 1,
 ) -> None:
-    """Notes each line of a log's example whose keys are not the code's, or whose value is not one the file lists."""
-    for number, line in enumerate(lines, 1):
+    """Notes each line of a log's example whose keys are not the code's, or whose value is not one the file lists.
+
+    The lines are numbered from `first`, so that a caller that gives them one at a time names the line they are."""
+    for number, line in enumerate(lines, first):
         if not isinstance(line, dict) or list(line) != list(keys):
             shown = list(line) if isinstance(line, dict) else line
             found.append(f"{what} example, line {number}: its keys are {shown!r}, and the code's {list(keys)}")
@@ -1131,6 +1613,46 @@ def _log_lines(
 # What the deletion log's table says of when the reason for the end of a drive is given, in the words it says
 # it in. A case in `test_conformance_drive` drives it, and the sweep's section says the rest of it.
 DRIVE_END_REASON = "the lease is the one that the end of its drive made due, and the sweep is the one that the end ran"
+# What its rows say of when a shutdown is given the reason of a release record that is past its deadline, and of
+# when a deletion or a shutdown is given the reason of a retry, in the words they say it in.
+RELEASE_REASON = (
+    f"the device was listed `{protocol.STATE_BOOTED}`, and the release record that kept it was not live when the sweep "
+    "read the time"
+)
+RETRY_REASON = (
+    f"the latest line of the log of the same action for the device says `{protocol.RESULT_FAILED}` or "
+    f"`{protocol.RESULT_TIMED_OUT}`"
+)
+
+# What the deletion log's text says of which results and which reasons go with which action, in the words it
+# says it in: the rule, and the words. A case in `test_conformance_shutdown` drives each.
+LOG_ACTION_RULES = {
+    "a line of the action delete has the result deleted, failed or timed out": (
+        f"A line of the action `{protocol.ACTION_DELETE}` has the result `{protocol.RESULT_DELETED}`, "
+        f"`{protocol.RESULT_FAILED}` or `{protocol.RESULT_TIMED_OUT}`."
+    ),
+    "a line of the action shutdown has the result shut down, failed or timed out, and the tool simctl": (
+        f"A line of the action `{protocol.ACTION_SHUTDOWN}` has the result `{protocol.RESULT_SHUT_DOWN}`, "
+        f"`{protocol.RESULT_FAILED}` or `{protocol.RESULT_TIMED_OUT}`, and the tool `{protocol.TOOL_SIMCTL}`."
+    ),
+    "the reasons of a line of each action, and the retry that is the reason of either": (
+        f"The reasons `{protocol.DELETION_DEAD_TICKET}`, `{protocol.DELETION_LEASE_EXPIRED}` and "
+        f"`{protocol.DELETION_DRIVE_END}` are those of a line of the action `{protocol.ACTION_DELETE}`, and "
+        f"`{protocol.SHUTDOWN_RELEASE_EXPIRED}` is that of a line of the action `{protocol.ACTION_SHUTDOWN}`. "
+        f"`{protocol.DELETION_RETRY}` is the reason of a line of either action."
+    ),
+}
+
+# The reasons of a line of each action, which a line of the log's example and each line a sweep writes keeps to.
+REASONS_OF_ACTION = {
+    protocol.ACTION_DELETE: (
+        protocol.DELETION_DEAD_TICKET,
+        protocol.DELETION_LEASE_EXPIRED,
+        protocol.DELETION_DRIVE_END,
+        protocol.DELETION_RETRY,
+    ),
+    protocol.ACTION_SHUTDOWN: (protocol.SHUTDOWN_RELEASE_EXPIRED, protocol.DELETION_RETRY),
+}
 
 
 def check_client_deletion_log(text: str) -> List[str]:
@@ -1143,7 +1665,7 @@ def check_client_deletion_log(text: str) -> List[str]:
     if list(fields) != list(protocol.DELETION_KEYS):
         found.append(f"deletion log fields are listed as {list(fields)}, and the code writes {list(protocol.DELETION_KEYS)}")
     for field, wanted in (
-        (protocol.LOG_ACTION, [protocol.ACTION_DELETE]),
+        (protocol.LOG_ACTION, list(protocol.ACTIONS)),
         (protocol.LOG_RESULT, list(protocol.DELETION_RESULTS)),
         (protocol.LOG_TOOL, list(protocol.TOOLS)),
     ):
@@ -1158,7 +1680,15 @@ def check_client_deletion_log(text: str) -> List[str]:
     for row in parts[1]:
         if span_of(row[0]) == protocol.DELETION_DRIVE_END and DRIVE_END_REASON not in flat(row[1]):
             found.append(f"the deletion log's reason {protocol.DELETION_DRIVE_END!r} is not given when {DRIVE_END_REASON!r}")
-    kept = re.search(r"latest (\d+) lines", flat(block))
+        if span_of(row[0]) == protocol.SHUTDOWN_RELEASE_EXPIRED and RELEASE_REASON not in flat(row[1]):
+            found.append(f"the deletion log's reason {protocol.SHUTDOWN_RELEASE_EXPIRED!r} is not given when {RELEASE_REASON!r}")
+        if span_of(row[0]) == protocol.DELETION_RETRY and RETRY_REASON not in flat(row[1]):
+            found.append(f"the deletion log's reason {protocol.DELETION_RETRY!r} is not given when {RETRY_REASON!r}")
+    prose = flat(block)
+    for rule, words in LOG_ACTION_RULES.items():
+        if words not in prose:
+            found.append(f"the deletion log does not say that {rule}: {words!r}")
+    kept = re.search(r"latest (\d+) lines", prose)
     if kept is None:
         raise Missing("the deletion log does not say how many lines it keeps")
     compare(found, "deletion log kept", {"lines": int(kept.group(1))}, {"lines": protocol.DELETION_LOG_KEPT})
@@ -1169,17 +1699,38 @@ def check_client_deletion_log(text: str) -> List[str]:
         lines,
         protocol.DELETION_KEYS,
         {
-            protocol.LOG_ACTION: [protocol.ACTION_DELETE],
+            protocol.LOG_ACTION: protocol.ACTIONS,
             protocol.LOG_RESULT: protocol.DELETION_RESULTS,
             protocol.LOG_TOOL: protocol.TOOLS,
             protocol.LOG_REASON: protocol.DELETION_REASONS,
         },
     )
     for number, line in enumerate(lines, 1):
-        if isinstance(line, dict) and (line.get(protocol.LOG_DETAIL) is None) != (
-            line.get(protocol.LOG_RESULT) == protocol.RESULT_DELETED
-        ):
-            found.append(f"deletion log example, line {number}: its detail is null only for a deletion that ended well")
+        if isinstance(line, dict):
+            found.extend(f"deletion log example, line {number}: {problem}" for problem in log_line_problems(line))
+    shown = {line.get(protocol.LOG_ACTION) for line in lines if isinstance(line, dict)}
+    for action in protocol.ACTIONS:
+        if action not in shown:
+            found.append(f"the deletion log example shows no line of the action {action!r}")
+    return found
+
+
+def log_line_problems(line: Mapping[str, object]) -> List[str]:
+    """Where a line of the deletion log, in the file's example or one a sweep wrote, is not of the form the file gives.
+
+    A line of an action ends in a result and gives a reason that belong to it, a shutdown is of a simulator, and the
+    detail is null exactly when the deletion or the shutdown ended well.
+    """
+    found: List[str] = []
+    action, result = str(line.get(protocol.LOG_ACTION)), line.get(protocol.LOG_RESULT)
+    if result not in protocol.ACTION_RESULTS.get(action, ()):
+        found.append(f"the result {result!r} is not one of the action {action!r}")
+    if line.get(protocol.LOG_REASON) not in REASONS_OF_ACTION.get(action, ()):
+        found.append(f"the reason {line.get(protocol.LOG_REASON)!r} is not one of the action {action!r}")
+    if action == protocol.ACTION_SHUTDOWN and line.get(protocol.LOG_TOOL) != protocol.TOOL_SIMCTL:
+        found.append(f"a shutdown is of a simulator, and its tool is {line.get(protocol.LOG_TOOL)!r}")
+    if (line.get(protocol.LOG_DETAIL) is None) != (result in (protocol.RESULT_DELETED, protocol.RESULT_SHUT_DOWN)):
+        found.append("its detail is null only for a deletion or a shutdown that ended well")
     return found
 
 
@@ -1217,24 +1768,88 @@ def check_client_sweep_log(text: str) -> List[str]:
 def check_client_lease(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "A lease")
-    rows = first_table(block, len(protocol.LEASE_KEYS))
+    rows = first_table(block, len(protocol.LEASE_KEYS_SHUTDOWN))
     fields = {span_of(row[0]): row for row in rows}
-    if [span_of(row[0]) for row in rows] != list(protocol.LEASE_KEYS):
-        found.append(f"lease fields are listed as {list(fields)}, and the code writes {list(protocol.LEASE_KEYS)}")
+    if [span_of(row[0]) for row in rows] != list(protocol.LEASE_KEYS_SHUTDOWN):
+        found.append(
+            f"lease fields are listed as {list(fields)}, and the code writes {list(protocol.LEASE_KEYS_SHUTDOWN)}"
+        )
+    booted = fields.get(protocol.LEASE_BOOTED_AT)
+    only = f"only for a lease whose `{protocol.LEASE_DISPOSITION}` is `{protocol.DISPOSITION_SHUTDOWN}`"
+    if booted is not None and not flat(booted[1]).startswith(only):
+        found.append(f"the lease field {protocol.LEASE_BOOTED_AT!r} does not say that it is {only!r}")
     disposition = fields.get(protocol.LEASE_DISPOSITION)
     if disposition is not None and spans(disposition[1]) != list(protocol.DISPOSITIONS):
         found.append(
             f"the lease field {protocol.LEASE_DISPOSITION!r} says {spans(disposition[1])}, and the code {list(protocol.DISPOSITIONS)}"
         )
+    device = fields.get(protocol.LEASE_DEVICE)
+    named_by = (
+        f"the device's name for a lease whose disposition is `{protocol.DISPOSITION_DELETE}`, and the identifier the "
+        f"simulator tool lists the device by for one whose disposition is `{protocol.DISPOSITION_SHUTDOWN}`"
+    )
+    if device is not None and named_by not in flat(device[1]):
+        found.append(f"the lease field {protocol.LEASE_DEVICE!r} does not say what names a device: {named_by!r}")
     lines = _example_lines(block, "a lease")
     if not lines:
         raise Missing("the example of a lease shows none")
-    _log_lines(found, "lease", lines, protocol.LEASE_KEYS, {protocol.LEASE_DISPOSITION: protocol.DISPOSITIONS})
     for number, line in enumerate(lines, 1):
-        if isinstance(line, dict) and line.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
-            line.get(protocol.LEASE_TICKET)
-        ):
-            found.append(f"lease example, line {number}: its device is not the prefix and its ticket's identifier")
+        kept = protocol.LEASE_KEYS_SHUTDOWN if _is_shutdown(line) else protocol.LEASE_KEYS
+        _log_lines(found, "lease", [line], kept, {protocol.LEASE_DISPOSITION: protocol.DISPOSITIONS}, number)
+        found.extend(f"lease example, line {number}: {problem}" for problem in lease_form_problems(line))
+        found.extend(f"lease example, line {number}: {problem}" for problem in boot_time_problems(line))
+    shown = {line.get(protocol.LEASE_DISPOSITION) for line in lines if isinstance(line, dict)}
+    for disposition in protocol.DISPOSITIONS:
+        if disposition not in shown:
+            found.append(f"the lease example shows no lease of the disposition {disposition!r}")
+    if not any(isinstance(line, dict) and is_release_record(line) for line in lines):
+        found.append("the lease example shows no release record")
+    return found
+
+
+def is_release_record(lease: Mapping[str, object]) -> bool:
+    """Whether a lease as the file gives it is a release record: a lease of a shutdown that no session holds."""
+    return lease.get(protocol.LEASE_DISPOSITION) == protocol.DISPOSITION_SHUTDOWN and lease.get(protocol.LEASE_SESSION) == ""
+
+
+def _is_shutdown(lease: object) -> bool:
+    """Whether a line of the lease example is a lease of the disposition `shutdown`, which has a field more."""
+    return isinstance(lease, dict) and lease.get(protocol.LEASE_DISPOSITION) == protocol.DISPOSITION_SHUTDOWN
+
+
+def boot_time_problems(lease: object) -> List[str]:
+    """Where a lease record the file gives has a boot time that is not of the form the file describes: it is a text, and
+    empty while a session holds the lease."""
+    if not isinstance(lease, dict) or not _is_shutdown(lease):
+        return []
+    booted_at = lease.get(protocol.LEASE_BOOTED_AT)
+    if not isinstance(booted_at, str):
+        return [f"its {protocol.LEASE_BOOTED_AT!r} is not a string"]
+    if lease.get(protocol.LEASE_SESSION) and booted_at:
+        return [f"a session holds it and its {protocol.LEASE_BOOTED_AT!r} is not empty"]
+    return []
+
+
+def lease_form_problems(lease: object) -> List[str]:
+    """Where a lease the file gives, in its example or in the status's, is not of the form the file describes.
+
+    A lease of a drive is of a device that bears the prefix and the identifier of its ticket. A lease of a shutdown
+    is of a device that bears none, and is a release record exactly when no session holds it, which is when
+    its ticket, working directory and command are empty too.
+    """
+    if not isinstance(lease, dict):
+        return []
+    found: List[str] = []
+    device = str(lease.get(protocol.LEASE_DEVICE))
+    disposition = lease.get(protocol.LEASE_DISPOSITION)
+    if disposition == protocol.DISPOSITION_DELETE and device != protocol.DEVICE_PREFIX + str(lease.get(protocol.LEASE_TICKET)):
+        found.append("its device is not the prefix and its ticket's identifier")
+    if disposition == protocol.DISPOSITION_SHUTDOWN:
+        if device.startswith(protocol.DEVICE_PREFIX):
+            found.append(f"its disposition is {disposition!r} and its device bears the prefix")
+        empty = [lease.get(key) in ("", []) for key in (protocol.LEASE_SESSION, protocol.LEASE_TICKET, protocol.LEASE_CWD, protocol.LEASE_COMMAND)]
+        if any(empty) != all(empty):
+            found.append("its session, ticket, cwd and command are not all empty or all given")
     return found
 
 
@@ -1337,10 +1952,7 @@ def check_client_status(text: str) -> List[str]:
         if isinstance(slot, dict) and slot.get(protocol.SLOT_HOLDER) not in protocol.HOLDERS:
             found.append(f"status example holder: {slot.get(protocol.SLOT_HOLDER)!r} is none of {list(protocol.HOLDERS)}")
     for lease in members.get(protocol.STATUS_LEASES) or []:
-        if isinstance(lease, dict) and lease.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
-            lease.get(protocol.LEASE_TICKET)
-        ):
-            found.append("status example lease: its device is not the prefix and its ticket's identifier")
+        found.extend(f"status example lease: {problem}" for problem in lease_form_problems(lease))
         if isinstance(lease, dict) and lease.get(protocol.LEASE_DISPOSITION) not in protocol.DISPOSITIONS:
             found.append(
                 f"status example lease: its disposition {lease.get(protocol.LEASE_DISPOSITION)!r} is none of {list(protocol.DISPOSITIONS)}"
@@ -1361,13 +1973,16 @@ def check_client_status(text: str) -> List[str]:
 
 def check_client_reasons(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Reasons"), 5)
+    rows = first_table(section(text, "Reasons"), 8)
     phrases = {
         "outlasted the machine adapter's timeout": "sample timeout",
         "is not a wait or there is none": "behind",
         "is a wait": "behind the first",
         "the status shows the first ticket": "next poll",
         "is passed over": "passed over",
+        "that a lease keeps": "device held",
+        "that a ticket with a slot is starting": "device booting",
+        "has reached its deadline": "device ended",
     }
     doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "reason", found)
     code = {
@@ -1376,6 +1991,9 @@ def check_client_reasons(text: str) -> List[str]:
         "behind the first": protocol.REASON_BEHIND_THE_FIRST,
         "next poll": protocol.REASON_NEXT_POLL,
         "passed over": protocol.REASON_PASSED_OVER,
+        "device held": protocol.REASON_DEVICE_HELD,
+        "device booting": protocol.REASON_DEVICE_BOOTING,
+        "device ended": protocol.REASON_DEVICE_ENDED,
     }
     compare(found, "reason", doc, code)
     return found
@@ -1400,17 +2018,38 @@ STDOUT_RULES = {
     "a drive end prints none on stdout": "and a `drive end` prints none on stdout",
 }
 
+# What the same section says of the lines of a `drive attach`, in the words it says it in: the rule, and the words.
+# A case in `test_conformance_attach_verb` drives each, except that of what a boot wrote, which needs a client of its
+# own and is driven in `test_attach_process`.
+ATTACH_STDOUT_RULES = {
+    "the device line is the simulator's identifier as the listing gives it": (
+        "For a `drive attach`, `{device}` is the simulator's identifier, as the listing gives it"
+    ),
+    "the name line is the simulator's name": "`{name}` is the simulator's name",
+    "the lease line is its identifier too, which is the name the other verbs take": (
+        "`{lease}` is its identifier too, which is the name that `drive renew` and `drive end` take"
+    ),
+    "what the boot command wrote comes before the lines": "What the boot command wrote comes before the lines",
+    "a drive attach that is refused, gives up or whose boot failed prints no line": (
+        "A `drive attach` that is refused, that gives up, or whose boot exits with another status prints no line"
+    ),
+}
+
 
 def check_client_stdout(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stdout")
-    rows = first_table(block, 2)
-    phrases = {"`drive start`": "drive start", "`drive renew`": "drive renew"}
+    rows = first_table(block, 3)
+    phrases = {"`drive start`": "drive start", "`drive attach`": "drive attach", "`drive renew`": "drive renew"}
     doc = keyed([(by_phrase(r[0], phrases), tuple(spans(r[1]))) for r in rows], "stdout", found)
-    code = {"drive start": protocol.DRIVE_START_LINES, "drive renew": (protocol.LINE_DRIVE_DEADLINE,)}
+    code = {
+        "drive start": protocol.DRIVE_START_LINES,
+        "drive attach": protocol.DRIVE_ATTACH_LINES,
+        "drive renew": (protocol.LINE_DRIVE_DEADLINE,),
+    }
     compare(found, "stdout lines", doc, code)
     prose = flat(block)
-    for rule, words in STDOUT_RULES.items():
+    for rule, words in {**STDOUT_RULES, **ATTACH_STDOUT_RULES}.items():
         if words not in prose:
             found.append(f"the lines on stdout do not say that {rule}: {words!r}")
     return found
@@ -1419,13 +2058,16 @@ def check_client_stdout(text: str) -> List[str]:
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stderr")
-    rows = first_table(block, 9)
+    rows = first_table(block, 12)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
         "the first failed attempt": "ticket",
+        "in place of the waiting line": "unplaced waiting",
+        "in place of the line of its place": "unplaced ticket",
         "cannot be started": "cannot start",
         "ran over the run limit": "run limit",
+        "ran over its limit": "boot limit",
         "could not be put in the history": "not recorded",
         "found no live lease": "not live",
         "is still there after its sweep": "not ended",
@@ -1436,8 +2078,11 @@ def check_client_lines(text: str) -> List[str]:
         "ignored": protocol.LINE_IGNORED,
         "unconfigured": protocol.NOTICE_UNCONFIGURED,
         "ticket": protocol.LINE_TICKET,
+        "unplaced waiting": protocol.LINE_WAITING_UNPLACED,
+        "unplaced ticket": protocol.LINE_TICKET_UNPLACED,
         "cannot start": protocol.LINE_CANNOT_START,
         "run limit": protocol.LINE_RUN_LIMIT,
+        "boot limit": protocol.LINE_BOOT_LIMIT,
         "not recorded": protocol.LINE_NOT_RECORDED,
         "not live": protocol.LINE_NOT_LIVE,
         "not ended": protocol.LINE_NOT_ENDED,
@@ -1494,6 +2139,7 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_queue,
     check_client_devices,
     check_client_leases,
+    check_client_attach,
     check_client_sweep,
     check_client_exit_codes,
     check_client_stdout,

@@ -5,12 +5,23 @@ The real adapters run these as they would run the tool, by its name on the path,
 `Xcrun` is `xcrun simctl`, whose simulators are a JSON file, and `Ps` is `ps`, whose table is a file
 of lines. Each writes every call it gets down in a file, one call to a line.
 
-`xcrun` knows three calls, `simctl list devices --json`, `simctl delete IDENTIFIER` and `simctl create
-NAME TYPE RUNTIME`, which makes a simulator of the identifier `UDID-NAME` and prints it; any other
-exits 64.
+`xcrun` knows five calls, `simctl list devices --json`, `simctl delete IDENTIFIER`, `simctl shutdown
+IDENTIFIER`, `simctl bootstatus IDENTIFIER -b` and `simctl create NAME TYPE RUNTIME`, which makes a
+simulator of the identifier `UDID-NAME` and prints it; any other exits 64. A shutdown is the tool's own:
+it puts a simulator that is booted in the state `Shutdown`, fails with the tool's status 164 for one that
+is not or is not there, and shuts down every simulator that is booted when it is given `all` or
+`booted`, so that a call that did so shows in the world and not only in the calls. A `bootstatus` with
+the boot flag is the tool's own too: it puts a simulator that is shut down in the state `Booted` and
+leaves one that is booted as it is, and fails with the status 164 for one that is not there.
+
+The listing gives a simulator that has been booted the time of its last boot as `lastUsedAt`, as the
+listing of Xcode 27.2 does, and a simulator that never was has none: a boot that changes a simulator's
+state sets it, to a time later than any a boot set before, and a shutdown leaves it as it was. The call
+`xcrun hand-boot IDENTIFIER` is a person's boot, which only a test makes and the calls do not show: it
+sets the state `Booted` and the time as a boot does, and does the same to a simulator that is booted.
 
 A file that a test makes in a stand-in's directory changes the calls that follow, for `xcrun` of a
-kind of call, `list`, `delete` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
+kind of call, `list`, `delete`, `shutdown`, `bootstatus` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
 `<kind>.hang` makes it start a `sleep` of its own and wait for two minutes, writing its own process
 id and the `sleep`'s in `<kind>.pids`, and `<kind>.block` makes it wait until a file named `release`
 is there, which `release()` makes. A call that hangs ends by the timeout the adapter gives it, which
@@ -21,11 +32,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
 LAUNCHD = "    1 Mon Jan  1 00:00:00 2001 /sbin/launchd"  # a row of the table that is no emulator
+# The time a simulator that is added in the state `Booted` is listed as last booted at, unless the test says another.
+BOOTED_AT = "2026-12-01T10:00:00Z"
 
 _XCRUN = """#!/usr/bin/python3
 import json, os, subprocess, sys, time
@@ -72,7 +86,26 @@ def save(world):
     os.rename(path + "." + str(os.getpid()), path)
 
 
+def stamp():
+    tick = 0
+    if there("tick"):
+        with open(os.path.join(HOME, "tick")) as handle:
+            tick = int(handle.read())
+    tick += 1
+    write("tick", str(tick))
+    return "2026-12-01T11:%02d:%02dZ" % divmod(tick, 60)
+
+
 args = sys.argv[1:]
+if len(args) == 2 and args[0] == "hand-boot":
+    world = load()
+    for runtime in world["devices"].values():
+        for d in runtime:
+            if d["udid"] == args[1]:
+                d["state"] = "Booted"
+                d["lastUsedAt"] = stamp()
+    save(world)
+    sys.exit(0)
 note(json.dumps(args))
 if args == ["simctl", "list", "devices", "--json"]:
     misbehave("list")
@@ -82,6 +115,38 @@ elif len(args) == 3 and args[:2] == ["simctl", "delete"]:
     world = load()
     for runtime in world["devices"]:
         world["devices"][runtime] = [d for d in world["devices"][runtime] if d["udid"] != args[2]]
+    save(world)
+elif len(args) == 3 and args[:2] == ["simctl", "shutdown"]:
+    misbehave("shutdown")
+    world = load()
+    every = [d for runtime in world["devices"].values() for d in runtime]
+    if args[2] in ("all", "booted"):
+        for d in every:
+            if d["state"] == "Booted":
+                d["state"] = "Shutdown"
+    else:
+        found = [d for d in every if d["udid"] == args[2]]
+        if not found:
+            sys.stderr.write("Invalid device: " + args[2] + chr(10))
+            sys.exit(164)
+        if found[0]["state"] != "Booted":
+            sys.stderr.write("Unable to shutdown device in current state: " + found[0]["state"] + chr(10))
+            sys.exit(164)
+        found[0]["state"] = "Shutdown"
+    save(world)
+elif len(args) == 4 and args[:2] == ["simctl", "bootstatus"] and args[3] == "-b":
+    misbehave("bootstatus")
+    world = load()
+    found = [d for runtime in world["devices"].values() for d in runtime if d["udid"] == args[2]]
+    if not found:
+        sys.stderr.write("Invalid device: " + args[2] + chr(10))
+        sys.exit(164)
+    if found[0]["state"] == "Booted":
+        sys.stdout.write("Device already booted, nothing to do." + chr(10))
+    else:
+        found[0]["state"] = "Booted"
+        found[0]["lastUsedAt"] = stamp()
+        sys.stdout.write("Status=0, isTransitioning=NO" + chr(10))
     save(world)
 elif len(args) == 5 and args[:2] == ["simctl", "create"]:
     misbehave("create")
@@ -156,15 +221,51 @@ class Xcrun:
         assert isinstance(data, dict)
         return data
 
-    def add(self, name: str, udid: str) -> None:
-        """A simulator the listing shows from now on."""
+    def add(self, name: str, udid: str, state: str = "Shutdown", booted_at: Optional[str] = None) -> None:
+        """A simulator the listing shows from now on, in the state given, with `booted_at` for the time it was last
+        booted at: `BOOTED_AT` for one that is booted, none for any other, unless the test says, and none at all
+        when `booted_at` is an empty string."""
         world = self._world()
-        world["devices"][RUNTIME].append({"name": name, "udid": udid, "state": "Shutdown", "isAvailable": True})
+        entry = {"name": name, "udid": udid, "state": state, "isAvailable": True}
+        kept = (BOOTED_AT if state == "Booted" else "") if booted_at is None else booted_at
+        if kept:
+            entry["lastUsedAt"] = kept
+        world["devices"][RUNTIME].append(entry)
         self._save(world)
+
+    def give(self, udid: str, **fields: Any) -> None:
+        """Sets fields of the simulator's entry of the listing as they are given, and takes out one that is None, as a
+        listing of another version of the tool would give, or give differently, a field the tests read."""
+        world = self._world()
+        for items in world["devices"].values():
+            for item in items:
+                if item["udid"] == udid:
+                    for key, value in fields.items():
+                        if value is None:
+                            item.pop(key, None)
+                        else:
+                            item[key] = value
+        self._save(world)
+
+    def hand_boot(self, udid: str) -> None:
+        """Has a person boot the simulator, or use one that is booted: it is listed `Booted` with a later time, and
+        the calls do not show it."""
+        subprocess.run([os.path.join(self.bin, "xcrun"), "hand-boot", udid], check=True, capture_output=True)
+
+    def booted_ats(self) -> Dict[str, str]:
+        """The time each simulator that is still there is listed as last booted at, by its identifier, or an empty
+        string for one that has none."""
+        return {
+            item["udid"]: item.get("lastUsedAt", "") for items in self._world()["devices"].values() for item in items
+        }
 
     def devices(self) -> List[Tuple[str, str]]:
         """The name and the identifier of each simulator that is still there, in order."""
         return [(item["name"], item["udid"]) for items in self._world()["devices"].values() for item in items]
+
+    def states(self) -> Dict[str, str]:
+        """The state of each simulator that is still there, by its identifier."""
+        return {item["udid"]: item["state"] for items in self._world()["devices"].values() for item in items}
 
     def calls(self) -> List[List[str]]:
         """The arguments of each call the stand-in got, in order, after `xcrun`."""
@@ -177,6 +278,14 @@ class Xcrun:
     def deleted(self) -> List[str]:
         """The identifiers the calls to delete were given, in order."""
         return [call[2] for call in self.calls() if call[:2] == ["simctl", "delete"]]
+
+    def shut_down(self) -> List[str]:
+        """The targets the calls to shut down were given, in order: an identifier, or `all` or `booted`."""
+        return [call[2] for call in self.calls() if call[:2] == ["simctl", "shutdown"]]
+
+    def boots(self) -> List[str]:
+        """The identifiers the calls to boot were given, in order."""
+        return [call[2] for call in self.calls() if call[:2] == ["simctl", "bootstatus"]]
 
     def make(self, control: str) -> None:
         """Makes the file `control` in the stand-in's directory, as `list.fail` does."""

@@ -71,7 +71,8 @@ def _object(line: str) -> Optional[Dict[str, Any]]:
 
 
 class DeletionLog:
-    """Every deletion the broker started: when, which device of which tool, why and how it ended."""
+    """Every deletion and every shutdown the broker started: when, which device of which tool, why and how it
+    ended. A line says which of the two it is by its action; a line of any other action is passed over in reading."""
 
     def __init__(self, state_dir: str, kept: int = protocol.DELETION_LOG_KEPT) -> None:
         self._lines = _Lines(state_dir, protocol.DELETION_LOG_FILE, kept)
@@ -80,12 +81,21 @@ class DeletionLog:
     def path(self) -> str:
         return self._lines.path
 
-    def record(self, at: int, tool: str, device: str, reason: str, result: str, detail: Optional[str]) -> None:
-        """Logs one deletion, with what the tool said when it did not end well, and None otherwise."""
+    def record(
+        self,
+        at: int,
+        tool: str,
+        device: str,
+        reason: str,
+        result: str,
+        detail: Optional[str],
+        action: str = protocol.ACTION_DELETE,
+    ) -> None:
+        """Logs one deletion, or one shutdown, with what the tool said when it did not end well, and None otherwise."""
         self._lines.add(
             {
                 protocol.LOG_AT: at,
-                protocol.LOG_ACTION: protocol.ACTION_DELETE,
+                protocol.LOG_ACTION: action,
                 protocol.LOG_RESULT: result,
                 protocol.LOG_TOOL: tool,
                 protocol.LOG_DEVICE: device,
@@ -94,8 +104,8 @@ class DeletionLog:
             }
         )
 
-    def last_result(self, device: str) -> Optional[str]:
-        """How the latest logged deletion of the device ended, or None when none is logged or readable."""
+    def last_result(self, device: str, action: str = protocol.ACTION_DELETE) -> Optional[str]:
+        """How the latest logged deletion, or shutdown, of the device ended, or None when none is logged or readable."""
         try:
             lines = self._lines.read()
         except OSError as err:
@@ -105,7 +115,7 @@ class DeletionLog:
             entry = _object(line)
             if (
                 entry is not None
-                and entry.get(protocol.LOG_ACTION) == protocol.ACTION_DELETE
+                and entry.get(protocol.LOG_ACTION) == action
                 and entry.get(protocol.LOG_DEVICE) == device
                 and isinstance(entry.get(protocol.LOG_RESULT), str)
             ):

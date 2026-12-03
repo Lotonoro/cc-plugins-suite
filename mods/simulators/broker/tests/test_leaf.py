@@ -20,6 +20,7 @@ from broker.decisions import DecisionStore, LastDecision
 from broker.errors import FamilyError, StateError
 from broker.history import History, HistoryStore
 from broker.leaf import Admitted, TakeTimeLeaf, Waiting, queue_of
+from broker.leases import LeaseStore
 from broker.policy import Grant, Holder, Measured, Queue, Queued, Rules, Sample, TimedOut, Unmeasurable
 from broker.tests.support import (
     EPOCH,
@@ -53,6 +54,7 @@ class LeafCase(unittest.TestCase):
         self.decisions = DecisionStore(self.state)
         self.tickets = TicketStore(self.state)
         self.history = HistoryStore(self.state)
+        self.leases: Optional[LeaseStore] = None  # a test of the devices a ticket waits for sets it
         self.family: Optional[SpyFamily] = None
 
     def leaf(
@@ -69,7 +71,15 @@ class LeafCase(unittest.TestCase):
             self.machine.cpu = tuple(cpu)
         self.family = SpyFamily(self.lock, slots=slots, window=window, refuse_takes=refuse_takes)
         return TakeTimeLeaf(
-            self.family, settle, min_idle, self.machine, self.clock, self.decisions, self.tickets, self.history
+            self.family,
+            settle,
+            min_idle,
+            self.machine,
+            self.clock,
+            self.decisions,
+            self.tickets,
+            self.history,
+            self.leases,
         )
 
     def enter(self, leaf: TakeTimeLeaf, applicant: Applicant = APPLICANT) -> Ticket:
@@ -688,9 +698,16 @@ class QueueOfTest(unittest.TestCase):
         )
         self.assertEqual((got.waiting, dict(got.holders)), ((), {}))
 
-    def test_a_ticket_that_needs_no_slot_does_not_wait_for_one(self) -> None:
+    def test_a_ticket_that_needs_no_slot_is_queued_as_one_that_needs_none_and_the_core_places_it_nowhere(self) -> None:
         got = self.queue(Seen("a" * 12, True, a_record("a" * 12, needs_slot=False)))
-        self.assertEqual(got.waiting, ())
+        self.assertEqual(
+            got.waiting,
+            (Queued("a" * 12, protocol.CLASS_BATCH, "test", "s", "/p/.git", EPOCH - 100, EPOCH - 100, None, False),),
+        )
+
+    def test_the_device_a_ticket_names_goes_to_the_core_with_it(self) -> None:
+        got = self.queue(Seen("a" * 12, True, a_record("a" * 12, device="the-device")))
+        self.assertEqual([(t.id, t.device, t.needs_slot) for t in got.waiting], [("a" * 12, "the-device", True)])
 
     def test_a_granted_live_ticket_holds_its_slot_for_the_time_since_its_grant_and_names_itself(self) -> None:
         granted = a_record("c" * 12, slot=1, granted=EPOCH - 40, kind="drive")

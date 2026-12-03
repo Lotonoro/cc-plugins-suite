@@ -23,6 +23,14 @@ polled for `PASSED_OVER_SECONDS` is in no place of that order, and the ones behi
 client may be stopped, and nobody waits behind a ticket that cannot take its turn. The estimates play
 the same grants against the slots' holders and the history of run lengths.
 
+A ticket can name the device it is for, which an attach's does, and the core takes which devices are held
+as an input. A ticket that waits for a held device is in no place of the order, as one that is passed over
+is, and it waits for the holder alone, before any check of a slot or of the CPU: the others are placed,
+estimated and admitted as if it were not there, so a slot that is free does not wait for it. It keeps what
+its arrival gives it, so that when its device is free it is in the order again where that puts it. A ticket
+that needs no slot is in no place either, and is admitted at once when its device is free, whatever the
+slots, the settle time and the CPU are.
+
 After an admit the caller takes the slot, and the take can still find none free, as check 5 of
 LOCK-PROTOCOL.md section 3 says: `take_failed` is the decision then.
 
@@ -33,11 +41,18 @@ of a ticket of this state root that is dead, and no live lease names it. Every o
 one without the prefix is the user's, one whose ticket has no record here is another state root's,
 and one whose record, or whose lease's record, cannot be read counts as alive. Whether a lease is
 live is the lease's own say (`broker.leases`), so the decision and the lease store never differ.
+
+The decision also says what becomes of the leases of an attach, whose device exists already and is
+never deleted: a lease that is not live is released into a release record, and the device of a
+release record that is not live is shut down when it is booted and the listing gives the boot time the
+record kept, and the record cleared once it is not booted. A device that was booted again since is the
+user's: it is left booted and its record cleared. A device is shut down only through a release record
+that names it, by its identifier.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -96,8 +111,9 @@ class Decision:
 
 @dataclass(frozen=True)
 class Queued:
-    """A ticket waiting for a slot, as the order reads it; `arrived` and `polled`, the time of its
-    client's latest poll, are epoch seconds."""
+    """A ticket waiting, as the order reads it; `arrived` and `polled`, the time of its client's latest
+    poll, are epoch seconds. It waits for a slot unless `needs_slot` is false, and for the device it names,
+    if it names one, to be free."""
 
     id: str
     klass: str
@@ -106,6 +122,20 @@ class Queued:
     project: str
     arrived: int
     polled: int
+    device: Optional[str] = None
+    needs_slot: bool = True
+
+
+@dataclass(frozen=True)
+class Holding:
+    """What holds a device a ticket waits for: the `session` that holds it, and `until`, the epoch second its
+    lease runs to, or None when it holds the device through a ticket that has made no lease yet, since it is
+    starting the device. `ended` is true when the lease is past its deadline and no sweep has yet carried out
+    its end: the session is then gone, whatever it is called, and the device is held only until that sweep."""
+
+    session: str
+    until: Optional[int] = None
+    ended: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,14 +161,15 @@ class Holder:
 
 @dataclass(frozen=True)
 class Queue:
-    """What the order and the estimates read: the tickets waiting for a slot, the grants made,
-    the broker's ticket in each slot it holds (a slot held without one is held by the script), and
-    the lengths of the latest runs of each kind."""
+    """What the order and the estimates read: the tickets waiting, the grants made, the broker's ticket
+    in each slot it holds (a slot held without one is held by the script), the lengths of the latest runs
+    of each kind, and the devices that are held, by name."""
 
     waiting: Tuple[Queued, ...]
     grants: Tuple[Grant, ...]
     holders: Mapping[int, Holder]
     runs: Mapping[str, Tuple[int, ...]]
+    held_devices: Mapping[str, Holding] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -146,10 +177,11 @@ class Standing:
     """A ticket's place in the order, counted from 1, and its estimate in seconds (None: no estimate).
 
     `overdue` is true when the estimate is 0 and not because a slot is free: every slot is held, and
-    the run that frees first has held its slot past the median length of its kind's runs.
+    the run that frees first has held its slot past the median length of its kind's runs. A ticket that
+    waits for a held device, or that needs no slot, has no place and no estimate.
     """
 
-    place: int
+    place: Optional[int]
     estimate: Optional[int]
     overdue: bool = False
 
@@ -158,7 +190,9 @@ class Standing:
 class Row:
     """A waiting ticket with its place, the reason it waits and its estimate.
 
-    A ticket that is passed over has no place and no estimate, and its reason says so.
+    A ticket that is in no place of the order has no place and no estimate, and its reason says why:
+    `passed_over` is true when it is because its client has stopped polling, and the reason of a ticket
+    that waits for a held device names the holder.
     """
 
     ticket: Queued
@@ -166,6 +200,7 @@ class Row:
     reason: str
     estimate: Optional[int]
     overdue: bool = False
+    passed_over: bool = False
 
 
 def _wait(reason: str) -> Decision:
@@ -247,10 +282,42 @@ def is_passed_over(ticket: Queued, now: int) -> bool:
     return now - ticket.polled > protocol.PASSED_OVER_SECONDS
 
 
-def passed_over(queue: Queue, now: int) -> List[Queued]:
-    """The waiting tickets that are in no place of the order, the oldest first."""
+def holding_of(ticket: Queued, queue: Queue) -> Optional[Holding]:
+    """What holds the device the ticket waits for, or None when it names none or its device is free."""
+    return None if ticket.device is None else queue.held_devices.get(ticket.device)
+
+
+def device_held(queue: Queue, me: str) -> Optional[Holding]:
+    """What holds the device the ticket `me` waits for; None when it names none, its device is free, or
+    `me` is not in the queue."""
+    mine = _waiting(queue, me)
+    return None if mine is None else holding_of(mine, queue)
+
+
+def device_reason(holding: Holding) -> str:
+    """What a ticket says it waits for when something holds its device."""
+    if holding.ended:
+        return protocol.REASON_DEVICE_ENDED
+    if holding.until is None:
+        return protocol.REASON_DEVICE_BOOTING.format(session=holding.session)
+    return protocol.REASON_DEVICE_HELD.format(session=holding.session, deadline=holding.until)
+
+
+def _takes_a_turn(ticket: Queued, queue: Queue) -> bool:
+    """Whether the ticket waits for a slot and its device, if it names one, is free: whether it has a place
+    to be in the order, if its client is polling."""
+    return ticket.needs_slot and holding_of(ticket, queue) is None
+
+
+def unplaced(queue: Queue, now: int) -> List[Queued]:
+    """The waiting tickets that are in no place of the order, the oldest first: a ticket whose client has
+    stopped polling, one that waits for a device that is held, and one that needs no slot."""
     return sorted(
-        (ticket for ticket in queue.waiting if is_passed_over(ticket, now)),
+        (
+            ticket
+            for ticket in queue.waiting
+            if is_passed_over(ticket, now) or not _takes_a_turn(ticket, queue)
+        ),
         key=lambda ticket: (ticket.arrived, ticket.id),
     )
 
@@ -261,9 +328,12 @@ def order(queue: Queue, now: int) -> List[Queued]:
     A project or session that was never granted counts as granted before any that was. Each
     grant made here counts as the latest, so a project with three tickets takes its second turn
     after the other projects have had theirs. The grants of the ledger count whichever class they
-    were made to. A ticket that is passed over is not in the order, and takes no turn in it.
+    were made to. A ticket that is in no place, as `unplaced` lists them, is not in the order, and
+    takes no turn in it.
     """
-    waiting = [ticket for ticket in queue.waiting if not is_passed_over(ticket, now)]
+    waiting = [
+        ticket for ticket in queue.waiting if not is_passed_over(ticket, now) and _takes_a_turn(ticket, queue)
+    ]
     last_project: Dict[str, int] = {}
     last_session: Dict[str, int] = {}
     for grant in queue.grants:
@@ -380,10 +450,21 @@ def _place(ordered: Sequence[Queued], me: str) -> int:
 
 
 def standing(rules: Rules, held: Sequence[bool], queue: Queue, me: str, now: int) -> Standing:
-    """The place and estimate of the ticket `me`; one not in the queue, or passed over, stands behind all of it."""
+    """The place and estimate of the ticket `me`; one not in the queue, or passed over, stands behind all of it.
+
+    A ticket that waits for a held device, or needs no slot, has none of either.
+    """
+    mine = _waiting(queue, me)
+    if mine is not None and not _takes_a_turn(mine, queue):
+        return Standing(None, None)
     ordered = order(queue, now)
     estimate, overdue = _estimates(rules, held, queue, ordered).get(me, (None, False))
     return Standing(_place(ordered, me), estimate, overdue)
+
+
+def _waiting(queue: Queue, me: str) -> Optional[Queued]:
+    """The ticket `me` among those waiting, or None for one that is not there."""
+    return next((ticket for ticket in queue.waiting if ticket.id == me), None)
 
 
 def explain(
@@ -398,7 +479,9 @@ def explain(
 
     `sample` is the CPU reading the first ticket would meet. A ticket that is not first waits for
     the ones ahead of it, and for what the first waits for when that is the CPU. The tickets that
-    are passed over follow, with no place and no estimate, and the age of their last poll as the reason.
+    are in no place follow, the oldest first, with no place and no estimate: a ticket whose client has
+    stopped polling gives the age of its last poll as the reason, one that waits for a held device names
+    the holder, and one that needs no slot, with its device free, says its next poll decides.
     """
     ordered = order(queue, now)
     found = _estimates(rules, held, queue, ordered)
@@ -417,9 +500,19 @@ def explain(
             reason = first_waits_for
         estimate, overdue = found[ticket.id]
         rows.append(Row(ticket, place, reason, estimate, overdue))
-    for ticket in passed_over(queue, now):
-        rows.append(Row(ticket, None, protocol.REASON_PASSED_OVER.format(seconds=now - ticket.polled), None))
+    for ticket in unplaced(queue, now):
+        rows.append(
+            Row(ticket, None, _unplaced_reason(ticket, queue, now), None, passed_over=is_passed_over(ticket, now))
+        )
     return rows
+
+
+def _unplaced_reason(ticket: Queued, queue: Queue, now: int) -> str:
+    """What a ticket in no place of the order waits for: its client's poll, its device, or its next poll."""
+    if is_passed_over(ticket, now):
+        return protocol.REASON_PASSED_OVER.format(seconds=now - ticket.polled)
+    holding = holding_of(ticket, queue)
+    return protocol.REASON_NEXT_POLL if holding is None else device_reason(holding)
 
 
 def decide(
@@ -439,7 +532,17 @@ def decide(
     or not all digits; `now` is the epoch second; `sample` is the CPU reading, given only after
     this function has asked for it; `last_reason` is what the last decision says the first ticket
     waits for, when that decision is a wait. A ticket not in `queue` stands behind all of it.
+
+    A ticket whose device is held waits for the holder and for nothing else. One that needs no slot is
+    admitted once its device is free, and no check of a slot, the settle time or the CPU is made for it.
     """
+    mine = _waiting(queue, me)
+    if mine is not None:
+        holding = holding_of(mine, queue)
+        if holding is not None:
+            return _wait(device_reason(holding))
+        if not mine.needs_slot:
+            return Decision(Verdict.ADMIT, protocol.REASON_ADMITTED)
     shared = _shared_wait(rules, held, last_start, now)
     if shared is not None:
         return shared
@@ -462,13 +565,25 @@ def take_failed(rules: Rules) -> Decision:
 class Device:
     """A device a tool listed: the tool it belongs to, the name it bears and what the tool acts on it by.
 
-    The `handle` is the tool's own, and the decision never reads it: a simulator's identifier, or an
-    emulator's process id with the start time of that process.
+    The `handle` is the tool's own: a simulator's identifier, or an emulator's process id with the start
+    time of that process. The decision reads only a simulator's identifier from it, as `udid`, which the
+    lease of an attach names its device by, since a name is nobody's alone. `state` is the state the tool
+    listed the device in, and is empty for a tool that gives none. `booted_at` is the time the tool listed
+    the device as last booted, as the tool wrote it, and is empty for a tool or a device that gives none. It is
+    compared for being the same and never read as a time, and an empty one is the same as none, not even another
+    empty one.
     """
 
     tool: str
     name: str
     handle: Tuple[str, ...] = ()
+    state: str = ""
+    booted_at: str = ""
+
+    @property
+    def udid(self) -> str:
+        """The identifier a simulator is listed by, or an empty string for a device of another tool."""
+        return self.handle[0] if self.tool == protocol.TOOL_SIMCTL and len(self.handle) == 1 else ""
 
 
 class TicketState(Enum):
@@ -489,6 +604,33 @@ class Deletion:
 
 
 @dataclass(frozen=True)
+class Shutdown:
+    """A device to shut down, why, and the release record the decision found not live."""
+
+    device: Device
+    reason: str
+    lease: Lease
+
+
+@dataclass(frozen=True)
+class Release:
+    """A lease of an attach to release, and the device it keeps as the listing gave it: the release record keeps
+    the time the device was booted at, which is how a later sweep tells the boot it released from another."""
+
+    device: Device
+    lease: Lease
+
+
+@dataclass(frozen=True)
+class LeftBooted:
+    """A device whose release record is not live that is left booted, with the record: the time the listing gives
+    for its boot is not the one the record kept, or one of them is none."""
+
+    device: Device
+    lease: Lease
+
+
+@dataclass(frozen=True)
 class Removal:
     """A dead ticket whose device is gone: its record is to be removed, after its scratch directory.
 
@@ -502,17 +644,72 @@ class Removal:
 @dataclass(frozen=True)
 class SweepPlan:
     """What a sweep does: the devices to delete, the tickets to retire, the leases to clear, and the
-    devices it leaves only because a record cannot be read, which it says: a ticket's, or a lease's."""
+    devices it leaves only because a record cannot be read, which it says: a ticket's, or a lease's.
+    The leases of an attach that are not live are to be released, and the devices of the release records
+    that are not live are to be shut down, or left booted, with their records cleared, when they were
+    booted again."""
 
     deletions: Tuple[Deletion, ...]
     removals: Tuple[Removal, ...]
     unreadable: Tuple[Device, ...]
     clearances: Tuple[Lease, ...]
     unreadable_leases: Tuple[Device, ...]
+    releases: Tuple[Release, ...] = ()
+    shutdowns: Tuple[Shutdown, ...] = ()
+    left_booted: Tuple[LeftBooted, ...] = ()
 
 
 def _device_key(device: Device) -> Tuple[str, str, Tuple[str, ...]]:
     return (device.name, device.tool, device.handle)
+
+
+def _same_boot(device: Device, lease: Lease) -> bool:
+    """Whether the listing shows the device booted as it was when the release record was made: it gives a time
+    for the boot, the record kept one, and they are the same. A time that is not there is never the same."""
+    return bool(device.booted_at) and device.booted_at == lease.booted_at
+
+
+def _plan_attached(
+    listing: Sequence[Device], leases: Sequence[Lease], now: int
+) -> Tuple[List[Release], List[Shutdown], List[Lease], List[LeftBooted]]:
+    """What the sweep does with the leases of a shutdown, which name their device by its identifier.
+
+    A lease that is not live is released when its device is listed, whatever state the device is in, and
+    cleared when it is not: there is nothing left for a release record to keep booted. A release record
+    that is not live has its device shut down when the listing shows it booted and shows the boot the record
+    kept, and is cleared when the device is shut down or gone. A device that is booted and was booted at
+    another time, or at one the listing or the record does not give, was booted by someone after the release:
+    it is left booted, and its record is cleared. A device listed in any other state is left, and so is its
+    record, for the next sweep. No other device is shut down: the decision names a device only through a
+    release record. Returns the leases to release, the shutdowns, the records to clear and the devices left
+    booted.
+    """
+    by_udid: Dict[str, Device] = {}
+    for device in sorted(listing, key=_device_key):
+        if device.udid:
+            by_udid.setdefault(device.udid, device)
+    releases: List[Release] = []
+    shutdowns: List[Shutdown] = []
+    clearances: List[Lease] = []
+    left_booted: List[LeftBooted] = []
+    ours = [lease for lease in leases if lease.disposition == protocol.DISPOSITION_SHUTDOWN]
+    for lease in sorted(ours, key=lambda lease: (lease.device, lease.deadline)):
+        if lease.is_live(now):
+            continue
+        device = by_udid.get(lease.device)
+        if device is None:
+            clearances.append(lease)
+        elif lease.session:
+            releases.append(Release(device, lease))
+        elif device.state == protocol.STATE_BOOTED:
+            if _same_boot(device, lease):
+                shutdowns.append(Shutdown(device, protocol.SHUTDOWN_RELEASE_EXPIRED, lease))
+            else:
+                left_booted.append(LeftBooted(device, lease))
+                clearances.append(lease)
+        elif device.state == protocol.STATE_SHUTDOWN:
+            clearances.append(lease)
+    return releases, shutdowns, clearances, left_booted
 
 
 def plan_sweep(
@@ -530,13 +727,17 @@ def plan_sweep(
     and no lease that is live names it. A lease that is not live gives the reason, `drive end` for
     the device `ended` names and the lease's own deadline for any other, and the lease itself, so
     the one that carries the deletion out can read the record again first. A device whose lease
-    cannot be read is left, and so is its ticket: the record could be a live lease.
+    cannot be read is left, and so is its ticket: the record could be a live lease. A device of a
+    lease whose disposition is `shutdown` is never deleted, whatever the lease's state: it is not the
+    broker's to delete.
 
     A lease that is not live is cleared once nothing the listing holds bears its device's name, so
     that a deletion that failed keeps the lease the next sweep needs. A dead ticket is retired,
     record and scratch directory, when nothing the listing holds bears its name and no live lease
     names it: so a record outlasts its device, and a failed deletion keeps the record that the next
     sweep needs. `listing` must be one a tool gave whole, never what a failed call left.
+
+    The leases of a shutdown are those of an attach, and `_plan_attached` says what becomes of them.
     """
     leased: Dict[str, Lease] = {}
     for lease in leases.held:
@@ -544,6 +745,7 @@ def plan_sweep(
         if held is None or lease.deadline > held.deadline:
             leased[lease.device] = lease
     unreadable_leases = {record.name for record in leases.unreadable}
+    attached = {lease.device for lease in leases.held if lease.disposition == protocol.DISPOSITION_SHUTDOWN}
     deletions: List[Deletion] = []
     unreadable: List[Device] = []
     left_for_their_leases: List[Device] = []
@@ -560,17 +762,21 @@ def plan_sweep(
             lease = leased.get(device.name)
             if device.name in unreadable_leases:
                 left_for_their_leases.append(device)
+            elif device.udid and device.udid in attached:
+                continue  # an attach holds it, whatever it is called: it is not the broker's to delete
             elif lease is None:
                 deletions.append(Deletion(device, protocol.DELETION_DEAD_TICKET))
-            elif not lease.is_live(now):
+            elif lease.disposition == protocol.DISPOSITION_DELETE and not lease.is_live(now):
                 reason = protocol.DELETION_DRIVE_END if device.name == ended else protocol.DELETION_LEASE_EXPIRED
                 deletions.append(Deletion(device, reason, lease))
     listed = {device.name for device in listing}
     clearances = [
         lease
         for _, lease in sorted(leased.items())
-        if not lease.is_live(now) and lease.device not in listed
+        if lease.disposition == protocol.DISPOSITION_DELETE and not lease.is_live(now) and lease.device not in listed
     ]
+    releases, shutdowns, attach_clearances, left_booted = _plan_attached(listing, leases.held, now)
+    clearances = sorted([*clearances, *attach_clearances], key=lambda lease: (lease.device, lease.deadline))
     kept = {lease.ticket for lease in leases.held if lease.is_live(now)}
     kept.update(ticket for ticket in map(devices.ticket_of, unreadable_leases) if ticket is not None)
     removals = [
@@ -579,5 +785,12 @@ def plan_sweep(
         if state is TicketState.DEAD and ticket not in on_the_machine and ticket not in kept
     ]
     return SweepPlan(
-        tuple(deletions), tuple(removals), tuple(unreadable), tuple(clearances), tuple(left_for_their_leases)
+        tuple(deletions),
+        tuple(removals),
+        tuple(unreadable),
+        tuple(clearances),
+        tuple(left_for_their_leases),
+        tuple(releases),
+        tuple(shutdowns),
+        tuple(left_booted),
     )

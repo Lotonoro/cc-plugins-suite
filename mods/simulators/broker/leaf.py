@@ -13,6 +13,12 @@ caller with the ticket's. A take that finds no slot, though the checks passed, i
 other (check 5 of LOCK-PROTOCOL.md section 3): the process that failed is the one that keeps
 waiting, and its ticket stays first.
 
+A ticket can name the device it is for, and then the core is told which devices are held: by a lease,
+which holds its device to its deadline, and by a ticket that has its slot and so is starting the device.
+A ticket that needs no slot is cleared when the core admits it, and takes none: no grant, no history, no
+last start and no owner record are written for it, since they are the slot's. The leases are read only
+when a ticket that waits names a device, so a root whose leases cannot be read still runs what names none.
+
 The records are written in this order, all inside the one hold of the gate: the ticket's grant, the
 history's, the decision, then the family's `.last-start`, then the slot's owner record, which is the
 order LOCK-PROTOCOL.md section 2.3 gives for the two the script reads. A failure after the take
@@ -33,8 +39,22 @@ from broker.decisions import DecisionStore, LastDecision
 from broker.errors import StateError
 from broker.family import Family
 from broker.history import History, HistoryStore
+from broker.leases import Lease, LeaseStore
 from broker.machine import MachineAdapter
-from broker.policy import Grant, Holder, Queue, Queued, Rules, Standing, Verdict, decide, standing, take_failed
+from broker.policy import (
+    Grant,
+    Holder,
+    Holding,
+    Queue,
+    Queued,
+    Rules,
+    Standing,
+    Verdict,
+    decide,
+    device_held,
+    standing,
+    take_failed,
+)
 from broker.tickets import Applicant, Seen, Ticket, TicketRecord, TicketStore
 
 logger = logging.getLogger(__name__)
@@ -54,20 +74,33 @@ class Admitted:
 
 
 @dataclass(frozen=True)
+class Cleared:
+    """The checks passed for a ticket that needs no slot: it took none, and keeps its ticket.
+
+    `ticket` is the run's ticket, with its own descriptor, which the caller keeps for as long as the run
+    lasts and then closes.
+    """
+
+    ticket: Ticket
+
+
+@dataclass(frozen=True)
 class Waiting:
     """The reason the run waits, its ticket's place in the queue and its estimate: seconds, or None.
 
     `overdue` is true when the estimate is 0 because the holder that frees first is late, and no
-    slot is free.
+    slot is free. A ticket that waits for a device that is held has no place, and no estimate; `holding`
+    is then what holds the device.
     """
 
     reason: str
-    place: int
+    place: Optional[int]
     estimate: Optional[int]
     overdue: bool = False
+    holding: Optional[Holding] = None
 
 
-Attempt = Union[Admitted, Waiting]
+Attempt = Union[Admitted, Cleared, Waiting]
 
 
 def owner_record(applicant: Applicant, slot: int, at: int) -> str:
@@ -81,14 +114,40 @@ def owner_record(applicant: Applicant, slot: int, at: int) -> str:
     )
 
 
-def queue_of(seen: Sequence[Seen], history: History, held: Sequence[bool], now: int) -> Queue:
-    """What the core reads of the records: the live, readable tickets that wait for a slot, and
-    for each slot a ticket holds, how long it has held it.
+def devices_held(seen: Sequence[Seen], leases: Sequence[Lease], now: int) -> Dict[str, Holding]:
+    """The devices that something holds, by the device's name, and what holds each.
 
-    A ticket that is dead or cannot be read is not in it, and a ticket that needs no slot does not
-    wait for one. A slot held with no ticket of the broker's holding it is held by the script. The
-    core reads each waiting ticket's latest poll, and puts a ticket that has not polled for a while
-    in no place of the order.
+    A live ticket that has its slot and names a device is starting it, and holds it, for its session and to
+    no deadline. A lease holds its device to its deadline, for its session, and has ended once the deadline
+    has come, while its record is there for a sweep to carry out the end of. A release record has no session:
+    it holds nothing while it is live, for the next attach takes it over, and holds its device from its
+    deadline until a sweep has shut the device down and cleared it. The lease is what a device is said to be
+    held by when a ticket that is starting it is there too.
+    """
+    held: Dict[str, Holding] = {}
+    for found in seen:
+        record = found.record
+        if found.alive and isinstance(record, TicketRecord) and record.device is not None:
+            if record.slot is not None and record.granted is not None:
+                held[record.device] = Holding(record.session)
+    for lease in leases:
+        live = lease.is_live(now)
+        if lease.is_release and live:
+            continue
+        held[lease.device] = Holding(lease.session, lease.deadline, ended=not live)
+    return held
+
+
+def queue_of(
+    seen: Sequence[Seen], history: History, held: Sequence[bool], now: int, leases: Sequence[Lease] = ()
+) -> Queue:
+    """What the core reads of the records: the live, readable tickets that wait, for each slot a ticket
+    holds how long it has held it, and the devices that are held.
+
+    A ticket that is dead or cannot be read is not in it. A ticket that needs no slot is, for the core
+    puts it in no place of the order and admits it when its device is free. A slot held with no ticket of
+    the broker's holding it is held by the script. The core reads each waiting ticket's latest poll, and puts
+    a ticket that has not polled for a while in no place of the order.
     """
     waiting: List[Queued] = []
     holders: Dict[int, Holder] = {}
@@ -97,22 +156,41 @@ def queue_of(seen: Sequence[Seen], history: History, held: Sequence[bool], now: 
         if not found.alive or not isinstance(record, TicketRecord):
             continue
         if record.slot is None or record.granted is None:
-            if record.needs_slot:
-                waiting.append(
-                    Queued(
-                        record.id, record.klass, record.kind, record.session, record.project, record.arrived, record.polled
-                    )
+            waiting.append(
+                Queued(
+                    record.id,
+                    record.klass,
+                    record.kind,
+                    record.session,
+                    record.project,
+                    record.arrived,
+                    record.polled,
+                    record.device,
+                    record.needs_slot,
                 )
+            )
         elif record.slot < len(held):
             holders[record.slot] = Holder(record.kind, max(0, now - record.granted), record.id)
-    return Queue(tuple(waiting), history.grants, holders, history.runs)
+    return Queue(tuple(waiting), history.grants, holders, history.runs, devices_held(seen, leases, now))
+
+
+def _device_awaited(seen: Sequence[Seen]) -> bool:
+    """Whether a live ticket that has no slot yet names a device: the leases matter to a ticket like that."""
+    return any(
+        found.alive
+        and isinstance(found.record, TicketRecord)
+        and found.record.device is not None
+        and (found.record.slot is None or found.record.granted is None)
+        for found in seen
+    )
 
 
 class TakeTimeLeaf:
     """One admission attempt at a time, on the family it is given.
 
     The family is the one source of the slot count and the window: the core's rules take both from
-    it, with the two settings that are the core's alone.
+    it, with the two settings that are the core's alone. A leaf given no `leases` knows of no lease:
+    no device it is asked about is held by one.
     """
 
     def __init__(
@@ -125,6 +203,7 @@ class TakeTimeLeaf:
         decisions: DecisionStore,
         tickets: TicketStore,
         history: HistoryStore,
+        leases: Optional[LeaseStore] = None,
     ) -> None:
         self.family = family
         self.rules = Rules(
@@ -138,6 +217,7 @@ class TakeTimeLeaf:
         self.decisions = decisions
         self.tickets = tickets
         self.history = history
+        self.leases = leases
 
     def enter(self, applicant: Applicant) -> Ticket:
         """Makes the applicant's ticket, which puts it in the queue, blocking only on the gate.
@@ -149,18 +229,20 @@ class TakeTimeLeaf:
             return self.tickets.create(applicant, self.clock.now())
 
     def attempt(self, ticket: Ticket) -> Attempt:
-        """Makes one attempt for the ticket, which needs a slot, blocking only on the gate.
+        """Makes one attempt for the ticket, blocking only on the gate.
 
         The attempt is the poll of the ticket's client: it stamps the ticket with the time before it
         reads any record, so the ticket is never passed over at its own poll, and a ticket whose
-        client has stopped polling is.
+        client has stopped polling is. A ticket that needs a slot is admitted with one; a ticket that
+        needs none is cleared, and takes nothing.
         """
         with self.family.gate():
             held = self.family.probe_all()
             last_start = self.family.read_last_start()
             now = self.clock.now()
             ticket = self.tickets.record_poll(ticket, now)
-            queue = queue_of(self.tickets.scan(), self.history.read(), held, now)
+            seen = self.tickets.scan()
+            queue = queue_of(seen, self.history.read(), held, now, self._leases_read(seen))
             me = ticket.record.id
             first_waits_for = self._first_waits_for()
             decision = decide(self.rules, held, last_start, now, queue, me, None, first_waits_for)
@@ -169,13 +251,21 @@ class TakeTimeLeaf:
                 decision = decide(self.rules, held, last_start, now, queue, me, sample, first_waits_for)
             position = standing(self.rules, held, queue, me, now)
             if decision.verdict is Verdict.ADMIT:
+                if not ticket.record.needs_slot:
+                    return self._clear(ticket)
                 return self._admit(ticket, decision.reason, position)
-            return self._wait(decision.reason, position)
+            return self._wait(decision.reason, position, device_held(queue, me))
 
     def finish(self, ticket: Ticket, seconds: int) -> None:
         """Records that the run `ticket` was granted lasted `seconds`, blocking only on the gate."""
         with self.family.gate():
             self.history.add_run(ticket.record.kind, seconds)
+
+    def _leases_read(self, seen: Sequence[Seen]) -> Sequence[Lease]:
+        """The leases, when a ticket that waits names a device and the leaf has leases to read; else none."""
+        if self.leases is None or not _device_awaited(seen):
+            return ()
+        return self.leases.read().held
 
     def _first_waits_for(self) -> Optional[str]:
         """What the last decision says the first ticket waits for, when it is a wait.
@@ -212,8 +302,12 @@ class TakeTimeLeaf:
         logger.debug("[LEAF] admitted to slot %s", slot)
         return Admitted(slot, fd, granted)
 
-    def _wait(self, reason: str, position: Standing) -> Waiting:
+    def _clear(self, ticket: Ticket) -> Cleared:
+        logger.debug("[LEAF] cleared, with no slot taken")
+        return Cleared(ticket)
+
+    def _wait(self, reason: str, position: Standing, holding: Optional[Holding] = None) -> Waiting:
         if position.place == 1:
             self.decisions.write(LastDecision(protocol.DECISION_WAIT, reason, None, self.clock.now()))
         logger.debug("[LEAF] waiting at place %s: %s", position.place, reason)
-        return Waiting(reason, position.place, position.estimate, position.overdue)
+        return Waiting(reason, position.place, position.estimate, position.overdue, holding)

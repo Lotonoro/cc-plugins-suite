@@ -41,13 +41,17 @@ class ExitStatusTest(unittest.TestCase):
 
 
 class CommandLineTest(unittest.TestCase):
-    def test_the_wrapper_starts_isolated_with_the_package_then_the_limit_the_grace_and_the_command(
+    def test_the_wrapper_starts_isolated_with_the_package_then_the_limit_the_grace_the_line_and_the_command(
         self,
     ) -> None:
         argv = wrapper.argv(3600, 10, ["make", "-j", "4"], python="/usr/bin/python3")
         self.assertEqual(argv[:3], ["/usr/bin/python3", "-I", "-c"])
         self.assertEqual(argv[3], wrapper.BOOT)
-        self.assertEqual(argv[4:], [ROOT, "3600", "10", "make", "-j", "4"])
+        self.assertEqual(argv[4:], [ROOT, "3600", "10", protocol.LINE_RUN_LIMIT, "make", "-j", "4"])
+
+    def test_the_line_said_at_the_limit_is_the_one_the_caller_gives(self) -> None:
+        argv = wrapper.argv(120, 10, ["tool"], python="/usr/bin/python3", limit_line="over {limit}s")
+        self.assertEqual(argv[4:], [ROOT, "120", "10", "over {limit}s", "tool"])
 
     def test_the_boot_text_writes_no_bytecode_into_the_package(self) -> None:
         self.assertIn("sys.dont_write_bytecode = True", wrapper.BOOT)
@@ -138,9 +142,11 @@ class WrapperProcessTest(ClientCase):
             timeout=within,
         )
 
-    def spawn_wrapper(self, *command: str, limit: int = 0, grace: int = 1) -> "subprocess.Popen[str]":
+    def spawn_wrapper(
+        self, *command: str, limit: int = 0, grace: int = 1, line: str = protocol.LINE_RUN_LIMIT
+    ) -> "subprocess.Popen[str]":
         child = subprocess.Popen(
-            wrapper.argv(limit, grace, list(command)),
+            wrapper.argv(limit, grace, list(command), limit_line=line),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -262,6 +268,16 @@ class WrapperProcessTest(ClientCase):
             "sim-lock: command ran over the run limit of 2s and was killed; its simulator may still "
             "be booted, so delete it\n",
         )
+
+    def test_the_limit_message_is_the_line_the_caller_gave_with_the_limit_in_it(self) -> None:
+        child = self.spawn_wrapper(
+            *self.python(programs.IGNORE_TERM, self.path("pid")), limit=2, grace=1, line=protocol.LINE_BOOT_LIMIT
+        )
+        self.read_pid("pid")
+        _, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, protocol.EXIT_RUN_LIMIT)
+        self.assertEqual(err, protocol.LINE_BOOT_LIMIT.format(limit=2) + "\n")
+        self.assertNotIn("delete", err)
 
     def test_a_leader_that_ignores_term_is_killed_when_the_grace_period_ends(self) -> None:
         started = time.monotonic()

@@ -634,6 +634,28 @@ class SignalTest(PsStandIn):
         self.assertEqual(self.sent, [])
         self.assertFalse(os.path.exists(self.calls))
 
+    def test_an_emulator_is_never_shut_down_whatever_it_is_called_and_nothing_is_read_or_signalled(self) -> None:
+        """An emulator is deleted by stopping its process and is never shut down: the broker has no shutdown of one."""
+        for name in (NAME, "Pixel_8", ""):
+            with self.subTest(name=name):
+                got = self.adapter(self.verified()).shutdown(self.device(name=name))
+                self.assertIsInstance(got, Failure)
+                assert isinstance(got, Failure)
+                self.assertIn("refused", got.reason)
+        self.assertEqual(self.sent, [])
+        self.assertFalse(os.path.exists(self.calls))
+
+    def test_an_emulator_has_no_command_to_boot_it_whatever_it_is_called_and_nothing_is_read_or_signalled(self) -> None:
+        """An emulator is made by a run's command and never attached, so the broker boots none."""
+        for name in (NAME, "Pixel_8", ""):
+            with self.subTest(name=name):
+                got = self.adapter(self.verified()).boot_command(self.device(name=name))
+                self.assertIsInstance(got, Failure)
+                assert isinstance(got, Failure)
+                self.assertIn("refused", got.reason)
+        self.assertEqual(self.sent, [])
+        self.assertFalse(os.path.exists(self.calls))
+
 
 class WhatIsReadTest(unittest.TestCase):
     def test_the_adapter_reads_the_process_table_as_ps_prints_it_by_its_name_on_the_path(self) -> None:
