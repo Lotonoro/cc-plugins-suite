@@ -14,7 +14,7 @@ it is still there after a sixth more.
 
 The table is read as `ps -axww -o pid=,lstart=,command=` prints it, one process to a line, its
 command with the arguments joined by spaces. So an emulator is found when its executable's path has
-none: the first word of its command is `emulator` or `qemu-system-` and something, by any path.
+none: the first word of its command, by any path, starts with `emulator` or `qemu-system-`.
 """
 
 from __future__ import annotations
@@ -30,10 +30,20 @@ from broker.devicetools import Deleted, Failure, Listing, failure_of, refusal
 from broker.policy import Device
 
 PS = ("ps",)
+LIST = ("-axww", "-o", "pid=,lstart=,command=")
 _POLL_SECONDS = 0.1
 # The first word of an emulator's command is its executable, by whatever path and under either name
-# the launcher and the machine it starts go by; then any arguments, then `-avd` and the name.
-_EMULATOR = re.compile(r"^(?:\S*/)?(?:emulator[\w.-]*|qemu-system-[\w.-]+)(?:\s+\S+)*?\s+-avd\s+(?P<name>\S+)(?:\s|$)")
+# the launcher and the machine it starts go by, each with anything after it that a file name has; then
+# any arguments, then the option that names the virtual device, and the name.
+COMMANDS = ("emulator", "qemu-system-")
+AVD_OPTION = "-avd"
+_EMULATOR = re.compile(
+    r"^(?:\S*/)?(?:"
+    + "|".join(re.escape(name) for name in COMMANDS)
+    + r")[\w.-]*(?:\s+\S+)*?\s+"
+    + re.escape(AVD_OPTION)
+    + r"\s+(?P<name>\S+)(?:\s|$)"
+)
 
 
 def _exists(pid: int) -> bool:
@@ -99,7 +109,7 @@ class Emulators:
 
     def list(self) -> Union[Listing, Failure]:
         """Every emulator the process table shows, whatever its name, or why it could not be read."""
-        result = tools.run([*self.ps, "-axww", "-o", "pid=,lstart=,command="], self.list_seconds)
+        result = tools.run([*self.ps, *LIST], self.list_seconds)
         failure = failure_of(result, self.ps[0])
         if failure is not None:
             return failure

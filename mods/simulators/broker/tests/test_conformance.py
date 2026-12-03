@@ -17,6 +17,7 @@ carries over from `sim-lock.sh`.
   `StatusObjectCase` does the same for the object `status --json` prints.
 - The devices add `ScratchDirectoryCase`, for what needs no process, and `DevicesCase`, which runs
   the real client and wrapper on macOS and reads what the command was handed.
+- The sweep's cases are in `test_conformance_sweep`, which reads the same two files through `Docs`.
 
 The unmeasurable-idle fallback is decided and final (pango PR #546, 68e6e8af). Its case carries no
 provisional marker, and the file's own text is checked for none.
@@ -54,6 +55,7 @@ from broker.scratch import Scratch
 from broker.settings import Config, load_config
 from broker.stateroot import open_root
 from broker.status import status
+from broker.sweep import NoLeases, Sweep
 from broker.tests import programs
 from broker.tests.conformance import (
     CLIENT_CHECKS,
@@ -273,6 +275,114 @@ class Docs:
     def handed_variables() -> List[str]:
         """The variables the command of a run is handed, in the order the file lists them."""
         return Docs.fields(Docs.DEVICES)
+
+    SWEEP = "The sweep"
+
+    @staticmethod
+    def sweep_text() -> str:
+        """The prose of the sweep's section, on one line."""
+        return flat(section(CLIENT_TEXT, Docs.SWEEP))
+
+    @staticmethod
+    def sweep_match(pattern: str) -> "re.Match[str]":
+        found = re.search(pattern, Docs.sweep_text())
+        assert found is not None, f"the sweep's section has nothing like {pattern!r}"
+        return found
+
+    @staticmethod
+    def sweep_wait() -> int:
+        """The seconds the `sweep` verb waits for the lock of a sweep that is running."""
+        return int(Docs.sweep_match(r"waits for the lock for up to (\d+) seconds").group(1))
+
+    @staticmethod
+    def sweep_lock() -> str:
+        """The lock a sweep holds, as a path in the state root."""
+        return Docs.sweep_match(r"holds the flock on `([^`]+)`").group(1)
+
+    @staticmethod
+    def listing_seconds() -> int:
+        """The seconds a listing is given."""
+        return int(Docs.sweep_match(r"a listing after (\d+) seconds").group(1))
+
+    @staticmethod
+    def deletion_seconds() -> int:
+        """The seconds a deletion is given."""
+        return int(Docs.sweep_match(r"deletion after (\d+) seconds").group(1))
+
+    @staticmethod
+    def sweep_commands() -> Tuple[List[str], List[str], List[str]]:
+        """The words of the commands that list the simulators, list the processes and delete a simulator."""
+        listing = Docs.sweep_match(r"`(xcrun simctl [^`]+)` lists the simulators, and `(ps [^`]+)` lists the processes")
+        deleting = Docs.sweep_match(r"deleted by `([^`]+)` with the identifier")
+        return listing.group(1).split(), listing.group(2).split(), deleting.group(1).split()
+
+    @staticmethod
+    def emulator_command() -> Tuple[Tuple[str, str], str]:
+        """What the command of an emulator starts with, and the option that is followed by its device's name."""
+        found = Docs.sweep_match(
+            r"starts with `([^`]+)` or `([^`]+)`, by whatever path, and has `([^`]+)` and then the device's name"
+        )
+        return (found.group(1), found.group(2)), found.group(3)
+
+    @staticmethod
+    def sweep_option() -> str:
+        """The option the `sweep` verb takes, which makes it skip a sweep that is running instead of waiting."""
+        for row in first_table(section(CLIENT_TEXT, "Verbs")):
+            if span_of(row[0]).split()[0] == protocol.VERB_SWEEP:
+                found = re.search(r"\[(--[a-z-]+)\]", span_of(row[0]))
+                assert found is not None, "the sweep verb takes no option"
+                return found.group(1)
+        raise AssertionError("the verbs have no sweep")
+
+    @staticmethod
+    def root_path(phrase: str) -> str:
+        """The path in the state root whose "What it is" cell holds `phrase`."""
+        for row in first_table(section(CLIENT_TEXT, "The state root")):
+            if phrase in row[1]:
+                return span_of(row[0])
+        raise AssertionError(f"the state root's paths have none with {phrase!r}")
+
+    @staticmethod
+    def sweep_steps() -> Tuple[int, int, int, int]:
+        """The base of the `sweep` verb's codes, and what a listing, a deletion and a record that did not finish add."""
+        for row in first_table(section(CLIENT_TEXT, "Exit codes")):
+            if re.fullmatch(r"\d+ to \d+", row[0]):
+                found = [
+                    re.search(pattern, row[1])
+                    for pattern in (
+                        r"did not finish: (\d+) plus",
+                        r"plus (\d+) when a listing",
+                        r"plus (\d+) when a deletion",
+                        r"plus (\d+) when a record",
+                    )
+                ]
+                numbers = [int(match.group(1)) for match in found if match is not None]
+                assert len(numbers) == 4, "the sweep's row of exit codes does not give its steps"
+                return numbers[0], numbers[1], numbers[2], numbers[3]
+        raise AssertionError("the exit codes have no row of a range")
+
+    @staticmethod
+    def event(phrase: str) -> str:
+        """The event of the sweep log whose "When" cell holds `phrase`."""
+        for row in tables(section(CLIENT_TEXT, "The sweep log"))[1]:
+            if phrase in row[1]:
+                return span_of(row[0])
+        raise AssertionError(f"the sweep log's events have no row with {phrase!r}")
+
+    @staticmethod
+    def log_kept(title: str) -> int:
+        """How many lines the log of the section `title` keeps."""
+        found = re.search(r"latest (\d+) lines", flat(section(CLIENT_TEXT, title)))
+        assert found is not None, f"{title!r} does not say how many lines it keeps"
+        return int(found.group(1))
+
+    @staticmethod
+    def pid_form() -> str:
+        """What the detail of a start begins with, before the process id."""
+        for row in tables(section(CLIENT_TEXT, "The sweep log"))[0]:
+            if span_of(row[0]) == protocol.LOG_DETAIL:
+                return spans(row[1])[1]
+        raise AssertionError("the sweep log lists no detail")
 
     @staticmethod
     def client_exit_code(phrase: str) -> int:
@@ -501,6 +611,43 @@ CLIENT_CHANGES = (
     ("a variable the command is handed", "| `CLAUDE_SIMULATORS_SCRATCH` |", "| `CLAUDE_SIMULATORS_SCRATCH_DIR` |", "handed variables"),
     ("the prefix in its variable's row", "the prefix, `claude-sim-` |", "the prefix, `claude-sims-` |", "device prefix"),
     ("what makes a run exit 78", "or a ticket's scratch directory cannot be made", "or a ticket's directory cannot be made", "exit 78"),
+    ("a path of the sweep that joined version 1", "`state/sweep.lock`, `state/deletions.log` and `state/sweep.log`, which the sweep keeps", "`state/sweep.lock` and `state/sweep.log`, which the sweep keeps", "joined in version 1"),
+    ("the sweep verb", "| `sweep [--no-wait]` |", "| `sweeper [--no-wait]` |", "verb"),
+    ("the sweep verb's option", "`sweep [--no-wait]`", "`sweep [--nowait]`", "sweep option"),
+    ("how long the sweep verb waits, in its row", "waits up to 60 seconds for a sweep that is running", "waits up to 30 seconds for a sweep that is running", "sweep wait"),
+    ("the sweep lock's path in the root", "| `state/sweep.lock` |", "| `state/sweeping.lock` |", "root path"),
+    ("the deletion log's path in the root", "| `state/deletions.log` |", "| `state/deleted.log` |", "root path"),
+    ("the sweep log's path in the root", "| `state/sweep.log` |", "| `state/sweeps.log` |", "root path"),
+    ("the codes of a sweep that left steps undone", "| 81 to 87 |", "| 81 to 86 |", "sweep exit codes"),
+    ("the code of a sweep that did not run", "| 88 |", "| 89 |", "EXIT_SWEEP_NOT_RUN"),
+    ("the base of a sweep's codes", "did not finish: 80 plus 1", "did not finish: 70 plus 1", "sweep step"),
+    ("the bit of a listing that failed", "plus 1 when a listing failed", "plus 8 when a listing failed", "sweep step"),
+    ("the bit of a deletion that did not happen", "plus 2 when a deletion", "plus 3 when a deletion", "sweep step"),
+    ("the bit of a record that stayed", "plus 4 when a record", "plus 5 when a record", "sweep step"),
+    ("the code of a sweep that finished no step", "finished none of them and exits 87", "finished none of them and exits 86", "sweep step"),
+    ("the lock a sweep holds", "holds the flock on `state/sweep.lock`", "holds the flock on `state/sweep.flock`", "sweep lock"),
+    ("how long the sweep verb waits for the lock", "waits for the lock for up to 60 seconds", "waits for the lock for up to 30 seconds", "sweep wait"),
+    ("the time a listing is given", "a listing after 10 seconds", "a listing after 20 seconds", "sweep listing timeout"),
+    ("the time a deletion is given", "deletion after 60 seconds", "deletion after 90 seconds", "sweep deletion timeout"),
+    ("the command that lists simulators", "`xcrun simctl list devices --json`", "`xcrun simctl list --json`", "sweep listing"),
+    ("the command that lists processes", "`ps -axww -o pid=,lstart=,command=`", "`ps -axww -o pid=,command=`", "sweep listing"),
+    ("the command that deletes a simulator", "deleted by `xcrun simctl delete`", "deleted by `xcrun simctl erase`", "sweep deletion"),
+    ("what the command of an emulator starts with", "`emulator` or `qemu-system-`, by whatever path", "`emulator` or `qemu-system`, by whatever path", "emulator command"),
+    ("the option that names an emulator's device", "and has `-avd` and then the device's name", "and has `-name` and then the device's name", "emulator command"),
+    ("the lines the deletion log keeps", "the latest 1000 lines", "the latest 500 lines", "deletion log kept"),
+    ("a field of the deletion log", "| `action` |", "| `kind` |", "deletion log fields"),
+    ("a result of a deletion", "`deleted`, `failed` or `timed out`", "`deleted`, `failed` or `timeout`", "deletion log field 'result'"),
+    ("a tool of a deletion", "`simctl` for a simulator, `emulator` for an emulator", "`simctl` for a simulator, `avd` for an emulator", "deletion log field 'tool'"),
+    ("when a deletion's detail is null", "and `null` for one that did", "and empty for one that did", "detail does not say"),
+    ("a reason of a deletion", "| `dead ticket` |", "| `dead run` |", "deletion reasons"),
+    ("the reason of a retry", "| `retry` |", "| `again` |", "deletion reasons"),
+    ("a line of the deletion log's example", "\"reason\": \"retry\"", "\"reason\": \"retried\"", "deletion log example"),
+    ("the lines the sweep log keeps", "the latest 200 lines", "the latest 100 lines", "sweep log kept"),
+    ("a field of the sweep log", "| `event` |", "| `kind` |", "sweep log fields"),
+    ("an event of the sweep log", "| `sweep started` |", "| `sweep begun` |", "sweep events"),
+    ("another event of the sweep log", "| `record unreadable` |", "| `record bad` |", "sweep events"),
+    ("the form of the detail of a start", "for `sweep started`, `pid=` and the process id", "for `sweep started`, `process=` and the process id", "sweep log's detail"),
+    ("a line of the sweep log's example", "\"detail\": \"pid=41377\"", "\"detail\": \"41377\"", "sweep log example"),
 )  # fmt: skip
 
 
@@ -1530,12 +1677,16 @@ class RecordsCase(ConformanceCase):
         self.assertEqual(list(data), Docs.fields("A ticket"))
         self.assertEqual((data[protocol.TICKET_SLOT], data[protocol.TICKET_GRANTED]), (got.slot, EPOCH + 1))
 
-    def test_the_record_of_a_dead_ticket_stays(self) -> None:
-        ticket = self.leaf().enter(APPLICANT)
+    def test_the_record_of_a_dead_ticket_stays_until_a_sweep_retires_it(self) -> None:
+        root = open_root(os.path.join(self.dir, "root"), 12)
+        ticket = root.leaf(self.machine, self.clock).enter(APPLICANT)
         os.close(ticket.fd)  # the maker ends
         self.assertTrue(os.path.exists(ticket.path))
-        (seen,) = self.tickets.scan()
+        (seen,) = root.tickets().scan()
         self.assertFalse(seen.alive)
+        parent = os.path.join("/tmp", os.path.basename(self.dir), "scratch")  # where the ticket's directory would be
+        self.assertEqual(Sweep(root, self.clock, (), NoLeases(), scratch_parent=parent).run(0).code, 0)
+        self.assertFalse(os.path.exists(ticket.path))
 
     def test_the_history_has_the_files_fields_and_keeps_the_files_numbers(self) -> None:
         os.makedirs(self.state, exist_ok=True)

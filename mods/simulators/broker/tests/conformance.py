@@ -20,7 +20,7 @@ import os
 import re
 from typing import Callable, Dict, List, Mapping, Sequence, Tuple
 
-from broker import machine, protocol
+from broker import emulators, machine, protocol, simctl
 from broker.family import Family
 
 DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -462,9 +462,15 @@ def check_client_version(text: str) -> List[str]:
 
 def check_client_verbs(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Verbs"), 4)
+    rows = first_table(section(text, "Verbs"), 5)
     usage = {span_of(row[0]).split()[0]: row for row in rows}
-    code_verbs = {protocol.VERB_RUN, protocol.VERB_CONFIGURE, protocol.VERB_STATUS, protocol.VERB_HELP}
+    code_verbs = {
+        protocol.VERB_RUN,
+        protocol.VERB_CONFIGURE,
+        protocol.VERB_STATUS,
+        protocol.VERB_SWEEP,
+        protocol.VERB_HELP,
+    }
     compare(found, "verb", {v: True for v in usage}, {v: True for v in code_verbs})
     if protocol.VERB_CONFIGURE in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_CONFIGURE][0])))
@@ -473,6 +479,13 @@ def check_client_verbs(text: str) -> List[str]:
     if protocol.VERB_STATUS in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_STATUS][0])))
         compare(found, "status option", {o: True for o in options}, {protocol.STATUS_JSON_OPTION: True})
+    if protocol.VERB_SWEEP in usage:
+        options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_SWEEP][0])))
+        compare(found, "sweep option", {o: True for o in options}, {protocol.SWEEP_NO_WAIT_OPTION: True})
+        waits = re.search(r"waits up to (\d+) seconds", usage[protocol.VERB_SWEEP][1])
+        if waits is None:
+            raise Missing("the sweep verb's row does not say how long it waits")
+        compare(found, "sweep wait", {"seconds": int(waits.group(1))}, {"seconds": protocol.SWEEP_WAIT_SECONDS})
     if protocol.VERB_HELP in usage:
         compare(
             found,
@@ -515,7 +528,7 @@ def check_client_environment(text: str) -> List[str]:
 
 def check_client_root(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "The state root"), 6)
+    rows = first_table(section(text, "The state root"), 9)
     code = {
         protocol.CONFIG_FILE,
         f"{protocol.FAMILY_DIRECTORY}/{protocol.FAMILY_FILE}",
@@ -523,6 +536,9 @@ def check_client_root(text: str) -> List[str]:
         f"{protocol.STATE_DIRECTORY}/{protocol.LAST_DECISION_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.TICKETS_DIRECTORY}",
         f"{protocol.STATE_DIRECTORY}/{protocol.HISTORY_FILE}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOCK_FILE}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.DELETION_LOG_FILE}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOG_FILE}",
     }
     compare(found, "root path", {span_of(r[0]): True for r in rows}, {p: True for p in code})
     return found
@@ -537,12 +553,41 @@ def check_client_exit_codes(text: str) -> List[str]:
         "ran over the run limit": "EXIT_RUN_LIMIT",
         "other than a missing file": "EXIT_CANNOT_EXECUTE",
         "a file is missing": "EXIT_NOT_FOUND",
+        "ran no sweep": "EXIT_SWEEP_NOT_RUN",
     }
-    table = first_table(section(text, "Exit codes"), 9)
+    table = first_table(section(text, "Exit codes"), 11)
     found = exit_codes(table, phrases, "exit")
     config = [row for row in table if row[0] == str(protocol.EXIT_CONFIG)]
     if config and "scratch directory cannot be made" not in config[0][1]:
         found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a scratch directory that cannot be made")
+    found.extend(_sweep_exit_codes(table))
+    return found
+
+
+def _sweep_exit_codes(table: Sequence[Row]) -> List[str]:
+    """The one row that gives a range of codes, the sweep's, against the steps the code gives bits to."""
+    found: List[str] = []
+    ranges = [row for row in table if re.fullmatch(r"\d+ to \d+", row[0])]
+    if len(ranges) != 1:
+        raise Missing(f"one row of a range of codes was expected, and {len(ranges)} found")
+    row = ranges[0]
+    low, high = (int(number) for number in row[0].split(" to "))
+    everything = protocol.EXIT_SWEEP + sum(protocol.SWEEP_STEPS)
+    compare(found, "sweep exit codes", {"range": (low, high)}, {"range": (protocol.EXIT_SWEEP + 1, everything)})
+    stated = {
+        "base": (r"did not finish: (\d+) plus", protocol.EXIT_SWEEP),
+        "listing": (r"plus (\d+) when a listing", protocol.STEP_LISTING),
+        "deletions": (r"plus (\d+) when a deletion", protocol.STEP_DELETIONS),
+        "removals": (r"plus (\d+) when a record", protocol.STEP_REMOVALS),
+        "nothing finished": (r"exits (\d+)$", everything),
+    }
+    doc: Dict[str, object] = {}
+    for name, (pattern, _) in stated.items():
+        number = re.search(pattern, row[1])
+        if number is None:
+            raise Missing(f"the sweep's row of exit codes gives no number for its {name}")
+        doc[name] = int(number.group(1))
+    compare(found, "sweep step", doc, {name: number for name, (_, number) in stated.items()})
     return found
 
 
@@ -586,6 +631,55 @@ def check_client_devices(text: str) -> List[str]:
     for row in rows:
         if span_of(row[0]) == protocol.VARIABLE_DEVICE_PREFIX and spans(row[1]) != [protocol.DEVICE_PREFIX]:
             found.append(f"the row of {protocol.VARIABLE_DEVICE_PREFIX} gives {spans(row[1])}, not the device prefix")
+    return found
+
+
+def check_client_sweep(text: str) -> List[str]:
+    found: List[str] = []
+    prose = flat(section(text, "The sweep"))
+    stated: Dict[str, Tuple[str, object]] = {
+        "lock": (r"holds the flock on `([^`]+)`", f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOCK_FILE}"),
+        "wait": (r"waits for the lock for up to (\d+) seconds", protocol.SWEEP_WAIT_SECONDS),
+        "listing timeout": (r"a listing after (\d+) seconds", protocol.LISTING_TIMEOUT_SECONDS),
+        "deletion timeout": (r"a deletion after (\d+) seconds", protocol.DELETION_TIMEOUT_SECONDS),
+    }
+    doc: Dict[str, object] = {}
+    for name, (pattern, wanted) in stated.items():
+        number = re.search(pattern, prose)
+        if number is None:
+            raise Missing(f"the sweep says nothing like {pattern!r}")
+        doc[name] = int(number.group(1)) if isinstance(wanted, int) else number.group(1)
+    compare(found, "sweep", doc, {name: wanted for name, (_, wanted) in stated.items()})
+    listing = re.search(r"`(xcrun simctl [^`]+)` lists the simulators, and `(ps [^`]+)` lists the processes", prose)
+    if listing is None:
+        raise Missing("the sweep does not name the commands that list the devices")
+    compare(
+        found,
+        "sweep listing",
+        {"simulators": listing.group(1), "processes": listing.group(2)},
+        {
+            "simulators": " ".join([*simctl.COMMAND, *simctl.LIST]),
+            "processes": " ".join([*emulators.PS, *emulators.LIST]),
+        },
+    )
+    deleting = re.search(r"deleted by `([^`]+)` with the identifier", prose)
+    if deleting is None:
+        raise Missing("the sweep does not name the command that deletes a simulator")
+    compare(
+        found,
+        "sweep deletion",
+        {"simulator": deleting.group(1)},
+        {"simulator": " ".join([*simctl.COMMAND, simctl.DELETE])},
+    )
+    emulator = re.search(r"starts with `([^`]+)` or `([^`]+)`, by whatever path, and has `([^`]+)` and then the device's name", prose)
+    if emulator is None:
+        raise Missing("the sweep does not say what the command of an emulator is")
+    compare(
+        found,
+        "emulator command",
+        {"names": emulator.group(1, 2), "option": emulator.group(3)},
+        {"names": emulators.COMMANDS, "option": emulators.AVD_OPTION},
+    )
     return found
 
 
@@ -734,6 +828,112 @@ def check_client_history(text: str) -> List[str]:
     grants = fields.get(protocol.HISTORY_GRANTS)
     if grants is not None and spans(grants[1]) != list(protocol.GRANT_KEYS):
         found.append(f"a grant is listed as {spans(grants[1])}, and the code writes {list(protocol.GRANT_KEYS)}")
+    return found
+
+
+def _example_lines(block: str, what: str) -> List[object]:
+    """The lines of the JSON example in `block`, each parsed; the example holds one object to a line."""
+    example = re.search(r"```json\n(.*?)\n```", block, re.DOTALL)
+    if example is None:
+        raise Missing(f"{what} has no example")
+    lines: List[object] = []
+    for line in example.group(1).splitlines():
+        try:
+            lines.append(json.loads(line))
+        except ValueError as err:
+            raise Missing(f"a line of the example of {what} is not JSON: {err}") from err
+    return lines
+
+
+def _log_lines(
+    found: List[str], what: str, lines: Sequence[object], keys: Sequence[str], allowed: Mapping[str, Sequence[str]]
+) -> None:
+    """Notes each line of a log's example whose keys are not the code's, or whose value is not one the file lists."""
+    for number, line in enumerate(lines, 1):
+        if not isinstance(line, dict) or list(line) != list(keys):
+            shown = list(line) if isinstance(line, dict) else line
+            found.append(f"{what} example, line {number}: its keys are {shown!r}, and the code's {list(keys)}")
+            continue
+        for key, values in allowed.items():
+            if line[key] not in values:
+                found.append(f"{what} example, line {number}: {key} {line[key]!r} is none of {list(values)}")
+
+
+def check_client_deletion_log(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "The deletion log")
+    parts = tables(block)
+    if len(parts) < 2:
+        raise Missing(f"two tables were expected, and {len(parts)} found")
+    fields = {span_of(row[0]): row for row in parts[0]}
+    if list(fields) != list(protocol.DELETION_KEYS):
+        found.append(f"deletion log fields are listed as {list(fields)}, and the code writes {list(protocol.DELETION_KEYS)}")
+    for field, wanted in (
+        (protocol.LOG_ACTION, [protocol.ACTION_DELETE]),
+        (protocol.LOG_RESULT, list(protocol.DELETION_RESULTS)),
+        (protocol.LOG_TOOL, list(protocol.TOOLS)),
+    ):
+        if field in fields and spans(fields[field][1]) != wanted:
+            found.append(f"the deletion log field {field!r} says {spans(fields[field][1])}, and the code {wanted}")
+    detail = fields.get(protocol.LOG_DETAIL)
+    if detail is not None and "null" not in spans(detail[1]):
+        found.append("the deletion log's detail does not say when it is null")
+    reasons = [span_of(row[0]) for row in parts[1]]
+    if reasons != list(protocol.DELETION_REASONS):
+        found.append(f"deletion reasons are listed as {reasons}, and the code gives {list(protocol.DELETION_REASONS)}")
+    kept = re.search(r"latest (\d+) lines", flat(block))
+    if kept is None:
+        raise Missing("the deletion log does not say how many lines it keeps")
+    compare(found, "deletion log kept", {"lines": int(kept.group(1))}, {"lines": protocol.DELETION_LOG_KEPT})
+    lines = _example_lines(block, "the deletion log")
+    _log_lines(
+        found,
+        "deletion log",
+        lines,
+        protocol.DELETION_KEYS,
+        {
+            protocol.LOG_ACTION: [protocol.ACTION_DELETE],
+            protocol.LOG_RESULT: protocol.DELETION_RESULTS,
+            protocol.LOG_TOOL: protocol.TOOLS,
+            protocol.LOG_REASON: protocol.DELETION_REASONS,
+        },
+    )
+    for number, line in enumerate(lines, 1):
+        if isinstance(line, dict) and (line.get(protocol.LOG_DETAIL) is None) != (
+            line.get(protocol.LOG_RESULT) == protocol.RESULT_DELETED
+        ):
+            found.append(f"deletion log example, line {number}: its detail is null only for a deletion that ended well")
+    return found
+
+
+def check_client_sweep_log(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "The sweep log")
+    parts = tables(block)
+    if len(parts) < 2:
+        raise Missing(f"two tables were expected, and {len(parts)} found")
+    fields = {span_of(row[0]): row for row in parts[0]}
+    if list(fields) != list(protocol.SWEEP_LOG_KEYS):
+        found.append(f"sweep log fields are listed as {list(fields)}, and the code writes {list(protocol.SWEEP_LOG_KEYS)}")
+    detail = fields.get(protocol.LOG_DETAIL)
+    if detail is not None and spans(detail[1])[:2] != [protocol.EVENT_STARTED, protocol.DETAIL_PID]:
+        found.append(f"the sweep log's detail says {spans(detail[1])[:2]}, and the code gives a start {protocol.DETAIL_PID!r}")
+    events = [span_of(row[0]) for row in parts[1]]
+    if events != list(protocol.SWEEP_EVENTS):
+        found.append(f"sweep events are listed as {events}, and the code gives {list(protocol.SWEEP_EVENTS)}")
+    kept = re.search(r"latest (\d+) lines", flat(block))
+    if kept is None:
+        raise Missing("the sweep log does not say how many lines it keeps")
+    compare(found, "sweep log kept", {"lines": int(kept.group(1))}, {"lines": protocol.SWEEP_LOG_KEPT})
+    lines = _example_lines(block, "the sweep log")
+    _log_lines(found, "sweep log", lines, protocol.SWEEP_LOG_KEYS, {protocol.LOG_EVENT: protocol.SWEEP_EVENTS})
+    for number, line in enumerate(lines, 1):
+        if (
+            isinstance(line, dict)
+            and line.get(protocol.LOG_EVENT) == protocol.EVENT_STARTED
+            and not re.fullmatch(re.escape(protocol.DETAIL_PID) + r"\d+", str(line.get(protocol.LOG_DETAIL)))
+        ):
+            found.append(f"sweep log example, line {number}: a start's detail is {protocol.DETAIL_PID!r} and an id")
     return found
 
 
@@ -890,11 +1090,14 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_root,
     check_client_queue,
     check_client_devices,
+    check_client_sweep,
     check_client_exit_codes,
     check_client_configuration,
     check_client_last_decision,
     check_client_ticket,
     check_client_history,
+    check_client_deletion_log,
+    check_client_sweep_log,
     check_client_status,
     check_client_reasons,
     check_client_lines,
