@@ -3,10 +3,11 @@ against the broker's code.
 
 `test_conformance` holds the readers of the file and `VERSION_RULES` of `conformance` the sentences of the
 section that these cases drive; `NegativeControlTest` shows that a change to any of them is found. No
-client of version 1 is in this tree, so what a sentence says of one is driven with the broker's own loader
-and sweep given what version 1 had: it listed every setting but the one that version 2 added and refused
-any other, as `Config.from_mapping` does of a setting it does not list, and its sweep read no lease, as a
-sweep does that is given a store with none. A client of version 2 is the broker itself.
+client of version 1 is in this tree, so what a sentence says of one is driven with the broker's own loader,
+writer and sweep given what version 1 had: it listed every setting but the one that version 2 added and
+refused any other, as `Config.from_mapping` does of a setting it does not list, its `configure` wrote those
+settings and no more, and its sweep read no lease, as a sweep does that is given a store with none. A client
+of version 2 is the broker itself.
 
 - `ReadingCase`: what a client of version 2 does with a file of version 1, and what its `configure` writes.
 - `ClosedRootCase`: what a client of version 1 does with a root that `configure` of version 2 wrote, with no
@@ -20,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 from typing import Any, Dict, Iterator
 from unittest import mock
 
@@ -34,12 +36,20 @@ from broker.tests.test_dispatcher_drive import DriveVerbCase
 
 CORES = 12
 VERSION_1_SETTINGS = tuple(key for key in protocol.CONFIG_KEYS if key != protocol.CHANGED_VERSION_2)
+TO_JSON = Config.to_json
+
+
+def written_by_version_1(config: Config) -> str:
+    """The file `configure` of version 1 wrote: the text of version 2 with the settings of version 1 only."""
+    data: Dict[str, Any] = json.loads(TO_JSON(config))
+    return json.dumps({key: value for key, value in data.items() if key in VERSION_1_SETTINGS}, indent=2) + "\n"
 
 
 @contextlib.contextmanager
 def a_client_of_version_1() -> Iterator[None]:
-    """The broker as a client of version 1 reads its configuration: it lists the settings that version 1 had."""
-    with mock.patch.object(protocol, "CONFIG_KEYS", VERSION_1_SETTINGS):
+    """The broker as a client of version 1 is: it lists the settings that version 1 had, which is what it reads,
+    and its `configure` writes those and no more."""
+    with mock.patch.object(protocol, "CONFIG_KEYS", VERSION_1_SETTINGS), mock.patch.object(Config, "to_json", written_by_version_1):
         yield
 
 
@@ -97,7 +107,7 @@ class ClosedRootCase(VersionCase):
     def test_a_root_that_configure_of_version_2_wrote_is_closed_to_every_verb_of_a_client_of_version_1_but_configure(self) -> None:
         self.assertEqual(self.main("configure"), 0)
         with a_client_of_version_1():
-            for argv in (("status",), ("status", "--json"), ("sweep",), ("run", "--", "/bin/true")):
+            for argv in (("status",), ("status", "--json"), ("sweep",), ("run", "--", sys.executable, "-c", "pass")):
                 with self.subTest(argv=argv):
                     self.forget_output()
                     self.assertEqual(self.main(*argv), self.code())
@@ -111,6 +121,19 @@ class ClosedRootCase(VersionCase):
         self.assertEqual(self.main("configure"), 0)
         self.assertEqual(sorted(self.written()), sorted(protocol.CONFIG_KEYS))
         self.assertEqual(self.main("status"), 0)
+
+    def test_the_configure_of_a_client_of_version_1_writes_a_root_that_version_2_configured_over_without_the_setting(self) -> None:
+        self.assertEqual(self.main("configure"), 0)
+        with a_client_of_version_1():
+            self.assertEqual(self.main("status"), self.code())  # the root is closed to it
+            self.forget_output()
+            self.assertEqual(self.main("configure"), 0)  # which reads no file, so is not closed to it
+            self.assertEqual(sorted(self.written()), sorted(VERSION_1_SETTINGS))
+            self.forget_output()
+            self.assertEqual(self.main("status"), 0)  # and the root is open to it again
+        self.forget_output()
+        self.assertEqual(self.start(), self.code())  # while a client of version 2 makes no lease there
+        self.assertEqual(self.held(), ())
 
     def test_a_root_with_no_configuration_is_not_closed_and_a_client_of_version_1_runs_on_it_with_the_brokers_own_defaults(self) -> None:
         self.assertFalse(os.path.exists(self.config_path()))
