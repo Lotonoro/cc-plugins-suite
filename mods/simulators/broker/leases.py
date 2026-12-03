@@ -5,15 +5,16 @@ the device (`PROTOCOL.md` gives its fields). Where a ticket lives while a proces
 lease lives by its deadline: it is live while the time is before it, and a session that sends nothing
 between its turns has no heartbeat to keep it alive, so it renews before the deadline it was told.
 
-This module owns the record and every change to it, so that a renew, a mark due, a clear and a
-sweep's re-reading can never interleave on one record: each is made under the flock on the lease
-lock, and the time a renew or a mark due compares with the deadline is read with the lock held. A
-lease whose deadline has passed can be neither renewed nor marked due, whether or not a sweep has
-carried out its end yet, and a sweep reads its time before it reads a lease again under the lock to
+This module owns the record and every change to it, so that a renew, a mark due, a take-over, a
+release, a clear and a sweep's re-reading can never interleave on one record: each is made under the
+flock on the lease lock, and the time a renew, a mark due, a take-over or a release compares with the
+deadline is read with the lock held. A lease whose deadline has passed can be neither renewed nor
+marked due, and a release record whose deadline has passed cannot be taken over, whether or not a sweep
+has carried out its end yet, and a sweep reads its time before it reads a lease again under the lock to
 see that the record is still the one it decided on: so a renew that reaches the record after the sweep
 has looked finds the deadline passed, and one that reached it before is a change the sweep sees. A
-device is never both renewed and deleted. A read of every record takes no lock: a record is replaced
-whole, so a reader sees the old or the new.
+device is never both renewed and deleted, nor both taken over and shut down. A read of every record
+takes no lock: a record is replaced whole, so a reader sees the old or the new.
 
 A record that cannot be read as a lease is not one the sweep may act on: it is listed with its reason,
 and no change here touches it.
@@ -54,6 +55,11 @@ class Lease:
 
     `session`, `cwd` and `command` are the run's that made it. The lease is live while the time is
     before the deadline, so a lease marked due, which sets the deadline to now, is not live at once.
+
+    An attach's lease, whose disposition is `shutdown`, becomes a release record when it ends: the same
+    record with nothing of the run in it and no session, which keeps the device booted for a while, so
+    that the next attach finds it so. No session holds a release record, and it is no lease to renew or
+    to end.
     """
 
     device: str
@@ -66,6 +72,11 @@ class Lease:
 
     def is_live(self, now: int) -> bool:
         return now < self.deadline
+
+    @property
+    def is_release(self) -> bool:
+        """Whether this is a release record: a lease of a shutdown that no session holds."""
+        return self.disposition == protocol.DISPOSITION_SHUTDOWN and not self.session
 
 
 @dataclass(frozen=True)
@@ -173,10 +184,64 @@ class LeaseStore:
                 raise StateError(f"{path} is there already: a device has one lease")
             self._put(path, lease)
 
+    def take_over(self, lease: Lease) -> Optional[Lease]:
+        """Makes the lease of an attach and returns None, or returns the record that stands in its way.
+
+        A device with no record is given the lease, and so is a device whose record is a release record
+        that is live: the release record is replaced whole, and the device, still booted, needs no boot.
+        A release record that is not live is not taken over. The sweep shuts a device down once its
+        release record is not live, and only the sweep acts on a record that is not live, so a take-over
+        there would meet that shutdown: the attach waits for the sweep, and the device is then booted
+        or found booted, and never shut down under the lease. A lease that a session holds stands in
+        the way as it is, live or past its deadline, until the sweep that carries out its end has
+        released it. A record that cannot be read is a StateError, and no change touches it.
+        """
+        if lease.disposition != protocol.DISPOSITION_SHUTDOWN or not lease.session:
+            raise ValueError(f"{lease.device}: only the lease of an attach, which a session holds, is taken over in")
+        if not _KEY.fullmatch(lease.device):
+            raise StateError(f"{lease.device!r} is no name a lease can be kept under")
+        path = self._path(lease.device)
+        with self._locked():
+            now = self._clock.now()
+            found = self._look(lease.device)
+            if isinstance(found, UnreadableLease):
+                raise StateError(f"{path} {found.reason}")
+            if found is not None and not (found.is_release and found.is_live(now)):
+                return found
+            self._put(path, lease)
+            return None
+
+    def release(self, lease: Lease) -> Optional[Lease]:
+        """Turns the attach lease the sweep read, once it is not live, into a release record, and returns it.
+
+        The release record holds nothing of the run and no session, and runs for `RELEASE_SECONDS` from
+        the time read with the lock held, so that a lease that a sweep reclaims long after its deadline
+        keeps its device booted for as long as one that its drive ended. None when the record is no
+        longer `lease` as the sweep read it, or `lease` is live: the holder is still there.
+        """
+        if lease.disposition != protocol.DISPOSITION_SHUTDOWN or not lease.session:
+            raise ValueError(f"{lease.device}: only the lease of an attach, which a session holds, is released")
+        with self._locked():
+            now = self._clock.now()
+            if self._look(lease.device) != lease or lease.is_live(now):
+                return None
+            released = Lease(
+                device=lease.device,
+                ticket="",
+                session="",
+                cwd="",
+                command=(),
+                deadline=now + protocol.RELEASE_SECONDS,
+                disposition=protocol.DISPOSITION_SHUTDOWN,
+            )
+            self._put(self._path(lease.device), released)
+            return released
+
     def renew(self, device: str, cap_seconds: int) -> Optional[Lease]:
         """Moves the deadline to now plus the cap and returns the lease so, or None when the device has
-        no live lease: the deadline has passed, or there is none. A lease that is past its deadline is
-        never revived, whether or not a sweep has carried out its end."""
+        no live lease: the deadline has passed, or there is none, or the record is a release record,
+        which no session holds. A lease that is past its deadline is never revived, whether or not a
+        sweep has carried out its end."""
         with self._locked():
             now = self._clock.now()
             kept = self._live(device, now)
@@ -253,6 +318,13 @@ class LeaseStore:
         """Whether a record is kept for the device, whatever it holds."""
         return bool(_KEY.fullmatch(device)) and os.path.lexists(self._path(device))
 
+    def holds(self, device: str) -> bool:
+        """Whether the device has a record other than a release record: a lease, live or not, which a
+        session held, or a record that cannot be read, which may be one. A release record is there to be
+        shut down or taken over, and no session holds the device through it."""
+        found = self._look(device)
+        return found is not None and not (isinstance(found, Lease) and found.is_release)
+
     # Inside the lock -----------------------------------------------------------------------------------
 
     def _look(self, device: str) -> Optional[Union[Lease, UnreadableLease]]:
@@ -261,13 +333,14 @@ class LeaseStore:
         return _load(self._path(device), device)
 
     def _live(self, device: str, now: int) -> Optional[Lease]:
-        """The lease of the device if it is live at `now`; None when there is none or it is not live."""
+        """The lease of the device if it is live at `now`; None when there is none, it is not live, or it
+        is a release record, which no session holds."""
         found = self._look(device)
         if found is None:
             return None
         if isinstance(found, UnreadableLease):
             raise StateError(f"{self._path(device)} {found.reason}")
-        return found if found.is_live(now) else None
+        return found if found.is_live(now) and not found.is_release else None
 
     def _put(self, path: str, lease: Lease) -> None:
         try:
