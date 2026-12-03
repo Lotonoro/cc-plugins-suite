@@ -431,15 +431,18 @@ class HasTest(StoreCase):
 class ReachTest(StoreCase):
     """A name that is no key names no lease, though a valid, live record of a device of that name is kept where
     the name reaches. `../outside` reaches `state/outside.json`, which is no file of the leases directory, and
-    an absolute name reaches the file it spells; `.hidden` and `has space` are kept in the directory, where a
-    read passes over the one and lists the other as no lease. No call finds, renews, marks due or removes the
-    record, so none changes a file that is not a lease of the store."""
+    so does `valid/../../beyond`, which begins with a key and goes back out through a directory that is there:
+    a key that a name need only begin with lets it through. An absolute name reaches the file it spells; `.hidden`
+    and `has space` are kept in the directory, where a read passes over the one and lists the other as no lease.
+    No call finds, renews, marks due or removes the record, so none changes a file that is not a lease of the
+    store."""
 
     def planted(self) -> Dict[str, str]:
         """Each such name, and the path of the file a record of the device of that name is put in."""
         directory = os.path.join(self.state, protocol.LEASES_DIRECTORY)
         return {
             "../outside": os.path.join(self.state, "outside.json"),
+            "valid/../../beyond": os.path.join(self.state, "beyond.json"),
             os.path.join(self.dir, "elsewhere"): os.path.join(self.dir, "elsewhere.json"),
             ".hidden": os.path.join(directory, ".hidden.json"),
             "has space": os.path.join(directory, "has space.json"),
@@ -448,6 +451,7 @@ class ReachTest(StoreCase):
     def plant(self) -> Dict[str, bytes]:
         """Puts the record of each name in its file, live and as the store would write it, and returns
         the bytes of each file by its path."""
+        os.makedirs(os.path.join(self.state, protocol.LEASES_DIRECTORY, "valid"))  # the way `valid/..` goes through
         files: Dict[str, bytes] = {}
         for device, path in self.planted().items():
             os.makedirs(os.path.dirname(path), exist_ok=True)
