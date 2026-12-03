@@ -221,6 +221,7 @@ class Config:
 class LoadedConfig:
     config: Config
     configured: bool  # False when the root holds no config.json and the defaults stand
+    lease_cap_named: bool  # whether the file names the lease cap, which a client of version 1 refuses
 
 
 def load_config(root: str, cores: int) -> LoadedConfig:
@@ -230,7 +231,7 @@ def load_config(root: str, cores: int) -> LoadedConfig:
         with open(path, "rb") as handle:
             raw = handle.read()
     except FileNotFoundError:
-        return LoadedConfig(Config.defaults(root, cores), configured=False)
+        return LoadedConfig(Config.defaults(root, cores), configured=False, lease_cap_named=False)
     except OSError as err:
         raise ConfigError(f"cannot read {path}: {err.strerror or err}") from err
     try:
@@ -241,4 +242,4 @@ def load_config(root: str, cores: int) -> LoadedConfig:
         config = Config.from_mapping(data, root, cores)
     except ConfigError as err:
         raise ConfigError(f"{path}: {err}") from err
-    return LoadedConfig(config, configured=True)
+    return LoadedConfig(config, configured=True, lease_cap_named=protocol.KEY_LEASE_CAP in data)

@@ -481,6 +481,10 @@ def check_client_version(text: str) -> List[str]:
 DRIVE_VERBS = tuple(f"{protocol.VERB_DRIVE} {action}" for action in protocol.DRIVE_ACTIONS)
 DRIVE_START_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_START}"
 DRIVE_END_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_END}"
+# What the row of `drive start` says of a state root whose configuration does not name the lease cap.
+DRIVE_START_REFUSED = (
+    f"on a state root whose configuration does not name `{protocol.KEY_LEASE_CAP}` it is refused first"
+)
 
 
 def _verb_of(usage: str) -> str:
@@ -512,6 +516,11 @@ def check_client_verbs(text: str) -> List[str]:
             if made is None:
                 raise Missing(f"the row of {verb} does not say what run it makes of its command")
             compare(found, f"the run of {verb}", {"class and kind": made.groups()}, {"class and kind": wanted})
+    if DRIVE_START_VERB in usage and DRIVE_START_REFUSED not in usage[DRIVE_START_VERB][1]:
+        found.append(
+            f"the row of {DRIVE_START_VERB} does not say that it is refused first when the cap is not named: "
+            f"{DRIVE_START_REFUSED!r}"
+        )
     if DRIVE_END_VERB in usage:
         waits = re.search(r"waiting up to (\d+) seconds", usage[DRIVE_END_VERB][1])
         if waits is None:
@@ -611,6 +620,9 @@ def check_client_exit_codes(text: str) -> List[str]:
     config = [row for row in table if row[0] == str(protocol.EXIT_CONFIG)]
     if config and "scratch directory cannot be made" not in config[0][1]:
         found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a scratch directory that cannot be made")
+    refused = "a `drive start` found a state root whose configuration does not name the lease cap"
+    if config and refused not in config[0][1]:
+        found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a drive start that finds the lease cap not named")
     found.extend(_sweep_exit_codes(table))
     found.extend(_drive_exit_codes(table))
     return found
@@ -748,6 +760,13 @@ DRIVE_RULES = {
     "a lease that is not live, or none at all, is refused in the same way": (
         "Each refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no "
         "lease was made for, in the same way"
+    ),
+    "a drive start is refused on a root whose configuration is missing or does not name the lease cap": (
+        "`drive start` is refused on a state root whose configuration is missing or does not name "
+        f"`{protocol.KEY_LEASE_CAP}`, and makes no lease there"
+    ),
+    "neither a drive renew nor a drive end is refused for a configuration that does not name the lease cap": (
+        "Neither is refused for a configuration that does not name the lease cap"
     ),
 }
 
@@ -1335,7 +1354,7 @@ def check_client_stdout(text: str) -> List[str]:
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stderr")
-    rows = first_table(block, 8)
+    rows = first_table(block, 9)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
@@ -1345,6 +1364,7 @@ def check_client_lines(text: str) -> List[str]:
         "could not be put in the history": "not recorded",
         "found no live lease": "not live",
         "is still there after its sweep": "not ended",
+        "does not name": "cap not named",
     }
     doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "stderr", found)
     code = {
@@ -1356,6 +1376,7 @@ def check_client_lines(text: str) -> List[str]:
         "not recorded": protocol.LINE_NOT_RECORDED,
         "not live": protocol.LINE_NOT_LIVE,
         "not ended": protocol.LINE_NOT_ENDED,
+        "cap not named": protocol.LINE_LEASE_CAP_NOT_NAMED,
     }
     compare(found, "line", doc, code)
     prose = flat(block)

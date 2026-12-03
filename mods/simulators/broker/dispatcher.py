@@ -36,7 +36,7 @@ from broker.configure import Settings, configure
 from broker.devicetools import DeviceTool
 from broker.drive import Drive
 from broker.emulators import Emulators
-from broker.errors import BrokerError, LeaseNotLive, UsageError
+from broker.errors import BrokerError, LeaseCapNotNamed, LeaseNotLive, UsageError
 from broker.machine import Machine, MachineAdapter
 from broker.project import project_of
 from broker.runner import Handoff, metered_run
@@ -67,7 +67,8 @@ usage: broker run [--] COMMAND [ARGUMENT...]
              print it; end: make the lease due and sweep, which deletes its device, waiting up to
              {protocol.SWEEP_WAIT_SECONDS}s for a sweep that is running. LEASE is the name drive start printed.
              renew and end exit {protocol.EXIT_RECLAIMED} when the lease is not live, and end exits
-             {protocol.EXIT_NOT_ENDED} when its lease stays
+             {protocol.EXIT_NOT_ENDED} when its lease stays. start runs nothing and exits {protocol.EXIT_CONFIG} on a
+             state root whose configuration does not name {protocol.KEY_LEASE_CAP}: run configure first
   configure  write the state root's whole configuration from these options and the defaults,
              then read it back and try its lock files
   status     print the state root's slots, the queue of waiting runs, the load and the last
@@ -252,6 +253,8 @@ def _dispatch(
     drive = Drive(root.leases(clock), clock, root.config.lease_cap_seconds, kit.scratch, out)
     if request.action in (protocol.DRIVE_RENEW, protocol.DRIVE_END):
         return _change_lease(request, drive, root, environ, err, clock, kit)
+    if request.action == protocol.DRIVE_START and not root.lease_cap_named:
+        raise LeaseCapNotNamed(root.config_path)  # before any ticket: a client of version 1 may use this root
     session = environment.session or str(os.getppid())
     handoff = Handoff(environ, kit.scratch)
     sweep_started = partial(kit.starter.start, root, environ)

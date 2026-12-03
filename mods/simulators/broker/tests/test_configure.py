@@ -331,7 +331,7 @@ class DefaultLockFamilyTest(ConfigureCase):
 class VerifiesTest(ConfigureCase):
     def test_the_configuration_is_read_back_through_the_loader(self) -> None:
         # The file written has 3 slots; a loader that reads back 2 shows the verify step compares.
-        other = LoadedConfig(Config.from_mapping({"slots": 2}, self.root, CORES), configured=True)
+        other = LoadedConfig(Config.from_mapping({"slots": 2}, self.root, CORES), configured=True, lease_cap_named=True)
         loader = mock.Mock(return_value=other)
         with mock.patch("broker.configure.load_config", loader):
             with self.assertRaisesRegex(StateError, "read back"):

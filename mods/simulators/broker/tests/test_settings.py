@@ -565,6 +565,23 @@ class LoadConfigTest(unittest.TestCase):
         self.assertTrue(loaded.configured)
         self.assertEqual((loaded.config.slots, loaded.config.settle_seconds), (2, 5))
 
+    def test_a_configuration_names_the_lease_cap_only_when_its_file_does(self) -> None:
+        defaults = json.loads(Config.defaults(self.root, 12).to_json())
+        version_1 = {key: value for key, value in defaults.items() if key != protocol.KEY_LEASE_CAP}
+        for what, text, named in (
+            ("an empty object", "{}", False),
+            ("a file of version 1", json.dumps(version_1), False),
+            ("a file that names the cap alone", '{"lease_cap_seconds": 600}', True),
+            ("a file of version 2", json.dumps(defaults), True),
+        ):
+            with self.subTest(what):
+                self.write(text)
+                loaded = load_config(self.root, cores=12)
+                self.assertEqual((loaded.configured, loaded.lease_cap_named), (True, named))
+
+    def test_a_root_with_no_configuration_names_no_lease_cap(self) -> None:
+        self.assertFalse(load_config(self.root, cores=12).lease_cap_named)
+
     def test_a_refused_value_names_the_file(self) -> None:
         path = self.write('{"slots": 0}')
         with self.assertRaisesRegex(ConfigError, "config.json.*slots"):

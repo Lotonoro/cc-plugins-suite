@@ -22,6 +22,7 @@ from typing import Any, Dict, List
 from broker import protocol
 from broker.tests.process_case import wait_until
 from broker.tests.support import wait_for_the_sweeps_of
+from broker.tests.test_dispatcher_drive import CAP_NOT_NAMED
 from broker.tests.test_sweep_process import MAKES_A_DEVICE, ON_MACOS, WAITS, SweepProcessCase, parent_of
 
 # The command of a startup: makes its device under the name it was handed, as a skill's command does,
@@ -112,6 +113,18 @@ class StartProcessTest(DriveProcessCase):
         self.sweep_by_a_client_call()  # the ticket is dead, and the lease alone keeps the device
         self.assertEqual(self.xcrun.devices(), [(device, self.written("udid"))])
         self.assertEqual((self.records(), os.path.isdir(lines["scratch"]), self.deletions()), ([ticket], True, []))
+
+    def test_a_start_on_a_root_with_no_configuration_exits_78_with_the_line_and_runs_nothing_and_starts_no_sweep(self) -> None:
+        config = os.path.join(self.root, protocol.CONFIG_FILE)
+        os.unlink(config)
+        done = self.client("drive", "start", "--", "/bin/sh", "-c", STARTS_A_DEVICE, self.dir)
+        self.assertEqual(
+            (done.returncode, done.stdout, done.stderr),
+            (protocol.EXIT_CONFIG, "", CAP_NOT_NAMED.format(config=config) + "\n"),
+        )
+        self.assertEqual((self.xcrun.devices(), self.records(), self.leases()), ([], [], []))
+        self.assertFalse(os.path.exists(self.path("device")), "the command ran")
+        self.assertEqual(self.log(protocol.SWEEP_LOG_FILE), [], "a sweep ran")
 
     def test_a_start_whose_command_fails_exits_with_its_status_leaves_no_lease_and_the_next_sweep_deletes_the_device(
         self,
