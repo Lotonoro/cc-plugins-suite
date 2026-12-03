@@ -8,11 +8,14 @@ asked. `FakeLeases` holds the lease records a test keeps and says whether one is
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Optional, Sequence, Set, Union
+import io
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Union
 
 from broker.devicetools import Deleted, Failure, Listing, refusal
 from broker.family import Family
 from broker.policy import Device, Lease
+from broker.stateroot import Root
 from broker.tests.support import gate_is_held
 
 
@@ -96,6 +99,36 @@ class FakeLeases:
     def unchanged(self, lease: Lease) -> bool:
         self.checked.append(lease)
         return lease in self.leases
+
+
+@dataclass(frozen=True)
+class Start:
+    """One start of a sweep: the state root and the environment it was given, and what the client had
+    written to its two streams by then."""
+
+    state_root: str
+    environ: Dict[str, str]
+    out: str
+    err: str
+
+
+class SpyStarter:
+    """A sweep starter that starts nothing and notes each start, with the client's output at that time."""
+
+    def __init__(self, out: Optional[io.StringIO] = None, err: Optional[io.StringIO] = None) -> None:
+        self.starts: List[Start] = []
+        self._out = out
+        self._err = err
+
+    def start(self, root: Root, environ: Mapping[str, str]) -> None:
+        self.starts.append(
+            Start(
+                root.path,
+                dict(environ),
+                self._out.getvalue() if self._out is not None else "",
+                self._err.getvalue() if self._err is not None else "",
+            )
+        )
 
 
 def names(devices: Sequence[Device]) -> Set[str]:
