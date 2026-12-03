@@ -15,6 +15,8 @@ carries over from `sim-lock.sh`.
   section 5.6 and the order, the aging and the estimates `PROTOCOL.md` describes, `RecordsCase`
   checks the ticket and the history the code writes against the fields the file lists, and
   `StatusObjectCase` does the same for the object `status --json` prints.
+- The devices add `ScratchDirectoryCase`, for what needs no process, and `DevicesCase`, which runs
+  the real client and wrapper on macOS and reads what the command was handed.
 
 The unmeasurable-idle fallback is decided and final (pango PR #546, 68e6e8af). Its case carries no
 provisional marker, and the file's own text is checked for none.
@@ -29,6 +31,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -40,12 +43,14 @@ from unittest import mock
 from broker import protocol
 from broker.clock import local_stamp
 from broker.decisions import DecisionStore
+from broker.dispatcher import DeviceKit, main
 from broker.errors import ConfigError, StateError
 from broker.family import Family
 from broker.history import HistoryStore
 from broker.leaf import Admitted, TakeTimeLeaf, Waiting
 from broker.policy import Grant, Measured, Sample, TimedOut, Unmeasurable
 from broker.runner import RunLimits, metered_run
+from broker.scratch import Scratch
 from broker.settings import Config, load_config
 from broker.stateroot import open_root
 from broker.status import status
@@ -236,6 +241,47 @@ class Docs:
         assert found is not None, "the ticket's identifier is not described"
         return int(found.group(1))
 
+    DEVICES = "The name and the scratch directory"
+
+    @staticmethod
+    def device_text() -> str:
+        """The prose of the devices' section, on one line."""
+        return flat(section(CLIENT_TEXT, Docs.DEVICES))
+
+    @staticmethod
+    def device_prefix() -> str:
+        """The prefix a device's name starts with, as the file gives it."""
+        found = re.search(r"is the prefix `([^`]+)` and the identifier", Docs.device_text())
+        assert found is not None, "the devices' section gives no prefix"
+        return found.group(1)
+
+    @staticmethod
+    def scratch_parent() -> str:
+        """The directory a ticket's scratch directory is made in."""
+        found = re.search(r"scratch directory is the device's name in `([^`]+)`", Docs.device_text())
+        assert found is not None, "the devices' section does not say where the scratch directory is"
+        return found.group(1)
+
+    @staticmethod
+    def scratch_numbers() -> Tuple[int, int, int]:
+        """The scratch path's longest length, the bytes it leaves of a socket path, and a socket path's."""
+        found = re.search(r"at most (\d+) bytes, so that at least (\d+) of the (\d+) bytes", Docs.device_text())
+        assert found is not None, "the devices' section does not limit the scratch path"
+        return int(found.group(1)), int(found.group(2)), int(found.group(3))
+
+    @staticmethod
+    def handed_variables() -> List[str]:
+        """The variables the command of a run is handed, in the order the file lists them."""
+        return Docs.fields(Docs.DEVICES)
+
+    @staticmethod
+    def client_exit_code(phrase: str) -> int:
+        """The exit code of the row of `PROTOCOL.md`'s exit codes whose "When" cell holds `phrase`."""
+        for row in first_table(section(CLIENT_TEXT, "Exit codes")):
+            if phrase in row[1]:
+                return whole_number(row[0])
+        raise AssertionError(f"the client protocol's exit codes have no row with {phrase!r}")
+
     @staticmethod
     def fields(title: str, table: int = 0) -> List[str]:
         """The names a section's `table`th table lists in its first column, in its order."""
@@ -415,7 +461,7 @@ CLIENT_CHANGES = (
     ("a ticket field", "| `needs_slot` |", "| `needs-slot` |", "ticket fields"),
     ("the ticket's poll field", "| `polled` |", "| `last_poll` |", "ticket fields"),
     ("a ticket's class", "| `class` | `interactive` or `batch` |", "| `class` | `interactive` or `bulk` |", "the ticket field 'class'"),
-    ("the identifier's length", "12 lowercase hexadecimal digits", "16 lowercase hexadecimal digits", "ticket identifier"),
+    ("the identifier's length", "identifier: 12 lowercase hexadecimal digits", "identifier: 16 lowercase hexadecimal digits", "ticket identifier"),
     ("when a ticket's grant is null", "| `granted` | the epoch second of the grant, or `null` while it waits |", "| `granted` | the epoch second of the grant |", "does not say when it is null"),
     ("a history field", "| `runs` |", "| `lengths` |", "history fields"),
     ("the grants kept", "the latest 200 grants", "the latest 100 grants", "history kept"),
@@ -446,6 +492,15 @@ CLIENT_CHANGES = (
     ("the forms of an estimate", "`no estimate yet`, `a slot is free`", "`no estimate`, `a slot is free`", "estimate forms"),
     ("the form of an estimate for a late holder", "`any moment now` or", "`very soon` or", "estimate forms"),
     ("the written form of a duration", "`2m05s` for 125 seconds", "`2m5s` for 125 seconds", "duration"),
+    ("the prefix of a device's name", "is the prefix `claude-sim-` and the identifier", "is the prefix `claude-simulator-` and the identifier", "device name"),
+    ("the digits of a device's name", "which is 12 lowercase hexadecimal digits chosen at random. The name", "which is 16 lowercase hexadecimal digits chosen at random. The name", "device name"),
+    ("the directory the scratch directory is in", "the device's name in `/tmp`", "the device's name in `/var/tmp`", "scratch parent"),
+    ("the longest scratch path", "at most 63 bytes", "at most 64 bytes", "scratch path"),
+    ("the room a socket path keeps", "at least 40 of the", "at least 41 of the", "scratch path"),
+    ("the length of a socket path", "of the 103 bytes", "of the 104 bytes", "scratch path"),
+    ("a variable the command is handed", "| `CLAUDE_SIMULATORS_SCRATCH` |", "| `CLAUDE_SIMULATORS_SCRATCH_DIR` |", "handed variables"),
+    ("the prefix in its variable's row", "the prefix, `claude-sim-` |", "the prefix, `claude-sims-` |", "device prefix"),
+    ("what makes a run exit 78", "or a ticket's scratch directory cannot be made", "or a ticket's directory cannot be made", "exit 78"),
 )  # fmt: skip
 
 
@@ -1557,6 +1612,110 @@ class StatusObjectCase(ConformanceCase):
             Docs.passed_over().format(seconds=data[protocol.STATUS_NOW] - stale.record.polled),
         )
         self.assertEqual([waits[protocol.QUEUE_PLACE], waits[protocol.QUEUE_OVERDUE]], [1, False])
+
+
+IDENTIFIER = "0123456789ab"  # one a ticket might have, for the checks that need no ticket
+
+
+class ScratchDirectoryCase(unittest.TestCase):
+    """Item "Devices", what needs no process: where the directory is, its length, and what its failure does."""
+
+    def test_the_directory_is_the_devices_name_in_the_files_directory(self) -> None:
+        self.assertEqual(
+            Scratch().path(IDENTIFIER), f"{Docs.scratch_parent()}/{Docs.device_prefix()}{IDENTIFIER}"
+        )
+
+    def test_its_path_is_within_the_files_length_and_leaves_the_files_room_in_a_socket_path(self) -> None:
+        longest, room, socket = Docs.scratch_numbers()
+        length = len(os.fsencode(Scratch().path(IDENTIFIER)))
+        self.assertLessEqual(length, longest)
+        self.assertGreaterEqual(socket - length, room)
+
+    def test_it_is_made_for_the_user_alone(self) -> None:
+        path = Scratch(scratch_dir(self)).make(IDENTIFIER)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o700)
+
+    def test_one_that_cannot_be_made_ends_the_run_with_the_files_code_before_the_command_starts(self) -> None:
+        directory = scratch_dir(self)
+        blocker = os.path.join(directory, "a-file")
+        with open(blocker, "w", encoding="utf-8"):
+            pass  # a file where the directory's parent should be
+        mark, script = os.path.join(directory, "mark"), os.path.join(directory, "mark.py")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(programs.LEAVE_A_MARK)
+        clock = FakeClock()
+        out, err = StringIO(), StringIO()
+        status = main(
+            ["run", "--", sys.executable, script, "ran", mark],
+            {protocol.STATE_ROOT_SETTING: os.path.join(directory, "root")},
+            out,
+            err,
+            FakeMachine(clock=clock),
+            clock,
+            DeviceKit(Scratch(os.path.join(blocker, "inside"))),
+        )
+        self.assertEqual(status, Docs.client_exit_code("scratch directory cannot be made"))
+        self.assertFalse(os.path.exists(mark), "the command ran")
+        self.assertIn(protocol.MESSAGE_PREFIX + "cannot make the scratch directory", err.getvalue())
+
+
+@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
+class DevicesCase(ClientCase):
+    """Item "Devices": what the command of a run is handed, through the real client and wrapper."""
+
+    def report(self, env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """What a command that reports its own environment finds, and whether its directory was there."""
+        reported = self.path("report.json")
+        command = self.python(programs.WRITE_THE_ENVIRONMENT, reported, protocol.VARIABLE_SCRATCH)
+        self.assertEqual(self.finish(self.start(*command, env=env))[0], 0)
+        with open(reported, encoding="utf-8") as handle:
+            data: Dict[str, Any] = json.load(handle)
+        return data
+
+    def test_the_name_is_the_files_prefix_and_the_identifier_of_the_runs_ticket(self) -> None:
+        got = self.report()["environment"]
+        (record,) = os.listdir(os.path.join(self.state, protocol.TICKETS_DIRECTORY))
+        identifier = os.path.splitext(record)[0]
+        self.assertRegex(identifier, "^[0-9a-f]{%d}$" % Docs.identifier_digits())
+        self.assertEqual(got[protocol.VARIABLE_TICKET], identifier)
+        self.assertEqual(got[protocol.VARIABLE_DEVICE], Docs.device_prefix() + identifier)
+        self.assertEqual(got[protocol.VARIABLE_DEVICE_PREFIX], Docs.device_prefix())
+
+    def test_nothing_is_written_to_the_tickets_record_for_the_device(self) -> None:
+        self.report()
+        (record,) = os.listdir(os.path.join(self.state, protocol.TICKETS_DIRECTORY))
+        with open(os.path.join(self.state, protocol.TICKETS_DIRECTORY, record), encoding="utf-8") as handle:
+            self.assertIsNone(json.load(handle)[protocol.TICKET_DEVICE])
+
+    def test_the_command_is_handed_the_files_variables_over_any_of_the_same_names_in_the_clients_environment(self) -> None:
+        handed = Docs.handed_variables()
+        client = {**{name: "stale" for name in handed}, "KEPT": "yes"}
+        got = self.report(env=client)["environment"]
+        self.assertEqual(got["KEPT"], "yes")
+        for name in handed:
+            self.assertNotEqual(got[name], "stale", name)
+        started_in = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **client)
+        rest = {name: value for name, value in got.items() if name not in handed}
+        self.assertEqual(
+            {name: value for name, value in rest.items() if name in started_in},
+            {name: value for name, value in started_in.items() if name not in handed},
+        )
+        # The interpreter that runs the command adds a locale and a text encoding of its own on macOS.
+        self.assertLessEqual(set(rest) - set(started_in), {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"})
+
+    def test_the_directory_is_there_when_the_command_starts_and_is_left_when_the_run_ends(self) -> None:
+        reported = self.report()
+        directory = reported["environment"][protocol.VARIABLE_SCRATCH]
+        self.assertTrue(reported["directory"], "the command found no directory")
+        self.assertEqual(directory, os.path.join(self.scratch, reported["environment"][protocol.VARIABLE_DEVICE]))
+        self.assertEqual(stat.S_IMODE(os.stat(directory).st_mode), 0o700)
+
+    def test_a_run_that_gave_up_waiting_made_no_directory(self) -> None:
+        for slot in range(3):
+            hold_in_another_process(self, self.lock if slot == 0 else f"{self.lock}.{slot}")
+        child = self.start(*self.python(programs.EXIT_WITH, "0"), timeout=1)
+        self.assertEqual(self.finish(child)[0], Docs.exit_code("the wait reached"))
+        self.assertFalse(os.path.exists(self.scratch))
 
 
 if __name__ == "__main__":

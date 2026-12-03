@@ -87,3 +87,12 @@ LEAVE_A_MARK = (
     "with open(sys.argv[2], 'w') as handle:\n"
     "    handle.write(sys.argv[1])\n"
 )
+
+# Writes to the file argv[1], as one JSON object, the whole environment it was started with and
+# whether the variable named by argv[2] names a directory that exists.
+WRITE_THE_ENVIRONMENT = (
+    "import json, os, sys\n"
+    "named = os.environ.get(sys.argv[2], '')\n"
+    "with open(sys.argv[1], 'w') as handle:\n"
+    "    json.dump({'environment': dict(os.environ), 'directory': os.path.isdir(named)}, handle)\n"
+)

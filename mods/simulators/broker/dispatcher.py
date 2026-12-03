@@ -35,7 +35,8 @@ from broker.configure import Settings, configure
 from broker.errors import BrokerError, UsageError
 from broker.machine import Machine, MachineAdapter
 from broker.project import project_of
-from broker.runner import metered_run
+from broker.runner import Handoff, metered_run
+from broker.scratch import Scratch
 from broker.stateroot import Root, open_root
 from broker.status import status
 from broker.tickets import Applicant
@@ -80,6 +81,13 @@ class Environment:
     ignored: Tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class DeviceKit:
+    """What the dispatcher is handed for the devices of a run: where its scratch directories are made."""
+
+    scratch: Scratch
+
+
 class _OptionParser(argparse.ArgumentParser):
     """An argument parser whose refusals are usage errors, so it never exits the process itself."""
 
@@ -94,6 +102,7 @@ def main(
     err: TextIO,
     machine: MachineAdapter,
     clock: Clock,
+    kit: DeviceKit,
 ) -> int:
     """Runs one verb and returns the process's exit status."""
     try:
@@ -101,7 +110,7 @@ def main(
         if request.verb == protocol.VERB_HELP:
             out.write(USAGE)
             return 0
-        return _dispatch(request, environ, out, err, machine, clock)
+        return _dispatch(request, environ, out, err, machine, clock, kit)
     except UsageError as error:
         err.write(protocol.MESSAGE_PREFIX + str(error) + "\n" + USAGE)
         return error.exit_code
@@ -111,8 +120,8 @@ def main(
 
 
 def entry() -> int:
-    """The process's entry: its own environment and streams, the real machine and clock."""
-    return main(sys.argv[1:], os.environ, sys.stdout, sys.stderr, Machine(), SystemClock())
+    """The process's entry: its own environment and streams, the real machine, clock and devices."""
+    return main(sys.argv[1:], os.environ, sys.stdout, sys.stderr, Machine(), SystemClock(), DeviceKit(Scratch()))
 
 
 def _parse(argv: Sequence[str]) -> Request:
@@ -157,6 +166,7 @@ def _dispatch(
     err: TextIO,
     machine: MachineAdapter,
     clock: Clock,
+    kit: DeviceKit,
 ) -> int:
     configuring = request.verb == protocol.VERB_CONFIGURE
     environment = _read(environ, takes_family=not configuring)
@@ -172,7 +182,8 @@ def _dispatch(
         status(root, out, machine, clock, request.as_json)
         return 0
     session = environment.session or str(os.getppid())
-    return _run(root, request.command, _working_directory(environ), session, err, machine, clock)
+    handoff = Handoff(environ, kit.scratch)
+    return _run(root, request.command, _working_directory(environ), session, err, machine, clock, handoff)
 
 
 def _read(environ: Mapping[str, str], takes_family: bool) -> Environment:
@@ -227,6 +238,7 @@ def _run(
     err: TextIO,
     machine: MachineAdapter,
     clock: Clock,
+    handoff: Handoff,
 ) -> int:
     """Waits for a slot as a batch run of kind `test`, which is what the `run` verb makes of a command."""
     waiter = Waiter(root.leaf(machine, clock), clock, err, notice=root.notice())
@@ -239,7 +251,7 @@ def _run(
         klass=protocol.CLASS_BATCH,
         kind=protocol.KIND_TEST,
     )
-    return metered_run(waiter, applicant)
+    return metered_run(waiter, applicant, handoff=handoff)
 
 
 if __name__ == "__main__":

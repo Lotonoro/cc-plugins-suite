@@ -538,7 +538,55 @@ def check_client_exit_codes(text: str) -> List[str]:
         "other than a missing file": "EXIT_CANNOT_EXECUTE",
         "a file is missing": "EXIT_NOT_FOUND",
     }
-    return exit_codes(first_table(section(text, "Exit codes"), 9), phrases, "exit")
+    table = first_table(section(text, "Exit codes"), 9)
+    found = exit_codes(table, phrases, "exit")
+    config = [row for row in table if row[0] == str(protocol.EXIT_CONFIG)]
+    if config and "scratch directory cannot be made" not in config[0][1]:
+        found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a scratch directory that cannot be made")
+    return found
+
+
+def check_client_devices(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "The name and the scratch directory")
+    prose = flat(block)
+    name = re.search(
+        r"is the prefix `([^`]+)` and the identifier of the run's ticket, which is (\d+) lowercase hexadecimal digits",
+        prose,
+    )
+    if name is None:
+        raise Missing("the name of a device is not described")
+    compare(
+        found,
+        "device name",
+        {"prefix": name.group(1), "digits": int(name.group(2))},
+        {"prefix": protocol.DEVICE_PREFIX, "digits": protocol.TICKET_ID_DIGITS},
+    )
+    parent = re.search(r"scratch directory is the device's name in `([^`]+)`", prose)
+    if parent is None:
+        raise Missing("the scratch directory's place is not described")
+    compare(found, "scratch parent", {"path": parent.group(1)}, {"path": protocol.SCRATCH_PARENT})
+    limits = re.search(r"at most (\d+) bytes, so that at least (\d+) of the (\d+) bytes", prose)
+    if limits is None:
+        raise Missing("the scratch path's length is not limited")
+    compare(
+        found,
+        "scratch path",
+        {"limit": int(limits.group(1)), "room": int(limits.group(2)), "socket": int(limits.group(3))},
+        {
+            "limit": protocol.SCRATCH_PATH_LIMIT,
+            "room": protocol.SOCKET_PATH_LIMIT - protocol.SCRATCH_PATH_LIMIT,
+            "socket": protocol.SOCKET_PATH_LIMIT,
+        },
+    )
+    rows = first_table(block, len(protocol.HANDED_VARIABLES))
+    listed = [span_of(row[0]) for row in rows]
+    if listed != list(protocol.HANDED_VARIABLES):
+        found.append(f"handed variables are listed as {listed}, and the code hands {list(protocol.HANDED_VARIABLES)}")
+    for row in rows:
+        if span_of(row[0]) == protocol.VARIABLE_DEVICE_PREFIX and spans(row[1]) != [protocol.DEVICE_PREFIX]:
+            found.append(f"the row of {protocol.VARIABLE_DEVICE_PREFIX} gives {spans(row[1])}, not the device prefix")
+    return found
 
 
 def check_client_configuration(text: str) -> List[str]:
@@ -841,6 +889,7 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_environment,
     check_client_root,
     check_client_queue,
+    check_client_devices,
     check_client_exit_codes,
     check_client_configuration,
     check_client_last_decision,

@@ -157,6 +157,34 @@ working directory is in, so the worktrees of one repository are one project and 
 project of its own; a working directory outside any repository is a project of its own, named by its
 path with every link resolved.
 
+## Devices
+
+A device is a simulator or an emulator that a run's command makes. The client hands each run the
+name its device must bear and a directory of its own, so that the device a killed run leaves behind
+can be found afterwards from its name alone.
+
+### The name and the scratch directory
+
+The name a run's device bears is the prefix `claude-sim-` and the identifier of the run's ticket,
+which is 12 lowercase hexadecimal digits chosen at random. The name alone ties the device to the
+ticket: nothing is written when the device is made or when it ends. A device whose name has the
+prefix and anything but an identifier after it is tied to no ticket.
+
+The ticket's scratch directory is the device's name in `/tmp`. The client makes it, for the user
+alone, once the ticket is admitted and before the command starts, and leaves it when the run ends.
+Its path is at most 63 bytes, so that at least 40 of the 103 bytes a Unix socket path may hold are
+left for the names of the files in it.
+
+The command is started in the client's environment with these four variables set, replacing any
+of the same names:
+
+| Variable | Value |
+|---|---|
+| `CLAUDE_SIMULATORS_DEVICE` | the name to make the device under |
+| `CLAUDE_SIMULATORS_DEVICE_PREFIX` | the prefix, `claude-sim-` |
+| `CLAUDE_SIMULATORS_TICKET` | the ticket's identifier |
+| `CLAUDE_SIMULATORS_SCRATCH` | the ticket's scratch directory |
+
 ## Exit codes
 
 A client command exits with one of these. A command that itself exits with one of the codes below
@@ -167,7 +195,7 @@ broker's own line on stderr does.
 |---|---|
 | 64 | the command line is not one the client takes |
 | 75 | the wait reached the timeout, and the command did not run |
-| 78 | a configuration, a lock file or a record cannot be read, written or used |
+| 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made |
 | 79 | the family the client was given is not the state root's family, and nothing was run |
 | 124 | the command ran over the run limit and was killed |
 | 126 | starting the command failed with an operating-system error other than a missing file, such as permission denied |

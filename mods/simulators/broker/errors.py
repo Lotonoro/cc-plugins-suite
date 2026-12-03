@@ -33,6 +33,10 @@ class StateError(BrokerError):
     """A record in the state directory cannot be read or written."""
 
 
+class ScratchError(StateError):
+    """A ticket's scratch directory cannot be made or removed."""
+
+
 class WrapperError(BrokerError):
     """The wrapper that runs the command could not be started: the run fails as an unrunnable one."""
 

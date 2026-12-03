@@ -195,6 +195,23 @@ UNREADABLE_KEYS = (TICKET_ID, UNREADABLE_ALIVE, UNREADABLE_REASON)
 # unreadable records: its path, which no ticket's identifier can be, since a name has no `/`.
 UNREADABLE_HISTORY = f"{STATE_DIRECTORY}/{HISTORY_FILE}"
 
+# The devices a run's command creates. The client hands the command the name its device must bear,
+# which is the prefix and the ticket's identifier, so that the name alone ties the device to the
+# ticket; and a directory of the ticket's own for what the device keeps beside it. `PROTOCOL.md`
+# states all of it.
+DEVICE_PREFIX = "claude-sim-"
+VARIABLE_DEVICE = "CLAUDE_SIMULATORS_DEVICE"
+VARIABLE_DEVICE_PREFIX = "CLAUDE_SIMULATORS_DEVICE_PREFIX"
+VARIABLE_TICKET = "CLAUDE_SIMULATORS_TICKET"
+VARIABLE_SCRATCH = "CLAUDE_SIMULATORS_SCRATCH"
+HANDED_VARIABLES = (VARIABLE_DEVICE, VARIABLE_DEVICE_PREFIX, VARIABLE_TICKET, VARIABLE_SCRATCH)
+# The scratch directory is the device's name in this directory, and its path is at most
+# SCRATCH_PATH_LIMIT bytes, which leaves the difference from the 103 bytes that macOS allows a Unix
+# socket path for the names of the files a skill keeps in it: 40.
+SCRATCH_PARENT = "/tmp"
+SCRATCH_PATH_LIMIT = 63
+SOCKET_PATH_LIMIT = 103
+
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10
 # A waiting ticket whose latest poll is more than this many poll periods old is passed over: its
