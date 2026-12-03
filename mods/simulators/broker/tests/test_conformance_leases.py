@@ -441,7 +441,7 @@ class LeaseSweepCase(SweepCase):
     def test_a_lease_never_deletes_a_device_without_the_prefix_or_the_device_another_lease_names(self) -> None:
         ticket, device, _ = self.leased(60)
         _, kept, _ = self.leased(CAP)
-        user = Device(protocol.TOOL_SIMCTL, "phone-view-claude-ai", ("UDID-USER",))
+        user = Device(protocol.TOOL_SIMCTL, "my-own-phone", ("UDID-USER",))
         self.sims.add(user)
         self.store.write(made_lease(user.name, ticket, self.clock.now() + 60))
         self.clock.advance(60)
