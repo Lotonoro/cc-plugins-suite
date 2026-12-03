@@ -221,6 +221,49 @@ DELETION_DEAD_TICKET = "dead ticket"
 DELETION_LEASE_EXPIRED = "lease past its deadline"
 DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
 DELETION_REASONS = (DELETION_DEAD_TICKET, DELETION_LEASE_EXPIRED, DELETION_RETRY)
+# The seconds a call of a device tool may take before it is killed: a listing, and each deletion.
+LISTING_TIMEOUT_SECONDS = 10
+DELETION_TIMEOUT_SECONDS = 60
+# The sweep's files in the state directory: the lock a sweep holds, and two logs, each of which is
+# JSON objects, one to a line, and keeps its latest lines only.
+SWEEP_LOCK_FILE = "sweep.lock"
+DELETION_LOG_FILE = "deletions.log"
+DELETION_LOG_KEPT = 1000
+SWEEP_LOG_FILE = "sweep.log"
+SWEEP_LOG_KEPT = 200
+# A line of the deletion log: when the broker started the deletion, what it did, how that ended, to
+# which device of which tool, why, and, for a deletion that did not end well, what the tool said.
+LOG_AT = "at"  # the epoch second
+LOG_ACTION = "action"
+LOG_RESULT = "result"
+LOG_TOOL = "tool"
+LOG_DEVICE = "device"
+LOG_REASON = "reason"
+LOG_DETAIL = "detail"
+DELETION_KEYS = (LOG_AT, LOG_ACTION, LOG_RESULT, LOG_TOOL, LOG_DEVICE, LOG_REASON, LOG_DETAIL)
+ACTION_DELETE = "delete"
+RESULT_DELETED = "deleted"
+RESULT_FAILED = "failed"
+RESULT_TIMED_OUT = "timed out"
+DELETION_RESULTS = (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT)
+# A line of the sweep log: when, what happened that stopped a sweep or left something it meant to
+# end, and a sentence for a reader.
+LOG_EVENT = "event"
+SWEEP_LOG_KEYS = (LOG_AT, LOG_EVENT, LOG_DETAIL)
+EVENT_LISTING_FAILED = "listing failed"
+EVENT_RECORD_UNREADABLE = "record unreadable"
+EVENT_LEASE_CHANGED = "lease changed"
+EVENT_SCRATCH_KEPT = "scratch directory not removed"
+EVENT_RECORD_KEPT = "record not removed"
+EVENT_FAILED = "sweep failed"
+SWEEP_EVENTS = (
+    EVENT_LISTING_FAILED,
+    EVENT_RECORD_UNREADABLE,
+    EVENT_LEASE_CHANGED,
+    EVENT_SCRATCH_KEPT,
+    EVENT_RECORD_KEPT,
+    EVENT_FAILED,
+)
 
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10
@@ -275,8 +318,20 @@ LINE_RUN_LIMIT = (
 VERB_RUN = "run"
 VERB_CONFIGURE = "configure"
 VERB_STATUS = "status"
+VERB_SWEEP = "sweep"
 VERB_HELP = "help"
 HELP_FLAGS = ("-h", "--help")
+# The sweep verb waits this long for another sweep to end, or with the option takes the sweep lock
+# only if it is free and says nothing when it is not. Its exit status is 0 when every step finished,
+# EXIT_SWEEP plus the steps that did not when a sweep ran, and EXIT_SWEEP_NOT_RUN when none did.
+SWEEP_WAIT_SECONDS = 60
+SWEEP_NO_WAIT_OPTION = "--no-wait"
+EXIT_SWEEP = 80
+STEP_LISTING = 1  # a tool's listing failed or timed out, so the sweep knew nothing of its devices
+STEP_DELETIONS = 2  # a device the sweep meant to delete is still there
+STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove is still there
+SWEEP_STEPS = (STEP_LISTING, STEP_DELETIONS, STEP_REMOVALS)
+EXIT_SWEEP_NOT_RUN = 88
 
 # The client's environment, which the dispatcher alone reads. A variable set to nothing counts as
 # unset. The session's identifier names the session a run belongs to, for the queue's order.

@@ -1,0 +1,150 @@
+"""The emulator adapter: the emulators the process table shows, and the stopping of one.
+
+An emulator is a process whose command line has `-avd` and the name of its virtual device, and the
+name is all the sweep needs to tell whose it is. Reading the table is the whole of the listing: no
+adb server is contacted, since the server a dead session left is its own and its port is not one
+this knows, and a missing adb cannot stop a sweep for a device it never asks about. The virtual
+device itself is a directory in the ticket's scratch directory, which goes when the ticket does.
+
+An emulator is stopped by its process: the table is read again by the process's id, in the call that
+stops it, and the process is signalled only if its start time and its command line are still those
+that were listed, so a process that took the id since is never signalled. It gets TERM, then KILL
+if it is still there after a third of the deletion's time, and the call is a failure that says so if
+it is still there after a sixth more.
+
+The table is read as `ps -axww -o pid=,lstart=,command=` prints it, one process to a line, its
+command with the arguments joined by spaces. So an emulator is found when its executable's path has
+none: the first word of its command is `emulator` or `qemu-system-` and something, by any path.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import time
+from typing import Callable, List, Optional, Sequence, Tuple, Union
+
+from broker import protocol, tools
+from broker.devicetools import Deleted, Failure, Listing, failure_of, refusal
+from broker.policy import Device
+
+PS = ("ps",)
+_POLL_SECONDS = 0.1
+# The first word of an emulator's command is its executable, by whatever path and under either name
+# the launcher and the machine it starts go by; then any arguments, then `-avd` and the name.
+_EMULATOR = re.compile(r"^(?:\S*/)?(?:emulator[\w.-]*|qemu-system-[\w.-]+)(?:\s+\S+)*?\s+-avd\s+(?P<name>\S+)(?:\s|$)")
+
+
+def _exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it is there, and is not ours
+    return True
+
+
+def _name_of(command: str) -> Optional[str]:
+    found = _EMULATOR.match(command)
+    return found.group("name") if found else None
+
+
+def _listed(text: str) -> Union[Listing, Failure]:
+    found: List[Device] = []
+    seen = False
+    for line in text.splitlines():
+        parts = line.split(None, 6)
+        if len(parts) < 7 or not parts[0].isdigit():
+            continue
+        seen = True
+        name = _name_of(parts[6])
+        if name is not None:
+            found.append(Device(protocol.TOOL_EMULATOR, name, (parts[0], " ".join(parts[1:6]))))
+    if not seen:
+        return Failure("the process table has no process in a form this reads")
+    return Listing(tuple(found))
+
+
+def _process_of(handle: Sequence[str]) -> Optional[Tuple[int, str]]:
+    """The process id and start time a listed emulator is acted on by, or None when it has none."""
+    if len(handle) != 2 or not handle[0].isdigit() or int(handle[0]) <= 0 or not handle[1]:
+        return None
+    return int(handle[0]), handle[1]
+
+
+class Emulators:
+    """The real adapter. The tool, the signal and the clock are parameters so that tests run stand-ins."""
+
+    tool = protocol.TOOL_EMULATOR
+
+    def __init__(
+        self,
+        ps: Sequence[str] = PS,
+        list_seconds: int = protocol.LISTING_TIMEOUT_SECONDS,
+        delete_seconds: int = protocol.DELETION_TIMEOUT_SECONDS,
+        kill: Callable[[int, int], None] = os.kill,
+        exists: Callable[[int], bool] = _exists,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.ps = tuple(ps)
+        self.list_seconds = list_seconds
+        self.delete_seconds = delete_seconds
+        self._kill = kill
+        self._exists = exists
+        self._monotonic = monotonic
+        self._sleep = sleep
+
+    def list(self) -> Union[Listing, Failure]:
+        """Every emulator the process table shows, whatever its name, or why it could not be read."""
+        result = tools.run([*self.ps, "-axww", "-o", "pid=,lstart=,command="], self.list_seconds)
+        failure = failure_of(result, self.ps[0])
+        if failure is not None:
+            return failure
+        assert isinstance(result, tools.Finished)
+        return _listed(result.out)
+
+    def delete(self, device: Device) -> Union[Deleted, Failure]:
+        """Stops the emulator if its process is still the one that was listed, or says why not."""
+        refused = refusal(device)
+        if refused is not None:
+            return refused
+        if device.tool != self.tool:
+            return Failure(f"refused: {device.name!r} is not an emulator")
+        process = _process_of(device.handle)
+        if process is None:
+            return Failure(f"refused: {device.name!r} has no process to be stopped by")
+        pid, started = process
+        result = tools.run([*self.ps, "-p", str(pid), "-ww", "-o", "lstart=,command="], self.list_seconds)
+        if isinstance(result, tools.Finished) and result.status == 1 and not result.out.strip() and not result.err.strip():
+            return Deleted()  # no such process: it ended since it was listed
+        failure = failure_of(result, self.ps[0])
+        if failure is not None:
+            return failure
+        assert isinstance(result, tools.Finished)
+        parts = result.out.split(None, 5)
+        if len(parts) < 6 or " ".join(parts[:5]) != started or _name_of(parts[5].strip()) != device.name:
+            return Failure(f"process {pid} is not the emulator that was listed")
+        return self._stop(pid)
+
+    def _stop(self, pid: int) -> Union[Deleted, Failure]:
+        for sig, seconds in ((signal.SIGTERM, self.delete_seconds / 3), (signal.SIGKILL, self.delete_seconds / 6)):
+            try:
+                self._kill(pid, sig)
+            except ProcessLookupError:
+                return Deleted()
+            except OSError as err:
+                return Failure(f"cannot signal process {pid}: {err.strerror or err}")
+            if self._ends_within(pid, seconds):
+                return Deleted()
+        return Failure(f"process {pid} is still running after a kill", timed_out=True)
+
+    def _ends_within(self, pid: int, seconds: float) -> bool:
+        deadline = self._monotonic() + seconds
+        while self._exists(pid):
+            if self._monotonic() >= deadline:
+                return False
+            self._sleep(_POLL_SECONDS)
+        return True
