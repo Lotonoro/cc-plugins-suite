@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import unittest
 from typing import Any, Dict, List
 
 from broker import protocol
 from broker.logs import DeletionLog, SweepLog
+from broker.tests.process_case import ROOT
 from broker.tests.support import scratch_dir
 
 DEVICE = "claude-sim-0123456789ab"
@@ -136,6 +139,41 @@ class SweepLogTest(unittest.TestCase):
         with open(self.state, "w", encoding="utf-8"):
             pass
         SweepLog(self.state).note(1, protocol.EVENT_FAILED, "x")
+
+    def test_a_note_is_added_in_place_while_the_log_has_room_so_a_line_another_writer_adds_is_not_lost(self) -> None:
+        self.log.note(1, protocol.EVENT_STARTED, "pid=1")
+        before = os.stat(self.log.path).st_ino
+        self.log.note(2, protocol.EVENT_STARTED, "pid=2")
+        self.assertEqual(os.stat(self.log.path).st_ino, before)
+        self.assertEqual([json.loads(line)["detail"] for line in lines(self.log.path)], ["pid=1", "pid=2"])
+
+    def test_notes_that_other_processes_add_at_the_same_time_are_not_lost(self) -> None:
+        os.makedirs(self.state)
+        writers = [
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; from broker.logs import SweepLog; "
+                    "[SweepLog(sys.argv[1]).note(i, 'sweep started', sys.argv[2] + str(i)) for i in range(40)]",
+                    self.state,
+                    name,
+                ],
+                cwd=ROOT,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            )
+            for name in ("a", "b", "c")
+        ]
+        for writer in writers:
+            self.assertEqual(writer.wait(60), 0)
+        details = sorted(json.loads(line)["detail"] for line in lines(self.log.path))
+        self.assertEqual(details, sorted(name + str(i) for name in "abc" for i in range(40)))
+
+    def test_a_log_with_no_room_drops_the_oldest_line_and_is_replaced_whole(self) -> None:
+        log = SweepLog(self.state, kept=2)
+        for at in (1, 2, 3):
+            log.note(at, protocol.EVENT_STARTED, f"pid={at}")
+        self.assertEqual([json.loads(line)["at"] for line in lines(log.path)], [2, 3])
 
 
 class EventsTest(unittest.TestCase):

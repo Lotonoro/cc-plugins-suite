@@ -246,10 +246,14 @@ RESULT_DELETED = "deleted"
 RESULT_FAILED = "failed"
 RESULT_TIMED_OUT = "timed out"
 DELETION_RESULTS = (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT)
-# A line of the sweep log: when, what happened that stopped a sweep or left something it meant to
-# end, and a sentence for a reader.
+# A line of the sweep log: when, what happened, and what a reader needs of it. What happened is a
+# client starting a sweep, whose detail is the process id of the sweep it started and so is
+# DETAIL_PID followed by that number, or a sweep stopping or leaving something it meant to end,
+# whose detail is a sentence.
 LOG_EVENT = "event"
 SWEEP_LOG_KEYS = (LOG_AT, LOG_EVENT, LOG_DETAIL)
+DETAIL_PID = "pid="
+EVENT_STARTED = "sweep started"
 EVENT_LISTING_FAILED = "listing failed"
 EVENT_RECORD_UNREADABLE = "record unreadable"
 EVENT_LEASE_CHANGED = "lease changed"
@@ -257,6 +261,7 @@ EVENT_SCRATCH_KEPT = "scratch directory not removed"
 EVENT_RECORD_KEPT = "record not removed"
 EVENT_FAILED = "sweep failed"
 SWEEP_EVENTS = (
+    EVENT_STARTED,
     EVENT_LISTING_FAILED,
     EVENT_RECORD_UNREADABLE,
     EVENT_LEASE_CHANGED,
