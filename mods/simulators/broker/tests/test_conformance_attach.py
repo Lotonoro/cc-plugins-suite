@@ -75,9 +75,6 @@ def release_record(deadline: int) -> Lease:
 class AttachCase(LeaseCase):
     """The lease store on a scratch root, with the device of a lease of a shutdown."""
 
-    def release_seconds(self) -> int:
-        return int(Docs.lease_match(r"its deadline is (\d+) seconds from the time the lock is held").group(1))
-
 
 class ReleaseCase(AttachCase):
     def test_a_lease_of_a_shutdown_that_is_not_live_is_released_into_the_record_the_file_describes(self) -> None:
@@ -106,15 +103,15 @@ class ReleaseCase(AttachCase):
         released = store.release(attached(deadline=EPOCH))
         assert released is not None
         self.assertEqual(clock.held_when_read, [True])
-        self.assertEqual(released.deadline, EPOCH + self.release_seconds())
-        self.assertEqual(self.record(UDID)["deadline"], EPOCH + self.release_seconds())
+        self.assertEqual(released.deadline, EPOCH + Docs.release_seconds())
+        self.assertEqual(self.record(UDID)["deadline"], EPOCH + Docs.release_seconds())
 
     def test_a_lease_that_is_released_long_after_its_deadline_runs_from_the_time_of_the_release(self) -> None:
         self.store.write(attached(deadline=EPOCH + 60))
         self.clock.advance(7000)
         released = self.store.release(attached(deadline=EPOCH + 60))
         assert released is not None
-        self.assertEqual(released.deadline, EPOCH + 7000 + self.release_seconds())
+        self.assertEqual(released.deadline, EPOCH + 7000 + Docs.release_seconds())
 
     def test_a_lease_that_is_live_is_not_released(self) -> None:
         self.store.write(attached(deadline=EPOCH + 60))

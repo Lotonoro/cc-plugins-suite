@@ -62,9 +62,6 @@ class ShutdownSweepCase(SweepCase):
         arguments.update(changes)
         return Sweep(self.root, self.clock, [self.emulators, self.sims], self.store, **arguments).run(wait, ended)
 
-    def release_seconds(self) -> int:
-        return int(Docs.lease_match(r"its deadline is (\d+) seconds from the time the lock is held").group(1))
-
     def device(self, state: str = protocol.STATE_BOOTED, udid: str = UDID, name: str = NAME) -> Device:
         """A simulator that exists already, which the tool lists in the state given."""
         found = Device(protocol.TOOL_SIMCTL, name, (udid,), state)
@@ -130,7 +127,7 @@ class ReleaseCase(ShutdownSweepCase):
         device = self.device()
         self.attach(-1)
         self.assertEqual(self.sweep().code, 0)
-        self.assertEqual(self.held(), [release_record(NOW + self.release_seconds())])
+        self.assertEqual(self.held(), [release_record(NOW + Docs.release_seconds())])
         self.assertEqual((self.sims.devices, self.sims.calls), ([device], ["list"]))
 
     def test_a_lease_that_changed_after_the_sweep_read_it_is_left_and_counted_among_the_records_it_did_not_remove(self) -> None:

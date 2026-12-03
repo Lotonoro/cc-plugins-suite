@@ -17,8 +17,8 @@ DIRECTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 READS = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
 # The modules that carry out a verb: `broker.configure`, `broker.status`, the runner of `run`, the
-# sweep of `sweep` and the lease verbs of `drive`.
-VERB_MODULES = {"broker.configure", "broker.status", "broker.runner", "broker.sweep", "broker.drive"}
+# sweep of `sweep`, the lease verbs of `drive` and its attach.
+VERB_MODULES = {"broker.configure", "broker.status", "broker.runner", "broker.sweep", "broker.drive", "broker.attach"}
 
 
 def production_sources() -> Dict[str, str]:
@@ -143,6 +143,7 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(imports("from broker.runner import metered_run\n") & VERB_MODULES, {"broker.runner"})
         self.assertEqual(imports("from broker.sweep import Sweep\n") & VERB_MODULES, {"broker.sweep"})
         self.assertEqual(imports("from broker.drive import Drive\n") & VERB_MODULES, {"broker.drive"})
+        self.assertEqual(imports("from broker.attach import Attach\n") & VERB_MODULES, {"broker.attach"})
 
 
 if __name__ == "__main__":

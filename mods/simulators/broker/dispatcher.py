@@ -31,15 +31,16 @@ from functools import partial
 from typing import Callable, Mapping, NoReturn, Optional, Sequence, TextIO, Tuple
 
 from broker import protocol
+from broker.attach import Attach, Client
 from broker.clock import Clock, SystemClock
 from broker.configure import Settings, configure
 from broker.devicetools import DeviceTool
 from broker.drive import Drive
 from broker.emulators import Emulators
-from broker.errors import BrokerError, LeaseCapNotNamed, LeaseNotLive, UsageError
+from broker.errors import AttachRefused, BrokerError, LeaseCapNotNamed, LeaseNotLive, UsageError
 from broker.machine import Machine, MachineAdapter
 from broker.project import project_of
-from broker.runner import Handoff, metered_run
+from broker.runner import Handoff, RunLimits, metered_run, wait_in_the_queue
 from broker.scratch import Scratch
 from broker.simctl import Simctl
 from broker.starter import DetachedSweep, NoSweep, SweepStarter
@@ -52,6 +53,7 @@ from broker.waiter import Waiter
 USAGE = f"""\
 usage: broker run [--] COMMAND [ARGUMENT...]
        broker drive start [--] COMMAND [ARGUMENT...]
+       broker drive attach DEVICE
        broker drive renew LEASE
        broker drive end LEASE
        broker configure [--family PATH] [--shared] [--max-runs N] [--slots N]
@@ -63,12 +65,19 @@ usage: broker run [--] COMMAND [ARGUMENT...]
   run        wait for a simulator run slot, run COMMAND under it, and exit with its status
   drive      start: wait for a slot as an interactive run, run COMMAND under it and, when it exits 0,
              make the lease of the device it made, and print the device, its scratch directory, the
-             lease and its deadline; renew: move the lease's deadline to the lease cap from now and
-             print it; end: make the lease due and sweep, which deletes its device, waiting up to
-             {protocol.SWEEP_WAIT_SECONDS}s for a sweep that is running. LEASE is the name drive start printed.
+             lease and its deadline; attach: lease DEVICE, a simulator that exists already, by its
+             identifier or its name, once nobody holds it, booting it first under a slot when it is not
+             booted, and print the device, its name, the lease and its deadline; renew: move the lease's
+             deadline to the lease cap from now and print it; end: make the lease due and sweep, which
+             deletes the device of a start's lease and releases an attach's, whose device stays booted
+             for {protocol.RELEASE_SECONDS // 60} minutes, waiting up to {protocol.SWEEP_WAIT_SECONDS}s for a sweep that is running.
+             LEASE is the name drive start printed, or the identifier drive attach printed.
              renew and end exit {protocol.EXIT_RECLAIMED} when the lease is not live, and end exits
-             {protocol.EXIT_NOT_ENDED} when its lease stays. start runs nothing and exits {protocol.EXIT_CONFIG} on a
-             state root whose configuration does not name {protocol.KEY_LEASE_CAP}: run configure first
+             {protocol.EXIT_NOT_ENDED} when its lease stays. start and attach run nothing and exit {protocol.EXIT_CONFIG} on a
+             state root whose configuration does not name {protocol.KEY_LEASE_CAP}: run configure first. attach
+             exits {protocol.EXIT_ATTACH_REFUSED} for a simulator it refuses (one the broker made, a name that
+             two simulators bear, or none), and {protocol.EXIT_ATTACH_HELD} when it gives up waiting for a
+             device that is still held
   configure  write the state root's whole configuration from these options and the defaults,
              then read it back and try its lock files
   status     print the state root's slots, the queue of waiting runs, the load and the last
@@ -96,8 +105,9 @@ class Request:
     wait: bool = True  # the sweep verb: wait for a running sweep, or skip
     klass: str = protocol.CLASS_BATCH  # the run a command is made into: the run verb's is a batch one of kind test
     kind: str = protocol.KIND_TEST
-    action: str = ""  # the drive verb: start, renew or end
+    action: str = ""  # the drive verb: start, attach, renew or end
     lease: str = ""  # the drive verb's renew and end: the lease's name
+    device: str = ""  # the drive verb's attach: the identifier or the name of the simulator
 
 
 @dataclass(frozen=True)
@@ -192,7 +202,8 @@ def _parse(argv: Sequence[str]) -> Request:
 
 
 def _drive_request(arguments: Sequence[str]) -> Request:
-    """The drive verb's command line: start and its command, or renew or end and one lease's name."""
+    """The drive verb's command line: start and its command, attach and one simulator, or renew or end
+    and one lease's name."""
     if not arguments:
         raise UsageError("drive needs " + ", ".join(protocol.DRIVE_ACTIONS[:-1]) + " or " + protocol.DRIVE_ACTIONS[-1])
     action, rest = arguments[0], list(arguments[1:])
@@ -203,6 +214,12 @@ def _drive_request(arguments: Sequence[str]) -> Request:
             raise UsageError("drive start needs a command")
         return Request(
             protocol.VERB_DRIVE, command=tuple(rest), klass=protocol.CLASS_INTERACTIVE, kind=protocol.KIND_STARTUP, action=action
+        )
+    if action == protocol.DRIVE_ATTACH:
+        if len(rest) != 1 or rest[0].startswith("-"):
+            raise UsageError(f"drive {action} takes the identifier or the name of one simulator")
+        return Request(
+            protocol.VERB_DRIVE, klass=protocol.CLASS_INTERACTIVE, kind=protocol.KIND_STARTUP, action=action, device=rest[0]
         )
     if action in (protocol.DRIVE_RENEW, protocol.DRIVE_END):
         if len(rest) != 1 or rest[0].startswith("-"):
@@ -253,13 +270,17 @@ def _dispatch(
     drive = Drive(root.leases(clock), clock, root.config.lease_cap_seconds, kit.scratch, out)
     if request.action in (protocol.DRIVE_RENEW, protocol.DRIVE_END):
         return _change_lease(request, drive, root, environ, err, clock, kit)
-    if request.action == protocol.DRIVE_START and not root.lease_cap_named:
+    if request.action in (protocol.DRIVE_START, protocol.DRIVE_ATTACH) and not root.lease_cap_named:
         raise LeaseCapNotNamed(root.config_path)  # before any ticket: a client of version 1 may use this root
     session = environment.session or str(os.getppid())
-    handoff = Handoff(environ, kit.scratch)
+    directory = _working_directory(environ)
     sweep_started = partial(kit.starter.start, root, environ)
+    if request.action == protocol.DRIVE_ATTACH:
+        client = Client(os.getpid(), directory, session, project_of(directory))
+        return _attach(request, root, client, out, err, machine, clock, kit, sweep_started)
+    handoff = Handoff(environ, kit.scratch)
     lease_made = drive.started if request.action == protocol.DRIVE_START else None
-    return _run(request, root, _working_directory(environ), session, err, machine, clock, handoff, sweep_started, lease_made)
+    return _run(request, root, directory, session, err, machine, clock, handoff, sweep_started, lease_made)
 
 
 def _read(environ: Mapping[str, str], takes_family: bool) -> Environment:
@@ -369,6 +390,44 @@ def _run(
         kind=request.kind,
     )
     return metered_run(waiter, applicant, handoff=handoff, after=after)
+
+
+def _attach(
+    request: Request,
+    root: Root,
+    client: Client,
+    out: TextIO,
+    err: TextIO,
+    machine: MachineAdapter,
+    clock: Clock,
+    kit: DeviceKit,
+    sweep_started: Callable[[], None],
+) -> int:
+    """`drive attach`: leases the simulator the request names, booting it first under a slot when it is not booted.
+
+    The boot is a metered run of the command the tool gives, which runs under the wrapper for no longer than
+    `BOOT_TIMEOUT_SECONDS`; the attach's hook makes the lease while that run still holds its slot and its ticket,
+    as `drive start` does. A simulator that is booted takes no slot, and waits in the queue alone. Both waits end
+    when the attach says so, which is the one thing a plain run's does not.
+    """
+    simulators = [tool for tool in kit.tools if tool.tool == protocol.TOOL_SIMCTL]
+    if not simulators:
+        raise AttachRefused(protocol.TEXT_ATTACH_NO_TOOL)
+    attach = Attach(simulators[0], root.leases(clock), clock, root.config.lease_cap_seconds, out, sweep_started)
+    waiter = Waiter(
+        root.leaf(machine, clock),
+        clock,
+        err,
+        notice=root.notice(),
+        after_first_attempt=sweep_started,
+        keep_waiting=attach.keep_waiting,
+    )
+    limits = RunLimits(run_limit_seconds=protocol.BOOT_TIMEOUT_SECONDS, limit_line=protocol.LINE_BOOT_LIMIT)
+
+    def boot_under_a_slot(applicant: Applicant, after: Callable[[Ticket, int], None]) -> int:
+        return metered_run(waiter, applicant, limits, after=after)
+
+    return attach.run(request.device, client, boot_under_a_slot, partial(wait_in_the_queue, waiter))
 
 
 if __name__ == "__main__":

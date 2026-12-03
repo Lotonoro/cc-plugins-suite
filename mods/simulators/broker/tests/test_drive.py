@@ -194,12 +194,14 @@ class RenewTest(DriveCase):
 
 
 class FakeSweep:
-    """The sweep an end runs, as the test makes it behave: it clears the lease it was handed, or leaves it."""
+    """The sweep an end runs, as the test makes it behave: it clears the lease it was handed, releases it into
+    a release record, which is the end of an attach's, or leaves it."""
 
-    def __init__(self, case: DriveCase, code: int = 0, clears: bool = True) -> None:
+    def __init__(self, case: DriveCase, code: int = 0, clears: bool = True, releases: bool = False) -> None:
         self.case = case
         self.code = code
-        self.clears = clears
+        self.clears = clears and not releases
+        self.releases = releases
         self.calls: List[Tuple[str, Optional[int]]] = []
 
     def __call__(self, ended: str) -> int:
@@ -207,6 +209,8 @@ class FakeSweep:
         self.calls.append((ended, held[0].deadline if held else None))
         if self.clears and held:
             self.case.leases.clear(held[0])
+        if self.releases and held:
+            assert self.case.leases.release(held[0]) is not None
         return self.code
 
 
@@ -289,6 +293,66 @@ class EndTest(DriveCase):
         with self.assertRaises(StateError):
             self.drive.end(self.DEVICE, sweep)
         self.assertEqual(sweep.calls, [])
+
+
+class EndOfAnAttachTest(DriveCase):
+    """The end of an attach's lease: the sweep releases it into a record that no session holds, and the device
+    stays as it is, so the end is made where the record is a release record and not only where it is gone."""
+
+    UDID = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
+
+    def attach(self, seconds: int = CAP) -> Lease:
+        made = Lease(
+            device=self.UDID,
+            ticket="a1b2c3d4e5f6",
+            session="session-1",
+            cwd="/work/app",
+            command=("xcrun", "simctl", "bootstatus", self.UDID, "-b"),
+            deadline=self.clock.now() + seconds,
+            disposition=protocol.DISPOSITION_SHUTDOWN,
+        )
+        self.leases.write(made)
+        return made
+
+    def test_an_end_whose_lease_the_sweep_released_into_a_release_record_is_an_end_and_prints_nothing(self) -> None:
+        self.attach()
+        sweep = FakeSweep(self, releases=True)
+        self.drive.end(self.UDID, sweep)
+        self.assertEqual(sweep.calls, [(self.UDID, EPOCH)])  # made due: its deadline was the time
+        (kept,) = self.leases.read().held
+        self.assertEqual((kept.is_release, kept.session, kept.deadline), (True, "", EPOCH + protocol.RELEASE_SECONDS))
+        self.assertEqual(self.out.getvalue(), "")
+
+    def test_an_end_whose_lease_stays_due_is_an_end_that_did_not_end_as_the_end_of_a_drive_is(self) -> None:
+        self.attach()
+        with self.assertRaises(NotEnded) as caught:
+            self.drive.end(self.UDID, FakeSweep(self, clears=False))
+        self.assertEqual(caught.exception.exit_code, protocol.EXIT_NOT_ENDED)
+        (kept,) = self.leases.read().held
+        self.assertEqual((kept.is_release, kept.deadline), (False, EPOCH))
+
+    def test_a_release_record_is_no_lease_to_end_so_the_end_is_refused_and_no_sweep_runs(self) -> None:
+        self.attach()
+        self.drive.end(self.UDID, FakeSweep(self, releases=True))
+        sweep = FakeSweep(self, releases=True)
+        with self.assertRaises(LeaseNotLive) as caught:
+            self.drive.end(self.UDID, sweep)
+        self.assertEqual(caught.exception.exit_code, protocol.EXIT_RECLAIMED)
+        self.assertEqual(sweep.calls, [])
+
+    def test_a_release_record_is_no_lease_to_renew_either(self) -> None:
+        self.attach()
+        self.drive.end(self.UDID, FakeSweep(self, releases=True))
+        with self.assertRaises(LeaseNotLive):
+            self.drive.renew(self.UDID)
+        (kept,) = self.leases.read().held
+        self.assertEqual(kept.deadline, EPOCH + protocol.RELEASE_SECONDS)
+
+    def test_a_live_attach_lease_is_renewed_as_a_drives_is_and_prints_the_deadline(self) -> None:
+        self.attach()
+        self.clock.advance(100)
+        self.drive.renew(self.UDID)
+        self.assertEqual(self.out.getvalue(), protocol.LINE_DRIVE_DEADLINE.format(deadline=EPOCH + 100 + CAP) + "\n")
 
 
 if __name__ == "__main__":

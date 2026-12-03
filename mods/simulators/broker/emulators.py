@@ -162,6 +162,10 @@ class Emulators:
         """Refuses: an emulator is stopped by its deletion, and the broker has no other end of one."""
         return Failure(f"refused: {device.name!r} is an emulator, which is deleted and never shut down")
 
+    def boot_command(self, device: Device) -> Union[Tuple[str, ...], Failure]:
+        """Refuses: an emulator is made by a run's command and is never attached, so the broker boots none."""
+        return Failure(f"refused: {device.name!r} is an emulator, which the broker does not attach")
+
     def _read(self, pid: int, seconds: int) -> Union[Tuple[str, str], None, Failure]:
         """The start time and the command of the process, None when there is no such process, or why it could not be read."""
         result = tools.run([*self.ps, "-p", str(pid), "-ww", "-o", "lstart=,command="], seconds)

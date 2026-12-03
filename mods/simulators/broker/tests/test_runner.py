@@ -153,6 +153,18 @@ class MeteredRunTest(unittest.TestCase):
         self.assertIn("/nonexistent/python", str(caught.exception))
         os.close(fd)  # the caller closes the slot it was given, so this one is still open
 
+    def test_the_wrapper_is_given_the_line_the_limits_name_to_say_at_the_run_limit(self) -> None:
+        process = mock.Mock()
+        process.wait.return_value = 0
+        with mock.patch("broker.runner.subprocess.Popen", return_value=process) as popen:
+            run_in_wrapper((), ["tool"], RunLimits(5, 1, limit_line="over {limit}s"), python="/usr/bin/python3")
+            run_in_wrapper((), ["tool"], RunLimits(5, 1), python="/usr/bin/python3")
+        said = [call.args[0][4:] for call in popen.call_args_list]
+        self.assertEqual(
+            said,
+            [[ROOT, "5", "1", "over {limit}s", "tool"], [ROOT, "5", "1", protocol.LINE_RUN_LIMIT, "tool"]],
+        )
+
     @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_slot_and_the_ticket_descriptors_are_closed_when_the_run_ends(self) -> None:
         admitted = self.admitted()

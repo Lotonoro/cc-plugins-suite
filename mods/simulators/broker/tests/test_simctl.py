@@ -1,4 +1,5 @@
-"""Tests for the simulator adapter: what it lists, what it deletes, what it shuts down and what it refuses.
+"""Tests for the simulator adapter: what it lists, what it deletes, what it shuts down, the command it gives to
+boot one and what it refuses.
 
 Each test hands the adapter a stand-in command in the place of `xcrun simctl`, never the tool, so no
 result depends on what is installed on this Mac and no simulator is touched. The stand-in writes
@@ -309,6 +310,71 @@ class ShutdownTest(StandIn):
     def test_the_identifier_may_be_in_either_case(self) -> None:
         Simctl(command=self.tool()).shutdown(self.device(udid=UDID.lower()))
         self.assertEqual(self.called(), [["shutdown", UDID.lower()]])
+
+
+class BootCommandTest(StandIn):
+    """The command that boots a simulator is the caller's to run: the adapter gives it and never runs it."""
+
+    def device(self, udid: str = UDID, name: str = "my-device", state: str = "Shutdown") -> Device:
+        return Device(protocol.TOOL_SIMCTL, name, (udid,), state)
+
+    def test_the_command_is_the_tools_own_and_a_bootstatus_of_the_identifier_that_boots_a_device_that_is_not(
+        self,
+    ) -> None:
+        tool = self.tool()
+        self.assertEqual(Simctl(command=tool).boot_command(self.device()), (*tool, "bootstatus", UDID, "-b"))
+
+    def test_the_default_command_is_xcrun_simctl_bootstatus_with_the_boot_flag(self) -> None:
+        self.assertEqual(
+            Simctl().boot_command(self.device()), ("xcrun", "simctl", "bootstatus", UDID, "-b")
+        )
+
+    def test_giving_the_command_calls_nothing(self) -> None:
+        Simctl(command=self.tool()).boot_command(self.device())
+        self.assertEqual(self.called(), [])
+
+    def test_the_command_names_the_identifier_whatever_the_name_is_and_whatever_the_state(self) -> None:
+        for name in ("all", "booted", "iPhone 16", NAME, ""):
+            for state in ("Shutdown", "Booted", "Booting", ""):
+                with self.subTest(name=name, state=state):
+                    got = Simctl(command=["xcrun", "simctl"]).boot_command(self.device(name=name, state=state))
+                    self.assertEqual(got, ("xcrun", "simctl", "bootstatus", UDID, "-b"))
+
+    def test_a_target_that_is_no_identifier_is_refused_and_no_command_is_given(self) -> None:
+        """`all` and `booted` are targets of the tool too, and a command with either would act on everyone's."""
+        for target in ("all", "booted", "ALL", "-h", "--help", "", " ", UDID + " ", " " + UDID, UDID[:-1], "UDID-1"):
+            with self.subTest(target=target):
+                got = Simctl(command=self.tool()).boot_command(self.device(udid=target))
+                self.assertIsInstance(got, Failure)
+                assert isinstance(got, Failure)
+                self.assertIn("refused", got.reason)
+
+    def test_a_device_with_no_identifier_or_with_two_is_refused(self) -> None:
+        for handle in ((), (UDID, UDID)):
+            with self.subTest(handle=handle):
+                got = Simctl().boot_command(Device(protocol.TOOL_SIMCTL, "x", handle, "Shutdown"))
+                self.assertIsInstance(got, Failure)
+
+    def test_a_device_of_another_tool_is_refused(self) -> None:
+        got = Simctl().boot_command(Device(protocol.TOOL_EMULATOR, "x", (UDID, "t"), "Shutdown"))
+        self.assertEqual(got, Failure("refused: 'x' is not a simulator"))
+
+    def test_the_identifier_may_be_in_either_case(self) -> None:
+        got = Simctl().boot_command(self.device(udid=UDID.lower()))
+        self.assertEqual(got, ("xcrun", "simctl", "bootstatus", UDID.lower(), "-b"))
+
+    def test_a_refusal_for_a_boot_says_boot_and_one_for_a_shutdown_says_shut_down(self) -> None:
+        bad = self.device(udid="all")
+        boot = Simctl().boot_command(bad)
+        shut = Simctl().shutdown(bad)
+        assert isinstance(boot, Failure) and isinstance(shut, Failure)
+        self.assertEqual(
+            (boot.reason, shut.reason),
+            (
+                "refused: 'my-device' has no identifier to be booted by",
+                "refused: 'my-device' has no identifier to be shut down by",
+            ),
+        )
 
 
 class WhatIsAskedTest(StandIn):

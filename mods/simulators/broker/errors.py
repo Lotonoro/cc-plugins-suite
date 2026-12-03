@@ -63,11 +63,18 @@ class NotEnded(BrokerError):
 
 
 class LeaseCapNotNamed(BrokerError):
-    """`drive start` found a state root whose configuration is missing or does not name the lease cap,
-    which a client of version 1 may still use and whose sweep reads no lease: no lease is made there."""
+    """`drive start` or `drive attach` found a state root whose configuration is missing or does not name the
+    lease cap, which a client of version 1 may still use and whose sweep reads no lease: no lease is made there."""
 
     def __init__(self, config: str) -> None:
         super().__init__(protocol.TEXT_LEASE_CAP_NOT_NAMED.format(config=config))
+
+
+class AttachRefused(BrokerError):
+    """`drive attach` refused the device it was given, before it made a ticket: no simulator has that identifier
+    or name, or two have the name, or the simulator is one the broker made, or the simulators cannot be listed."""
+
+    exit_code = protocol.EXIT_ATTACH_REFUSED
 
 
 class FamilyDisagreement(BrokerError):

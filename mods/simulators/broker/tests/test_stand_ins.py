@@ -91,6 +91,73 @@ class XcrunTest(unittest.TestCase):
                 self.assertEqual({state for state in self.xcrun.states().values()}, {"Shutdown"})
         self.assertEqual(self.xcrun.shut_down(), ["all", "booted"])
 
+    def test_a_boot_puts_a_simulator_that_is_shut_down_in_the_state_booted_and_leaves_the_others_as_they_are(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        self.xcrun.add("b", "UDID-2")
+        self.xcrun.add("c", "UDID-3", "Booted")
+        got = self.run_it("simctl", "bootstatus", "UDID-1", "-b")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual((got.status, got.err), (0, ""))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Booted", "UDID-2": "Shutdown", "UDID-3": "Booted"})
+        self.assertEqual(self.xcrun.boots(), ["UDID-1"])
+        self.assertEqual((self.xcrun.deleted(), self.xcrun.shut_down()), ([], []))
+
+    def test_a_boot_of_a_simulator_that_is_booted_already_succeeds_and_changes_nothing(self) -> None:
+        self.xcrun.add("a", "UDID-1", "Booted")
+        got = self.run_it("simctl", "bootstatus", "UDID-1", "-b")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual((got.status, got.out), (0, "Device already booted, nothing to do.\n"))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Booted"})
+
+    def test_a_boot_of_a_simulator_that_is_not_there_fails_as_the_tool_does_and_changes_nothing(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        got = self.run_it("simctl", "bootstatus", "UDID-9", "-b")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual((got.status, got.err), (164, "Invalid device: UDID-9\n"))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown"})
+
+    def test_a_bootstatus_without_the_flag_that_boots_is_a_call_it_does_not_know_and_boots_nothing(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        got = self.run_it("simctl", "bootstatus", "UDID-1")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual((got.status, got.err), (64, "stand-in xcrun: not a call it knows\n"))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown"})
+
+    def test_a_control_file_makes_the_boots_fail_and_leaves_the_simulator_shut_down(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        self.xcrun.make("bootstatus.fail")
+        got = self.run_it("simctl", "bootstatus", "UDID-1", "-b")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual((got.status, got.err), (70, "stand-in xcrun: bootstatus failed\n"))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown"})
+
+    def test_a_boot_that_is_blocked_boots_the_simulator_only_after_the_release(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        self.xcrun.make("bootstatus.block")
+        child = subprocess.Popen(
+            [os.path.join(self.xcrun.bin, "xcrun"), "simctl", "bootstatus", "UDID-1", "-b"],
+            stdout=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.addCleanup(stop_process, child)
+        self.assertTrue(self.xcrun.wait_for_calls(1))
+        time.sleep(0.3)
+        self.assertIsNone(child.poll(), "the blocked boot went on before it was released")
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown"})
+        self.xcrun.release()
+        child.communicate(timeout=10)
+        self.assertEqual(child.returncode, 0)
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Booted"})
+
+    def test_a_boot_that_hangs_is_killed_with_its_group_and_leaves_the_simulator_shut_down(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        self.xcrun.make("bootstatus.hang")
+        self.assertEqual(self.run_it("simctl", "bootstatus", "UDID-1", "-b", seconds=1), tools.Outlasted(1))
+        direct, grandchild = self.xcrun.wait_for_pids("bootstatus")
+        self.assertTrue(wait_until(lambda: not process_exists(direct) and not process_exists(grandchild), within=5.0))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown"})
+
     def test_a_creation_makes_the_simulator_and_prints_its_identifier(self) -> None:
         got = self.run_it("simctl", "create", "claude-sim-0123456789ab", "iPhone 16", "iOS-18-0")
         assert isinstance(got, tools.Finished)
