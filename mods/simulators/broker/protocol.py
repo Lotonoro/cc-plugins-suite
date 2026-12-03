@@ -212,6 +212,16 @@ SCRATCH_PARENT = "/tmp"
 SCRATCH_PATH_LIMIT = 63
 SOCKET_PATH_LIMIT = 103
 
+# The sweep deletes the devices of tickets that are dead. A device is of one of these tools, which a
+# line of the deletion log names, and is deleted for one of these reasons.
+TOOL_SIMCTL = "simctl"
+TOOL_EMULATOR = "emulator"
+TOOLS = (TOOL_SIMCTL, TOOL_EMULATOR)
+DELETION_DEAD_TICKET = "dead ticket"
+DELETION_LEASE_EXPIRED = "lease past its deadline"
+DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
+DELETION_REASONS = (DELETION_DEAD_TICKET, DELETION_LEASE_EXPIRED, DELETION_RETRY)
+
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10
 # A waiting ticket whose latest poll is more than this many poll periods old is passed over: its

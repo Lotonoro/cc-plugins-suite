@@ -60,6 +60,17 @@ def is_under(parent: str, path: str) -> bool:
     return inside != base and inside.startswith(base.rstrip("/") + "/")
 
 
+def removable_scratch(ticket_id: str, parent: str, allowed: str = protocol.SCRATCH_PARENT) -> Optional[str]:
+    """The ticket's scratch directory as the sweep may remove it, or None when it may not.
+
+    It may only when the path, once its dots are settled, is strictly inside `allowed`: whatever
+    `parent` is, a path that leads out of the directory scratch directories are made in is never
+    one to remove. The path returned is the settled one.
+    """
+    path = scratch_path(ticket_id, parent)
+    return posixpath.normpath(path) if is_under(allowed, path) else None
+
+
 def handoff(environ: Mapping[str, str], ticket_id: str, scratch: str) -> Dict[str, str]:
     """The environment of a run's command: the client's, with the four variables of the ticket set.
 

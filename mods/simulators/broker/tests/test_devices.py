@@ -105,6 +105,31 @@ class IsUnderTest(unittest.TestCase):
         self.assertTrue(devices.is_under("/tmp", "/tmp/a/../b"))
 
 
+class RemovableScratchTest(unittest.TestCase):
+    """The only scratch directory the sweep names is one strictly inside `/tmp`, in its settled form."""
+
+    def test_a_directory_in_the_directory_scratch_directories_are_made_in_is_removable(self) -> None:
+        self.assertEqual(
+            devices.removable_scratch(TICKET, protocol.SCRATCH_PARENT), "/tmp/" + protocol.DEVICE_PREFIX + TICKET
+        )
+
+    def test_one_below_it_is_removable_in_its_settled_form(self) -> None:
+        self.assertEqual(
+            devices.removable_scratch(TICKET, "/tmp/a/../b"), "/tmp/b/" + protocol.DEVICE_PREFIX + TICKET
+        )
+
+    def test_one_that_leads_out_of_it_is_not_removable_whatever_the_parent_is(self) -> None:
+        for parent in ("/var/db", "/", "/tmpx", "/tmp/../etc", "relative/tmp", "", "/home/someone"):
+            with self.subTest(parent=parent):
+                self.assertIsNone(devices.removable_scratch(TICKET, parent))
+
+    def test_the_directory_it_is_judged_against_can_be_given(self) -> None:
+        self.assertEqual(
+            devices.removable_scratch(TICKET, "/var/db/x", allowed="/var/db"), "/var/db/x/" + protocol.DEVICE_PREFIX + TICKET
+        )
+        self.assertIsNone(devices.removable_scratch(TICKET, "/tmp", allowed="/var/db"))
+
+
 class HandoffTest(unittest.TestCase):
     def test_the_command_is_handed_the_name_the_prefix_the_ticket_and_the_directory(self) -> None:
         got = devices.handoff({}, TICKET, "/parent/dir")
