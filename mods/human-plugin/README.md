@@ -14,8 +14,14 @@ The agent still uses `AskUserQuestion` when a quick answer is needed before
 any work can continue. Approvals, actions outside chat, and decisions that
 can wait go on the list. The agent carries on with independent work while
 your answer is pending. If one workstream becomes blocked, the agent can
-mark the item so it rises to the top. The list’s header reads `<name> TODO`,
-using the name the agent has for you, and **Human TODO** until it has one.
+mark the item so it rises to the top. When the agent has done everything it
+can without you, it marks the request it is waiting on as blocking. If the
+agent ends its turn with open requests and none marked blocking, the plugin
+may ask it to mark the one it waits on, and the terminal shows that ask as a
+Stop hook message, `Stop hook error: ...` with the footer
+`Stop hook error occurred`, which is the plugin asking, not an error. The
+list’s header reads `<name> TODO`, using the name the agent has for you, and
+**Human TODO** until it has one.
 
 A decision comes with the context, the agent’s recommendation, and the options
 with their trade-offs. You can read it and respond when you’re ready. A reply
@@ -50,16 +56,18 @@ from the repository root.
 ## Use it
 
 - **Open an ask.** Click its title above the prompt to see its details, answers,
-  and conversation. Items `/todo answer` hasn’t shown you yet, or that have
+  and conversation. Items `/do` hasn’t shown you yet, or that have
   changed since, appear first, and blocking items come first within each group.
   Buttons and typed replies give you a short undo window before they’re sent.
-  The pane closes once the answer to the item it shows is sent.
+  The pane moves on to the next open request once the answer to the item it
+  shows is sent, and closes when none is left.
 - **Answer from the prompt.** Run `/todo` to list requests and
   `/todo <n>` to see one item and its valid responses. For example, run
   `/todo 4 done` or `/todo 4 reply Use the existing API`.
 - **Answer every open request.** Run `/do` and it asks about each open request
   in turn, one dialog each. Each answer is written as you give it, and you can
-  stop or skip from any dialog.
+  stop or skip from any dialog. Run `/do <n>` to be asked about request n
+  alone, in the same dialog.
 - **See what Claude is doing.** Look for **Agent TODO** beside your requests on a
   wide terminal, or run `/claude-todo` to read the same list as text.
 
@@ -72,13 +80,15 @@ their output do draw, and they take the pane’s place. `/todo` and
 request in turn, one dialog per request: the ones it hasn’t shown you yet, or
 that have changed since, come first, and blocking ones come first within each
 group. It writes each answer as you give it; `/todo answer` still starts the
-same walk, and both run at the terminal too. The agent gets those answers when
+same walk, and both run at the terminal too. `/do <n>` asks about request n
+alone. The agent gets those answers when
 the walk ends, as measured at the terminal. Whether the phone shows the
 agent’s reply without a prompt you type awaits a run on the phone.
 
 A prompt you type from the phone also carries the open requests to the agent
 as context, so you don’t have to ask what’s waiting. A blocking item can send
-a push notification to the phone too.
+a push notification to the phone too, including one the agent marks blocking
+when it has run out of work it can do without you.
 
 ## What to expect
 

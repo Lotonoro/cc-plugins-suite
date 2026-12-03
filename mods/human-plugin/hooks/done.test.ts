@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { answerOf, answerShown, doneNotice, expire, formsOf, isNumbered, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
+import { answerOf, answerShown, doneNotice, expire, findOpen, formsOf, isNumbered, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
 import { act, parseInput } from './items'
 import type { Item, Store, Turn } from '../types'
 
@@ -356,6 +356,34 @@ test('a number names an item when it is the item\'s id as text, so digits with a
   expect(isNumbered(item, '3')).toBe(true)
   expect(isNumbered(item, '03')).toBe(false)
   expect(isNumbered(item, '30')).toBe(false)
+})
+
+test('the not-open decision names a number no item has missing, a sent item sent and an item in its undo window undoing, and gives an open item as it is', () => {
+  const sent: Item = { ...item, id: 4, state: 'done-pending', answer: 'done' }
+  const waiting: Item = { ...item, id: 5, state: 'done-waiting', pressedAt: 1000, answer: 'done' }
+  const list: Store = { items: [item, sent, waiting], next: 6, term: null }
+  expect(findOpen(list, '9')).toEqual({ kind: 'not open', outcome: { kind: 'missing' } })
+  expect(findOpen(list, '4')).toEqual({ kind: 'not open', outcome: { kind: 'sent', item: sent } })
+  expect(findOpen(list, '5')).toEqual({ kind: 'not open', outcome: { kind: 'undoing', item: waiting } })
+  expect(findOpen(list, '3')).toEqual({ kind: 'open', item })
+})
+
+test('the not-open decision names the item by its id as text: a leading zero, a number beyond the safe range and an empty list name none', () => {
+  const list: Store = { items: [item], next: 4, term: null }
+  for (const digits of ['03', '30', '0', '12345678901234567890']) expect([digits, findOpen(list, digits)]).toEqual([digits, { kind: 'not open', outcome: { kind: 'missing' } }])
+  expect(findOpen({ items: [], next: 1, term: null }, '3')).toEqual({ kind: 'not open', outcome: { kind: 'missing' } })
+})
+
+test('the answer form is refused as the not-open decision refuses: for every form, the same outcome and the list as it was', () => {
+  const sent: Item = { ...item, id: 4, state: 'done-pending', answer: 'done' }
+  const waiting: Item = { ...item, id: 5, state: 'done-waiting', pressedAt: 1000, answer: 'done' }
+  const list: Store = { items: [item, sent, waiting], next: 6, term: null }
+  const forms: Form[] = [{ kind: 'done' }, { kind: 'yes' }, { kind: 'option', n: 1 }, { kind: 'reply', text: 'x' }]
+  for (const digits of ['9', '4', '5']) {
+    const found = findOpen(list, digits)
+    if (found.kind !== 'not open') throw new Error(`#${digits} is open`)
+    for (const form of forms) expect([digits, answerOf(list, digits, form, TOKEN)]).toEqual([digits, { store: list, outcome: found.outcome }])
+  }
 })
 
 test('a form on a number no item has changes nothing and is missing, a number beyond the safe range included', () => {
