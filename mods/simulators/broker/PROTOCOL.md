@@ -44,15 +44,18 @@ else, so a command line that is wrong is refused whatever the environment holds.
 | Verb | What it does |
 |---|---|
 | `run [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as a batch run of kind `test`, runs the command under it, and exits with the command's status; everything after `run`, or after a `--` that follows it, is the command |
+| `drive start [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as an interactive run of kind `startup`, runs the command under it, and exits with the command's status; when the command exits 0 it makes the lease of the run's device (see "Leases") and prints the lines of "Lines on stdout"; everything after `start`, or after a `--` that follows it, is the command |
+| `drive renew LEASE` | moves the deadline of the live lease named LEASE to the lease cap from now and prints it; it waits for no slot, and exits with the code of "Exit codes" for a lease that is not live when no live lease has that name |
+| `drive end LEASE` | makes the live lease named LEASE due and runs a sweep, which deletes the lease's device and clears the lease, waiting up to 60 seconds for a sweep that is running; it waits for no slot, exits 0 when the lease's record is gone afterwards, and otherwise exits with the code of "Exit codes" for a lease that is not live or for one that is still there |
 | `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N] [--lease-cap-seconds N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
 | `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
 | `sweep [--no-wait]` | deletes the devices of runs that are over and retires their tickets (see "The sweep"), and returns once a sweep has run; it waits up to 60 seconds for a sweep that is running, and with `--no-wait` it does not wait; it exits with the code of "Exit codes" that names the steps it did not finish |
 | `help` | prints the usage; `-h` and `--help` do the same |
 
 The options of `configure` are the configuration's settings, each written with `--` and with `-` for
-`_`. The text `configure` prints, the text `status` prints without `--json`, and the lines `sweep`
-prints on stderr for what it left undone, are for a reader and no part of this contract; the sweep
-log and the deletion log are the record of the last.
+`_`. The text `configure` prints, the text `status` prints without `--json`, and the lines that
+`sweep`, and the sweep that `drive end` runs, print on stderr for what they left undone, are for a
+reader and no part of this contract; the sweep log and the deletion log are the record of the last.
 
 ## The environment
 
@@ -92,8 +95,8 @@ so once, before its first waiting line.
 ## The queue
 
 A run waits as a ticket, and every run of the broker waits in one order. A run is of a class,
-`interactive` or `batch`, and of a kind that names what it does, such as `test`; the `run` verb makes
-batch runs of kind `test`.
+`interactive` or `batch`, and of a kind that names what it does, such as `test` or `startup`; the
+verbs table gives the class and the kind that each verb makes of its command.
 
 A ticket is a record in `state/tickets` (see "A ticket") and lives while some process holds a flock
 on its file. The client holds it while it waits, and passes it on to the run's wrapper, so the ticket
@@ -222,19 +225,38 @@ the old record or the new one. A device is given one lease: a record that is the
 readable or not, is refused a second one, and no change touches a record that cannot be read as a
 lease.
 
+`drive start` makes a lease. Once its command has exited 0, and before the client lets the run's
+ticket go, it writes the lease of the run's device: the lease's `ticket`, `session`, `cwd` and
+`command` are the ticket's, its `disposition` is `delete`, and its deadline is the lease cap, the
+setting `lease_cap_seconds`, from the time the client makes it. The device so has an owner at every
+moment: the ticket's flock until the lease is there, and the lease after. A command that exits with
+any other status leaves no lease, and its device is the device of a dead ticket. A lease holds no
+slot, so the run's slot is free again once its command has ended.
+
+`drive renew` moves the deadline of a live lease to the lease cap from now. `drive end` makes a live
+lease due, by setting its deadline to now, and runs a sweep, which deletes the lease's device and
+clears the lease; it exits 0 when the lease's record is gone afterwards, whichever sweep removed it.
+A lease that `drive end` made due and that is still there stays due like any lease that is not live,
+so no renewal revives it and the next sweep carries out its end. Neither verb waits for a slot. Each
+refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no
+lease was made for, in the same way: with a line on stderr and the code of "Exit codes" for a lease
+that is not live.
+
 ### The sweep
 
 A sweep deletes the devices that runs left behind, and retires a run's ticket once its devices are
-gone. A `run` starts one after its first attempt to take a slot has ended and what the attempt
-printed is out, and `status` starts one after its output. The `sweep` verb runs one and returns when
-it has. A sweep that a client starts is a process of its own, in a session of its own, which the
-client does not wait for and which holds none of the client's streams, slots or tickets, so it
-delays no ticket's line, no slot and no command. A sweep never fails a command: what goes wrong in
-one is logged and ends it, and the status of a command is the command's own.
+gone. A `run` or a `drive start` starts one after its first attempt to take a slot has ended and what
+the attempt printed is out, and `status` and `drive renew` start one after their output. A
+`drive renew` or a `drive end` that finds no live lease starts one after its line on stderr. The
+`sweep` verb runs one and returns when it has, and so does `drive end`, which starts none after it. A
+sweep that a client starts is a process of its own, in a session of its own, which the client does not
+wait for and which holds none of the client's streams, slots or tickets, so it delays no ticket's
+line, no slot and no command. A sweep never fails a command: what goes wrong in one is logged and
+ends it, and the status of a command is the command's own.
 
 One sweep runs at a time in a state root: it holds the flock on `state/sweep.lock`. A sweep that a
 client starts tries the lock once, and ends at once when another sweep holds it. The `sweep` verb
-waits for the lock for up to 60 seconds.
+waits for the lock for up to 60 seconds, and the sweep that `drive end` runs waits in the same way.
 
 A sweep deletes a device only when its name is the prefix and the identifier of a ticket whose record
 is in this state root and whose flock nobody holds, and no lease that is live names it. It never
@@ -300,6 +322,8 @@ broker's own line on stderr does.
 | 79 | the family the client was given is not the state root's family, and nothing was run |
 | 81 to 87 | the `sweep` verb ran a sweep, and some of its steps did not finish: 80 plus 1 when a listing failed or timed out, plus 2 when a deletion it meant to make did not happen, and plus 4 when a record or a scratch directory it meant to remove is still there; a sweep that stopped at its first listing, or could not go on at all, finished none of them and exits 87 |
 | 88 | the `sweep` verb ran no sweep, because another sweep held the sweep lock for the whole wait |
+| 89 | `drive renew` or `drive end` found no live lease of the name it was given: the lease's deadline has passed, whether or not a sweep has cleared its record, or no lease was made for the name |
+| 90 | `drive end` made its lease due and the lease's record is still there after its sweep: no sweep took the sweep lock in 60 seconds, or one ran and did not end the device |
 | 124 | the command ran over the run limit and was killed |
 | 126 | starting the command failed with an operating-system error other than a missing file, such as permission denied |
 | 127 | starting the command failed because a file is missing: the command is not found, or the interpreter named on its first line is not |
@@ -642,6 +666,22 @@ second for a ticket that is passed over, where `{seconds}` is the time since its
 | the status shows the first ticket, and the checks it makes with the sample of its own would let that ticket start | `its next poll decides` |
 | the status shows a ticket that is passed over | `its client has not polled for {seconds}s, so it is passed over` |
 
+## Lines on stdout
+
+The `drive` verbs print these lines, one to a line, each once what it says is done. The command of a
+`drive start` writes to the same stream, and what it wrote comes before them.
+
+| When | Text |
+|---|---|
+| `drive start`, once its command has exited 0 and its lease is made | `device: {device}`, `scratch: {scratch}`, `lease: {lease}` and `deadline: {deadline}`, in this order |
+| `drive renew`, once the deadline is moved | `deadline: {deadline}` |
+
+`{device}` is the name of the run's device, `{scratch}` is the ticket's scratch directory, `{lease}` is
+the name that `drive renew` and `drive end` take, which is the device's, and `{deadline}` is the epoch
+second the lease runs to, as the lease's record gives it. A `drive start` whose command exits with
+another status prints no line, nor does a `drive renew` that is refused, and a `drive end` prints none
+on stdout.
+
 ## Lines on stderr
 
 The three waiting lines and the holders under the first are `LOCK-PROTOCOL.md` section 5.1's. A
@@ -656,6 +696,12 @@ a usage error then prints the usage. The broker's own lines are these.
 | the command cannot be started | `sim-lock: {command}: {reason}` |
 | the command ran over the run limit | `sim-lock: command ran over the run limit of {limit}s and was killed; its simulator may still be booted, so delete it` |
 | the command has ended and the length of the run could not be put in the history; the status of the run is the command's | `sim-lock: the length of the run was not recorded: {reason}` |
+| `drive renew` or `drive end` found no live lease of the name it was given | `sim-lock: the lease {lease} is not live: its deadline has passed, or none was made` |
+| `drive end` made its lease due and the lease's record is still there after its sweep, after the lines of the sweep | `sim-lock: the lease {lease} is due and its device stays until the next sweep: {reason}` |
+
+`{reason}` of the last line is `another sweep held the sweep lock for {seconds}s` when no sweep took the
+lock, where `{seconds}` is the time `drive end` waited for it, and `the sweep did not end it` when a
+sweep ran.
 
 `{estimate}` is `no estimate yet`, `a slot is free`, `any moment now` or `about {duration} to wait`.
 `a slot is free` is for a slot that is free, and `any moment now` for a slot whose run is late (see
