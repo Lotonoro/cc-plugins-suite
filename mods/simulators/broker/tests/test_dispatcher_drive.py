@@ -300,7 +300,7 @@ class EndVerbTest(DriveVerbCase):
 
     def test_it_deletes_no_other_device_and_clears_no_other_lease(self) -> None:
         mine, other = self.leased_run(), self.leased_run()
-        user = Device(protocol.TOOL_SIMCTL, "phone-view-claude-ai", ("UDID-USER",))
+        user = Device(protocol.TOOL_SIMCTL, "my-own-phone", ("UDID-USER",))
         self.sims.add(user)
         self.assertEqual(self.main("drive", "end", mine.name), 0)
         self.assertEqual(sorted(device.name for device in self.sims.devices), sorted([other.name, user.name]))

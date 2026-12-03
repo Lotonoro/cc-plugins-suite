@@ -169,7 +169,7 @@ class WhatIsNeverDeletedTest(unittest.TestCase):
             self.assertTrue(devices.has_prefix(deletion.device.name))
 
     def test_a_lease_past_its_deadline_never_deletes_a_device_without_the_prefix_whatever_it_is_called(self) -> None:
-        for name in ("iPhone 17", DEAD_ID, "phone-view-claude-ai", f"x{protocol.DEVICE_PREFIX}{DEAD_ID}"):
+        for name in ("iPhone 17", DEAD_ID, "my-own-phone", f"x{protocol.DEVICE_PREFIX}{DEAD_ID}"):
             with self.subTest(name=name):
                 got = plan([Device(protocol.TOOL_SIMCTL, name, ("UDID",))], leases=[lease(DEAD_ID, NOW - 5, name)])
                 self.assertEqual(got.deletions, ())
@@ -276,7 +276,7 @@ class UnreadableLeaseTest(unittest.TestCase):
         self.assertEqual((deleted(got), len(got.unreadable_leases)), ([devices.device_name(DEAD_ID)], 1))
 
     def test_a_record_named_for_no_ticket_keeps_no_ticket(self) -> None:
-        got = plan([], unreadable=["phone-view-claude-ai", "has space", f"{protocol.DEVICE_PREFIX}dead"])
+        got = plan([], unreadable=["my-own-phone", "has space", f"{protocol.DEVICE_PREFIX}dead"])
         self.assertEqual({removal.ticket for removal in got.removals}, {DEAD_ID, OTHER_DEAD_ID})
 
     def test_a_device_of_a_ticket_that_is_alive_is_not_reported_for_its_lease(self) -> None:
@@ -315,9 +315,9 @@ class ClearanceTest(unittest.TestCase):
                 self.assertEqual(plan([], leases=[due]).clearances, (due,))
 
     def test_a_lease_of_a_device_without_the_prefix_is_cleared_once_that_device_is_gone(self) -> None:
-        due = lease(DEAD_ID, NOW - 1, "phone-view-claude-ai")
+        due = lease(DEAD_ID, NOW - 1, "my-own-phone")
         self.assertEqual(plan([], leases=[due]).clearances, (due,))
-        self.assertEqual(plan([Device(protocol.TOOL_SIMCTL, "phone-view-claude-ai", ("UDID",))], leases=[due]).clearances, ())
+        self.assertEqual(plan([Device(protocol.TOOL_SIMCTL, "my-own-phone", ("UDID",))], leases=[due]).clearances, ())
 
     def test_the_clearances_come_in_the_order_of_the_devices(self) -> None:
         late, early = lease(OTHER_DEAD_ID, NOW - 1), lease(DEAD_ID, NOW - 1)
