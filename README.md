@@ -33,11 +33,14 @@ A mod's folder is read in place when the marketplace is a folder, so an edit is 
 Each mod is a hooks module under `mods/<name>/`. From the repository root:
 
 ```
-claude plugin validate .                 # the marketplace, then each mod: claude plugin validate mods/<name>
+claude plugin validate .                     # checks the marketplace manifest and each mod's hooks.json
+                                             # and does not typecheck
+claude plugin validate --strict mods/<name>  # typechecks the mod's hooks and tests; exits 1 on a type error
+                                             # against the typings of the engine running it
 claude plugin test mods/<name>
-claude --plugin-dir mods/<name>          # run one mod from its folder
+claude --plugin-dir mods/<name>              # run one mod from its folder
 ```
 
-`tsc -p mods/<name>` needs `.claude-plugin/types/`, which the engine writes the first time it loads a mod from a folder.
+`tsc -p mods/<name>` reads `.claude-plugin/types/`, which every load of the mod rewrites with that engine's typings and which a fresh clone or worktree lacks until a session loads the mod, and `validate` does not read it.
 
 Versions follow semver. Every mod is at 0.0.1.

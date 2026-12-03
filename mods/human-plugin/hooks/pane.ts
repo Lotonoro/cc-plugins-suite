@@ -1,4 +1,4 @@
-import { atom, read, update, type EngineInterface, type PaneCloseOrigin, type PaneOpenArgs } from 'claude-code'
+import { atom, read, update, type EngineInterface, type PaneCloseOrigin, type PaneOpenArgs, type RenderPropsOf } from 'claude-code'
 import type { Item, Selection, TodoItem } from '../types'
 import { nextItem, poseItem, selectedItem, type Outcome } from './items'
 import { inBackground, readList, updateList } from './shared'
@@ -65,7 +65,7 @@ export const paneDocked = (surface: string): boolean => paneOpen && docks.has(su
 // The Pane draw's report of where its `surface` seated the pane. The band's width rule turns on the answer, and the engine does not draw a band again when
 // only the pane's placement changes, so a report that changes what paneDocked answers for that surface asks for a redraw, and a report that changes nothing
 // asks for none, which is what ends the redraws.
-export function seated($: EngineInterface, surface: string, placement: 'dock' | 'inline'): void {
+export function seated($: EngineInterface, surface: string, placement: RenderPropsOf['Pane']['placement']): void {
   const was = paneDocked(surface)
   if (placement === 'dock') docks.add(surface)
   if (paneDocked(surface) !== was) $.ui.invalidate('ui.render')
@@ -116,22 +116,15 @@ function openPane($: EngineInterface, request: PaneOpenArgs): Promise<unknown> {
   })
 }
 
-// A human item opened from closed. The pane's open reads every item: it shows one, and the marks of the rest are not the person's to chase.
-function openItem($: EngineInterface, id: number): Promise<unknown> {
-  const opened = openPane($, paneRequest(id, drawnItems))
-  const cleared = updateList($, store => ({ ...store, items: store.items.map(it => ({ ...it, unread: false })) }))
-  return Promise.all([opened, cleared])
-}
-
 // A switch while the pane is open re-opens it, so its rows fit the item shown now, and reads that item.
 function switchPane($: EngineInterface, id: number, items: readonly Item[]): Promise<unknown> {
   return Promise.all([$.ui.open(paneRequest(id, items)), markRead($, id)])
 }
 
-// The pane shows one item and follows it. When the shown item is removed, the pane moves to the next item (nextItem, an open item only), with that item's rows, and the
-// selection moves with it so the band and the pane agree; with no open item left, the pane closes. A tool call that removes the item makes the move (followShown), and so
-// does a window's end that finds the item it sent already gone (followSent). A window that ends by sending the shown item closes the pane instead (followSent). A sent item
-// the person views stays shown until it is removed. Never from a draw, since a draw may not write state (the host refuses it).
+// The pane shows one item and follows it. When the shown item is removed or its answer is sent, the pane moves to the next item (nextItem, an open item only), with that item's
+// rows, and the selection moves with it so the band and the pane agree; with no open item left, the pane closes. Two triggers: a tool call that removes the shown item
+// (followShown), and a window's end that sends it or finds it gone (followSent). A sent item the person opens by a press stays shown until it is removed. Never from a draw,
+// since a draw may not write state (the host refuses it).
 function moveOn($: EngineInterface, items: readonly Item[]): void {
   const next = nextItem(items)
   if (next === undefined) inBackground($, closePane($))
@@ -188,20 +181,19 @@ export async function followShown($: EngineInterface, out: Exclude<Outcome, { de
   else if (out.changed?.id === shown) inBackground($, switchPane($, shown, items))
 }
 
-// After a window ends and sends `id`, the pane that shows that item closes, whatever kind of answer was sent and whatever other items are open. The list is read here, after
-// the shown item, since a change made after the end wrote the item sent may have changed what the item is: an item open again (an agent turn or an update the window took
-// reopened it: done.ts, expire) keeps the pane on it, with its rows asked again as a change asks them; an item the agent removed moves the pane on, as a removal does; an
-// item back in an undo window (reopened, then pressed again) leaves the pane as it is, for that window's own end to decide. A pane on another item, or on the Claude list, is
-// left alone.
+// After a window ends and sends `id`, the pane that shows that item moves on as it does when the item is removed, whatever kind of answer was sent: to the first open item in the
+// ranking, or it closes when none is open (an item in its own undo window is not open, its answer being given). The list is read here, after the shown item, since a change made after
+// the end wrote the item sent may have changed what the item is: an item open again (an agent turn or an update the window took reopened it: done.ts, expire) keeps the pane on it,
+// with its rows asked again as a change asks them; an item back in an undo window (reopened, then pressed again) leaves the pane as it is, for that window's own end to decide; an item
+// the agent removed moves the pane on, as a sent one does. A pane on another item, or on the Claude list, is left alone.
 export async function followSent($: EngineInterface, id: number): Promise<void> {
   const shown = await shownView($)
   const { items } = await readList($)
   // Checked after the reads: the person may have closed the pane meanwhile, and a move would then reopen it.
   if (!paneOpen || shown !== id) return
   const current = items.find(it => it.id === id)
-  if (current === undefined) moveOn($, items)
+  if (current === undefined || current.state === 'done-pending') moveOn($, items)
   else if (current.state === 'open') inBackground($, switchPane($, id, items))
-  else if (current.state === 'done-pending') inBackground($, closePane($))
 }
 
 // After a call that writes the Claude list or its name, while the pane shows the list: it reads the list and the heading as stored now. An empty list closes the pane, as an empty
@@ -219,9 +211,9 @@ export async function followTodo($: EngineInterface): Promise<void> {
 }
 
 // Shows an item in the pane: the pane opens first when it is shut (the open is made inside the press), then the item is selected.
-// Showing an item reads it: the pane's open reads every item, and a switch reads the one it shows.
+// Showing an item reads that item alone, whether the pane is shut or open: an open from closed and a switch both read the one they show.
 export function showItem($: EngineInterface, id: number): Promise<unknown> {
-  const opening = paneOpen ? switchPane($, id, drawnItems) : openItem($, id)
+  const opening = paneOpen ? switchPane($, id, drawnItems) : Promise.all([openPane($, paneRequest(id, drawnItems)), markRead($, id)])
   return Promise.all([opening, select($, id)])
 }
 
@@ -241,7 +233,7 @@ function showBacklog($: EngineInterface): Promise<unknown> {
 const sameContent = (now: Item, printed: Item): boolean =>
   JSON.stringify({ ...now, unread: false, posed: false }) === JSON.stringify({ ...printed, unread: false, posed: false })
 
-// Marks one item read: an item the pane switches to is shown, so its unread mark goes. `/todo <n>` passes the item as it printed it, and the mark
+// Marks one item read: an item the pane opens on from closed or switches to is shown, so its unread mark goes. `/todo <n>` passes the item as it printed it, and the mark
 // goes only while the item is still that one: a change made since the print is not in the text, so the mark it raised stays.
 export function markRead($: EngineInterface, id: number, printed?: Item): Promise<unknown> {
   return updateList($, store => ({

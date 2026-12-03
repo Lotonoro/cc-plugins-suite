@@ -8,8 +8,8 @@ import { TODO_SPEC, TOOL_SPEC } from './steering'
 import { paneRows } from './ui'
 import { correctionText } from './restatement'
 import {
-  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, COMMAND, DESCRIPTION, DO_COMMAND, DO_DESCRIPTION, DO_FAILED, DO_REBUILDING,
-  DO_USAGE, FAILED, NOTHING_OPEN, PHONE_REBUILDING, REBUILDING, USAGE,
+  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, COMMAND, DESCRIPTION, DO_ARG_HINT, DO_COMMAND, DO_DESCRIPTION, DO_FAILED,
+  DO_REBUILDING, DO_USAGE, FAILED, NOTHING_OPEN, PHONE_REBUILDING, REBUILDING, USAGE,
 } from './commands'
 import { resetRebuild, setForkedTranscript, startRestore } from './rebuild'
 import { pressAnswer, pressDone, stopTicker } from './windows'
@@ -928,6 +928,20 @@ test('a press on the summary row opens the pane on the first folded item, a bloc
   expect(plainValues.selection).toBe(1)
 })
 
+test('a press on the summary row that opens the pane reads the item it opens on: its unread mark goes, the other item keeps its own', async () => {
+  reset()
+  const { hooks } = wire()
+  const open: string[] = []
+  const { env, values } = memEnv([made(1, { unread: true }), made(2, { unread: true })], open, null)
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+  // Two rows leave the band its header and the summary row alone: the row folds both items and opens on the first.
+  findButton(await drawn(env, () => hooks['ui.render {"component":"AbovePrompt"}']?.(env as never, { props: { hasSurvey: false, maxRows: 2, bodyColumns: 80 } } as never, next(false) as never)), 'band-more')?.onPress()
+  await settle()
+  expect(open).toEqual(['human-items'])
+  expect(values.selection).toBe(1)
+  expect((values.list as { items: { unread: boolean }[] }).items.map(it => it.unread)).toEqual([false, true])
+})
+
 test('a band title the pane does not show opens the pane on it, or switches to it; the title of the item it shows closes it', async () => {
   reset()
   const { hooks } = wire()
@@ -965,6 +979,46 @@ test('a band title press opens the pane on that item; a press on the item it sho
   expect(open).toEqual(['human-items'])
 })
 
+test('a band title press that opens the pane on an item reads it: its unread mark goes, the other item keeps its own', async () => {
+  reset()
+  const { hooks } = wire()
+  const open: string[] = []
+  const { env, values } = memEnv([made(1, { blocking: true, unread: true }), made(2, { blocking: true, unread: true })], open, null)
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+  findButton(await band(hooks, env), 'title-1')?.onPress()
+  await settle()
+  expect(open).toEqual(['human-items'])
+  expect(values.selection).toBe(1)
+  expect((values.list as { items: { unread: boolean }[] }).items.map(it => it.unread)).toEqual([false, true])
+})
+
+test('an open the list write refuses leaves the pane open on the item and every mark as it was, and logs the refusal once', async () => {
+  reset()
+  const { hooks } = wire()
+  const open: string[] = []
+  const { env, values } = memEnv([made(1, { blocking: true, unread: true }), made(2, { blocking: true, unread: true })], open, null)
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+  const logs: string[] = []
+  // The write to the list is refused; the reads and every other write are memEnv's.
+  const refusing = {
+    ...env,
+    ui: { ...env.ui, log: (text: string) => void logs.push(text) },
+    state: {
+      ...env.state,
+      set: async (ref: { key: string }, value: unknown) => {
+        if (ref.key === 'list') throw new Error('list write refused')
+        return env.state.set(ref, value)
+      },
+    },
+  }
+  findButton(await band(hooks, refusing), 'title-1')?.onPress()
+  await settle()
+  expect(open).toEqual(['human-items'])
+  expect(values.selection).toBe(1)
+  expect((values.list as { items: { unread: boolean }[] }).items.map(it => it.unread)).toEqual([true, true])
+  expect(logs).toEqual(['human-plugin: Error: list write refused'])
+})
+
 test('a band title press on the item the pane shows closes it, when the pane shows the first item by default', async () => {
   reset()
   const { hooks } = wire()
@@ -994,16 +1048,15 @@ test('removing the shown item moves the pane to the first open item in the ranki
   reset()
   const { hooks } = wire()
   const open: string[] = []
-  const { env: plain, values } = memEnv([made(1), made(2), made(3)], open, null)
+  const { env: plain, values } = memEnv([made(1, { unread: true }), made(2), made(3)], open, null)
   const opened: { id: string; rows: number }[] = []
   const env = { ...plain, ui: { ...plain.ui, open: async (args: { id: string; rows: number }) => { opened.push({ id: args.id, rows: args.rows }); return plain.ui.open(args) } } }
   findButton(await band(hooks, env), 'title-2')?.onPress()
   await settle()
   expect(open).toEqual(['human-items'])
-  // Item 1 is unread after the open, so only the switch to it can read it.
+  // The open read item 2 alone, so item 1 is still unread, and only the switch to it can read it.
   const listOf = () => values.list as { items: (Item & { unread: boolean })[] }
-  const shownNext = listOf().items.find(it => it.id === 1)
-  if (shownNext) shownNext.unread = true
+  expect(listOf().items.find(it => it.id === 1)?.unread).toBe(true)
   opened.length = 0
   await (hooks['tool.call'] as Handler)(env as never, { tool: TOOL, action: 'remove', id: 2 } as never, next(false) as never)
   await settle()
@@ -1336,28 +1389,124 @@ test('an empty or blank reply sends nothing and opens no undo window', async () 
   expect(submitted).toEqual([])
 })
 
-test('when the window ends on the item the pane shows, the pane closes, whatever other items are open', async () => {
-  const lists: [string, unknown[]][] = [
-    ['another item open, one sent', [made(1), made(2, { state: 'done-pending' }), made(3)]],
-    ['no other item open, one sent', [made(1), made(2, { state: 'done-pending' })]],
+// The pane's open requests, recorded as memEnv's pane takes them.
+const recordingOpens = <E extends { ui: { open: (args: { id: string; rows: number }) => Promise<unknown> } }>(plain: E, opened: { id: string; rows: number }[]) => ({
+  ...plain,
+  ui: { ...plain.ui, open: async (args: { id: string; rows: number }) => { opened.push({ id: args.id, rows: args.rows }); return plain.ui.open(args) } },
+})
+
+// What the pane shows once it has moved on to item `id`: it is still open, the stored selection names the item, the pane was asked once for the item's rows, and the pane draws the item's line.
+// `opened` holds the pane's open requests since the end that moved it (recordingOpens), and `name` says which case of a loop failed.
+const expectMovedOn = async (
+  { hooks, env, open, opened, values }: { hooks: Record<string, Handler>; env: unknown; open: string[]; opened: { id: string; rows: number }[]; values: Record<string, unknown> },
+  id: number,
+  name?: string,
+): Promise<void> => {
+  const item = (values.list as { items: Item[] }).items.find(it => it.id === id) as Item
+  expect(open, name).toEqual(['human-items'])
+  expect(values.selection, name).toBe(id)
+  expect(opened, name).toEqual([{ id: 'human-items', rows: paneRows(item) }])
+  expect(JSON.stringify(await paneTree(hooks, env)), name).toContain(`#${id} ${item.blocking ? 'blocking' : 'non-blocking'}, ${item.state}: ${item.title}`)
+}
+
+test('when the window ends on the item the pane shows and another item is open, the pane moves on to the first open item in the ranking, skipping a sent one; a press on that item\'s title then closes the pane', async () => {
+  const lists: [string, unknown[], number][] = [
+    ['the next item open', [made(1), made(2)], 2],
+    ['a sent item between', [made(1), made(2, { state: 'done-pending' }), made(3)], 3],
   ]
-  for (const [name, items] of lists) {
+  for (const [name, items, moved] of lists) {
     reset()
     const { hooks } = wire()
     const open: string[] = []
     const timers: Timer[] = []
-    const { env, clock } = memEnv(items, open, null, [], timers)
-    await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    const { env: plain, values, clock } = memEnv(items, open, null, [], timers)
+    await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+    const opened: { id: string; rows: number }[] = []
+    const env = recordingOpens(plain, opened)
     findButton(await band(hooks, env), 'title-1')?.onPress()
     await settle()
     expect(open, name).toEqual(['human-items'])
     findButton(await band(hooks, env), 'done-1')?.onPress()
     await settle()
-    // The pane stays open through the undo window, and closes when it ends.
+    // The pane stays on the item through the undo window, and moves on when it ends.
     expect(open, name).toEqual(['human-items'])
+    expect(values.selection, name).toBe(1)
+    opened.length = 0
     await tickAt(timers, clock, 3000)
+    await expectMovedOn({ hooks, env, open, opened, values }, moved, name)
+    // The pane shows that item now, so a press on its title closes the pane.
+    findButton(await band(hooks, env), `title-${moved}`)?.onPress()
+    await settle()
     expect(open, name).toEqual([])
   }
+})
+
+test('when the window ends on the item the pane shows and no other item is open, the pane closes, whether the others are sent, in their own undo window, or there are none; the end of that other window asks the pane nothing', async () => {
+  const lists: [string, unknown[], boolean][] = [
+    ['another item sent', [made(1), made(2, { state: 'done-pending' })], false],
+    ['no other item', [made(1)], false],
+    ['another item in its own undo window', [made(1), made(2)], true],
+  ]
+  for (const [name, items, pressed] of lists) {
+    reset()
+    const { hooks } = wire()
+    const open: string[] = []
+    const timers: Timer[] = []
+    const { env: plain, values, clock } = memEnv(items, open, null, [], timers)
+    await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+    const opened: { id: string; rows: number }[] = []
+    const closed: string[] = []
+    const recording = recordingOpens(plain, opened)
+    const env = { ...recording, ui: { ...recording.ui, close: async (e: { id: string }) => { closed.push(e.id); return plain.ui.close(e) } } }
+    findButton(await band(hooks, env), 'title-1')?.onPress()
+    await settle()
+    expect(open, name).toEqual(['human-items'])
+    findButton(await band(hooks, env), 'done-1')?.onPress()
+    await settle()
+    if (pressed) {
+      // The other item's window opens a second later, so it ends a second after the shown item's.
+      clock.now = 1000
+      findButton(await band(hooks, env), 'done-2')?.onPress()
+      await settle()
+    }
+    // The pane stays open through the undo window, and closes when it ends.
+    expect(open, name).toEqual(['human-items'])
+    opened.length = 0
+    await tickAt(timers, clock, 3000)
+    expect(open, name).toEqual([])
+    expect(closed, name).toEqual(['human-items'])
+    expect(opened, name).toEqual([])
+    if (pressed) {
+      await tickAt(timers, clock, 4000)
+      expect((values.list as { items: Item[] }).items[1], name).toMatchObject({ state: 'done-pending' })
+      expect(open, name).toEqual([])
+      expect(closed, name).toEqual(['human-items'])
+      expect(opened, name).toEqual([])
+    }
+  }
+})
+
+test('the window\'s end that moves the pane on reads the item the pane moves to: that item\'s unread mark goes, and the open item it passed over keeps its own', async () => {
+  reset()
+  const { hooks } = wire()
+  const open: string[] = []
+  const timers: Timer[] = []
+  const { env, values, clock } = memEnv([made(1, { unread: true }), made(2, { unread: true }), made(3, { blocking: true, unread: true })], open, null, [], timers)
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+  findButton(await band(hooks, env), 'title-1')?.onPress()
+  await settle()
+  expect(open).toEqual(['human-items'])
+  // The open read item 1 alone, so items 2 and 3 are unread here, and only the move to one of them can read it.
+  const listOf = () => values.list as { items: (Item & { unread: boolean })[] }
+  expect(listOf().items.map(it => it.unread)).toEqual([false, true, true])
+  findButton(await band(hooks, env), 'done-1')?.onPress()
+  await settle()
+  expect(listOf().items.map(it => it.unread)).toEqual([false, true, true])
+  await tickAt(timers, clock, 3000)
+  await settle()
+  // The pane moves on to the blocking item 3, which comes first in the ranking, and reads it; item 2 is as it was.
+  expect(values.selection).toBe(3)
+  expect(listOf().items.map(it => it.unread)).toEqual([false, true, false])
 })
 
 test('the window ending on an item the pane does not show leaves the pane where it is', async () => {
@@ -1376,13 +1525,7 @@ test('the window ending on an item the pane does not show leaves the pane where 
   expect(values.selection).toBe(1)
 })
 
-// The pane's open requests, recorded as memEnv's pane takes them.
-const recordingOpens = <E extends { ui: { open: (args: { id: string; rows: number }) => Promise<unknown> } }>(plain: E, opened: { id: string; rows: number }[]) => ({
-  ...plain,
-  ui: { ...plain.ui, open: async (args: { id: string; rows: number }) => { opened.push({ id: args.id, rows: args.rows }); return plain.ui.open(args) } },
-})
-
-test('a reply\'s window ending closes the pane, as an option press\'s does, and the pane asks for no rows', async () => {
+test('a reply\'s window ending moves the pane on to the next open item, as an option press\'s does, and the pane asks for that item\'s rows once', async () => {
   reset()
   const { hooks } = wire()
   const open: string[] = []
@@ -1398,8 +1541,7 @@ test('a reply\'s window ending closes the pane, as an option press\'s does, and 
   opened.length = 0
   await tickAt(timers, clock, 3000)
   expect((values.list as { items: Item[] }).items.find(it => it.id === 1)).toMatchObject({ state: 'done-pending', answer: 'Use sqlite', replied: true })
-  expect(open).toEqual([])
-  expect(opened).toEqual([])
+  await expectMovedOn({ hooks, env, open, opened, values }, 2)
 })
 
 test('a reply undone within its window leaves the pane on its item, open with its reply field, and the pane asks for nothing', async () => {
@@ -1430,37 +1572,43 @@ test('a reply undone within its window leaves the pane on its item, open with it
   expect(findInput(shown, 'reply-1')).toBeDefined()
 })
 
-test('an option press\'s window ending closes the pane, as a done press\'s does', async () => {
+test('an option press\'s window ending moves the pane on to the next open item, as a done press\'s does', async () => {
   reset()
   const { hooks } = wire()
   const open: string[] = []
   const timers: Timer[] = []
   const decision = made(1, { detail: '', options: [{ label: 'Use sqlite', description: '', recommended: false }, { label: 'Use postgres', description: '', recommended: true }] })
-  const { env, clock } = memEnv([decision, made(2)], open, null, [], timers)
-  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+  const { env: plain, values, clock } = memEnv([decision, made(2)], open, null, [], timers)
+  await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+  const opened: { id: string; rows: number }[] = []
+  const env = recordingOpens(plain, opened)
   findButton(await band(hooks, env), 'title-1')?.onPress()
   await settle()
   findButton(await paneTree(hooks, env), 'answer-1-1')?.onPress()
   await settle()
+  opened.length = 0
   await tickAt(timers, clock, 3000)
-  expect(open).toEqual([])
+  await expectMovedOn({ hooks, env, open, opened, values }, 2)
 })
 
-test('a yes or no press on the item the pane shows closes the pane when its window ends', async () => {
+test('a yes or no press on the item the pane shows moves the pane on to the next open item when its window ends', async () => {
   for (const key of ['yes-1', 'no-1']) {
     reset()
     const { hooks } = wire()
     const open: string[] = []
     const timers: Timer[] = []
-    const { env, clock } = memEnv([made(1, { detail: '', yesno: true }), made(2)], open, null, [], timers)
-    await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    const { env: plain, values, clock } = memEnv([made(1, { detail: '', yesno: true }), made(2)], open, null, [], timers)
+    await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+    const opened: { id: string; rows: number }[] = []
+    const env = recordingOpens(plain, opened)
     findButton(await band(hooks, env), 'title-1')?.onPress()
     await settle()
     findButton(await band(hooks, env), key)?.onPress()
     await settle()
     expect(open, key).toEqual(['human-items'])
+    opened.length = 0
     await tickAt(timers, clock, 3000)
-    expect(open, key).toEqual([])
+    await expectMovedOn({ hooks, env, open, opened, values }, 2, key)
   }
 })
 
@@ -1568,56 +1716,81 @@ test('a window that ends on the item the pane shows, with the item reopened and 
   expect(opened.length).toBe(asked)
   expect(open).toEqual(['human-items'])
   expect(values.selection).toBe(1)
-  // The second window's end is the one that sends the item, and it closes the pane.
+  expect(JSON.stringify(await paneTree(hooks, env))).toContain('#1 non-blocking, done-waiting: Item 1')
+  // The second window's end is the one that sends the item, and the pane then moves on to the other open item.
+  opened.length = 0
   await tickAt(timers, clock, 6000)
   expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'done-pending' })
-  expect(open).toEqual([])
+  await expectMovedOn({ hooks, env, open, opened, values }, 2)
 })
 
-test('a zero undo window with the pane open on the pressed item closes the pane and sends the notice before the press returns, and leaves no tick running', async () => {
-  reset()
-  const { hooks } = wire()
-  const open: string[] = []
-  const submitted: unknown[] = []
-  const timers: Timer[] = []
-  const { env } = memEnv([made(1, { detail: '' }), made(2)], open, null, submitted, timers)
-  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
-  findButton(await band(hooks, env), 'title-1')?.onPress()
-  await settle()
-  expect(open).toEqual(['human-items'])
-  await pressDone(env as never, 1, null, 0)
-  expect(open).toEqual([])
-  expect(submitted).toHaveLength(1)
-  expect((submitted[0] as { text: string }).text.startsWith('#1 is done: Item 1\nThe human marked it done.')).toBe(true)
-  expect(timers.length).toBe(0)
+test('a zero undo window with the pane open on the pressed item moves the pane on to the next open item, or closes it with none open, and sends the notice before the press returns, and leaves no tick running', async () => {
+  // The item the pane moves on to, or null where none is open and the pane closes.
+  const lists: [string, unknown[], number | null][] = [
+    ['another item open', [made(1, { detail: '' }), made(2)], 2],
+    ['no other item open', [made(1, { detail: '' })], null],
+  ]
+  for (const [name, items, moved] of lists) {
+    reset()
+    const { hooks } = wire()
+    const open: string[] = []
+    const submitted: unknown[] = []
+    const timers: Timer[] = []
+    const { env: plain, values } = memEnv(items, open, null, submitted, timers)
+    await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+    const opened: { id: string; rows: number }[] = []
+    const env = recordingOpens(plain, opened)
+    findButton(await band(hooks, env), 'title-1')?.onPress()
+    await settle()
+    expect(open, name).toEqual(['human-items'])
+    opened.length = 0
+    await pressDone(env as never, 1, null, 0)
+    // Inside the press: the pane has been asked to move on, or to close, and the notice is submitted.
+    if (moved === null) expect(open, name).toEqual([])
+    else expect(opened, name).toEqual([{ id: 'human-items', rows: paneRows((values.list as { items: Item[] }).items.find(it => it.id === moved)) }])
+    expect(submitted, name).toHaveLength(1)
+    expect((submitted[0] as { text: string }).text.startsWith('#1 is done: Item 1\nThe human marked it done.'), name).toBe(true)
+    expect(timers.length, name).toBe(0)
+    // Once the move's own writes have settled, the selection and the drawn pane follow it.
+    await settle()
+    if (moved !== null) await expectMovedOn({ hooks, env, open, opened, values }, moved, name)
+  }
 })
 
 test('a close the window\'s end asks for and the pane refuses is logged and leaves the pane counted open, and the item\'s notice is still submitted', async () => {
-  reset()
-  const { hooks } = wire()
-  const open: string[] = []
-  const submitted: unknown[] = []
-  const timers: Timer[] = []
-  const logs: string[] = []
-  const { env: plain, clock } = memEnv([made(1, { detail: '' }), made(2)], open, null, submitted, timers)
-  let refuse = false
-  const env = { ...plain, ui: { ...plain.ui, log: (text: string) => void logs.push(text), close: (e: { id: string }) => (refuse ? Promise.reject(new Error('close refused')) : plain.ui.close(e)) } }
-  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
-  findButton(await band(hooks, env), 'title-1')?.onPress()
-  await settle()
-  findButton(await band(hooks, env), 'done-1')?.onPress()
-  await settle()
-  refuse = true
-  await tickAt(timers, clock, 3000)
-  expect(logs.filter(line => line.includes('close refused'))).toEqual(['human-plugin: Error: close refused'])
-  expect(open).toEqual(['human-items'])
-  expect(submitted).toHaveLength(1)
-  expect((submitted[0] as { text: string }).text.startsWith('#1 is done: Item 1\nThe human marked it done.')).toBe(true)
-  // The pane is still counted open: a press on the title of the item it shows closes it, where a pane counted shut would open it again.
-  refuse = false
-  findButton(await band(hooks, env), 'title-1')?.onPress()
-  await settle()
-  expect(open).toEqual([])
+  const lists: [string, unknown[]][] = [
+    ['no other item', [made(1, { detail: '' })]],
+    ['another item sent', [made(1, { detail: '' }), made(2, { state: 'done-pending' })]],
+  ]
+  for (const [name, items] of lists) {
+    reset()
+    const { hooks } = wire()
+    const open: string[] = []
+    const submitted: unknown[] = []
+    const timers: Timer[] = []
+    const logs: string[] = []
+    const { env: plain, clock } = memEnv(items, open, null, submitted, timers)
+    let refuse = false
+    const env = { ...plain, ui: { ...plain.ui, log: (text: string) => void logs.push(text), close: (e: { id: string }) => (refuse ? Promise.reject(new Error('close refused')) : plain.ui.close(e)) } }
+    await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    findButton(await band(hooks, env), 'title-1')?.onPress()
+    await settle()
+    findButton(await band(hooks, env), 'done-1')?.onPress()
+    await settle()
+    // The band is not drawn again before the last press: a draw asks the engine for its panes, which still lists this one, and would count it open whatever the mod had kept.
+    const drawn = await band(hooks, env)
+    refuse = true
+    await tickAt(timers, clock, 3000)
+    expect(logs.filter(line => line.includes('close refused')), name).toEqual(['human-plugin: Error: close refused'])
+    expect(open, name).toEqual(['human-items'])
+    expect(submitted, name).toHaveLength(1)
+    expect((submitted[0] as { text: string }).text.startsWith('#1 is done: Item 1\nThe human marked it done.'), name).toBe(true)
+    // The pane is still counted open: a press on the title of the item it shows closes it, where a pane counted shut would open it again.
+    refuse = false
+    findButton(drawn, 'title-1')?.onPress()
+    await settle()
+    expect(open, name).toEqual([])
+  }
 })
 
 test('removing the shown item moves the pane to the next open item, skipping one already sent', async () => {
@@ -1741,15 +1914,31 @@ test('after a reload, removing the last item closes the pane', async () => {
   expect(open).toEqual([])
 })
 
-test('after a reload, the expiry of a press on the shown item closes the pane', async () => {
+test('after a reload, the expiry of a press on the shown item moves the pane on to the first open item in the ranking, the selection following', async () => {
   const open = ['human-items']
   const timers: Timer[] = []
-  const { hooks, env, clock } = await reloaded(open, [made(1), made(2), made(3)], 2, [], timers)
+  const { hooks, env: plain, values, clock } = await reloaded(open, [made(1), made(2), made(3)], 2, [], timers)
+  const opened: { id: string; rows: number }[] = []
+  const env = recordingOpens(plain, opened)
   findButton(await band(hooks, env), 'done-2')?.onPress()
   await settle()
   expect(timers.length).toBe(1)
   await tickAt(timers, clock, 3000)
-  expect(open).toEqual([])
+  await expectMovedOn({ hooks, env, open, opened, values }, 1)
+})
+
+test('with no selection the open pane shows the first item in the ranking, so the expiry of a press on it moves the pane on to the next item in the ranking, not the lowest number, and the selection follows', async () => {
+  const open = ['human-items']
+  const timers: Timer[] = []
+  const { hooks, env: plain, values, clock } = await reloaded(open, [made(1), made(2, { blocking: true }), made(3, { blocking: true })], null, [], timers)
+  const opened: { id: string; rows: number }[] = []
+  const env = recordingOpens(plain, opened)
+  expect(JSON.stringify(await paneTree(hooks, env))).toContain('#2 blocking, open: Item 2')
+  findButton(await band(hooks, env), 'done-2')?.onPress()
+  await settle()
+  expect(values.selection).toBeNull()
+  await tickAt(timers, clock, 3000)
+  await expectMovedOn({ hooks, env, open, opened, values }, 3)
 })
 
 test('with no selection the open pane shows the first item, so removing that item moves the pane on to the next', async () => {
@@ -2381,13 +2570,13 @@ test('/claude-todo is registered at session start with the flag that runs it mid
   expect(typeof claudeTodoOf(wired.hooks)).toBe('function')
 })
 
-test('/do is registered at session start with the flag that runs it mid-turn and no argument hint, under the name its hook\'s matcher spells out', async () => {
+test('/do is registered at session start with the flag that runs it mid-turn and the number as its argument hint, under the name its hook\'s matcher spells out', async () => {
   freshModule()
   const wired = wire()
   const { env } = memEnv([], [], null)
   const registered: Record<string, unknown>[] = []
   await started(wired, { ...env, command: { register: async (spec: Record<string, unknown>) => void registered.push(spec) } })
-  expect(registered).toContainEqual({ name: DO_COMMAND, description: DO_DESCRIPTION, immediate: true })
+  expect(registered).toContainEqual({ name: DO_COMMAND, description: DO_DESCRIPTION, argumentHint: DO_ARG_HINT, immediate: true })
   expect(typeof doOf(wired.hooks)).toBe('function')
 })
 
@@ -2400,7 +2589,7 @@ test('the session start registers three commands and no other: /todo, /claude-to
   expect(registered).toEqual([
     { name: COMMAND, description: DESCRIPTION, argumentHint: ARG_HINT, immediate: true },
     { name: CLAUDE_COMMAND, description: CLAUDE_DESCRIPTION, immediate: true },
-    { name: DO_COMMAND, description: DO_DESCRIPTION, immediate: true },
+    { name: DO_COMMAND, description: DO_DESCRIPTION, argumentHint: DO_ARG_HINT, immediate: true },
   ])
 })
 
@@ -2964,7 +3153,7 @@ test('a failure after an answer form\'s write leaves the item answered, and the 
   expect(logs.filter(line => line.includes('no clock')).length).toBe(1)
 })
 
-test('with the pane open on the item, a phone reply or done closes the pane once its window has ended, not when the command writes it, as a reply from the pane does', async () => {
+test('with the pane open on the item, a phone reply or done moves the pane on to the next open item once its window has ended, not when the command writes it, as a reply from the pane does', async () => {
   const forms: [string, string][] = [['1 reply Use sqlite', '  answered #1 with Use sqlite'], ['1 done', '  answered #1 with done']]
   for (const [args, confirmation] of forms) {
     reset()
@@ -2972,15 +3161,21 @@ test('with the pane open on the item, a phone reply or done closes the pane once
     const { hooks } = wire()
     const open: string[] = []
     const timers: Timer[] = []
-    const { env, clock } = replyEnv([made(1, { detail: '' }), made(2)], open, null, [], timers)
-    await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    const { env: plain, values, clock } = replyEnv([made(1, { detail: '' }), made(2)], open, null, [], timers)
+    await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+    const opened: { id: string; rows: number }[] = []
+    const env = recordingOpens(plain, opened)
     findButton(await band(hooks, env), 'title-1')?.onPress()
     await settle()
+    opened.length = 0
     clock.now = 1000
     expect(await askText(hooks, env, args)).toBe(confirmation)
+    // The command's write moves nothing: the pane is still on the item, and has been asked for nothing.
     expect(open, args).toEqual(['human-items'])
+    expect(values.selection, args).toBe(1)
+    expect(opened, args).toEqual([])
     await tickAt(timers, clock, 1000)
-    expect(open, args).toEqual([])
+    await expectMovedOn({ hooks, env, open, opened, values }, 2, args)
   }
 })
 
@@ -4530,12 +4725,12 @@ test('opening the Claude list from a closed pane, and switching to it from an it
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
   expect(marks()).toEqual([true, true])
-  // An item opened from closed reads every item (the pane's open does), and the marks are raised again for the switch to the backlog.
+  // The second press closes the pane, and a press on #1's title opens it from closed: that open reads #1 alone. Both marks are raised again, so that the switch to the backlog finds #1 unread too.
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
   pressKey(await bandAt(hooks, $, 120), 'title-1')
   await settle()
-  expect(marks()).toEqual([false, false])
+  expect(marks()).toEqual([false, true])
   values.list = { items: [made(1, { unread: true }), made(2, { unread: true })], next: 3 }
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
@@ -5138,7 +5333,7 @@ test('/todo answer asks about each open item through the hooks, blocking first, 
   expect(asked[1]?.split('\n').slice(0, 2)).toEqual(['answered #2 with done', '▶ 2 of 2 — #1 non-blocking: Item 1'])
   expect(through).toEqual([true, true])
   expect(answered).toEqual({
-    text: ['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; 1 item is still open. /todo answer asks about it again.'].join('\n'),
+    text: ['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'),
   })
   expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 2, state: 'done-waiting' }] })
   expect(submitted).toEqual([])
@@ -5147,23 +5342,29 @@ test('/todo answer asks about each open item through the hooks, blocking first, 
   expect((submitted[0] as { text: string }).text.startsWith('#2 is done: Item 2')).toBe(true)
 })
 
-test('/todo answer\'s answer to the item the open pane shows closes the pane once its window has ended, not when the walk writes it', async () => {
+test('/todo answer\'s answer to the item the open pane shows moves the pane on to the next open item once its window has ended, not when the walk writes it', async () => {
   freshModule()
   const { hooks } = wire()
   const open: string[] = []
   const timers: Timer[] = []
-  const { env, values, clock } = memEnv([made(1, { detail: '' }), made(2, { detail: '' })], open, null, [], timers)
-  await endSession(hooks, env)
+  const { env: plain, values, clock } = memEnv([made(1, { detail: '' }), made(2, { detail: '' })], open, null, [], timers)
+  await endSession(hooks, plain)
+  const opened: { id: string; rows: number }[] = []
+  const env = recordingOpens(plain, opened)
   findButton(await band(hooks, env), 'title-1')?.onPress()
   await settle()
   expect(open).toEqual(['human-items'])
+  opened.length = 0
   clock.now = 1000
   // The walk asks #1, the first in the ranking and the item the pane shows, and writes its answer; it skips #2.
   await todoOf(hooks)(askingHost(hooks, env, ['Done', 'Skip']) as never, { args: ' Answer ' } as never, next(false) as never)
   expect(values.list).toMatchObject({ items: [{ id: 1, state: 'done-waiting' }, { id: 2, state: 'open' }] })
+  // The walk's write moves nothing: the pane is still on the item, and has been asked for nothing.
   expect(open).toEqual(['human-items'])
+  expect(values.selection).toBe(1)
+  expect(opened).toEqual([])
   await tickAt(timers, clock, 1000)
-  expect(open).toEqual([])
+  await expectMovedOn({ hooks, env, open, opened, values }, 2)
 })
 
 test('/todo answer with anything after it answers the usage and asks nothing', async () => {
@@ -5230,7 +5431,7 @@ const starters = {
   '/todo answer': (hooks: Record<string, Handler>, env: object): Promise<string> => askText(hooks, env, 'answer'),
 }
 
-test('/do asks the questions /todo answer asks about the same list, writes the answer it is given, and returns the walk\'s end text, which still points to /todo answer', async () => {
+test('/do asks the questions /todo answer asks about the same list, writes the answer it is given, and returns the walk\'s end text, which points to /do', async () => {
   const ran: { asked: string[]; text: string; list: unknown }[] = []
   for (const start of Object.values(starters)) {
     freshModule()
@@ -5247,25 +5448,114 @@ test('/do asks the questions /todo answer asks about the same list, writes the a
   expect(byDo?.asked).toHaveLength(2)
   expect(byDo?.asked[0]?.split('\n')[2]).toBe('▶ 1 of 2 — #2 blocking: Item 2')
   expect(byDo?.asked[1]?.split('\n').slice(0, 2)).toEqual(['answered #2 with done', '▶ 2 of 2 — #1 non-blocking: Item 1'])
-  expect(byDo?.text).toBe(['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; 1 item is still open. /todo answer asks about it again.'].join('\n'))
+  expect(byDo?.text).toBe(['  skipped #1', '  It asked about every open item.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'))
   expect(byDo?.list).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 2, state: 'done-waiting' }] })
 })
 
-test('/do with anything after it answers its usage and asks nothing, and blanks alone are no argument: each starts the walk', async () => {
+test('a walk over two open items, the first answered and Stop on the second, ends with the one item still open, by /do and by /todo answer alike', async () => {
+  const texts: string[] = []
+  for (const start of Object.values(starters)) {
+    freshModule()
+    const { hooks } = wire()
+    const { env, clock } = memEnv([made(1, { detail: '' }), made(2, { detail: '' })], [], null)
+    await endSession(hooks, env)
+    clock.now = 1000
+    texts.push(await start(hooks, askingHost(hooks, env, ['Done', 'Stop'])))
+  }
+  const ended = ['  It ended on Stop.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n')
+  expect(texts).toEqual([ended, ended])
+})
+
+test('/do with anything after it but a number alone answers its usage and asks nothing, and blanks alone are no argument: each starts the walk', async () => {
   freshModule()
   const { hooks } = wire()
-  const { env, values } = memEnv([made(1, { detail: '' })], [], null)
+  const { env, values } = memEnv([made(1, { detail: '' }), made(3, { detail: '' })], [], null)
   await endSession(hooks, env)
   const asked: string[] = []
-  for (const args of ['x', '3', 'answer', ' Answer ', '3 done', String.fromCodePoint(0xa0)]) {
+  const nbsp = String.fromCodePoint(0xa0)
+  for (const args of ['x', 'answer', ' Answer ', '3 done', '3 4', '-3', '+3', '3.0', '#3', nbsp, `${nbsp}3`]) {
     expect([args, await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), args)]).toEqual([args, DO_USAGE])
   }
   expect(asked).toEqual([])
-  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }] })
+  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 3, state: 'open' }] })
   for (const args of [' ', '\t', ' \t ']) {
-    expect([args, (await doText(hooks, askingHost(hooks, env, ['Skip'], { asked }), args)).includes('It asked about every open item.')]).toEqual([args, true])
+    expect([args, (await doText(hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked }), args)).includes('It asked about every open item.')]).toEqual([args, true])
   }
-  expect(asked).toHaveLength(3)
+  expect(asked).toHaveLength(6)
+})
+
+// What `/do 3` ends with on a list of #1, #3 and the blocking #7, all open, when the person skips: the question is about #3 alone, and the count is of the list as it ended.
+const ONLY_THREE = ['  skipped #3', '  It asked only about #3.', '  The walk sent nothing; when it ended, 3 items were still open. /do asks about any item still open.'].join('\n')
+
+test('/do with a number alone asks about that item alone through the hooks, the number read as /todo reads it: blanks around it and its leading zeros change nothing', async () => {
+  for (const args of ['3', '  3 ', '\t3', '003']) {
+    freshModule()
+    const { hooks } = wire()
+    const { env, values } = memEnv([made(1, { detail: '' }), made(3, { detail: '' }), made(7, { detail: '', blocking: true })], [], null)
+    await endSession(hooks, env)
+    const asked: string[] = []
+    const text = await doText(hooks, askingHost(hooks, env, ['Skip'], { asked }), args)
+    // The question is the item's own, with no summary and no count: the position line first, the Other line and the closing line.
+    expect([args, asked]).toEqual([args, [['▶ #3 non-blocking: Item 3', 'Under Other: type a reply, or skip to pass, or stop to end.', 'Done with #3?'].join('\n')]])
+    expect([args, text]).toEqual([args, ONLY_THREE])
+    expect(values.list, args).toMatchObject({ items: [{ id: 1, state: 'open' }, { id: 3, state: 'open' }, { id: 7, state: 'open' }] })
+  }
+})
+
+test('/do <n> writes the answer it is given and returns the end text, which says it asked only about the item; the answer\'s window runs as a walk\'s, and one prompt then carries its notice', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const submitted: unknown[] = []
+  const timers: Timer[] = []
+  const { env, values, clock } = memEnv([made(1, { detail: '' }), made(2, { detail: '', blocking: true })], [], null, submitted, timers)
+  await endSession(hooks, env)
+  const asked: string[] = []
+  clock.now = 1000
+  const text = await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), '1')
+  expect(asked).toHaveLength(1)
+  expect(asked[0]?.split('\n')[0]).toBe('▶ #1 non-blocking: Item 1')
+  expect(text).toBe(
+    ['  answered #1 with done', '  It asked only about #1.', '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'),
+  )
+  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'done-waiting' }, { id: 2, state: 'open' }] })
+  expect(submitted).toEqual([])
+  await tickAt(timers, clock, 1000)
+  expect(submitted).toHaveLength(1)
+  expect((submitted[0] as { text: string }).text.startsWith('#1 is done: Item 1')).toBe(true)
+})
+
+test('/do <n> with the number of an item that is not open answers the line /todo <n> <form> gives for it and asks nothing: no such item, already sent, undo window running', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const { env, values } = memEnv([made(1, { detail: '' }), made(5, { state: 'done-pending', answer: 'done' }), made(6, { state: 'done-waiting', pressedAt: 0, answer: 'done' })], [], null)
+  await endSession(hooks, env)
+  const before = values.list
+  const asked: string[] = []
+  const refusals: [string, string][] = [
+    ['4', '  There is no such item.'],
+    ['04', '  There is no such item.'],
+    ['0', '  There is no such item.'],
+    ['5', '  #5 is already sent.'],
+    ['6', '  #6 is not open: its undo window is running.'],
+  ]
+  for (const [args, refusal] of refusals) {
+    expect([args, await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), args)]).toEqual([args, refusal])
+  }
+  expect(asked).toEqual([])
+  // Nothing was written: the list in the state is the very object it was.
+  expect(values.list).toBe(before)
+  // The line is the one `/todo <n> done` answers for the same state, so the two commands word it alike.
+  for (const [args, refusal] of refusals) expect([args, await askText(hooks, env, `${args} done`)]).toEqual([args, refusal])
+})
+
+test('/do <n> on an empty list is refused as no such item, never as nothing being open to answer', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const { env } = memEnv([], [], null)
+  await endSession(hooks, env)
+  const asked: string[] = []
+  expect(await doText(hooks, askingHost(hooks, env, ['Done'], { asked }), '1')).toBe('  There is no such item.')
+  expect(asked).toEqual([])
 })
 
 test('/do with nothing open says so and asks nothing', async () => {
@@ -5297,7 +5587,45 @@ test('/do while a /todo answer walk asks, and /todo answer while a /do walk asks
   }
 })
 
-test('/do while the list is being rebuilt answers its own rebuilding line, which names /do, and asks nothing; once the rebuild has finished it starts the walk', async () => {
+// The commands that start a walk, as the one-walk-at-a-time tests run them: the whole walk by `/do` and by `/todo answer`, and the ask about one item by `/do <n>`.
+const askers = {
+  ...starters,
+  '/do 7': (hooks: Record<string, Handler>, env: object): Promise<string> => doText(hooks, env, '7'),
+  '/do 3': (hooks: Record<string, Handler>, env: object): Promise<string> => doText(hooks, env, '3'),
+}
+
+test('/do <n> while a walk asks, and /do, /todo answer or /do <m> while a /do <n> asks, are each told a walk is already asking and ask nothing; once the first has ended, the next asks', async () => {
+  // Each pair, with the questions its second asks once the first has ended: a whole walk asks about each of the two items, which a skip leaves open, and the ask about one item asks about it alone.
+  const pairs = [
+    ['/do', '/do 7', 1],
+    ['/todo answer', '/do 7', 1],
+    ['/do 7', '/do', 2],
+    ['/do 7', '/todo answer', 2],
+    ['/do 7', '/do 3', 1],
+  ] as const
+  for (const [first, second, questions] of pairs) {
+    freshModule()
+    const { hooks } = wire()
+    const { env } = memEnv([made(3, { detail: '' }), made(7, { detail: '' })], [], null)
+    await endSession(hooks, env)
+    const asked: string[] = []
+    let release = (): void => {}
+    const hold = new Promise<void>(resolve => (release = resolve))
+    const running = askers[first](hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked, hold }))
+    await until(() => asked.length === 1)
+    expect([first, second, asked.length]).toEqual([first, second, 1])
+    expect([first, second, await askers[second](hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked }))]).toEqual([first, second, ALREADY_ASKING])
+    expect([first, second, asked.length]).toEqual([first, second, 1])
+    release()
+    await running
+    // The first has ended, so the second asks. The first's own questions are in `asked` already (a whole walk's are two), so what counts is what the second adds to it.
+    const before = asked.length
+    const text = await askers[second](hooks, askingHost(hooks, env, ['Skip', 'Skip'], { asked }))
+    expect([first, second, text === ALREADY_ASKING, asked.length - before]).toEqual([first, second, false, questions])
+  }
+})
+
+test('/do while the list is being rebuilt answers its own rebuilding line, which names /do, and asks nothing; an argument that is no number answers the usage at once, with no wait for the rebuild; once the rebuild has finished it starts the walk', async () => {
   freshModule()
   const wired = wire()
   const timers: Timer[] = []
@@ -5311,6 +5639,11 @@ test('/do while the list is being rebuilt answers its own rebuilding line, which
     await tickAt(timers, clock, 5000)
     expect(await waiting).toBe(DO_REBUILDING)
     expect(asked).toEqual([])
+    // The rebuild is still pending, and the usage is answered before the wait for it: the call arms no wait, so it returns with no tick of the clock.
+    const usage = doText(wired.hooks, host, 'x')
+    await settle()
+    expect(oneShotWaits(timers)).toEqual([])
+    expect(await usage).toBe(DO_USAGE)
     finish()
     expect(await doText(wired.hooks, askingHost(wired.hooks, host, ['Skip'], { asked }))).toContain('It asked about every open item.')
     expect(asked).toHaveLength(1)
@@ -5319,45 +5652,87 @@ test('/do while the list is being rebuilt answers its own rebuilding line, which
   }
 })
 
-test('a /do whose hook throws answers its failure line and logs the throw', async () => {
+// A filing in the transcript a rebuild reads: the tool call that adds an item and its result, which names the number.
+const filed = (id: number, title: string, second: number): Record<string, unknown>[] => [
+  {
+    type: 'assistant',
+    timestamp: `2026-10-20T10:00:0${second}.000Z`,
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: `f${id}`, name: TOOL, input: { action: 'add', title } }] },
+  },
+  {
+    type: 'user',
+    timestamp: `2026-10-20T10:00:0${second + 1}.000Z`,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `f${id}`, content: `added #${id}` }] },
+  },
+]
+
+test('/do <n> while the list is being rebuilt answers its own rebuilding line and asks nothing; once the rebuild has finished it asks about the item', async () => {
   freshModule()
   const wired = wire()
   const timers: Timer[] = []
-  const { env } = memEnv([], [], null, [], timers)
-  const { host, finish } = rebuilding(env)
-  // The host refuses the timer the wait for the rebuild arms, so the hook throws before the walk starts.
-  const refusing = {
-    ...host,
-    clock: {
-      ...env.clock,
-      after: () => {
-        throw new Error('no timer')
-      },
-    },
-  }
+  const { env, clock } = memEnv([], [], null, [], timers)
+  // The rebuilt list holds #1 'Rebuilt ask', #2 and #3.
+  const { host, finish } = rebuilding(env, [...filed(2, 'Second', 2), ...filed(3, 'Third', 4)])
+  const asked: string[] = []
   setForkedTranscript('/sessions/s.jsonl')
   try {
     await started(wired, host)
-    let thrown: unknown = null
-    try {
-      await doOf(wired.hooks)(refusing as never, { args: '' } as never, next(false) as never)
-    } catch (err) {
-      thrown = err
-    }
-    expect(String(thrown)).toContain('no timer')
-    const logs: string[] = []
-    const handler = wired.catches[commandKey(DO_COMMAND)] as Handler
-    expect(await handler({ ui: { log: (text: string) => void logs.push(text) } } as never, { args: '' } as never, next(false, 'no timer') as never)).toEqual({ text: DO_FAILED })
-    expect(logs).toEqual(['human-plugin: the command.run hook throw: no timer'])
+    const waiting = doText(wired.hooks, askingHost(wired.hooks, host, ['Skip'], { asked }), '3')
+    await tickAt(timers, clock, 5000)
+    expect(await waiting).toBe(DO_REBUILDING)
+    expect(asked).toEqual([])
     finish()
+    const text = await doText(wired.hooks, askingHost(wired.hooks, host, ['Skip'], { asked }), '3')
+    expect(asked).toHaveLength(1)
+    expect(asked[0]?.split('\n')[0]).toBe('▶ #3 non-blocking: Third')
+    expect(text).toContain('It asked only about #3.')
   } finally {
     resetRebuild()
+  }
+})
+
+test('a /do whose hook throws answers its failure line and logs the throw, whether it was given a number or none', async () => {
+  for (const args of ['', '3']) {
+    freshModule()
+    const wired = wire()
+    const timers: Timer[] = []
+    const { env } = memEnv([], [], null, [], timers)
+    const { host, finish } = rebuilding(env)
+    // The host refuses the timer the wait for the rebuild arms, so the hook throws before the walk starts.
+    const refusing = {
+      ...host,
+      clock: {
+        ...env.clock,
+        after: () => {
+          throw new Error('no timer')
+        },
+      },
+    }
+    setForkedTranscript('/sessions/s.jsonl')
+    try {
+      await started(wired, host)
+      let thrown: unknown = null
+      try {
+        await doOf(wired.hooks)(refusing as never, { args } as never, next(false) as never)
+      } catch (err) {
+        thrown = err
+      }
+      expect([args, String(thrown).includes('no timer')]).toEqual([args, true])
+      const logs: string[] = []
+      const handler = wired.catches[commandKey(DO_COMMAND)] as Handler
+      expect(await handler({ ui: { log: (text: string) => void logs.push(text) } } as never, { args } as never, next(false, 'no timer') as never)).toEqual({ text: DO_FAILED })
+      expect([args, logs]).toEqual([args, ['human-plugin: the command.run hook throw: no timer']])
+      finish()
+    } finally {
+      resetRebuild()
+    }
   }
 })
 
 test('a walk\'s applied answer logs its window as a dialog answer, whichever command started the walk and with no command named, and a /todo <n> <form> answer logs it as /todo', async () => {
   const cases = [
     ['/do', 'dialog answer', starters['/do']],
+    ['/do 1', 'dialog answer', (hooks: Record<string, Handler>, env: object) => doText(hooks, env, '1')],
     ['/todo answer', 'dialog answer', starters['/todo answer']],
     ['/todo 1 done', '/todo', (hooks: Record<string, Handler>, env: object) => askText(hooks, env, '1 done')],
   ] as const
@@ -5389,7 +5764,7 @@ test('the session\'s end releases the walk that is asking: the next /todo answer
   expect(await askText(hooks, askingHost(hooks, env, ['Skip'], { asked }), 'answer')).toContain('It asked about every open item.')
   expect(asked).toHaveLength(2)
   release()
-  expect(await old).toBe(['  It ended with its session; nothing more was asked or sent.', '  The walk sent nothing; 1 item is still open. /todo answer asks about it again.'].join('\n'))
+  expect(await old).toBe(['  It ended with its session; nothing more was asked or sent.', '  The walk sent nothing; when it ended, 1 item was still open. /do asks about any item still open.'].join('\n'))
   expect(values.list).toMatchObject({ items: [{ id: 1, state: 'open' }] })
 })
 
@@ -5473,7 +5848,7 @@ test('/todo answer in an idle session tries no submit while it asks: each answer
     between.push({ submits: submitted.length, saved: values.notices })
   }
   const text = await askText(wired.hooks, askingHost(wired.hooks, env, ['Done', 'Done', 'Done'], { logs, during: pause }), 'answer')
-  expect(text).toContain('The walk sent 3 answers; nothing is left open.')
+  expect(text).toContain('The walk sent 3 answers; when it ended, nothing was left open.')
   expect(between.map(seen => seen.submits)).toEqual([0, 0])
   expect(between.map(seen => waitingIds(seen.saved))).toEqual([[1], [1, 2]])
   expect(submitted).toEqual([])
