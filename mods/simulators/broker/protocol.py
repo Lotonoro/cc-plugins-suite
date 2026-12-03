@@ -215,9 +215,11 @@ TOOL_SIMCTL = "simctl"
 TOOL_EMULATOR = "emulator"
 TOOLS = (TOOL_SIMCTL, TOOL_EMULATOR)
 DELETION_DEAD_TICKET = "dead ticket"
-DELETION_LEASE_EXPIRED = "lease past its deadline"
 DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
-DELETION_REASONS = (DELETION_DEAD_TICKET, DELETION_LEASE_EXPIRED, DELETION_RETRY)
+DELETION_REASONS = (DELETION_DEAD_TICKET, DELETION_RETRY)  # the reasons `PROTOCOL.md` lists
+# The reason of a device that a lease kept until the lease passed its deadline. No broker makes a lease
+# yet, so the file does not list it: the change that makes leases adds it to the reasons and the file.
+DELETION_LEASE_EXPIRED = "lease past its deadline"
 # The seconds a call of a device tool may take before it is killed: a listing, and each deletion.
 LISTING_TIMEOUT_SECONDS = 10
 DELETION_TIMEOUT_SECONDS = 60

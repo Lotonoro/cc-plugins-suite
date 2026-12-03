@@ -145,9 +145,10 @@ def names(devices: Sequence[Device]) -> Set[str]:
 def every_deletion_is_logged(case: unittest.TestCase, tools: Sequence[FakeTool], state_dirs: Sequence[str]) -> None:
     """Fails the test unless each deletion a tool was asked for is a line of the deletion log of a state directory.
 
-    A line names the tool and the device, and has a time and one of the reasons the protocol lists. A
-    device that was asked for twice has two lines, and a log that was never written has none. The
-    directories are those of every state root the test swept.
+    A line names the tool and the device, and has a time and one of the reasons the protocol lists, or
+    the reason of a lease, which the fake leases give and the protocol does not list yet. A device that
+    was asked for twice has two lines, and a log that was never written has none. The directories are
+    those of every state root the test swept.
     """
     lines: List[Dict[str, Any]] = []
     for state_dir in state_dirs:
@@ -161,4 +162,4 @@ def every_deletion_is_logged(case: unittest.TestCase, tools: Sequence[FakeTool],
         case.assertEqual(Counter(tool.deleted()) - logged, Counter(), f"{tool.tool} deletions with no line in the log")
     for line in lines:
         case.assertIsInstance(line[protocol.LOG_AT], int)
-        case.assertIn(line[protocol.LOG_REASON], protocol.DELETION_REASONS)
+        case.assertIn(line[protocol.LOG_REASON], (*protocol.DELETION_REASONS, protocol.DELETION_LEASE_EXPIRED))

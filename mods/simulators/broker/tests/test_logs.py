@@ -179,8 +179,12 @@ class SweepLogTest(unittest.TestCase):
 class EventsTest(unittest.TestCase):
     def test_the_events_and_the_results_and_the_reasons_the_logs_use_are_the_ones_listed(self) -> None:
         self.assertEqual(protocol.DELETION_RESULTS, ("deleted", "failed", "timed out"))
-        self.assertEqual(protocol.DELETION_REASONS, ("dead ticket", "lease past its deadline", "retry"))
+        self.assertEqual(protocol.DELETION_REASONS, ("dead ticket", "retry"))
         self.assertEqual(len(set(protocol.SWEEP_EVENTS)), len(protocol.SWEEP_EVENTS))
+
+    def test_the_reason_of_a_lease_is_a_reason_the_decision_gives_and_the_file_does_not_list_yet(self) -> None:
+        self.assertEqual(protocol.DELETION_LEASE_EXPIRED, "lease past its deadline")
+        self.assertNotIn(protocol.DELETION_LEASE_EXPIRED, protocol.DELETION_REASONS)
 
 
 if __name__ == "__main__":
