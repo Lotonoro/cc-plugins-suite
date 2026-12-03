@@ -13,7 +13,7 @@ import io
 import os
 import subprocess
 import unittest
-from typing import List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 from unittest import mock
 
 from broker import protocol
@@ -28,6 +28,7 @@ from broker.tests.support import (
     FakeClock,
     FakeMachine,
     SpyFamily,
+    gate_is_held,
     hold_in_another_process,
     scratch_dir,
 )
@@ -73,12 +74,13 @@ class WaiterCase(unittest.TestCase):
         refuse_takes: int = 0,
         cpu: Optional[List[Sample]] = None,
         slots: int = 3,
+        after_first_attempt: Optional[Callable[[], None]] = None,
     ) -> Waiter:
         if cpu is not None:
             self.machine.cpu = tuple(cpu)
         family = SpyFamily(self.lock, slots=slots, window=slots, refuse_takes=refuse_takes)
         leaf = TakeTimeLeaf(family, 90, 50, self.machine, self.clock, self.decisions, self.tickets, self.history)
-        return Waiter(leaf, self.clock, self.err, timing, notice)
+        return Waiter(leaf, self.clock, self.err, timing, notice, after_first_attempt)
 
     def hold_all_slots(self) -> Children:
         """Three other runs, each holding a slot and with an owner record, as the script's runs do."""
@@ -457,6 +459,63 @@ class TakeTimeCheckTest(WaiterCase):
         got = self.wait(self.waiter(refuse_takes=2))
         (seen,) = self.tickets.scan()
         self.assertEqual(got.ticket.record.id, seen.id)  # type: ignore[union-attr]
+
+
+class AfterTheFirstAttemptTest(WaiterCase):
+    """The hook a client gives the waiter to start its sweep: once, after the first attempt's outcome."""
+
+    def hook(self) -> Callable[[], None]:
+        """A hook that notes what the waiter had done when it was called."""
+        self.noted: List[Dict[str, Any]] = []
+
+        def note() -> None:
+            family = Family(self.lock, slots=3, window=3)
+            self.noted.append(
+                {
+                    "lines": self.lines(),
+                    "sleeps": list(self.clock.sleeps),
+                    "tickets": [seen.alive for seen in self.tickets.scan()],
+                    "gate_held": gate_is_held(family),
+                    "slot_zero_held": family.probe(0),
+                }
+            )
+
+        return note
+
+    def test_a_run_admitted_at_its_first_attempt_calls_it_once_after_its_slot_is_taken_and_with_no_gate_held(self) -> None:
+        got = self.wait(self.waiter(after_first_attempt=self.hook()))
+        self.assertIsInstance(got, Admitted)
+        (noted,) = self.noted
+        self.assertEqual((noted["lines"], noted["sleeps"], noted["tickets"]), ([], [], [True]))
+        self.assertEqual((noted["gate_held"], noted["slot_zero_held"]), (False, True))
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_a_run_that_waits_calls_it_once_after_its_first_lines_and_before_its_first_sleep(self) -> None:
+        self.free_after_sleeps(self.hold_all_slots(), sleeps=3)
+        got = self.wait(self.waiter(after_first_attempt=self.hook()))
+        self.assertIsInstance(got, Admitted)
+        (noted,) = self.noted
+        self.assertEqual(noted["sleeps"], [])
+        self.assertEqual(len(noted["lines"]), 1 + 3 + 1)  # the waiting line, three holders, the ticket line
+        self.assertTrue(noted["lines"][-1].startswith("sim-lock: ticket "))
+        self.assertFalse(noted["gate_held"])
+        self.assertEqual(self.clock.sleeps, [10, 10, 10])
+
+    def test_it_is_called_after_the_first_attempt_whatever_its_outcome_and_not_after_a_later_one(self) -> None:
+        self.free_after_sleeps(self.hold_all_slots(), sleeps=2)
+        self.wait(self.waiter(after_first_attempt=self.hook()))
+        self.assertEqual(len(self.noted), 1)
+
+    def test_a_run_that_gives_up_has_called_it_once(self) -> None:
+        got = self.wait(self.waiter(timing=Timing(10, 30, 0), cpu=[Measured(10)], after_first_attempt=self.hook()))
+        self.assertIsInstance(got, GaveUp)
+        self.assertEqual(len(self.noted), 1)
+
+    def test_no_hook_is_no_call_and_changes_nothing_a_waiter_does(self) -> None:
+        self.free_after_sleeps(self.hold_all_slots(), sleeps=1)
+        got = self.wait(self.waiter())
+        self.assertIsInstance(got, Admitted)
+        self.assertEqual(self.clock.sleeps, [10])
 
 
 if __name__ == "__main__":
