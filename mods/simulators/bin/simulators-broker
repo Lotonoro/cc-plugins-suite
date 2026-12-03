@@ -1,0 +1,17 @@
+#!/usr/bin/python3 -I
+"""The broker's client, as a program: `simulators-broker VERB ...` (see broker/PROTOCOL.md).
+
+Isolated mode keeps the working directory, the environment's PYTHONPATH and the user's site
+packages off the module path, so a `broker` package in the project a session works in is never
+the one that runs; the plugin's own folder is put there instead. It writes no bytecode, so a run
+leaves the plugin's folder as it found it.
+"""
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from broker.dispatcher import entry  # noqa: E402  (the path above must come first)
+
+sys.exit(entry())
