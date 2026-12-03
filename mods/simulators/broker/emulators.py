@@ -35,7 +35,7 @@ import time
 from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 from broker import protocol, tools
-from broker.devicetools import Deleted, Failure, Listing, failure_of, refusal
+from broker.devicetools import Deleted, Failure, Listing, ShutDown, failure_of, refusal
 from broker.policy import Device
 
 PS = ("ps",)
@@ -157,6 +157,10 @@ class Emulators:
         if not _is_the_emulator(seen, started, device.name):
             return Failure(f"process {pid} is not the emulator that was listed")
         return self._stop(pid, started, device.name)
+
+    def shutdown(self, device: Device) -> Union[ShutDown, Failure]:
+        """Refuses: an emulator is stopped by its deletion, and the broker has no other end of one."""
+        return Failure(f"refused: {device.name!r} is an emulator, which is deleted and never shut down")
 
     def _read(self, pid: int, seconds: int) -> Union[Tuple[str, str], None, Failure]:
         """The start time and the command of the process, None when there is no such process, or why it could not be read."""

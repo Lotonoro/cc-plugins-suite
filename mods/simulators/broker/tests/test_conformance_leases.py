@@ -407,7 +407,7 @@ class LeaseSweepCase(SweepCase):
         self.assertEqual(self.sweep().code, 0)
         (line,) = self.deletions()
         self.assertEqual(
-            (line["device"], line["reason"], line["result"]), (device.name, reason_with("past its deadline"), "deleted")
+            (line["device"], line["reason"], line["result"]), (device.name, reason_with("lease past its deadline"), "deleted")
         )
         self.assertEqual((self.sims.devices, self.store.read(), self.records()), ([], LeaseReading((), ()), []))
         self.assertFalse(os.path.isdir(scratch))
@@ -424,7 +424,7 @@ class LeaseSweepCase(SweepCase):
         _, device, _ = self.leased(CAP)
         self.store.mark_due(device.name)
         self.sweep()
-        self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("past its deadline")])
+        self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("lease past its deadline")])
 
     def test_a_renewal_before_the_deadline_keeps_the_device_past_the_deadline_it_had(self) -> None:
         _, device, _ = self.leased(CAP)

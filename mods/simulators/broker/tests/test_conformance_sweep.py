@@ -68,8 +68,9 @@ def pattern_of(form: str, **patterns: str) -> "re.Pattern[str]":
 
 
 def reason_with(word: str) -> str:
-    """The reason of the deletion log whose text has `word`."""
-    (found,) = [reason for reason in Docs.fields(DELETIONS, 1) if word in reason]
+    """The reason of the deletion log that is `word`, or else the one whose text has `word`."""
+    reasons = Docs.fields(DELETIONS, 1)
+    (found,) = [reason for reason in reasons if reason == word] or [reason for reason in reasons if word in reason]
     return found
 
 
@@ -564,7 +565,7 @@ class LogsCase(SweepCase):
         self.assertEqual(sorted(line["device"] for line in lines), sorted([first.name, second.name, third.name]))
         self.assertEqual(sorted(line["at"] for line in lines), [NOW, NOW + 7, NOW + 14])
         by_device = {line["device"]: line for line in lines}
-        results = Docs.values(DELETIONS, "result")
+        results = Docs.values(DELETIONS, "result")[:3]  # a deletion's: the table lists the one of a shutdown last
         self.assertEqual([by_device[d.name]["result"] for d in (first, second, third)], results)
         self.assertEqual([by_device[d.name]["tool"] for d in (first, second, third)], ["simctl", "simctl", "emulator"])
         self.assertEqual(

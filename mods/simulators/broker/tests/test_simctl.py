@@ -1,4 +1,4 @@
-"""Tests for the simulator adapter: what it lists, what it deletes and what it refuses.
+"""Tests for the simulator adapter: what it lists, what it deletes, what it shuts down and what it refuses.
 
 Each test hands the adapter a stand-in command in the place of `xcrun simctl`, never the tool, so no
 result depends on what is installed on this Mac and no simulator is touched. The stand-in writes
@@ -16,13 +16,14 @@ import unittest
 from typing import Any, Dict, List
 
 from broker import devices, protocol, simctl
-from broker.devicetools import Deleted, Failure, Listing
+from broker.devicetools import Deleted, Failure, Listing, ShutDown
 from broker.policy import Device
 from broker.simctl import Simctl
 from broker.tests.support import scratch_dir
 
 TICKET = "0123456789ab"
 NAME = devices.device_name(TICKET)
+UDID = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
 
 
@@ -106,9 +107,9 @@ class ListTest(StandIn):
             got,
             Listing(
                 (
-                    Device(protocol.TOOL_SIMCTL, "iPhone 16", ("UDID-1",)),
-                    Device(protocol.TOOL_SIMCTL, NAME, ("UDID-2",)),
-                    Device(protocol.TOOL_SIMCTL, "Apple Watch", ("UDID-3",)),
+                    Device(protocol.TOOL_SIMCTL, "iPhone 16", ("UDID-1",), "Shutdown"),
+                    Device(protocol.TOOL_SIMCTL, NAME, ("UDID-2",), "Shutdown"),
+                    Device(protocol.TOOL_SIMCTL, "Apple Watch", ("UDID-3",), "Shutdown"),
                 )
             ),
         )
@@ -116,7 +117,27 @@ class ListTest(StandIn):
     def test_a_device_that_is_not_available_is_listed_too(self) -> None:
         out = listing_text(ios=[entry(NAME, "UDID-1", isAvailable=False, availabilityError="runtime profile not found")])
         got = Simctl(command=self.tool(out=out)).list()
-        self.assertEqual(got, Listing((Device(protocol.TOOL_SIMCTL, NAME, ("UDID-1",)),)))
+        self.assertEqual(got, Listing((Device(protocol.TOOL_SIMCTL, NAME, ("UDID-1",), "Shutdown"),)))
+
+    def test_each_device_is_listed_in_the_state_the_tool_gives_it(self) -> None:
+        states = ("Booted", "Shutdown", "Booting", "Shutting Down", "Creating")
+        out = listing_text(ios=[entry(f"d{number}", f"U{number}", state=state) for number, state in enumerate(states)])
+        got = Simctl(command=self.tool(out=out)).list()
+        assert isinstance(got, Listing)
+        self.assertEqual([device.state for device in got.devices], list(states))
+
+    def test_a_device_with_no_state_or_a_state_that_is_no_string_is_listed_in_none_and_never_as_booted(self) -> None:
+        missing = entry("no-state", "U1")
+        del missing["state"]
+        out = listing_text(ios=[missing, entry("number", "U2", state=1), entry("none", "U3", state=None)])
+        got = Simctl(command=self.tool(out=out)).list()
+        assert isinstance(got, Listing)
+        self.assertEqual([device.state for device in got.devices], ["", "", ""])
+
+    def test_a_simulator_is_known_by_its_udid_and_the_name_is_no_part_of_it(self) -> None:
+        got = Simctl(command=self.tool(out=listing_text(ios=[entry("x", UDID)]))).list()
+        assert isinstance(got, Listing)
+        self.assertEqual([device.udid for device in got.devices], [UDID])
 
     def test_no_devices_at_all_is_a_listing_with_none(self) -> None:
         self.assertEqual(Simctl(command=self.tool(out=listing_text())).list(), Listing(()))
@@ -174,10 +195,13 @@ class ListTest(StandIn):
         self.assertLess(time.monotonic() - started, 10)
         self.assertTrue(self.stand_in_is_gone(), "the tool is still there, or a zombie")
 
-    def test_the_listing_times_out_at_10_seconds_and_a_deletion_at_60(self) -> None:
+    def test_the_listing_times_out_at_10_seconds_and_a_deletion_and_a_shutdown_at_60(self) -> None:
         adapter = Simctl()
-        self.assertEqual((adapter.list_seconds, adapter.delete_seconds), (10, 60))
-        self.assertEqual((protocol.LISTING_TIMEOUT_SECONDS, protocol.DELETION_TIMEOUT_SECONDS), (10, 60))
+        self.assertEqual((adapter.list_seconds, adapter.delete_seconds, adapter.shutdown_seconds), (10, 60, 60))
+        self.assertEqual(
+            (protocol.LISTING_TIMEOUT_SECONDS, protocol.DELETION_TIMEOUT_SECONDS, protocol.SHUTDOWN_TIMEOUT_SECONDS),
+            (10, 60, 60),
+        )
 
     def test_the_real_tool_is_run_as_xcrun_simctl(self) -> None:
         self.assertEqual(simctl.COMMAND, ("xcrun", "simctl"))
@@ -228,13 +252,78 @@ class DeleteTest(StandIn):
         self.assertEqual(self.called(), [])
 
 
+class ShutdownTest(StandIn):
+    def device(self, udid: str = UDID, name: str = "my-device", state: str = "Booted") -> Device:
+        return Device(protocol.TOOL_SIMCTL, name, (udid,), state)
+
+    def test_a_device_is_shut_down_by_its_identifier_and_only_that_is_asked_of_the_tool(self) -> None:
+        got = Simctl(command=self.tool()).shutdown(self.device())
+        self.assertEqual(got, ShutDown())
+        self.assertEqual(self.called(), [["shutdown", UDID]])
+
+    def test_a_device_is_shut_down_by_the_identifier_whatever_its_name_is(self) -> None:
+        for name in ("all", "booted", "iPhone 16", NAME, ""):
+            with self.subTest(name=name):
+                Simctl(command=self.tool()).shutdown(self.device(name=name))
+        self.assertEqual(self.called(), [["shutdown", UDID]] * 5)
+
+    def test_a_shutdown_that_fails_is_a_failure_with_what_the_tool_said(self) -> None:
+        err = "Unable to shutdown device in current state: Shutdown\n"
+        got = Simctl(command=self.tool(err=err, status=164)).shutdown(self.device())
+        self.assertEqual(got, Failure("exit status 164: Unable to shutdown device in current state: Shutdown"))
+
+    def test_a_shutdown_that_outlasts_its_timeout_is_a_timeout_and_the_tool_is_killed_and_reaped(self) -> None:
+        started = time.monotonic()
+        got = Simctl(command=self.tool(sleep=30), shutdown_seconds=1).shutdown(self.device())
+        self.assertEqual(got, Failure("timed out after 1s", timed_out=True))
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertTrue(self.stand_in_is_gone(), "the tool is still there, or a zombie")
+
+    def test_a_tool_that_is_not_there_is_a_failure_that_says_so(self) -> None:
+        got = Simctl(command=["/nonexistent/xcrun"]).shutdown(self.device())
+        self.assertEqual(got, Failure("cannot run /nonexistent/xcrun: No such file or directory"))
+
+    def test_a_target_that_is_no_identifier_is_refused_and_the_tool_is_never_called(self) -> None:
+        """`simctl shutdown` takes `all` and `booted` where it takes an identifier, and either one would shut down
+        the devices of everyone: nothing but a simulator's own identifier is passed."""
+        for target in ("all", "booted", "ALL", "-h", "--help", "", " ", UDID + " ", " " + UDID, UDID[:-1], UDID + "0", "UDID-1"):
+            with self.subTest(target=target):
+                got = Simctl(command=self.tool()).shutdown(self.device(udid=target))
+                self.assertIsInstance(got, Failure)
+                assert isinstance(got, Failure)
+                self.assertIn("refused", got.reason)
+        self.assertEqual(self.called(), [])
+
+    def test_a_device_with_no_identifier_or_with_two_is_refused_and_the_tool_is_never_called(self) -> None:
+        for handle in ((), (UDID, UDID)):
+            with self.subTest(handle=handle):
+                got = Simctl(command=self.tool()).shutdown(Device(protocol.TOOL_SIMCTL, "x", handle, "Booted"))
+                self.assertIsInstance(got, Failure)
+        self.assertEqual(self.called(), [])
+
+    def test_a_device_of_another_tool_is_refused_and_the_tool_is_never_called(self) -> None:
+        got = Simctl(command=self.tool()).shutdown(Device(protocol.TOOL_EMULATOR, "x", (UDID, "t"), "Booted"))
+        self.assertIsInstance(got, Failure)
+        self.assertEqual(self.called(), [])
+
+    def test_the_identifier_may_be_in_either_case(self) -> None:
+        Simctl(command=self.tool()).shutdown(self.device(udid=UDID.lower()))
+        self.assertEqual(self.called(), [["shutdown", UDID.lower()]])
+
+
 class WhatIsAskedTest(StandIn):
-    def test_no_call_the_adapter_makes_names_a_shutdown_or_anything_but_list_and_delete(self) -> None:
+    def test_the_calls_the_adapter_makes_name_a_listing_a_deletion_and_a_shutdown_and_nothing_else(self) -> None:
         adapter = Simctl(command=self.tool(out=listing_text(ios=[entry(NAME, "U")])))
         adapter.list()
         adapter.delete(Device(protocol.TOOL_SIMCTL, NAME, ("U",)))
-        words = {word for call in self.called() for word in call}
-        self.assertEqual(words, {"list", "devices", "--json", "delete", "U"})
+        adapter.shutdown(Device(protocol.TOOL_SIMCTL, "x", (UDID,), "Booted"))
+        self.assertEqual(self.called(), [["list", "devices", "--json"], ["delete", "U"], ["shutdown", UDID]])
+
+    def test_a_listing_and_a_deletion_never_shut_a_device_down(self) -> None:
+        adapter = Simctl(command=self.tool(out=listing_text(ios=[entry(NAME, "U", state="Booted")])))
+        adapter.list()
+        adapter.delete(Device(protocol.TOOL_SIMCTL, NAME, ("U",), "Booted"))
+        self.assertNotIn("shutdown", {word for call in self.called() for word in call})
 
 
 if __name__ == "__main__":

@@ -5,12 +5,15 @@ The real adapters run these as they would run the tool, by its name on the path,
 `Xcrun` is `xcrun simctl`, whose simulators are a JSON file, and `Ps` is `ps`, whose table is a file
 of lines. Each writes every call it gets down in a file, one call to a line.
 
-`xcrun` knows three calls, `simctl list devices --json`, `simctl delete IDENTIFIER` and `simctl create
-NAME TYPE RUNTIME`, which makes a simulator of the identifier `UDID-NAME` and prints it; any other
-exits 64.
+`xcrun` knows four calls, `simctl list devices --json`, `simctl delete IDENTIFIER`, `simctl shutdown
+IDENTIFIER` and `simctl create NAME TYPE RUNTIME`, which makes a simulator of the identifier `UDID-NAME`
+and prints it; any other exits 64. A shutdown is the tool's own: it puts a simulator that is booted in
+the state `Shutdown`, fails with the tool's status 164 for one that is not or is not there, and shuts
+down every simulator that is booted when it is given `all` or `booted`, so that a call that did so shows
+in the world and not only in the calls.
 
 A file that a test makes in a stand-in's directory changes the calls that follow, for `xcrun` of a
-kind of call, `list`, `delete` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
+kind of call, `list`, `delete`, `shutdown` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
 `<kind>.hang` makes it start a `sleep` of its own and wait for two minutes, writing its own process
 id and the `sleep`'s in `<kind>.pids`, and `<kind>.block` makes it wait until a file named `release`
 is there, which `release()` makes. A call that hangs ends by the timeout the adapter gives it, which
@@ -82,6 +85,24 @@ elif len(args) == 3 and args[:2] == ["simctl", "delete"]:
     world = load()
     for runtime in world["devices"]:
         world["devices"][runtime] = [d for d in world["devices"][runtime] if d["udid"] != args[2]]
+    save(world)
+elif len(args) == 3 and args[:2] == ["simctl", "shutdown"]:
+    misbehave("shutdown")
+    world = load()
+    every = [d for runtime in world["devices"].values() for d in runtime]
+    if args[2] in ("all", "booted"):
+        for d in every:
+            if d["state"] == "Booted":
+                d["state"] = "Shutdown"
+    else:
+        found = [d for d in every if d["udid"] == args[2]]
+        if not found:
+            sys.stderr.write("Invalid device: " + args[2] + chr(10))
+            sys.exit(164)
+        if found[0]["state"] != "Booted":
+            sys.stderr.write("Unable to shutdown device in current state: " + found[0]["state"] + chr(10))
+            sys.exit(164)
+        found[0]["state"] = "Shutdown"
     save(world)
 elif len(args) == 5 and args[:2] == ["simctl", "create"]:
     misbehave("create")
@@ -156,15 +177,19 @@ class Xcrun:
         assert isinstance(data, dict)
         return data
 
-    def add(self, name: str, udid: str) -> None:
-        """A simulator the listing shows from now on."""
+    def add(self, name: str, udid: str, state: str = "Shutdown") -> None:
+        """A simulator the listing shows from now on, in the state given."""
         world = self._world()
-        world["devices"][RUNTIME].append({"name": name, "udid": udid, "state": "Shutdown", "isAvailable": True})
+        world["devices"][RUNTIME].append({"name": name, "udid": udid, "state": state, "isAvailable": True})
         self._save(world)
 
     def devices(self) -> List[Tuple[str, str]]:
         """The name and the identifier of each simulator that is still there, in order."""
         return [(item["name"], item["udid"]) for items in self._world()["devices"].values() for item in items]
+
+    def states(self) -> Dict[str, str]:
+        """The state of each simulator that is still there, by its identifier."""
+        return {item["udid"]: item["state"] for items in self._world()["devices"].values() for item in items}
 
     def calls(self) -> List[List[str]]:
         """The arguments of each call the stand-in got, in order, after `xcrun`."""
@@ -177,6 +202,10 @@ class Xcrun:
     def deleted(self) -> List[str]:
         """The identifiers the calls to delete were given, in order."""
         return [call[2] for call in self.calls() if call[:2] == ["simctl", "delete"]]
+
+    def shut_down(self) -> List[str]:
+        """The targets the calls to shut down were given, in order: an identifier, or `all` or `booted`."""
+        return [call[2] for call in self.calls() if call[:2] == ["simctl", "shutdown"]]
 
     def make(self, control: str) -> None:
         """Makes the file `control` in the stand-in's directory, as `list.fail` does."""

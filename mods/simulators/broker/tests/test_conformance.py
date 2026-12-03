@@ -312,6 +312,16 @@ class Docs:
         return int(Docs.sweep_match(r"deletion after (\d+) seconds").group(1))
 
     @staticmethod
+    def shutdown_seconds() -> int:
+        """The seconds a shutdown is given."""
+        return int(Docs.sweep_match(r"a shutdown after (\d+) seconds").group(1))
+
+    @staticmethod
+    def shutdown_command() -> List[str]:
+        """The words of the command that shuts down a simulator."""
+        return Docs.sweep_match(r"shut down by `([^`]+)` with the identifier").group(1).split()
+
+    @staticmethod
     def sweep_commands() -> Tuple[List[str], List[str], List[str]]:
         """The words of the commands that list the simulators, list the processes and delete a simulator."""
         listing = Docs.sweep_match(r"`(xcrun simctl [^`]+)` lists the simulators, and `(ps [^`]+)` lists the processes")
@@ -791,12 +801,26 @@ CLIENT_CHANGES = (
     ("the option that names an emulator's device", "and has `-avd` and then the device's name", "and has `-name` and then the device's name", "emulator command"),
     ("the lines the deletion log keeps", "the latest 1000 lines", "the latest 500 lines", "deletion log kept"),
     ("a field of the deletion log", "| `action` |", "| `kind` |", "deletion log fields"),
-    ("a result of a deletion", "`deleted`, `failed` or `timed out`", "`deleted`, `failed` or `timeout`", "deletion log field 'result'"),
+    ("a result of a deletion", "`deleted`, `failed`, `timed out` or `shut down`", "`deleted`, `failed`, `timeout` or `shut down`", "deletion log field 'result'"),
+    ("the result of a shutdown", "`deleted`, `failed`, `timed out` or `shut down`", "`deleted`, `failed`, `timed out` or `shutdown`", "deletion log field 'result'"),
+    ("the actions of the deletion log", "| `action` | `delete` or `shutdown` |", "| `action` | `delete` |", "deletion log field 'action'"),
     ("a tool of a deletion", "`simctl` for a simulator, `emulator` for an emulator", "`simctl` for a simulator, `avd` for an emulator", "deletion log field 'tool'"),
     ("when a deletion's detail is null", "and `null` for one that did", "and empty for one that did", "detail does not say"),
+    ("the results of a line of the action delete", "has the result `deleted`, `failed` or `timed out`.", "has the result `deleted` or `failed`.", "a line of the action delete has the result deleted, failed or timed out"),
+    ("the results of a line of the action shutdown", "has the result `shut down`, `failed` or `timed out`, and the tool `simctl`.", "has the result `shut down` or `failed`, and the tool `simctl`.", "a line of the action shutdown has the result shut down, failed or timed out"),
+    ("the tool of a line of the action shutdown", "and the tool `simctl`.", "and the tool `emulator`.", "and the tool simctl"),
     ("a reason of a deletion", "| `dead ticket` |", "| `dead run` |", "deletion reasons"),
+    ("the reason of a shutdown", "| `release past its deadline` |", "| `release expired` |", "deletion reasons"),
+    ("when a shutdown is given the reason of a release record", "the device was listed `Booted`, and the release record that kept it", "the device was listed `Shutdown`, and the release record that kept it", "is not given when"),
     ("the reason of a retry", "| `retry` |", "| `again` |", "deletion reasons"),
+    ("when a deletion or a shutdown is a retry", "the latest line of the log of the same action for the device", "the latest line of the log for the device", "is not given when"),
+    ("which reasons are those of a deletion", "`delete`, and `release past its deadline` is that of a line of the action `shutdown`.", "`delete`, and `release past its deadline` is that of a line of the action `delete`.", "the reasons of a line of each action"),
+    ("the reason of a retry, whatever the action", "`retry` is the", "`retry` is no", "the reasons of a line of each action"),
     ("a line of the deletion log's example", "\"reason\": \"retry\"", "\"reason\": \"retried\"", "deletion log example"),
+    ("the result of a shutdown in the deletion log's example", "\"result\": \"shut down\", \"tool\": \"simctl\", \"device\": \"my-device\"", "\"result\": \"deleted\", \"tool\": \"simctl\", \"device\": \"my-device\"", "is not one of the action 'shutdown'"),
+    ("the tool of a shutdown in the deletion log's example", "\"result\": \"timed out\", \"tool\": \"simctl\", \"device\": \"my-other-device\"", "\"result\": \"timed out\", \"tool\": \"emulator\", \"device\": \"my-other-device\"", "a shutdown is of a simulator"),
+    ("the detail of a shutdown that ended well in the deletion log's example", "\"device\": \"my-other-device\", \"reason\": \"retry\", \"detail\": null", "\"device\": \"my-other-device\", \"reason\": \"retry\", \"detail\": \"\"", "its detail is null only for a deletion or a shutdown that ended well"),
+    ("the reason of a shutdown in the deletion log's example", "\"device\": \"my-device\", \"reason\": \"release past its deadline\"", "\"device\": \"my-device\", \"reason\": \"dead ticket\"", "is not one of the action 'shutdown'"),
     ("the lines the sweep log keeps", "the latest 200 lines", "the latest 100 lines", "sweep log kept"),
     ("a field of the sweep log", "| `event` |", "| `kind` |", "sweep log fields"),
     ("an event of the sweep log", "| `sweep started` |", "| `sweep begun` |", "sweep events"),
@@ -817,7 +841,9 @@ CLIENT_CHANGES = (
     ("a record that cannot be read as a lease", "and no change touches a record", "and a change may touch a record", "a record that cannot be read is changed by no client"),
     ("a field of a lease", "| `deadline` |", "| `expires` |", "lease fields"),
     ("the dispositions of a lease", "once the lease is not live: `delete` or `shutdown` |", "once the lease is not live: `delete` |", "the lease field 'disposition'"),
-    ("the second disposition of a lease", "`delete` or `shutdown` |", "`delete` or `erase` |", "the lease field 'disposition'"),
+    ("the second disposition of a lease", "is not live: `delete` or `shutdown` |", "is not live: `delete` or `erase` |", "the lease field 'disposition'"),
+    ("what names the device of a lease of the shutdown disposition", "and the identifier the simulator tool lists the device by for one whose disposition is `shutdown`", "and its name for one whose disposition is `shutdown`", "does not say what names a device"),
+    ("what names the device of a lease of the delete disposition", "the device's name for a lease whose disposition is `delete`", "the device's identifier for a lease whose disposition is `delete`", "does not say what names a device"),
     ("a release record in the example", "\"ticket\": \"\", \"session\": \"\", \"cwd\": \"\", \"command\": []", "\"ticket\": \"b81c4e6a09d3\", \"session\": \"6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f\", \"cwd\": \"/work/app\", \"command\": [\"x\"]", "shows no release record"),
     ("a release record that no session holds in the example", "\"ticket\": \"\", \"session\": \"\"", "\"ticket\": \"b81c4e6a09d3\", \"session\": \"\"", "not all empty or all given"),
     ("the device of the lease of a shutdown in the example", "{\"device\": \"3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64\", \"ticket\": \"b81c4e6a09d3\"", "{\"device\": \"claude-sim-b81c4e6a09d3\", \"ticket\": \"b81c4e6a09d3\"", "its device bears the prefix"),
@@ -849,6 +875,32 @@ CLIENT_CHANGES = (
     ("what a lease is cleared by", "its record is removed with the lease lock held, if it is still", "its record is removed with the lease lock held, whether or not it is still", "a lease is cleared only when it is the record that was read"),
     ("what keeps a ticket from retirement", ", unless a lease that is live or one that cannot be read names it", "", "a ticket that a lease names is not retired"),
     ("which records are never cleared", "is never retired or cleared", "is never retired", "a record that cannot be read is never cleared"),
+    ("whether a lease of the shutdown disposition whose device is gone is cleared", "whose device is gone is cleared, as any lease", "whose device is gone is kept, as any lease", "whose device is gone is cleared, as any lease that is not live is"),
+    ("what a sweep does with the leases of attached devices", "and it deletes no such device.", "and it may delete such a device.", "deletes no such device"),
+    ("whether a sweep deletes the device of a lease of the shutdown disposition", "`shutdown` names, whatever it is called.", "`shutdown` names, if it is not called so.", "whatever it is called"),
+    ("what a listing that fails keeps the sweep from", "it deletes, shuts down or releases anything", "it deletes anything", "before it deletes, shuts down or releases anything"),
+    ("whether the end of a lease of the shutdown disposition is a deletion", "is no deletion.", "is a deletion.", "the end of a lease of the disposition shutdown is no deletion"),
+    ("what a lease of the shutdown disposition that is not live is released for", "its device is in the listing, whatever state the device is in", "its device is in the listing and is booted", "is released whatever state the device is in"),
+    ("what a release replaces a lease by", "replaces it by a release record, which keeps the device as it is", "clears it, which keeps the device as it is", "replaces it by a release record that keeps the device as it is"),
+    ("what a release that finds the lease changed counts as", "and counts the release among the records it did", "and counts the release among the deletions it did", "counted among the records not removed"),
+    ("when a release record has its device shut down", "has its device shut down when the listing shows the device", "has its device shut down whatever the listing shows of the device", "has its device shut down when the listing shows it booted"),
+    ("when the record of a shutdown is read again", "it reads the record again, with the lease lock held,", "it reads the record again, with no lock held,", "the record is read again, with the lock held, before the device is shut down"),
+    ("what a shutdown that finds the record changed counts as", "and counts the shutdown among the deletions that did not happen", "and counts the shutdown among the deletions that happened", "counts a shutdown that did not happen"),
+    ("what a shutdown that fails leaves", "leaves the device booted and the record in place, and the next sweep tries it again", "leaves the device booted and removes the record, and the next sweep ends it", "the next sweep tries it again"),
+    ("what a device in another state keeps", "is, is left with its record for the next sweep", "is, is cleared with its record", "keeps its record for the next sweep"),
+    ("which device a sweep shuts down", "A sweep shuts down no device but one that a release", "A sweep shuts down any device but one that a release", "shuts down no device but the one of a release record that is not live"),
+    ("which states of a simulator the sweep reads", "`Booted` and `Shutdown` only.", "`Booted` only.", "the sweep reads the states booted and shutdown only"),
+    ("the command that shuts down a simulator", "`xcrun simctl shutdown` with the identifier", "`xcrun simctl shut` with the identifier", "sweep shutdown"),
+    ("the target of a shutdown", "and no other target, though the tool", "and any other target, though the tool", "the shutdown names the device's identifier and no other target"),
+    ("whether an emulator is shut down", "an emulator is never shut down.", "an emulator is shut down by TERM.", "an emulator is never shut down"),
+    ("the time a shutdown is given", "and a shutdown after 60 seconds", "and a shutdown after 90 seconds", "sweep shutdown timeout"),
+    ("when a sweep lists again", "When a sweep has deleted a device or shut one down it lists again.", "When a sweep has deleted a device it lists again.", "a sweep that has deleted a device or shut one down lists again"),
+    ("when a release record is cleared", "is cleared in the same way when the latest listing shows its device", "is cleared in the same way when the latest listing shows no device", "is cleared when the latest listing shows its device shut down"),
+    ("what is logged in the deletion log", "or cleared. Each deletion and each", "or cleared. Each deletion and no", "each deletion and each shutdown is logged in the deletion log"),
+    ("what a deletion or a shutdown that did not happen is in the codes of a sweep", "when a deletion or a shutdown it meant to make", "when a deletion it meant to make", "a deletion or a shutdown that did not happen is the deletion step"),
+    ("what a lease that is not released is in the codes of a sweep", "or a lease it meant to release, is still there", "is still there", "a lease that is not released is a record that is still there"),
+    ("what a client of version 2 does with the device of a release record", "and never clears it.", "and clears it.", "leaves the device of such a record alone and never clears the record"),
+    ("what a client of version 2 does with the lines of the action shutdown", "reads the lines of the action it writes", "reads every line", "are an addition, which a client of version 2 passes over"),
     ("the reason of a lease", "| `lease past its deadline` |", "| `lease expired` |", "deletion reasons"),
     ("the reason of the end of a drive", "| `drive end` |", "| `drive ended` |", "deletion reasons"),
     ("the event of a lease that changed", "| `lease changed` |", "| `lease moved` |", "sweep events"),

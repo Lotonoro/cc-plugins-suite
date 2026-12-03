@@ -45,7 +45,9 @@ Changed in version 3: a lease's `disposition` may be `shutdown`, which version 2
 lease of that disposition that no session holds is kept as a release record (see "Leases"). That is a
 breaking change, since a client of version 2 reads such a lease as a record that cannot be read as a
 lease. It needs no migration: a record of version 2 is a record of version 3. The drain is that
-reading: a client of version 2 lists the record among the unreadable records.
+reading: a client of version 2 lists the record among the unreadable records, leaves the device it
+names alone, and never clears it. The deletion log also gets lines of the action `shutdown`, which are
+an addition: a client of version 2 reads the lines of the action it writes, and passes over the rest.
 
 ## Verbs
 
@@ -281,7 +283,8 @@ start. A release record that is not live is not taken over, however little time 
 deadline: from the deadline on only a sweep acts on it, so that a take-over and a shutdown never meet.
 A lease that a session holds is not taken over either, live or not: it stands in the way until it has
 been released. A release record is no lease to renew or to end: a `drive renew` or a `drive end` of its
-device finds no live lease.
+device finds no live lease. A lease of this disposition whose device is gone is cleared, as any lease
+that is not live is (see "The sweep").
 
 ### The sweep
 
@@ -293,7 +296,9 @@ the attempt printed is out, and `status` and `drive renew` start one after their
 sweep that a client starts is a process of its own, in a session of its own, which the client does not
 wait for and which holds none of the client's streams, slots or tickets, so it delays no ticket's
 line, no slot and no command. A sweep never fails a command: what goes wrong in one is logged and
-ends it, and the status of a command is the command's own.
+ends it, and the status of a command is the command's own. A sweep also ends the leases of attached
+devices: it releases them, and shuts down the device of a release record once its deadline has
+passed, and it deletes no such device.
 
 One sweep runs at a time in a state root: it holds the flock on `state/sweep.lock`. A sweep that a
 client starts tries the lock once, and ends at once when another sweep holds it. The `sweep` verb
@@ -301,7 +306,8 @@ waits for the lock for up to 60 seconds, and the sweep that `drive end` runs wai
 
 A sweep deletes a device only when its name is the prefix and the identifier of a ticket whose record
 is in this state root and whose flock nobody holds, and no lease that is live names it. It never
-deletes a device whose name lacks the prefix. It leaves the device of a ticket that is alive; the
+deletes a device whose name lacks the prefix, and never one that a lease whose disposition is
+`shutdown` names, whatever it is called. It leaves the device of a ticket that is alive; the
 device of a lease that is live; a device whose name has the prefix and anything but an identifier
 after it; the device of a ticket with no record in this state root, which is another root's; and the
 device of a ticket whose record cannot be read, which counts as alive and is logged. A device whose
@@ -319,6 +325,23 @@ before it deletes the device of a lease it reads the lease's record again, with 
 when that is not the record it read, it leaves the device and the lease, says so in the sweep log,
 and counts the deletion among those that did not happen.
 
+The end of a lease whose disposition is `shutdown` is no deletion. When such a lease is not live and
+its device is in the listing, whatever state the device is in, the sweep releases the lease: it reads
+the lease's record again, with the lease lock held, and when that is still the record it read, it
+replaces it by a release record, which keeps the device as it is. When that is not the record it
+read, it leaves the lease, says so in the sweep log, and counts the release among the records it did
+not remove.
+
+A release record that is not live has its device shut down when the listing shows the device
+`Booted`. Before the sweep shuts the device down it reads the record again, with the lease lock held,
+and when that is not the record it read, it leaves the device and the record, says so in the sweep
+log, and counts the shutdown among the deletions that did not happen. A shutdown that fails or times
+out leaves the device booted and the record in place, and the next sweep tries it again. A device that
+the listing shows in a state other than `Booted` and `Shutdown`, as one that is starting or stopping
+is, is left with its record for the next sweep. A sweep shuts down no device but one that a release
+record that is not live names: not a booted device that no lease names, and not one whose lease a
+session holds or whose release record is live.
+
 The devices come from two tools, which the sweep finds by name on the client's `PATH`.
 `xcrun simctl list devices --json` lists the simulators, and `ps -axww -o pid=,lstart=,command=`
 lists the processes, among them the emulators. An emulator is a process whose command
@@ -330,23 +353,29 @@ with the identifier its listing gave it, and an emulator by TERM to its process,
 stays, each sent once its process has been read again by its identifier, just before the signal,
 and has the start time and the name it was listed with. A read that fails sends no signal and
 fails the deletion. An emulator whose process has ended, though its parent has not yet collected
-it, counts as stopped. A call of a tool that outlasts its time is killed with its process group and
-reaped: a listing after 10 seconds and a deletion after 60 seconds.
+it, counts as stopped. A listing gives the state each simulator is in, of which the sweep reads
+`Booted` and `Shutdown` only. A simulator that a release record names is shut down by
+`xcrun simctl shutdown` with the identifier its listing gave it and no other target, though the tool
+also takes `all` and `booted`; an emulator is never shut down. A call of a tool that outlasts its time
+is killed with its process group and reaped: a listing after 10 seconds, a deletion after 60 seconds
+and a shutdown after 60 seconds.
 
 A tool that is not there, a listing that fails and a listing that times out each end the sweep before
-it deletes anything, and the sweep log says why: a listing that failed is never read as no devices. A
-deletion that fails or times out leaves the device listed and the records of its ticket and of its
-lease in place, and the next sweep tries it again.
+it deletes, shuts down or releases anything, and the sweep log says why: a listing that failed is never
+read as no devices. A deletion that fails or times out leaves the device listed and the records of its
+ticket and of its lease in place, and the next sweep tries it again.
 
-When a sweep has deleted a device it lists again. A lease that is not live and whose device is not in
-the latest listing is cleared first: its record is removed with the lease lock held, if it is still
-the record the sweep read. A dead ticket none of whose devices is in the latest listing is then
+When a sweep has deleted a device or shut one down it lists again.
+A lease that is not live and whose device is not in the latest listing is cleared first:
+its record is removed with the lease lock held, if it is still the record the sweep read. A release
+record that is not live is cleared in the same way when the latest listing shows its device
+`Shutdown`. A dead ticket none of whose devices is in the latest listing is then
 retired, unless a lease that is live or one that cannot be read names it: its scratch directory is
 removed, and then its record, under the gate, if its flock is still free. A scratch directory that
 is not under `/tmp` is never removed. A directory under `/tmp` that cannot be removed keeps its
-ticket's record. A record that cannot be read is never retired or cleared. Each deletion is logged
-in `state/deletions.log`, and what else a sweep or the start of one has to say in `state/sweep.log`
-(see "Records").
+ticket's record. A record that cannot be read is never retired or cleared. Each deletion and each
+shutdown is logged in `state/deletions.log`, and what else a sweep or the start of one has to say in
+`state/sweep.log` (see "Records").
 
 The `sweep` verb exits 0 when every step finished. "Exit codes" gives its codes for the steps that
 did not finish, and for a sweep that did not run.
@@ -363,7 +392,7 @@ broker's own line on stderr does.
 | 75 | the wait reached the timeout, and the command did not run |
 | 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made; or a `drive start` found a state root whose configuration does not name the lease cap, and nothing was run |
 | 79 | the family the client was given is not the state root's family, and nothing was run |
-| 81 to 87 | the `sweep` verb ran a sweep, and some of its steps did not finish: 80 plus 1 when a listing failed or timed out, plus 2 when a deletion it meant to make did not happen, and plus 4 when a record or a scratch directory it meant to remove is still there; a sweep that stopped at its first listing, or could not go on at all, finished none of them and exits 87 |
+| 81 to 87 | the `sweep` verb ran a sweep, and some of its steps did not finish: 80 plus 1 when a listing failed or timed out, plus 2 when a deletion or a shutdown it meant to make did not happen, and plus 4 when a record or a scratch directory it meant to remove, or a lease it meant to release, is still there; a sweep that stopped at its first listing, or could not go on at all, finished none of them and exits 87 |
 | 88 | the `sweep` verb ran no sweep, because another sweep held the sweep lock for the whole wait |
 | 89 | `drive renew` or `drive end` found no live lease of the name it was given: the lease's deadline has passed, whether or not a sweep has cleared its record, or no lease was made for the name |
 | 90 | `drive end` made its lease due and the lease's record is still there after its sweep: no sweep took the sweep lock in 60 seconds, or one ran and did not end the device |
@@ -466,27 +495,38 @@ command ends, so a run whose client is gone leaves none, and a client that canno
 ### The deletion log, `state/deletions.log`
 
 A file of JSON objects, one to a line, in the order they were written, of which the latest 1000 lines
-are kept. A sweep adds a line for each deletion it starts, whether the deletion ends well or not.
+are kept. A sweep adds a line for each deletion and each shutdown it starts, whether it ends well or
+not.
 
 | Field | Value |
 |---|---|
-| `at` | the epoch second the sweep started the deletion |
-| `action` | `delete` |
-| `result` | `deleted`, `failed` or `timed out` |
+| `at` | the epoch second the sweep started the deletion or the shutdown |
+| `action` | `delete` or `shutdown` |
+| `result` | `deleted`, `failed`, `timed out` or `shut down` |
 | `tool` | `simctl` for a simulator, `emulator` for an emulator |
 | `device` | the device's name |
-| `reason` | why the sweep deleted it: a reason of the next table |
-| `detail` | what the tool said, for a deletion that did not end well, and `null` for one that did |
+| `reason` | why the sweep deleted the device or shut it down: a reason of the next table |
+| `detail` | what the tool said, for a deletion or a shutdown that did not end well, and `null` for one that did |
+
+A line of the action `delete` has the result `deleted`, `failed` or `timed out`. A line of the action
+`shutdown` has the result `shut down`, `failed` or `timed out`, and the tool `simctl`.
 
 | Reason | When |
 |---|---|
 | `dead ticket` | the device's ticket was dead when the sweep read the records, and no lease named the device |
 | `lease past its deadline` | the device's ticket was dead, and its lease was not live when the sweep read the time |
 | `drive end` | as the last, and the lease is the one that the end of its drive made due, and the sweep is the one that the end ran |
-| `retry` | the latest line of the log for the device says `failed` or `timed out`, whatever reason it gives; a retry gives this reason in place of the one the device had |
+| `release past its deadline` | the device was listed `Booted`, and the release record that kept it was not live when the sweep read the time |
+| `retry` | the latest line of the log of the same action for the device says `failed` or `timed out`, whatever reason it gives; a retry gives this reason in place of the one the device had |
+
+The reasons `dead ticket`, `lease past its deadline` and `drive end` are those of a line of the action
+`delete`, and `release past its deadline` is that of a line of the action `shutdown`. `retry` is the
+reason of a line of either action.
 
 For example, with a simulator deleted at once, an emulator whose first deletion timed out and whose
-second one ended well, a simulator whose lease passed its deadline, and an emulator whose drive ended:
+second one ended well, a simulator whose lease passed its deadline, an emulator whose drive ended, a
+device shut down once its release record had passed its deadline, and a device whose first shutdown
+timed out and whose second ended well:
 
 ```json
 {"at": 1795716004, "action": "delete", "result": "deleted", "tool": "simctl", "device": "claude-sim-3f9a0c5d7e21", "reason": "dead ticket", "detail": null}
@@ -494,6 +534,9 @@ second one ended well, a simulator whose lease passed its deadline, and an emula
 {"at": 1795716131, "action": "delete", "result": "deleted", "tool": "emulator", "device": "claude-sim-b81c4e6a09d3", "reason": "retry", "detail": null}
 {"at": 1795719601, "action": "delete", "result": "deleted", "tool": "simctl", "device": "claude-sim-9d41c7a2e0b5", "reason": "lease past its deadline", "detail": null}
 {"at": 1795719700, "action": "delete", "result": "deleted", "tool": "emulator", "device": "claude-sim-0a1b2c3d4e5f", "reason": "drive end", "detail": null}
+{"at": 1795721401, "action": "shutdown", "result": "shut down", "tool": "simctl", "device": "my-device", "reason": "release past its deadline", "detail": null}
+{"at": 1795721402, "action": "shutdown", "result": "timed out", "tool": "simctl", "device": "my-other-device", "reason": "release past its deadline", "detail": "timed out after 60s"}
+{"at": 1795721533, "action": "shutdown", "result": "shut down", "tool": "simctl", "device": "my-other-device", "reason": "retry", "detail": null}
 ```
 
 ### The sweep log, `state/sweep.log`
@@ -511,11 +554,11 @@ say.
 | Event | When |
 |---|---|
 | `sweep started` | a client started a sweep, in a process of its own |
-| `listing failed` | a tool was not there, or its listing failed or timed out, so the sweep went no further; or the listing after the deletions did, so no record was removed |
+| `listing failed` | a tool was not there, or its listing failed or timed out, so the sweep went no further; or the listing after the deletions and the shutdowns did, so no record was removed |
 | `record unreadable` | a device was left alone because the record of its ticket, or of its lease, cannot be read |
-| `lease changed` | a device was left alone because its lease was not the record the sweep read when it came to delete the device |
+| `lease changed` | a device was left alone because its lease was not the record the sweep read when it came to delete the device or to shut it down |
 | `scratch directory not removed` | a scratch directory under `/tmp` could not be removed, so its record stays |
-| `record not removed` | a record, a ticket's or a lease's, could not be removed, or its ticket turned out to be alive |
+| `record not removed` | a record, a ticket's or a lease's, could not be removed, or a lease could not be released, or its ticket turned out to be alive |
 | `sweep failed` | the sweep could not go on: its lock or the records could not be used |
 
 For example, with a sweep that a client started, one that found no listing, and one that left a
@@ -529,12 +572,12 @@ device whose lease had changed:
 
 ### A lease, `state/leases/<device>.json`
 
-One JSON object, in a file named by the device's name and `.json`, made and changed whole under
+One JSON object, in a file named by the device and `.json`, made and changed whole under
 `state/lease.lock` (see "Leases").
 
 | Field | Value |
 |---|---|
-| `device` | the device's name, which is the file's name without its `.json` |
+| `device` | the device the lease keeps, which is the file's name without its `.json`: the device's name for a lease whose disposition is `delete`, and the identifier the simulator tool lists the device by for one whose disposition is `shutdown` |
 | `ticket` | the identifier of the ticket of the run that made the lease, and an empty string for a release record |
 | `session` | the session the lease belongs to, and an empty string for a release record |
 | `cwd` | the working directory of the client that made the lease, and an empty string for a release record |

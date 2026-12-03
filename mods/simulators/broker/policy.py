@@ -41,6 +41,11 @@ of a ticket of this state root that is dead, and no live lease names it. Every o
 one without the prefix is the user's, one whose ticket has no record here is another state root's,
 and one whose record, or whose lease's record, cannot be read counts as alive. Whether a lease is
 live is the lease's own say (`broker.leases`), so the decision and the lease store never differ.
+
+The decision also says what becomes of the leases of an attach, whose device exists already and is
+never deleted: a lease that is not live is released into a release record, and the device of a
+release record that is not live is shut down when it is booted, and the record cleared once it is
+not. A device is shut down only through a release record that names it, by its identifier.
 """
 
 from __future__ import annotations
@@ -565,13 +570,21 @@ def take_failed(rules: Rules) -> Decision:
 class Device:
     """A device a tool listed: the tool it belongs to, the name it bears and what the tool acts on it by.
 
-    The `handle` is the tool's own, and the decision never reads it: a simulator's identifier, or an
-    emulator's process id with the start time of that process.
+    The `handle` is the tool's own: a simulator's identifier, or an emulator's process id with the start
+    time of that process. The decision reads only a simulator's identifier from it, as `udid`, which the
+    lease of an attach names its device by, since a name is nobody's alone. `state` is the state the tool
+    listed the device in, and is empty for a tool that gives none.
     """
 
     tool: str
     name: str
     handle: Tuple[str, ...] = ()
+    state: str = ""
+
+    @property
+    def udid(self) -> str:
+        """The identifier a simulator is listed by, or an empty string for a device of another tool."""
+        return self.handle[0] if self.tool == protocol.TOOL_SIMCTL and len(self.handle) == 1 else ""
 
 
 class TicketState(Enum):
@@ -592,6 +605,15 @@ class Deletion:
 
 
 @dataclass(frozen=True)
+class Shutdown:
+    """A device to shut down, why, and the release record the decision found not live."""
+
+    device: Device
+    reason: str
+    lease: Lease
+
+
+@dataclass(frozen=True)
 class Removal:
     """A dead ticket whose device is gone: its record is to be removed, after its scratch directory.
 
@@ -605,17 +627,56 @@ class Removal:
 @dataclass(frozen=True)
 class SweepPlan:
     """What a sweep does: the devices to delete, the tickets to retire, the leases to clear, and the
-    devices it leaves only because a record cannot be read, which it says: a ticket's, or a lease's."""
+    devices it leaves only because a record cannot be read, which it says: a ticket's, or a lease's.
+    The leases of an attach that are not live are to be released, and the devices of the release records
+    that are not live are to be shut down."""
 
     deletions: Tuple[Deletion, ...]
     removals: Tuple[Removal, ...]
     unreadable: Tuple[Device, ...]
     clearances: Tuple[Lease, ...]
     unreadable_leases: Tuple[Device, ...]
+    releases: Tuple[Lease, ...] = ()
+    shutdowns: Tuple[Shutdown, ...] = ()
 
 
 def _device_key(device: Device) -> Tuple[str, str, Tuple[str, ...]]:
     return (device.name, device.tool, device.handle)
+
+
+def _plan_attached(
+    listing: Sequence[Device], leases: Sequence[Lease], now: int
+) -> Tuple[List[Lease], List[Shutdown], List[Lease]]:
+    """What the sweep does with the leases of a shutdown, which name their device by its identifier.
+
+    A lease that is not live is released when its device is listed, whatever state the device is in, and
+    cleared when it is not: there is nothing left for a release record to keep booted. A release record
+    that is not live has its device shut down when the listing shows it booted, and is cleared when the
+    device is shut down or gone. A device listed in any other state is left, and so is its record, for the
+    next sweep. No other device is shut down: the decision names a device only through a release record.
+    Returns the leases to release, the shutdowns and the records to clear.
+    """
+    by_udid: Dict[str, Device] = {}
+    for device in sorted(listing, key=_device_key):
+        if device.udid:
+            by_udid.setdefault(device.udid, device)
+    releases: List[Lease] = []
+    shutdowns: List[Shutdown] = []
+    clearances: List[Lease] = []
+    ours = [lease for lease in leases if lease.disposition == protocol.DISPOSITION_SHUTDOWN]
+    for lease in sorted(ours, key=lambda lease: (lease.device, lease.deadline)):
+        if lease.is_live(now):
+            continue
+        device = by_udid.get(lease.device)
+        if device is None:
+            clearances.append(lease)
+        elif lease.session:
+            releases.append(lease)
+        elif device.state == protocol.STATE_BOOTED:
+            shutdowns.append(Shutdown(device, protocol.SHUTDOWN_RELEASE_EXPIRED, lease))
+        elif device.state == protocol.STATE_SHUTDOWN:
+            clearances.append(lease)
+    return releases, shutdowns, clearances
 
 
 def plan_sweep(
@@ -633,13 +694,17 @@ def plan_sweep(
     and no lease that is live names it. A lease that is not live gives the reason, `drive end` for
     the device `ended` names and the lease's own deadline for any other, and the lease itself, so
     the one that carries the deletion out can read the record again first. A device whose lease
-    cannot be read is left, and so is its ticket: the record could be a live lease.
+    cannot be read is left, and so is its ticket: the record could be a live lease. A device of a
+    lease whose disposition is `shutdown` is never deleted, whatever the lease's state: it is not the
+    broker's to delete.
 
     A lease that is not live is cleared once nothing the listing holds bears its device's name, so
     that a deletion that failed keeps the lease the next sweep needs. A dead ticket is retired,
     record and scratch directory, when nothing the listing holds bears its name and no live lease
     names it: so a record outlasts its device, and a failed deletion keeps the record that the next
     sweep needs. `listing` must be one a tool gave whole, never what a failed call left.
+
+    The leases of a shutdown are those of an attach, and `_plan_attached` says what becomes of them.
     """
     leased: Dict[str, Lease] = {}
     for lease in leases.held:
@@ -647,6 +712,7 @@ def plan_sweep(
         if held is None or lease.deadline > held.deadline:
             leased[lease.device] = lease
     unreadable_leases = {record.name for record in leases.unreadable}
+    attached = {lease.device for lease in leases.held if lease.disposition == protocol.DISPOSITION_SHUTDOWN}
     deletions: List[Deletion] = []
     unreadable: List[Device] = []
     left_for_their_leases: List[Device] = []
@@ -663,17 +729,21 @@ def plan_sweep(
             lease = leased.get(device.name)
             if device.name in unreadable_leases:
                 left_for_their_leases.append(device)
+            elif device.udid and device.udid in attached:
+                continue  # an attach holds it, whatever it is called: it is not the broker's to delete
             elif lease is None:
                 deletions.append(Deletion(device, protocol.DELETION_DEAD_TICKET))
-            elif not lease.is_live(now):
+            elif lease.disposition == protocol.DISPOSITION_DELETE and not lease.is_live(now):
                 reason = protocol.DELETION_DRIVE_END if device.name == ended else protocol.DELETION_LEASE_EXPIRED
                 deletions.append(Deletion(device, reason, lease))
     listed = {device.name for device in listing}
     clearances = [
         lease
         for _, lease in sorted(leased.items())
-        if not lease.is_live(now) and lease.device not in listed
+        if lease.disposition == protocol.DISPOSITION_DELETE and not lease.is_live(now) and lease.device not in listed
     ]
+    releases, shutdowns, attach_clearances = _plan_attached(listing, leases.held, now)
+    clearances = sorted([*clearances, *attach_clearances], key=lambda lease: (lease.device, lease.deadline))
     kept = {lease.ticket for lease in leases.held if lease.is_live(now)}
     kept.update(ticket for ticket in map(devices.ticket_of, unreadable_leases) if ticket is not None)
     removals = [
@@ -682,5 +752,11 @@ def plan_sweep(
         if state is TicketState.DEAD and ticket not in on_the_machine and ticket not in kept
     ]
     return SweepPlan(
-        tuple(deletions), tuple(removals), tuple(unreadable), tuple(clearances), tuple(left_for_their_leases)
+        tuple(deletions),
+        tuple(removals),
+        tuple(unreadable),
+        tuple(clearances),
+        tuple(left_for_their_leases),
+        tuple(releases),
+        tuple(shutdowns),
     )

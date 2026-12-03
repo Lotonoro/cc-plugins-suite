@@ -84,6 +84,46 @@ class DeletionLogTest(unittest.TestCase):
         self.assertEqual(self.log.last_result(DEVICE), protocol.RESULT_DELETED)
         self.assertEqual(self.log.last_result(other), protocol.RESULT_DELETED)
 
+    def test_a_shutdown_is_a_line_of_the_same_keys_that_says_so_in_its_action_and_its_result(self) -> None:
+        self.log.record(
+            1000,
+            protocol.TOOL_SIMCTL,
+            DEVICE,
+            protocol.SHUTDOWN_RELEASE_EXPIRED,
+            protocol.RESULT_SHUT_DOWN,
+            None,
+            protocol.ACTION_SHUTDOWN,
+        )
+        (line,) = lines(self.log.path)
+        self.assertEqual(
+            json.loads(line),
+            {
+                "at": 1000,
+                "action": "shutdown",
+                "result": "shut down",
+                "tool": "simctl",
+                "device": DEVICE,
+                "reason": "release past its deadline",
+                "detail": None,
+            },
+        )
+        self.assertEqual(list(json.loads(line)), list(protocol.DELETION_KEYS))
+
+    def test_a_line_that_says_nothing_of_its_action_is_a_deletion(self) -> None:
+        self.log.record(1, protocol.TOOL_SIMCTL, DEVICE, protocol.DELETION_DEAD_TICKET, protocol.RESULT_DELETED, None)
+        self.assertEqual(json.loads(lines(self.log.path)[0])["action"], protocol.ACTION_DELETE)
+
+    def test_the_last_result_is_that_of_the_latest_line_of_the_action_asked_for_and_of_no_other(self) -> None:
+        shutdown = protocol.ACTION_SHUTDOWN
+        self.log.record(1, protocol.TOOL_SIMCTL, DEVICE, protocol.SHUTDOWN_RELEASE_EXPIRED, protocol.RESULT_FAILED, "x", shutdown)
+        self.assertEqual(self.log.last_result(DEVICE, shutdown), protocol.RESULT_FAILED)
+        self.assertIsNone(self.log.last_result(DEVICE))  # a failed shutdown is no failed deletion
+        self.log.record(2, protocol.TOOL_SIMCTL, DEVICE, protocol.DELETION_DEAD_TICKET, protocol.RESULT_DELETED, None)
+        self.assertEqual(self.log.last_result(DEVICE), protocol.RESULT_DELETED)
+        self.assertEqual(self.log.last_result(DEVICE, shutdown), protocol.RESULT_FAILED)
+        self.log.record(3, protocol.TOOL_SIMCTL, DEVICE, protocol.DELETION_RETRY, protocol.RESULT_SHUT_DOWN, None, shutdown)
+        self.assertEqual(self.log.last_result(DEVICE, shutdown), protocol.RESULT_SHUT_DOWN)
+
     def test_a_device_the_log_does_not_name_has_no_last_result(self) -> None:
         self.assertIsNone(self.log.last_result(DEVICE))  # no file at all
         self.log.record(1, protocol.TOOL_SIMCTL, "claude-sim-ffffffffffff", protocol.DELETION_DEAD_TICKET, protocol.RESULT_DELETED, None)
@@ -178,10 +218,16 @@ class SweepLogTest(unittest.TestCase):
 
 class EventsTest(unittest.TestCase):
     def test_the_events_and_the_results_and_the_reasons_the_logs_use_are_the_ones_listed(self) -> None:
-        self.assertEqual(protocol.DELETION_RESULTS, ("deleted", "failed", "timed out"))
+        self.assertEqual(protocol.DELETION_RESULTS, ("deleted", "failed", "timed out", "shut down"))
         self.assertEqual(
-            protocol.DELETION_REASONS, ("dead ticket", "lease past its deadline", "drive end", "retry")
+            protocol.ACTION_RESULTS,
+            {"delete": ("deleted", "failed", "timed out"), "shutdown": ("shut down", "failed", "timed out")},
         )
+        self.assertEqual(
+            protocol.DELETION_REASONS,
+            ("dead ticket", "lease past its deadline", "drive end", "release past its deadline", "retry"),
+        )
+        self.assertEqual(protocol.ACTIONS, ("delete", "shutdown"))
         self.assertEqual(len(set(protocol.SWEEP_EVENTS)), len(protocol.SWEEP_EVENTS))
 
     def test_the_reasons_and_the_event_of_a_lease_are_listed(self) -> None:
