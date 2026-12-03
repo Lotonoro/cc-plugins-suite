@@ -1,0 +1,8 @@
+{
+  "name": "simulators",
+  "author": {
+    "name": "Lotonoro"
+  },
+  "version": "0.0.1",
+  "description": "Two skills, ios-simulator and android-emulator, that build, drive and test an app on an iOS simulator or an Android emulator on a Mac, and a broker that the sessions of one machine share: one queue for the simulators and emulators, leases on the devices sessions drive, and a sweep that deletes the devices runs leave behind."
+}

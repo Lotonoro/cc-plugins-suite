@@ -1,12 +1,64 @@
 # simulators
 
-The simulator broker that the Claude sessions of one machine share: one queue for the simulators and emulators, and
-one set of verbs to wait for a slot, run a command under it, lease a device and sweep up the devices that runs leave
-behind. What a client sees is in [`broker/PROTOCOL.md`](broker/PROTOCOL.md). The lock family the broker shares with
-the older shell script is in [`broker/LOCK-PROTOCOL.md`](broker/LOCK-PROTOCOL.md).
+Two skills that build, drive and test an app on a simulator, and the broker they take their devices from:
 
-`./check` runs the broker's tests and the conformance suite against both files, on fakes and scratch state roots, and
-checks the numbers and names this README gives against the broker's own. It starts no simulator and no emulator.
+- [`ios-simulator`](skills/ios-simulator/SKILL.md) drives an iOS or iPadOS app with AXe and stock `simctl` and
+  `devicectl`, and runs its `xcodebuild test`.
+- [`android-emulator`](skills/android-emulator/SKILL.md) drives an Android app with the stock SDK tools on a headless
+  emulator, and runs its instrumented tests.
+- The simulator broker, which the Claude sessions of one machine share: one queue for the simulators and emulators,
+  and one set of verbs to wait for a slot, run a command under it, lease a device and sweep up the devices that runs
+  leave behind. What a client sees is in [`broker/PROTOCOL.md`](broker/PROTOCOL.md). The lock family the broker
+  shares with the older shell script is in [`broker/LOCK-PROTOCOL.md`](broker/LOCK-PROTOCOL.md).
+
+Each skill creates its own devices, under the name the broker hands it, and the broker decides when one may start and
+deletes it once nobody owns it. Each skill's `measurements.md` is what was measured on one Apple silicon Mac, at the
+tool versions each block names: the invocations that worked and the limits found. On other versions they are where a
+session starts from, and a session reports the difference.
+
+## Get started
+
+Run this at a Claude Code prompt, then set the broker up as "The broker on a machine" says.
+
+```text
+/plugin install simulators --marketplace Lotonoro/cc-plugins-suite
+```
+
+To try a local clone for one session, run `claude --plugin-dir mods/simulators` from the repository root.
+
+## Prerequisites
+
+The mod installs nothing, and its skills never install or upgrade anything. It needs:
+
+- macOS on Apple silicon, with `/usr/bin/python3` and `iostat`, which the broker runs on, and `/usr/bin/timeout`;
+- for iOS: Xcode, with `simctl` and `devicectl`, and AXe;
+- for Android: the Android SDK command-line tools with `emulator`, `platform-tools` and an arm64-v8a Google APIs
+  system image, and a JDK 17.
+
+## The broker on a machine
+
+The broker is the program `bin/simulators-broker`; the examples here call it `broker`, as its usage text does. Every
+session on the machine shares one broker state, in `Library/Application Support/claude-simulators` in the user's
+home directory unless `CLAUDE_SIMULATORS_STATE_ROOT` names another, so their runs wait in one queue and count against one set of slots.
+
+Before the first lease, the machine's user writes the broker's configuration once. With no options it takes the
+broker's defaults and a lock family of its own:
+
+```
+broker configure
+```
+
+Until then the lease verbs run nothing and exit with code 78, and the skills report that and stop: a session never
+writes the configuration itself. `broker help` lists the options, and `broker/PROTOCOL.md` says what each one is.
+
+`broker status` shows who holds each slot, the queue with each waiting run's place, reason and estimate, the leases
+and the machine's load. The skills report it when a run waits with no holder in sight.
+
+## The checks
+
+`./check` runs the broker's tests and the conformance suite against both protocol files, on fakes and scratch state
+roots, and checks the numbers and names this README gives against the broker's own. It also runs the skills' text
+checks in `tests/`. It starts no simulator and no emulator.
 
 ## A persistent device the user keeps
 

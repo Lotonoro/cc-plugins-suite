@@ -7,6 +7,7 @@ A Claude Code marketplace of mods, registered as `lotonoro-cc-plugins-suite`.
 | [`cachier`](mods/cachier/README.md) | Ca-ching! Let’s see if keeping your cache warm knocks a few tokens off the bill. |
 | [`auditor`](mods/auditor/README.md) | Supreme judge, billing at Haiku rates. Live reviews for your orchestrator. |
 | [`human-plugin`](mods/human-plugin/README.md) | Congrats human, you are now a claude code plugin. It changes how you interact with Claude agents. |
+| [`simulators`](mods/simulators/README.md) | iOS simulators and Android emulators for every session on a Mac, through one queue that takes turns and cleans up after them. |
 
 ## Install
 
@@ -17,6 +18,7 @@ From a Claude Code terminal session:
 /plugin install cachier@lotonoro-cc-plugins-suite
 /plugin install auditor@lotonoro-cc-plugins-suite
 /plugin install human-plugin@lotonoro-cc-plugins-suite
+/plugin install simulators@lotonoro-cc-plugins-suite
 ```
 
 From a local clone, add the folder as a marketplace, then install by name:
@@ -30,7 +32,7 @@ A mod's folder is read in place when the marketplace is a folder, so an edit is 
 
 ## Develop
 
-Each mod is a hooks module under `mods/<name>/`. From the repository root:
+Each mod lives under `mods/<name>/`; the simulators mod ships skills and a broker, not a hooks module. From the repository root:
 
 ```
 claude plugin validate .                     # checks the marketplace manifest and each mod's hooks.json
