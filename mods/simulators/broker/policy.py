@@ -25,6 +25,13 @@ the same grants against the slots' holders and the history of run lengths.
 
 After an admit the caller takes the slot, and the take can still find none free, as check 5 of
 LOCK-PROTOCOL.md section 3 says: `take_failed` is the decision then.
+
+The sweep's decision is here too, from a listing of devices, what each ticket record of the state
+root says, the leases and the time: which devices to delete, and which dead tickets to retire. A
+device is the broker's to delete only when it bears the prefix and the identifier of a ticket of
+this state root that is dead, and no live lease names it. Every other device is left: one without
+the prefix is the user's, one whose ticket has no record here is another state root's, and one whose
+record cannot be read counts as alive.
 """
 
 from __future__ import annotations
@@ -33,7 +40,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-from broker import protocol
+from broker import devices, protocol
 
 
 class Verdict(Enum):
@@ -447,3 +454,122 @@ def take_failed(rules: Rules) -> Decision:
     of the rules says, whatever the window holds.
     """
     return _all_held(rules)
+
+
+@dataclass(frozen=True)
+class Device:
+    """A device a tool listed: the tool it belongs to, the name it bears and what the tool acts on it by.
+
+    The `handle` is the tool's own, and the decision never reads it: a simulator's identifier, or an
+    emulator's process id with the start time of that process.
+    """
+
+    tool: str
+    name: str
+    handle: Tuple[str, ...] = ()
+
+
+class TicketState(Enum):
+    """What the sweep knows of a ticket whose record is in this state root."""
+
+    ALIVE = "alive"  # some process holds its flock
+    DEAD = "dead"  # no process does, and its record can be read
+    UNREADABLE = "unreadable"  # its record cannot be read, so it counts as alive
+
+
+@dataclass(frozen=True)
+class Lease:
+    """A device kept past its ticket: the name it bears, the ticket it came from and its deadline.
+
+    The lease is live while the time is before the deadline, so a lease marked due, which sets its
+    deadline to now, is past it at once.
+    """
+
+    device: str
+    ticket: str
+    deadline: int
+
+    def is_live(self, now: int) -> bool:
+        return now < self.deadline
+
+
+@dataclass(frozen=True)
+class Deletion:
+    """A device to delete, why, and the lease the decision found past its deadline, if one."""
+
+    device: Device
+    reason: str
+    lease: Optional[Lease] = None
+
+
+@dataclass(frozen=True)
+class Removal:
+    """A dead ticket whose device is gone: its record is to be removed, after its scratch directory.
+
+    `scratch` is None when the directory the ticket's would be in is not one the sweep may remove.
+    """
+
+    ticket: str
+    scratch: Optional[str]
+
+
+@dataclass(frozen=True)
+class SweepPlan:
+    """What a sweep does: the devices to delete, the tickets to retire, and the devices it leaves
+    only because their ticket's record cannot be read, which it says."""
+
+    deletions: Tuple[Deletion, ...]
+    removals: Tuple[Removal, ...]
+    unreadable: Tuple[Device, ...]
+
+
+def _device_key(device: Device) -> Tuple[str, str, Tuple[str, ...]]:
+    return (device.name, device.tool, device.handle)
+
+
+def plan_sweep(
+    listing: Sequence[Device],
+    tickets: Mapping[str, TicketState],
+    leases: Sequence[Lease],
+    now: int,
+    scratch_parent: str,
+) -> SweepPlan:
+    """What a sweep does with `listing`, the devices every tool listed.
+
+    `tickets` has every record of this state root by the identifier its file is named by. A device
+    is deleted when it bears the prefix and the identifier of a ticket in `tickets` that is dead,
+    and no lease that is live names it; a lease past its deadline gives the reason, and the lease
+    itself, so the one that carries the deletion out can read the record again first. A dead ticket
+    is retired, record and scratch directory, when nothing the listing holds bears its name and no
+    live lease names it: so a record outlasts its device, and a failed deletion keeps the record that
+    the next sweep needs. `listing` must be one a tool gave whole, never what a failed call left.
+    """
+    leased: Dict[str, Lease] = {}
+    for lease in leases:
+        held = leased.get(lease.device)
+        if held is None or lease.deadline > held.deadline:
+            leased[lease.device] = lease
+    deletions: List[Deletion] = []
+    unreadable: List[Device] = []
+    on_the_machine = set()
+    for device in sorted(listing, key=_device_key):
+        ticket = devices.ticket_of(device.name)
+        if ticket is None:
+            continue
+        on_the_machine.add(ticket)
+        state = tickets.get(ticket)
+        if state is TicketState.UNREADABLE:
+            unreadable.append(device)
+        elif state is TicketState.DEAD:
+            lease = leased.get(device.name)
+            if lease is None:
+                deletions.append(Deletion(device, protocol.DELETION_DEAD_TICKET))
+            elif not lease.is_live(now):
+                deletions.append(Deletion(device, protocol.DELETION_LEASE_EXPIRED, lease))
+    kept = {lease.ticket for lease in leases if lease.is_live(now)}
+    removals = [
+        Removal(ticket, devices.removable_scratch(ticket, scratch_parent))
+        for ticket, state in sorted(tickets.items())
+        if state is TicketState.DEAD and ticket not in on_the_machine and ticket not in kept
+    ]
+    return SweepPlan(tuple(deletions), tuple(removals), tuple(unreadable))

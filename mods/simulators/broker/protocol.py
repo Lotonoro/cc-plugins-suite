@@ -125,9 +125,6 @@ GRANT_PROJECT = "project"
 GRANT_SESSION = "session"
 GRANT_ARRIVED = "arrived"  # when the ticket that was granted arrived
 GRANT_KEYS = (GRANT_AT, GRANT_CLASS, GRANT_PROJECT, GRANT_SESSION, GRANT_ARRIVED)
-# The paths in the state root that joined version 1 as additions, which `PROTOCOL.md`'s "Version"
-# lists: the queue's tickets and its history, neither of which an earlier client reads or writes.
-JOINED_VERSION_1 = (f"{STATE_DIRECTORY}/{TICKETS_DIRECTORY}", f"{STATE_DIRECTORY}/{HISTORY_FILE}")
 # A batch ticket that has waited this many seconds, and has seen an interactive ticket that arrived
 # after it granted a slot, goes ahead of every ticket that has not.
 AGING_SECONDS = 600
@@ -195,6 +192,95 @@ UNREADABLE_KEYS = (TICKET_ID, UNREADABLE_ALIVE, UNREADABLE_REASON)
 # unreadable records: its path, which no ticket's identifier can be, since a name has no `/`.
 UNREADABLE_HISTORY = f"{STATE_DIRECTORY}/{HISTORY_FILE}"
 
+# The devices a run's command creates. The client hands the command the name its device must bear,
+# which is the prefix and the ticket's identifier, so that the name alone ties the device to the
+# ticket; and a directory of the ticket's own for what the device keeps beside it. `PROTOCOL.md`
+# states all of it.
+DEVICE_PREFIX = "claude-sim-"
+VARIABLE_DEVICE = "CLAUDE_SIMULATORS_DEVICE"
+VARIABLE_DEVICE_PREFIX = "CLAUDE_SIMULATORS_DEVICE_PREFIX"
+VARIABLE_TICKET = "CLAUDE_SIMULATORS_TICKET"
+VARIABLE_SCRATCH = "CLAUDE_SIMULATORS_SCRATCH"
+HANDED_VARIABLES = (VARIABLE_DEVICE, VARIABLE_DEVICE_PREFIX, VARIABLE_TICKET, VARIABLE_SCRATCH)
+# The scratch directory is the device's name in this directory, and its path is at most
+# SCRATCH_PATH_LIMIT bytes, which leaves the difference from the 103 bytes that macOS allows a Unix
+# socket path for the names of the files a skill keeps in it: 40.
+SCRATCH_PARENT = "/tmp"
+SCRATCH_PATH_LIMIT = 63
+SOCKET_PATH_LIMIT = 103
+
+# The sweep deletes the devices of tickets that are dead. A device is of one of these tools, which a
+# line of the deletion log names, and is deleted for one of these reasons.
+TOOL_SIMCTL = "simctl"
+TOOL_EMULATOR = "emulator"
+TOOLS = (TOOL_SIMCTL, TOOL_EMULATOR)
+DELETION_DEAD_TICKET = "dead ticket"
+DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
+DELETION_REASONS = (DELETION_DEAD_TICKET, DELETION_RETRY)  # the reasons `PROTOCOL.md` lists
+# The reason of a device that a lease kept until the lease passed its deadline. No broker makes a lease
+# yet, so the file does not list it: the change that makes leases adds it to the reasons and the file.
+DELETION_LEASE_EXPIRED = "lease past its deadline"
+# The seconds a call of a device tool may take before it is killed: a listing, and each deletion.
+LISTING_TIMEOUT_SECONDS = 10
+DELETION_TIMEOUT_SECONDS = 60
+# The sweep's files in the state directory: the lock a sweep holds, and two logs, each of which is
+# JSON objects, one to a line, and keeps its latest lines only.
+SWEEP_LOCK_FILE = "sweep.lock"
+DELETION_LOG_FILE = "deletions.log"
+DELETION_LOG_KEPT = 1000
+SWEEP_LOG_FILE = "sweep.log"
+SWEEP_LOG_KEPT = 200
+# The paths in the state root that joined version 1 as additions, which `PROTOCOL.md`'s "Version"
+# lists: the queue's tickets and its history, and the sweep's lock and its two logs, none of which an
+# earlier client reads or writes.
+JOINED_VERSION_1 = (
+    f"{STATE_DIRECTORY}/{TICKETS_DIRECTORY}",
+    f"{STATE_DIRECTORY}/{HISTORY_FILE}",
+    f"{STATE_DIRECTORY}/{SWEEP_LOCK_FILE}",
+    f"{STATE_DIRECTORY}/{DELETION_LOG_FILE}",
+    f"{STATE_DIRECTORY}/{SWEEP_LOG_FILE}",
+)
+# A line of the deletion log: when the broker started the deletion, what it did, how that ended, to
+# which device of which tool, why, and, for a deletion that did not end well, what the tool said.
+LOG_AT = "at"  # the epoch second
+LOG_ACTION = "action"
+LOG_RESULT = "result"
+LOG_TOOL = "tool"
+LOG_DEVICE = "device"
+LOG_REASON = "reason"
+LOG_DETAIL = "detail"
+DELETION_KEYS = (LOG_AT, LOG_ACTION, LOG_RESULT, LOG_TOOL, LOG_DEVICE, LOG_REASON, LOG_DETAIL)
+ACTION_DELETE = "delete"
+RESULT_DELETED = "deleted"
+RESULT_FAILED = "failed"
+RESULT_TIMED_OUT = "timed out"
+DELETION_RESULTS = (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT)
+# A line of the sweep log: when, what happened, and what a reader needs of it. What happened is a
+# client starting a sweep, whose detail is the process id of the sweep it started and so is
+# DETAIL_PID followed by that number, or a sweep stopping or leaving something it meant to end,
+# whose detail is a sentence.
+LOG_EVENT = "event"
+SWEEP_LOG_KEYS = (LOG_AT, LOG_EVENT, LOG_DETAIL)
+DETAIL_PID = "pid="
+EVENT_STARTED = "sweep started"
+EVENT_LISTING_FAILED = "listing failed"
+EVENT_RECORD_UNREADABLE = "record unreadable"
+EVENT_SCRATCH_KEPT = "scratch directory not removed"
+EVENT_RECORD_KEPT = "record not removed"
+EVENT_FAILED = "sweep failed"
+SWEEP_EVENTS = (  # the events `PROTOCOL.md` lists
+    EVENT_STARTED,
+    EVENT_LISTING_FAILED,
+    EVENT_RECORD_UNREADABLE,
+    EVENT_SCRATCH_KEPT,
+    EVENT_RECORD_KEPT,
+    EVENT_FAILED,
+)
+# The event of a device that a lease kept and whose lease changed after the sweep read it, and so was
+# left alone. No broker makes a lease yet, so the file does not list it: the change that makes leases
+# adds it to the events and the file.
+EVENT_LEASE_CHANGED = "lease changed"
+
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10
 # A waiting ticket whose latest poll is more than this many poll periods old is passed over: its
@@ -248,8 +334,20 @@ LINE_RUN_LIMIT = (
 VERB_RUN = "run"
 VERB_CONFIGURE = "configure"
 VERB_STATUS = "status"
+VERB_SWEEP = "sweep"
 VERB_HELP = "help"
 HELP_FLAGS = ("-h", "--help")
+# The sweep verb waits this long for another sweep to end, or with the option takes the sweep lock
+# only if it is free and says nothing when it is not. Its exit status is 0 when every step finished,
+# EXIT_SWEEP plus the steps that did not when a sweep ran, and EXIT_SWEEP_NOT_RUN when none did.
+SWEEP_WAIT_SECONDS = 60
+SWEEP_NO_WAIT_OPTION = "--no-wait"
+EXIT_SWEEP = 80
+STEP_LISTING = 1  # a tool's listing failed or timed out, so the sweep knew nothing of its devices
+STEP_DELETIONS = 2  # a device the sweep meant to delete is still there
+STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove is still there
+SWEEP_STEPS = (STEP_LISTING, STEP_DELETIONS, STEP_REMOVALS)
+EXIT_SWEEP_NOT_RUN = 88
 
 # The client's environment, which the dispatcher alone reads. A variable set to nothing counts as
 # unset. The session's identifier names the session a run belongs to, for the queue's order.

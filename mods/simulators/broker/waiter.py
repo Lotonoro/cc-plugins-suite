@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Optional, TextIO, Union
+from typing import Callable, Optional, TextIO, Union
 
 from broker import protocol
 from broker.clock import Clock
@@ -52,7 +52,10 @@ class Waiter:
     """Waits for admission through the take-time leaf, writing what it says to `err`.
 
     `notice`, when given, is one line printed once before the first waiting line: how a root with
-    no configuration says so.
+    no configuration says so. `after_first_attempt`, when given, is called once, after the first
+    attempt has ended in a slot or in its first lines and before the waiter sleeps or returns, with
+    the gate not held; the slot the attempt took, if it took one, is: how the client starts its
+    sweep, which must neither delay the ticket's line nor the slot.
     """
 
     def __init__(
@@ -62,12 +65,14 @@ class Waiter:
         err: TextIO,
         timing: Timing = Timing(),
         notice: Optional[str] = None,
+        after_first_attempt: Optional[Callable[[], None]] = None,
     ) -> None:
         self.leaf = leaf
         self.clock = clock
         self.err = err
         self.timing = timing
         self.notice = notice
+        self.after_first_attempt = after_first_attempt
 
     def wait(self, applicant: Applicant) -> Union[Admitted, GaveUp]:
         """Waits in the queue as `applicant`, and returns the slot taken or the giving up.
@@ -102,15 +107,17 @@ class Waiter:
     def _attempts(self, ticket: Ticket) -> Union[Admitted, GaveUp]:
         started = self.clock.now()
         repeat_at = self.timing.status_seconds
-        first_failure = True
+        first_attempt = True
         while True:
             attempt = self.leaf.attempt(ticket)
             if isinstance(attempt, Admitted):
+                self._after_the_first(first_attempt)
                 return attempt
             waited = self.clock.now() - started
-            if first_failure:
+            if first_attempt:
                 self._say_first(ticket, attempt)
-                first_failure = False
+                self._after_the_first(first_attempt)
+                first_attempt = False
             elif self.timing.status_seconds > 0 and waited >= repeat_at:
                 self._say(protocol.LINE_STILL_WAITING.format(waited=waited, reason=attempt.reason))
                 repeat_at = waited + self.timing.status_seconds
@@ -118,6 +125,10 @@ class Waiter:
                 self._say(protocol.LINE_GAVE_UP.format(waited=waited, reason=attempt.reason))
                 return GaveUp(waited, attempt.reason)
             self.clock.sleep(self.timing.poll_seconds)
+
+    def _after_the_first(self, first_attempt: bool) -> None:
+        if first_attempt and self.after_first_attempt is not None:
+            self.after_first_attempt()
 
     def _say_first(self, ticket: Ticket, attempt: Waiting) -> None:
         if self.notice is not None:

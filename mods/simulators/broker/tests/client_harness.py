@@ -6,7 +6,8 @@ leaf, the waiter and the runner, but takes its timing from PARAMS instead of the
 a test cannot wait an hour for the timeout. The machine is the real adapter on a stand-in command
 that prints a fixed idle percentage, so no `iostat` runs.
 
-The keys of PARAMS: `lock` and `state` (paths), `slots`, `min_idle`, `poll`, `timeout`, `status`,
+The keys of PARAMS: `lock`, `state` and `scratch` (paths; `scratch` is the directory a run's own
+directory is made in, in place of `/tmp`), `slots`, `min_idle`, `poll`, `timeout`, `status`,
 `run_limit` and `grace` (whole numbers).
 """
 
@@ -24,7 +25,8 @@ from broker.history import HistoryStore
 from broker.leaf import TakeTimeLeaf
 from broker.machine import Machine
 from broker.project import project_of
-from broker.runner import RunLimits, metered_run
+from broker.runner import Handoff, RunLimits, metered_run
+from broker.scratch import Scratch
 from broker.tickets import Applicant, TicketStore
 from broker.waiter import Timing, Waiter
 
@@ -53,7 +55,8 @@ def main() -> None:
         klass=protocol.CLASS_BATCH,
         kind=protocol.KIND_TEST,
     )
-    sys.exit(metered_run(waiter, applicant, limits))
+    handoff = Handoff(os.environ, Scratch(params["scratch"]))
+    sys.exit(metered_run(waiter, applicant, limits, handoff=handoff))
 
 
 if __name__ == "__main__":

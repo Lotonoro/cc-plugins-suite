@@ -11,6 +11,11 @@ frees both. The command gets neither descriptor, so a daemon it leaves holds nei
 Before admission nothing handles INT, TERM or HUP, as in the script: the process ends by the
 signal. After it, the client passes each to the wrapper, which sends it to the command's group,
 and goes on waiting, so the slot stays held until the command is gone.
+
+A client that is given a `Handoff` makes its ticket's scratch directory once the ticket is
+admitted, and starts the command in the client's environment with the name its device must bear,
+the prefix, the ticket's identifier and that directory added: the name alone ties whatever device
+the command makes to the ticket, which the sweep reads when the run is gone.
 """
 
 from __future__ import annotations
@@ -22,10 +27,11 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
 
-from broker import protocol, wrapper
+from broker import devices, protocol, wrapper
 from broker.errors import WrapperError
+from broker.scratch import Scratch
 from broker.tickets import Applicant
 from broker.waiter import GaveUp, Waiter
 
@@ -38,6 +44,18 @@ class RunLimits:
 
     run_limit_seconds: int = protocol.RUN_LIMIT_SECONDS  # 0 for no limit
     kill_grace_seconds: int = protocol.KILL_GRACE_SECONDS
+
+
+@dataclass(frozen=True)
+class Handoff:
+    """What the command of a run is handed: the client's environment, and where its directory is made."""
+
+    environ: Mapping[str, str]
+    scratch: Scratch
+
+    def environment(self, ticket_id: str) -> Dict[str, str]:
+        """Makes the ticket's scratch directory, and returns the environment its command starts in."""
+        return devices.handoff(self.environ, ticket_id, self.scratch.make(ticket_id))
 
 
 class SignalForwarder:
@@ -89,13 +107,15 @@ def run_in_wrapper(
     command: Sequence[str],
     limits: RunLimits,
     python: str = sys.executable,
+    environment: Optional[Mapping[str, str]] = None,
 ) -> int:
     """Runs `command` under the wrapper, which inherits the descriptors `held`; returns the status.
 
     The descriptors are the run's slot and ticket, whose flocks the wrapper then holds for as long
     as the command's leader lives. The caller keeps and closes its own. The status is the command's,
     128+N when signal N killed it, and 124 when it ran past the limit; a wrapper that cannot be
-    started is a WrapperError.
+    started is a WrapperError. The wrapper, and so the command, starts in `environment` when one is
+    given, and in the process's own otherwise.
     """
     forwarder = SignalForwarder()
     with _handlers(forwarder):
@@ -103,6 +123,7 @@ def run_in_wrapper(
             process = subprocess.Popen(
                 wrapper.argv(limits.run_limit_seconds, limits.kill_grace_seconds, command, python),
                 pass_fds=tuple(held),
+                env=environment,
             )
         except OSError as err:
             raise WrapperError(f"cannot start the wrapper {python}: {err.strerror or err}") from err
@@ -116,19 +137,22 @@ def metered_run(
     applicant: Applicant,
     limits: RunLimits = RunLimits(),
     python: str = sys.executable,
+    handoff: Optional[Handoff] = None,
 ) -> int:
     """Waits for a slot, runs the applicant's command under it, and returns the run's exit status.
 
     75 when the wait reached the timeout, and the command did not run. A command that ran has its
     length recorded, whatever its status, once it is over and before the slot and the ticket are let
-    go.
+    go. With a `handoff` the command is handed its ticket's device name and directory, and a
+    directory that cannot be made ends the run before the command starts.
     """
     with _interrupt_ends_the_process():
         outcome = waiter.wait(applicant)
     if isinstance(outcome, GaveUp):
         return protocol.EXIT_TIMEOUT
     try:
-        status = run_in_wrapper((outcome.fd, outcome.ticket.fd), applicant.command, limits, python)
+        environment = None if handoff is None else handoff.environment(outcome.ticket.record.id)
+        status = run_in_wrapper((outcome.fd, outcome.ticket.fd), applicant.command, limits, python, environment)
         waiter.finish(outcome)
         return status
     finally:
