@@ -11,8 +11,8 @@
 # AVD, waits for the boot, and installs the APK. Each record it appends to the state file is also
 # printed as a NAME=value line.
 #
-# Exits 3 with TUNER_RUNNING, having created nothing, while the tuner's run-managed-device-test.sh
-# runs; 5 with BOOT_TIMEOUT when the boot outlasts its budget; 64 on a wrong command line; any other
+# Exits 3 with MANAGED_DEVICE_RUNNING, before it writes or starts anything, while an emulator of a
+# Gradle-managed device runs, one whose `-id` ends in `_GradleManagedDevice` (M16); 5 with BOOT_TIMEOUT when the boot outlasts its budget; 64 on a wrong command line; any other
 # non-zero status when a step fails. On a failure it stops the adb server it started: the broker's
 # sweep stops the emulator and removes the scratch directory once the run's ticket has ended.
 set -euo pipefail
@@ -23,6 +23,9 @@ if [ "$#" -ne 2 ]; then
 fi
 D=${CLAUDE_SIMULATORS_SCRATCH:?run startup.sh under the simulators broker}
 NAME=${CLAUDE_SIMULATORS_DEVICE:?run startup.sh under the simulators broker}
+# An emulator process, whose program is `emulator` or the `qemu-system-*` it becomes (M15), not one
+# whose arguments only name the device.
+ps -axo command= | grep -E '^[^ ]*/(emulator|qemu-system-[^ ]*) .*-id [^ ]*_GradleManagedDevice( |$)' > /dev/null && echo "MANAGED_DEVICE_RUNNING" && exit 3
 SDK_DIR=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
 JDK_DIR=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 
@@ -45,8 +48,6 @@ JDK_DIR=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 } > "$D/state"
 . "$D/state"
 echo "STATE=$STATE"
-
-ps -axo command= | grep -E '^([^ ]*/)?((ba|z)?sh +)?[^ ]*run-managed-device-test\.sh( |$)' > /dev/null && echo "TUNER_RUNNING" && exit 3
 
 ADB_PID=
 stop_own_adb_server() {
