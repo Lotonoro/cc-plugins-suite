@@ -38,6 +38,22 @@ def lease(device: str = DEVICE, deadline: int = NOW + CAP, ticket: str = TICKET)
     )
 
 
+def record_text(kept: Lease) -> str:
+    """The text of a valid record of `kept`, for a test that puts it where the store did not: it names every
+    field the protocol lists, so that a record that the store reads as no lease is never this one."""
+    record = {
+        protocol.LEASE_DEVICE: kept.device,
+        protocol.LEASE_TICKET: kept.ticket,
+        protocol.LEASE_SESSION: kept.session,
+        protocol.LEASE_CWD: kept.cwd,
+        protocol.LEASE_COMMAND: list(kept.command),
+        protocol.LEASE_DEADLINE: kept.deadline,
+        protocol.LEASE_DISPOSITION: kept.disposition,
+    }
+    assert set(record) == set(protocol.LEASE_KEYS), "the record lacks a field the protocol lists, or has one it does not"
+    return json.dumps(record) + "\n"
+
+
 class WatchedClock(FakeClock):
     """A clock that notes, at each reading, whether another descriptor of the lease lock could take it."""
 
@@ -369,6 +385,16 @@ class ReadTest(StoreCase):
             handle.write("{}")
         self.assertEqual(self.store.read(), LeaseReading((), (UnreadableLease("has space", "is not a lease record"),)))
 
+    def test_a_valid_record_whose_name_does_not_begin_with_a_letter_or_digit_or_is_too_long_is_unreadable(self) -> None:
+        names = ("-lead", "_lead", "x" * 129)
+        directory = os.path.dirname(self.path())
+        os.makedirs(directory)
+        for name in names:
+            with open(os.path.join(directory, name + protocol.LEASE_SUFFIX), "w", encoding="utf-8") as handle:
+                handle.write(record_text(lease(device=name)))
+        unreadable = tuple(UnreadableLease(name, "is not a lease record") for name in sorted(names))
+        self.assertEqual(self.store.read(), LeaseReading((), unreadable))
+
     def test_a_leases_directory_that_cannot_be_listed_is_a_state_error(self) -> None:
         os.makedirs(self.state)
         with open(os.path.join(self.state, protocol.LEASES_DIRECTORY), "w", encoding="utf-8"):
@@ -400,6 +426,67 @@ class HasTest(StoreCase):
         self.assertTrue(self.store.has(DEVICE))
         self.assertTrue(self.store.clear(lease()))
         self.assertFalse(self.store.has(DEVICE))
+
+
+class ReachTest(StoreCase):
+    """A name that is no key names no lease, though a valid, live record of a device of that name is kept where
+    the name reaches. `../outside` reaches `state/outside.json`, which is no file of the leases directory, and
+    an absolute name reaches the file it spells; `.hidden` and `has space` are kept in the directory, where a
+    read passes over the one and lists the other as no lease. No call finds, renews, marks due or removes the
+    record, so none changes a file that is not a lease of the store."""
+
+    def planted(self) -> Dict[str, str]:
+        """Each such name, and the path of the file a record of the device of that name is put in."""
+        directory = os.path.join(self.state, protocol.LEASES_DIRECTORY)
+        return {
+            "../outside": os.path.join(self.state, "outside.json"),
+            os.path.join(self.dir, "elsewhere"): os.path.join(self.dir, "elsewhere.json"),
+            ".hidden": os.path.join(directory, ".hidden.json"),
+            "has space": os.path.join(directory, "has space.json"),
+        }
+
+    def plant(self) -> Dict[str, bytes]:
+        """Puts the record of each name in its file, live and as the store would write it, and returns
+        the bytes of each file by its path."""
+        files: Dict[str, bytes] = {}
+        for device, path in self.planted().items():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(record_text(lease(device=device)))
+            files[path] = self.bytes_of(path)
+        return files
+
+    @staticmethod
+    def bytes_of(path: str) -> bytes:
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def files(self, planted: Dict[str, bytes]) -> Dict[str, bytes]:
+        return {path: self.bytes_of(path) for path in planted}
+
+    def test_a_renew_and_a_mark_due_of_such_a_name_find_no_lease_and_write_nothing(self) -> None:
+        planted = self.plant()
+        for device in self.planted():
+            with self.subTest(device=device):
+                self.assertIsNone(self.store.renew(device, CAP))
+                self.assertIsNone(self.store.mark_due(device))
+        self.assertEqual(self.files(planted), planted)
+
+    def test_such_a_name_has_no_lease_and_a_clear_of_it_removes_nothing(self) -> None:
+        planted = self.plant()
+        for device in self.planted():
+            with self.subTest(device=device):
+                self.assertFalse(self.store.has(device))
+                self.assertFalse(self.store.unchanged(lease(device=device)))
+                self.assertTrue(self.store.clear(lease(device=device)), "a name that is no key has no record to be there")
+        self.assertEqual(self.files(planted), planted)
+
+    def test_the_text_that_is_planted_is_a_valid_lease_where_a_key_names_it(self) -> None:
+        """The control of the cases above: the same text, in the file of a name that is a key, is a lease
+        the store reads and renews, so that what those cases leave alone is a lease and nothing less."""
+        self.put(record_text(lease()))
+        self.assertEqual(self.store.read(), LeaseReading((lease(),), ()))
+        self.assertEqual(self.store.renew(DEVICE, CAP), lease())
 
 
 class LockTest(StoreCase):
