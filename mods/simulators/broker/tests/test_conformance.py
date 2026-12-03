@@ -795,7 +795,7 @@ CLIENT_CHANGES = (
     ("when the leases are read", "and then the leases, before it lists the devices", "and then the leases, after it lists the devices", "the leases are read after the records and before the listing"),
     ("what a lease that is not live does", "is deleted once its ticket is dead", "is deleted at once", "the device of a lease that is not live is deleted once its ticket is dead"),
     ("when the time is read", "reads the time after it has read the leases", "reads the time before it has read the leases", "the time is read after the leases"),
-    ("when a lease is read again", "with the lease lock held: when", "with no lock held: when", "a lease is read again before its device is deleted"),
+    ("when a lease is read again", "with the lease lock held:", "with no lock held:", "a lease is read again before its device is deleted"),
     ("what a lease that changed keeps", "it leaves the device and the lease", "it deletes the device and the lease", "a lease that changed keeps its device and its record"),
     ("what a lease that changed counts as", "counts the deletion among those that did not happen", "counts the deletion among those that happened", "a lease that changed is a deletion that did not happen"),
     ("when a lease is cleared", "A lease that is not live and whose device is not in", "A lease that is live and whose device is not in", "a lease that is not live is cleared once its device is gone"),
@@ -872,6 +872,11 @@ CLIENT_CHANGES = (
     ("when a drive start on any other root is refused", "is refused, before it waits for a slot, runs its command or starts a sweep", "is refused, once it has waited for a slot", "refused before it waits for a slot, runs its command or starts a sweep"),
     ("the code of a drive start on any other root", "and exits 78 with", "and exits 79 with", "that refusal exits with the code of a configuration it cannot use"),
     ("what the line of a drive start on any other root says", "that says to run `configure` first", "that says to run `configure` later", "that refusal exits with the code of a configuration it cannot use"),
+    ("which sweep gives the reason for the end of a drive", "made due when the sweep that the end runs", "made due when a sweep runs", "when the end's own sweep deletes it"),
+    ("which sweep gives the reason of the deadline for a lease the end made due", "A sweep that gets to the device first", "A sweep that gets to the device second", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
+    ("when that sweep gets to the device", "once the end has made the lease due", "once the end has made the lease live", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
+    ("what that sweep gives", "all the same. The sweep reads", "never. The sweep reads", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
+    ("when the reason for the end of a drive is given", "and the sweep is the one that the end ran", "and the sweep is any sweep", "the deletion log's reason"),
 )  # fmt: skip
 
 

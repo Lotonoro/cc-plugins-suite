@@ -285,6 +285,23 @@ class RenewAndEndCase(DriveCase):
             self.assertEqual(self.main("drive", "end", device.name), 0)
         self.assertEqual((self.sims.devices, self.held()), ([], ()))
 
+    def test_the_reason_for_the_end_of_a_drive_is_given_only_when_the_sweep_the_end_ran_deleted_the_device(self) -> None:
+        first, second = self.leased_run(), self.leased_run()
+        real = LeaseStore.mark_due
+
+        def due_and_then_swept(store: LeaseStore, name: str) -> Any:
+            due = real(store, name)
+            self.assertEqual(self.main("sweep"), 0)  # another client's sweep gets to the device before the end's own
+            return due
+
+        with mock.patch.object(LeaseStore, "mark_due", due_and_then_swept):
+            self.assertEqual(self.main("drive", "end", first.name), 0)
+        self.assertEqual(self.main("drive", "end", second.name), 0)  # the end's own sweep gets to this one first
+        self.assertEqual(
+            [(line["device"], line["reason"]) for line in self.deletion_log()],
+            [(first.name, reason_with("past its deadline")), (second.name, reason_with("drive end"))],
+        )
+
     def test_a_lease_that_an_end_left_stays_due_and_no_renewal_revives_it_and_the_next_sweep_carries_out_its_end(self) -> None:
         device = self.leased_run()
         self.fail_the_deletion_of(device)

@@ -278,10 +278,12 @@ directory whatever has happened since.
 
 A device whose lease is not live is deleted once its ticket is dead, as the device of a dead ticket
 is, and the deletion log gives the reason `lease past its deadline`, or `drive end` for the lease
-that the end of its drive made due. The sweep reads the time after it has read the leases, and before
-it deletes the device of a lease it reads the lease's record again, with the lease lock held: when
-that is not the record it read, it leaves the device and the lease, says so in the sweep log, and
-counts the deletion among those that did not happen.
+that the end of its drive made due when the sweep that the end runs is the one that deletes the
+device. A sweep that gets to the device first, once the end has made the lease due, gives the reason
+`lease past its deadline` all the same. The sweep reads the time after it has read the leases, and
+before it deletes the device of a lease it reads the lease's record again, with the lease lock held:
+when that is not the record it read, it leaves the device and the lease, says so in the sweep log,
+and counts the deletion among those that did not happen.
 
 The devices come from two tools, which the sweep finds by name on the client's `PATH`.
 `xcrun simctl list devices --json` lists the simulators, and `ps -axww -o pid=,lstart=,command=`
@@ -446,7 +448,7 @@ are kept. A sweep adds a line for each deletion it starts, whether the deletion 
 |---|---|
 | `dead ticket` | the device's ticket was dead when the sweep read the records, and no lease named the device |
 | `lease past its deadline` | the device's ticket was dead, and its lease was not live when the sweep read the time |
-| `drive end` | as the last, and the lease is the one that the end of its drive made due |
+| `drive end` | as the last, and the lease is the one that the end of its drive made due, and the sweep is the one that the end ran |
 | `retry` | the latest line of the log for the device says `failed` or `timed out`, whatever reason it gives; a retry gives this reason in place of the one the device had |
 
 For example, with a simulator deleted at once, an emulator whose first deletion timed out and whose

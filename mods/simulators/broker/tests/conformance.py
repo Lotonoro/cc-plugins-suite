@@ -848,6 +848,14 @@ SWEEP_LEASE_RULES = {
     "a device whose lease cannot be read is left and logged": "A device whose lease's record cannot be read is left and logged in the same way",
     "the leases are read after the records and before the listing": "and then the leases, before it lists the devices",
     "the device of a lease that is not live is deleted once its ticket is dead": "A device whose lease is not live is deleted once its ticket is dead",
+    "a device whose lease is not live has the reason of its deadline, or of the end of its drive when the end's own sweep deletes it": (
+        "and the deletion log gives the reason `lease past its deadline`, or `drive end` for the lease that the end of its "
+        "drive made due when the sweep that the end runs is the one that deletes the device"
+    ),
+    "a sweep that gets to the device before the end's own gives the reason of the deadline": (
+        "A sweep that gets to the device first, once the end has made the lease due, gives the reason "
+        "`lease past its deadline` all the same"
+    ),
     "the time is read after the leases": "reads the time after it has read the leases",
     "a lease is read again before its device is deleted": "it reads the lease's record again, with the lease lock held",
     "a lease that changed keeps its device and its record": "it leaves the device and the lease, says so in the sweep log",
@@ -1120,6 +1128,11 @@ def _log_lines(
                 found.append(f"{what} example, line {number}: {key} {line[key]!r} is none of {list(values)}")
 
 
+# What the deletion log's table says of when the reason for the end of a drive is given, in the words it says
+# it in. A case in `test_conformance_drive` drives it, and the sweep's section says the rest of it.
+DRIVE_END_REASON = "the lease is the one that the end of its drive made due, and the sweep is the one that the end ran"
+
+
 def check_client_deletion_log(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "The deletion log")
@@ -1142,6 +1155,9 @@ def check_client_deletion_log(text: str) -> List[str]:
     reasons = [span_of(row[0]) for row in parts[1]]
     if reasons != list(protocol.DELETION_REASONS):
         found.append(f"deletion reasons are listed as {reasons}, and the code gives {list(protocol.DELETION_REASONS)}")
+    for row in parts[1]:
+        if span_of(row[0]) == protocol.DELETION_DRIVE_END and DRIVE_END_REASON not in flat(row[1]):
+            found.append(f"the deletion log's reason {protocol.DELETION_DRIVE_END!r} is not given when {DRIVE_END_REASON!r}")
     kept = re.search(r"latest (\d+) lines", flat(block))
     if kept is None:
         raise Missing("the deletion log does not say how many lines it keeps")

@@ -446,7 +446,10 @@ class EndVerbTest(DriveVerbCase):
         with mock.patch.object(LeaseStore, "mark_due", due_and_then_swept):
             self.assertEqual(self.main("drive", "end", device.name), 0)
         self.assertEqual(self.sims.deleted(), [device.name])
-        self.assertEqual([(line["device"], line["result"]) for line in self.deletion_log()], [(device.name, "deleted")])
+        self.assertEqual(
+            [(line["device"], line["result"], line["reason"]) for line in self.deletion_log()],
+            [(device.name, "deleted", "lease past its deadline")],  # the end's own sweep found it gone, and gave no reason
+        )
         self.assertEqual((self.held(), self.sims.devices), ((), []))
 
     def test_it_waits_for_no_slot(self) -> None:
