@@ -26,7 +26,7 @@ from broker.tests.support import scratch_dir, stop_process
 TICKET = "0123456789ab"
 NAME = devices.device_name(TICKET)
 STARTED = "Tue Dec 2 20:31:07 2026"
-SDK = "/Users/someone/Library/Android/sdk/emulator"
+SDK = "/opt/android-sdk/emulator"
 QEMU = f"{SDK}/qemu/darwin-aarch64/qemu-system-aarch64-headless"
 
 
