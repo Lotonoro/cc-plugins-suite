@@ -30,8 +30,9 @@ Changed in version 2: the configuration has the setting `lease_cap_seconds`, whi
 not, and that is a breaking change. It needs no migration: a client of version 2 reads a file of
 version 1, which leaves the setting out, as the setting's default, and `configure` of version 2
 writes it. The drain is the refusal: a client of version 1 refuses a file that names the setting,
-and exits 78 naming it, so a root that a client of version 2 has configured is closed to every
-client of version 1. A root with no configuration is not closed: a client of version 1 runs on it
+and exits 78 naming it, so a root that a client of version 2 has configured is closed to every verb
+of a client of version 1 but `configure`, which reads no file and writes the configuration over,
+without the setting. A root with no configuration is not closed: a client of version 1 runs on it
 with the broker's own defaults. Nor is a root whose file is of version 1, which that client reads as
 it always did. That client's sweep reads no lease, so it deletes the device of a dead ticket
 whatever lease names it. A client of version 2 therefore makes a lease only on a root whose

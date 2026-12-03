@@ -440,6 +440,51 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
 
 # The checks of PROTOCOL.md --------------------------------------------------------------------------
 
+# What the "Version" section says of the move from version 1 to version 2, sentence by sentence, in the
+# words it says it in: the rule, and the words. The setting and the exit code are the code's. A case in
+# `test_conformance_version` drives each. No client of version 1 is in this tree, so what a statement says
+# of one is driven with the broker's own loader and sweep, given what version 1 had: the settings it
+# listed, and a store that holds no lease.
+VERSION_RULES = {
+    "the setting is one that version 1's configuration has not, and its addition is a breaking change": (
+        f"`{protocol.CHANGED_VERSION_2}`, which version 1's has not, and that is a breaking change."
+    ),
+    "a client of version 2 reads a file of version 1 as the setting's default, and configure of version 2 writes it": (
+        "It needs no migration: a client of version 2 reads a file of version 1, which leaves the setting out, "
+        "as the setting's default, and `configure` of version 2 writes it."
+    ),
+    "a client of version 1 refuses a file that names the setting, and exits with the code of a configuration it cannot use, naming it": (
+        "The drain is the refusal: a client of version 1 refuses a file that names the setting, and exits "
+        f"{protocol.EXIT_CONFIG} naming it,"
+    ),
+    "a root that a client of version 2 has configured is closed to every verb of a client of version 1 but configure": (
+        "so a root that a client of version 2 has configured is closed to every verb of a client of version 1 "
+        "but `configure`,"
+    ),
+    "the configure of a client of version 1 reads no file and writes the configuration over, without the setting": (
+        "which reads no file and writes the configuration over, without the setting."
+    ),
+    "a root with no configuration is not closed, and a client of version 1 runs on it with the broker's own defaults": (
+        "A root with no configuration is not closed: a client of version 1 runs on it with the broker's own defaults."
+    ),
+    "a root whose file is of version 1 is not closed either": (
+        "Nor is a root whose file is of version 1, which that client reads as it always did."
+    ),
+    "the sweep of a client of version 1 reads no lease, so it deletes the device of a dead ticket whatever lease names it": (
+        "That client's sweep reads no lease, so it deletes the device of a dead ticket whatever lease names it."
+    ),
+    "a client of version 2 makes a lease only on a root whose configuration names the setting, which configure writes": (
+        "A client of version 2 therefore makes a lease only on a root whose configuration names the setting, "
+        "which `configure` of version 2 writes:"
+    ),
+    "a drive start on any other root is refused before it waits for a slot, runs its command or starts a sweep": (
+        "a `drive start` on any other root is refused, before it waits for a slot, runs its command or starts a sweep,"
+    ),
+    "that refusal exits with the code of a configuration it cannot use and the line that says to run configure first": (
+        f"and exits {protocol.EXIT_CONFIG} with the line of \"Lines on stderr\" that says to run `configure` first."
+    ),
+}
+
 
 def check_client_version(text: str) -> List[str]:
     found: List[str] = []
@@ -475,6 +520,10 @@ def check_client_version(text: str) -> List[str]:
         {"setting": changed.group(1)},
         {"setting": protocol.CHANGED_VERSION_2},
     )
+    prose = flat(block)
+    for rule, words in VERSION_RULES.items():
+        if words not in prose:
+            found.append(f"the version's section does not say that {rule}: {words!r}")
     return found
 
 

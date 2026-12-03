@@ -489,6 +489,14 @@ class Docs:
         raise AssertionError(f"the client protocol's exit codes have no row with {phrase!r}")
 
     @staticmethod
+    def setting_default(setting: str) -> str:
+        """The "Default" cell of the row of the configuration's table for `setting`, without its code span marks."""
+        for row in first_table(section(CLIENT_TEXT, "The configuration"), len(protocol.CONFIG_KEYS)):
+            if span_of(row[0]) == setting:
+                return row[2].strip("`")
+        raise AssertionError(f"the configuration lists no setting {setting}")
+
+    @staticmethod
     def fields(title: str, table: int = 0) -> List[str]:
         """The names a section's `table`th table lists in its first column, in its order."""
         parts = tables(section(CLIENT_TEXT, title))
@@ -848,6 +856,22 @@ CLIENT_CHANGES = (
     ("what the row of a drive start says of a root whose cap is not named", "it is refused first (see", "it is waited for (see", "is refused first when the cap is not named"),
     ("whether a drive start makes its lease on a root whose cap is not named", "and makes no lease there", "and makes its lease there", "a drive start is refused on a root whose configuration is missing or does not name the lease cap"),
     ("whether a drive renew and a drive end are refused for a cap that is not named", "Neither is refused for a configuration that does not name the lease cap", "Each is refused for a configuration that does not name the lease cap", "neither a drive renew nor a drive end is refused"),
+    ("whether the setting version 2 added is a breaking change", "and that is a breaking change", "and that is an addition", "its addition is a breaking change"),
+    ("how a client of version 2 reads a file of version 1", "as the setting's default", "as an error", "reads a file of version 1 as the setting's default"),
+    ("what configure of version 2 writes", "and `configure` of version 2", "and `configure` of version 1", "configure of version 2 writes it"),
+    ("what a client of version 1 exits with", "and exits 78 naming it", "and exits 79 naming it", "a client of version 1 refuses a file that names the setting"),
+    ("which verbs of a client of version 1 a configured root is closed to", "is closed to every verb", "is closed to every client", "closed to every verb of a client of version 1 but configure"),
+    ("what the configure of a client of version 1 does to a root", "which reads no file and writes the configuration over", "which reads the file and keeps its settings", "the configure of a client of version 1 reads no file"),
+    ("whether a root with no configuration is closed", "A root with no configuration is not closed", "A root with no configuration is closed", "a root with no configuration is not closed"),
+    ("what a client of version 1 does on a root with no configuration", "a client of version 1 runs on it", "a client of version 1 refuses it", "a root with no configuration is not closed"),
+    ("whether a root whose file is of version 1 is closed", "Nor is a root whose file is of version 1", "Nor is a root whose file is of version 2", "a root whose file is of version 1 is not closed either"),
+    ("what the sweep of a client of version 1 reads", "sweep reads no lease", "sweep reads every lease", "the sweep of a client of version 1 reads no lease"),
+    ("what the sweep of a client of version 1 does with a leased device", "so it deletes the device of a dead ticket", "so it keeps the device of a dead ticket", "the sweep of a client of version 1 reads no lease"),
+    ("where a client of version 2 makes a lease", "makes a lease only on a root whose", "makes a lease on any root whose", "makes a lease only on a root whose configuration names the setting"),
+    ("what writes the setting a lease needs", "names the setting, which `configure` of version 2 writes", "names the setting, which `configure` of version 2 reads", "makes a lease only on a root whose configuration names the setting"),
+    ("when a drive start on any other root is refused", "is refused, before it waits for a slot, runs its command or starts a sweep", "is refused, once it has waited for a slot", "refused before it waits for a slot, runs its command or starts a sweep"),
+    ("the code of a drive start on any other root", "and exits 78 with", "and exits 79 with", "that refusal exits with the code of a configuration it cannot use"),
+    ("what the line of a drive start on any other root says", "that says to run `configure` first", "that says to run `configure` later", "that refusal exits with the code of a configuration it cannot use"),
 )  # fmt: skip
 
 
