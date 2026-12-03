@@ -98,6 +98,13 @@ class OpenTest(RootCase):
         self.assertTrue(got.configured)
         self.assertEqual((got.config.slots, got.config.settle_seconds, got.config.min_idle_percent), (2, 30, 40))
 
+    def test_a_root_names_the_lease_cap_when_its_configuration_does_and_not_otherwise(self) -> None:
+        self.assertFalse(open_root(self.root, CORES).lease_cap_named)
+        self.configure(slots=2)
+        self.assertFalse(open_root(self.root, CORES).lease_cap_named)
+        self.full_configuration()
+        self.assertTrue(open_root(self.root, CORES).lease_cap_named)
+
     def test_the_configuration_file_and_the_state_directory_sit_in_the_root(self) -> None:
         got = open_root(self.root, CORES)
         self.assertEqual(got.config_path, os.path.join(self.root, "config.json"))

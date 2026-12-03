@@ -62,6 +62,14 @@ class NotEnded(BrokerError):
         super().__init__(protocol.TEXT_NOT_ENDED.format(lease=lease, reason=reason))
 
 
+class LeaseCapNotNamed(BrokerError):
+    """`drive start` found a state root whose configuration is missing or does not name the lease cap,
+    which a client of version 1 may still use and whose sweep reads no lease: no lease is made there."""
+
+    def __init__(self, config: str) -> None:
+        super().__init__(protocol.TEXT_LEASE_CAP_NOT_NAMED.format(config=config))
+
+
 class FamilyDisagreement(BrokerError):
     """The family the client was given is not the family its state root names."""
 

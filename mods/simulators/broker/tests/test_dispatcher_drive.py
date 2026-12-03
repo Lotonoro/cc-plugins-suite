@@ -26,6 +26,7 @@ from broker.history import HistoryStore
 from broker.leases import Lease, LeaseStore
 from broker.policy import Device
 from broker.scratch import Scratch
+from broker.settings import Config
 from broker.stateroot import open_root
 from broker.tests import programs
 from broker.tests.fake_devices import SpyStarter
@@ -34,6 +35,11 @@ from broker.tests.test_dispatcher import ON_MACOS, DispatcherCase
 from broker.tickets import Applicant
 
 CAP = 3600
+# What a `drive start` is refused with on a state root whose configuration does not name the lease cap.
+CAP_NOT_NAMED = (
+    "sim-lock: nothing was run: {config} is missing or does not name lease_cap_seconds, so a client of "
+    "version 1 may still use this state root, and its sweep would delete a leased device; run configure first"
+)
 # Writes the environment it was handed to the file argv[1], and exits with the status in argv[3].
 THEN_EXITS = programs.WRITE_THE_ENVIRONMENT + "sys.exit(int(sys.argv[3]))\n"
 A_STARTUP = Applicant(
@@ -65,6 +71,19 @@ class DriveVerbCase(DispatcherCase):
 
     def tickets_directory(self) -> str:
         return os.path.join(self.root, "state", protocol.TICKETS_DIRECTORY)
+
+    def write_configuration(self, settings: Dict[str, Any]) -> str:
+        """Makes `settings` the root's configuration, as a client that wrote it would have, and returns its path."""
+        os.makedirs(self.root, exist_ok=True)
+        path = os.path.join(self.root, protocol.CONFIG_FILE)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(settings, handle)
+        return path
+
+    def version_1_configuration(self) -> Dict[str, Any]:
+        """Every setting but the one that version 2 added, as `configure` of version 1 wrote them."""
+        everything = json.loads(Config.defaults(self.root, 12).to_json())
+        return {key: value for key, value in everything.items() if key != protocol.KEY_LEASE_CAP}
 
     def forget_output(self) -> None:
         for stream in (self.out, self.err):
@@ -114,6 +133,15 @@ class DriveVerbCase(DispatcherCase):
         with open(os.path.join(self.dir, "report.json"), encoding="utf-8") as handle:
             data: Dict[str, Any] = json.load(handle)
         return data
+
+
+class ConfiguredCase(DriveVerbCase):
+    """A state root that `configure` has written, which is the only kind a `drive start` makes a lease on."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.assertEqual(self.main("configure"), 0)
+        self.forget_output()
 
 
 class CommandLineTest(DriveVerbCase):
@@ -419,8 +447,65 @@ class EndVerbTest(DriveVerbCase):
         self.assertEqual(self.starter.starts, [])
 
 
+class RefusedStartTest(DriveVerbCase):
+    """A `drive start` on a root a client of version 1 may still use: its sweep reads no lease, so it
+    would delete the device of a lease, and a root whose configuration does not name the cap is not
+    closed to that client."""
+
+    def line(self) -> str:
+        return CAP_NOT_NAMED.format(config=os.path.join(self.root, "config.json"))
+
+    def assert_refused_before_anything_is_run(self) -> None:
+        mark = os.path.join(self.dir, "ran")
+        command = self.python(programs.LEAVE_A_MARK, "ran", mark)
+        self.assertEqual(self.main("drive", "start", "--", *command), protocol.EXIT_CONFIG)
+        self.assertEqual((self.err_lines(), self.out.getvalue()), ([self.line()], ""))
+        self.assertFalse(os.path.exists(mark), "the command ran")
+        self.assertFalse(os.path.exists(self.tickets_directory()), "a ticket was made")
+        self.assertEqual((self.held(), self.starter.starts, self.clock.sleeps), ((), [], []))
+
+    def test_a_start_on_a_root_with_no_configuration_is_refused_with_78_and_the_line_that_says_to_configure(self) -> None:
+        self.assert_refused_before_anything_is_run()
+        self.assertFalse(os.path.exists(os.path.join(self.root, "config.json")), "the refusal wrote a configuration")
+
+    def test_a_start_on_a_root_whose_configuration_does_not_name_the_cap_is_refused_the_same_way(self) -> None:
+        for what, settings in (
+            ("a file of version 1", self.version_1_configuration()),
+            ("a file that names one other setting", {"slots": 2}),
+            ("a file that names none", {}),
+        ):
+            with self.subTest(what):
+                path = self.write_configuration(settings)
+                with open(path, encoding="utf-8") as handle:
+                    before = handle.read()
+                self.forget_output()
+                self.assert_refused_before_anything_is_run()
+                with open(path, encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), before, "the refusal changed the configuration")
+
+    def test_a_configuration_that_cannot_be_used_is_refused_for_that_and_not_for_the_cap(self) -> None:
+        self.write_configuration({"slots": 0})
+        self.assertEqual(self.main("drive", "start", "--", *self.python(programs.EXIT_WITH, "0")), protocol.EXIT_CONFIG)
+        self.assertRegex(self.err_lines()[0], r"^sim-lock: .*config\.json: slots must be")
+
+    @ON_MACOS
+    def test_configure_is_what_lets_a_start_make_its_lease(self) -> None:
+        self.assert_refused_before_anything_is_run()
+        self.forget_output()
+        self.assertEqual(self.main("configure"), 0)
+        self.forget_output()
+        self.assertEqual(self.start(), 0)
+        self.assertEqual(len(self.held()), 1)
+
+    def test_a_renew_and_an_end_are_not_refused_whatever_the_configuration_says(self) -> None:
+        device = self.leased_run()
+        self.assertEqual(self.main("drive", "renew", device.name), 0)
+        self.assertEqual(self.main("drive", "end", device.name), 0)
+        self.assertEqual((self.sims.devices, self.held()), ([], ()))
+
+
 @ON_MACOS
-class StartVerbTest(DriveVerbCase):
+class StartVerbTest(ConfiguredCase):
     def test_a_command_that_exited_0_makes_the_lease_and_prints_the_device_the_directory_the_lease_and_the_deadline(self) -> None:
         self.assertEqual(self.start(), 0)
         (ticket,) = self.tickets()

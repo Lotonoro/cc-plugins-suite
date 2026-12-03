@@ -32,9 +32,12 @@ version 1, which leaves the setting out, as the setting's default, and `configur
 writes it. The drain is the refusal: a client of version 1 refuses a file that names the setting,
 and exits 78 naming it, so a root that a client of version 2 has configured is closed to every
 client of version 1. A root with no configuration is not closed: a client of version 1 runs on it
-with the broker's own defaults, and its sweep reads no lease, so it deletes the device of a dead
-ticket whatever lease names it. A root that a client of version 1 may use is therefore configured
-by a client of version 2 before a client of version 2 makes a lease on it.
+with the broker's own defaults. Nor is a root whose file is of version 1, which that client reads as
+it always did. That client's sweep reads no lease, so it deletes the device of a dead ticket
+whatever lease names it. A client of version 2 therefore makes a lease only on a root whose
+configuration names the setting, which `configure` of version 2 writes: a `drive start` on any other
+root is refused, before it waits for a slot, runs its command or starts a sweep, and exits 78 with
+the line of "Lines on stderr" that says to run `configure` first.
 
 ## Verbs
 
@@ -44,7 +47,7 @@ else, so a command line that is wrong is refused whatever the environment holds.
 | Verb | What it does |
 |---|---|
 | `run [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as a batch run of kind `test`, runs the command under it, and exits with the command's status; everything after `run`, or after a `--` that follows it, is the command |
-| `drive start [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as an interactive run of kind `startup`, runs the command under it, and exits with the command's status; when the command exits 0 it makes the lease of the run's device (see "Leases") and prints the lines of "Lines on stdout"; everything after `start`, or after a `--` that follows it, is the command |
+| `drive start [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as an interactive run of kind `startup`, runs the command under it, and exits with the command's status; when the command exits 0 it makes the lease of the run's device (see "Leases") and prints the lines of "Lines on stdout"; on a state root whose configuration does not name `lease_cap_seconds` it is refused first (see "Version"); everything after `start`, or after a `--` that follows it, is the command |
 | `drive renew LEASE` | moves the deadline of the live lease named LEASE to the lease cap from now and prints it; it waits for no slot, and exits with the code of "Exit codes" for a lease that is not live when no live lease has that name |
 | `drive end LEASE` | makes the live lease named LEASE due and runs a sweep, which deletes the lease's device and clears the lease, waiting up to 60 seconds for a sweep that is running; it waits for no slot, exits 0 when the lease's record is gone afterwards, and otherwise exits with the code of "Exit codes" for a lease that is not live or for one that is still there |
 | `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N] [--lease-cap-seconds N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
@@ -233,6 +236,9 @@ moment: the ticket's flock until the lease is there, and the lease after. A comm
 any other status leaves no lease, and its device is the device of a dead ticket. A lease holds no
 slot, so the run's slot is free again once its command has ended.
 
+`drive start` is refused on a state root whose configuration is missing or does not name
+`lease_cap_seconds`, and makes no lease there (see "Version").
+
 `drive renew` moves the deadline of a live lease to the lease cap from now. `drive end` makes a live
 lease due, by setting its deadline to now, and runs a sweep, which deletes the lease's device and
 clears the lease; it exits 0 when the lease's record is gone afterwards, whichever sweep removed it.
@@ -240,7 +246,7 @@ A lease that `drive end` made due and that is still there stays due like any lea
 so no renewal revives it and the next sweep carries out its end. Neither verb waits for a slot. Each
 refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no
 lease was made for, in the same way: with a line on stderr and the code of "Exit codes" for a lease
-that is not live.
+that is not live. Neither is refused for a configuration that does not name the lease cap.
 
 ### The sweep
 
@@ -318,7 +324,7 @@ broker's own line on stderr does.
 |---|---|
 | 64 | the command line is not one the client takes |
 | 75 | the wait reached the timeout, and the command did not run |
-| 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made |
+| 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made; or a `drive start` found a state root whose configuration does not name the lease cap, and nothing was run |
 | 79 | the family the client was given is not the state root's family, and nothing was run |
 | 81 to 87 | the `sweep` verb ran a sweep, and some of its steps did not finish: 80 plus 1 when a listing failed or timed out, plus 2 when a deletion it meant to make did not happen, and plus 4 when a record or a scratch directory it meant to remove is still there; a sweep that stopped at its first listing, or could not go on at all, finished none of them and exits 87 |
 | 88 | the `sweep` verb ran no sweep, because another sweep held the sweep lock for the whole wait |
@@ -723,6 +729,7 @@ a usage error then prints the usage. The broker's own lines are these.
 | the command has ended and the length of the run could not be put in the history; the status of the run is the command's | `sim-lock: the length of the run was not recorded: {reason}` |
 | `drive renew` or `drive end` found no live lease of the name it was given | `sim-lock: the lease {lease} is not live: its deadline has passed, or none was made` |
 | `drive end` made its lease due and the lease's record is still there after its sweep, after the lines of the sweep | `sim-lock: the lease {lease} is due and its device stays until the next sweep: {reason}` |
+| `drive start` found a state root whose configuration is missing or does not name `lease_cap_seconds`, before it waited for a slot | `sim-lock: nothing was run: {config} is missing or does not name lease_cap_seconds, so a client of version 1 may still use this state root, and its sweep would delete a leased device; run configure first` |
 
 `{reason}` of the last line is `another sweep held the sweep lock for {seconds}s` when no sweep took the
 lock, where `{seconds}` is the time `drive end` waited for it, and `the sweep did not end it` when a

@@ -46,6 +46,10 @@ class Root:
         return self.loaded.configured
 
     @property
+    def lease_cap_named(self) -> bool:
+        return self.loaded.lease_cap_named
+
+    @property
     def config_path(self) -> str:
         return os.path.join(self.path, protocol.CONFIG_FILE)
 

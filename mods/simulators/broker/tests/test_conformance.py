@@ -843,6 +843,11 @@ CLIENT_CHANGES = (
     ("when a drive verb that finds no live lease starts a sweep", "that finds no live lease starts one after its line on stderr.", "that finds no live lease starts none.", "that finds no live lease starts one after its line"),
     ("whether a drive end starts a sweep after its own", "which starts none after it.", "which starts one after it.", "a drive end runs a sweep and starts none after it"),
     ("how the sweep of a drive end waits", "runs waits in the same way.", "runs does not wait.", "the sweep of a drive end waits for the lock as the sweep verb does"),
+    ("the line of a drive start that finds the lease cap not named", "run configure first`", "run configurations first`", "line cap not named"),
+    ("the code of a drive start that finds the lease cap not named", "or a `drive start` found a state root whose configuration does not name the lease cap", "or a `drive start` found a state root whose configuration is odd", "a drive start that finds the lease cap not named"),
+    ("what the row of a drive start says of a root whose cap is not named", "it is refused first (see", "it is waited for (see", "is refused first when the cap is not named"),
+    ("whether a drive start makes its lease on a root whose cap is not named", "and makes no lease there", "and makes its lease there", "a drive start is refused on a root whose configuration is missing or does not name the lease cap"),
+    ("whether a drive renew and a drive end are refused for a cap that is not named", "Neither is refused for a configuration that does not name the lease cap", "Each is refused for a configuration that does not name the lease cap", "neither a drive renew nor a drive end is refused"),
 )  # fmt: skip
 
 

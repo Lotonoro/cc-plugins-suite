@@ -9,6 +9,8 @@ drives it, and `NegativeControlTest` shows that a change to the file is found. A
 
 - `DriveVerbsCase`: the rows of "Verbs": the run a `drive start` makes of its command and the status it
   exits with, the wait of `drive end`, and the slot that neither `drive renew` nor `drive end` waits for.
+- `RefusedStartCase`: what a `drive start` does on a state root whose configuration is missing or does not
+  name the lease cap, and what a `drive renew` and a `drive end` do there.
 - `LeaseMadeCase`: what a `drive start` leaves: the lease, when it is made and whose fields it has, who
   owns the device until it is, and what a command that failed leaves.
 - `RenewAndEndCase`: what `drive renew` and `drive end` do to a lease, and what each does with one that is
@@ -23,7 +25,7 @@ from __future__ import annotations
 
 import os
 import unittest
-from typing import Any, List
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 from broker import protocol
@@ -39,15 +41,16 @@ from broker.tests.support import stop_process, wait_for_the_sweeps_of
 from broker.tests.test_conformance import Docs
 from broker.tests.test_conformance_sweep import pattern_of, reason_with
 from broker.tests.test_dispatcher import ON_MACOS
-from broker.tests.test_dispatcher_drive import CAP, DriveVerbCase
+from broker.tests.test_dispatcher_drive import CAP, ConfiguredCase, DriveVerbCase
 from broker.tests.test_drive_process import DriveProcessCase
 
 LEFT = "is still there after its sweep"  # what the file's rows say of a `drive end` whose lease is still there
 NOT_LIVE = "found no live lease"  # what they say of a verb that found none
 
 
-class DriveCase(DriveVerbCase):
-    """The drive verbs' fixtures, and the lines and the codes the file gives, read out of it."""
+class DriveCase(ConfiguredCase):
+    """The drive verbs' fixtures, on a root that `configure` has written, and the lines and the codes the
+    file gives, read out of it."""
 
     def refusal(self, lease: str) -> str:
         """The line the file gives for a lease that is not live, with the lease named."""
@@ -111,6 +114,55 @@ class DriveVerbsCase(DriveCase):
         self.assertEqual(self.main("drive", "renew", renewed.name), 0)
         self.assertEqual(self.main("drive", "end", ended.name), 0)
         self.assertEqual(self.clock.sleeps, [])
+
+
+class RefusedStartCase(DriveVerbCase):
+    """The roots a client of version 1 may use have no configuration, or one that does not name the lease cap."""
+
+    def line(self) -> str:
+        """The line the file gives for a `drive start` on such a root, with the path of the configuration in it."""
+        return Docs.client_line("does not name").format(config=os.path.join(self.root, protocol.CONFIG_FILE))
+
+    def refused_roots(self) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
+        """Each kind of such a root, by the configuration it holds: none, a file of version 1, one that names no setting."""
+        return [
+            ("no configuration", None),
+            ("a configuration of version 1", self.version_1_configuration()),
+            ("a configuration that names no setting", {}),
+        ]
+
+    def start_on(self, settings: Optional[Dict[str, Any]]) -> Tuple[int, str]:
+        """A `drive start` of a command that leaves a mark, on a root whose configuration is `settings`, or has none."""
+        if settings is not None:
+            self.write_configuration(settings)
+        self.forget_output()
+        mark = os.path.join(self.dir, "ran")
+        return self.main("drive", "start", "--", *self.python(programs.LEAVE_A_MARK, "ran", mark)), mark
+
+    def test_a_drive_start_on_a_root_that_does_not_name_the_cap_exits_with_the_code_and_prints_the_line_the_file_gives_and_makes_no_lease(
+        self,
+    ) -> None:
+        code = Docs.client_exit_code("does not name the lease cap")
+        for what, settings in self.refused_roots():
+            with self.subTest(what):
+                status, _ = self.start_on(settings)
+                self.assertEqual(status, code)
+                self.assertEqual((self.err_lines(), self.out.getvalue(), self.held()), ([self.line()], "", ()))
+
+    def test_it_is_refused_before_it_waits_for_a_slot_runs_its_command_or_starts_a_sweep(self) -> None:
+        self.hold_every_slot()  # a start that waited would sleep until its timeout
+        for what, settings in self.refused_roots():
+            with self.subTest(what):
+                status, mark = self.start_on(settings)
+                self.assertEqual(status, Docs.client_exit_code("does not name the lease cap"))
+                self.assertEqual((os.path.exists(mark), self.clock.sleeps, self.starter.starts), (False, [], []))
+                self.assertFalse(os.path.exists(self.tickets_directory()), "a ticket was made")
+
+    def test_neither_a_drive_renew_nor_a_drive_end_is_refused_for_it(self) -> None:
+        device = self.leased_run()
+        self.assertEqual(self.main("drive", "renew", device.name), 0)
+        self.assertEqual(self.main("drive", "end", device.name), 0)
+        self.assertEqual((self.sims.devices, self.held()), ([], ()))
 
 
 @ON_MACOS

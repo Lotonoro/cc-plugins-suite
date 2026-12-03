@@ -424,6 +424,18 @@ LINE_NOT_ENDED = MESSAGE_PREFIX + TEXT_NOT_ENDED
 # SWEEP_WAIT_SECONDS, or it ran and the lease is still there.
 NOT_ENDED_NO_SWEEP = "another sweep held the sweep lock for {seconds}s"
 NOT_ENDED_LEFT = "the sweep did not end it"
+# What `drive start` refuses with, before it waits for a slot, on a state root whose configuration is
+# missing or does not name the lease cap. Only a configuration that names it keeps a client of version 1
+# off the root, and that client's sweep reads no lease: it would delete the device of one. The refusal
+# exits EXIT_CONFIG, the default of a refusal.
+TEXT_LEASE_CAP_NOT_NAMED = (
+    "nothing was run: {config} is missing or does not name "
+    + KEY_LEASE_CAP
+    + ", so a client of version 1 may still use this state root, and its sweep would delete a leased device; run "
+    + VERB_CONFIGURE
+    + " first"
+)
+LINE_LEASE_CAP_NOT_NAMED = MESSAGE_PREFIX + TEXT_LEASE_CAP_NOT_NAMED
 
 # The client's environment, which the dispatcher alone reads. A variable set to nothing counts as
 # unset. The session's identifier names the session a run belongs to, for the queue's order.
