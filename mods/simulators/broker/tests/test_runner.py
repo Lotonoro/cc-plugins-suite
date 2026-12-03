@@ -185,6 +185,68 @@ class MeteredRunTest(unittest.TestCase):
         self.assertEqual(before, after)
 
 
+class AfterHookTest(unittest.TestCase):
+    """What a run does once its command has ended, which `drive start` makes its lease in."""
+
+    def setUp(self) -> None:
+        self.dir = scratch_dir(self)
+        self.applicant = an_applicant((sys.executable, "-c", "pass"))
+        self.admitted = admit(self.dir, self.applicant)
+        self.waiter = StubWaiter(self.admitted)
+        self.calls: List[Tuple[object, int, bool, bool, bool]] = []
+
+    def after(self, ticket: object, status: int) -> None:
+        """Notes what the run looked like when the hook was called."""
+        self.calls.append(
+            (
+                ticket,
+                status,
+                not is_closed(self.admitted.fd),
+                not is_closed(self.admitted.ticket.fd),
+                self.waiter.finished == [self.admitted],
+            )
+        )
+
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
+    def test_the_hook_is_called_once_with_the_ticket_and_the_status_while_the_slot_and_the_ticket_are_still_held(self) -> None:
+        applicant = an_applicant((sys.executable, "-c", programs.EXIT_WITH, "7"))
+        status = metered_run(self.waiter, applicant, RunLimits(0, 1), after=self.after)  # type: ignore[arg-type]
+        self.assertEqual(status, 7)
+        self.assertEqual(self.calls, [(self.admitted.ticket, 7, True, True, True)])
+
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
+    def test_the_hook_comes_after_the_length_of_the_run_is_recorded_and_before_the_descriptors_are_closed(self) -> None:
+        metered_run(self.waiter, self.applicant, RunLimits(0, 1), after=self.after)  # type: ignore[arg-type]
+        (_, _, slot_open, ticket_open, finished) = self.calls[0]
+        self.assertEqual((slot_open, ticket_open, finished), (True, True, True))
+        self.assertTrue(is_closed(self.admitted.fd) and is_closed(self.admitted.ticket.fd))
+
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
+    def test_a_hook_that_fails_ends_the_run_with_its_failure_and_the_descriptors_are_closed(self) -> None:
+        def failing(ticket: object, status: int) -> None:
+            raise BrokerError("the hook failed")
+
+        with self.assertRaises(BrokerError):
+            metered_run(self.waiter, self.applicant, RunLimits(0, 1), after=failing)  # type: ignore[arg-type]
+        self.assertTrue(is_closed(self.admitted.fd) and is_closed(self.admitted.ticket.fd))
+        self.assertEqual(self.waiter.finished, [self.admitted])
+
+    def test_the_hook_is_not_called_for_a_wait_that_gave_up(self) -> None:
+        waiter = StubWaiter(GaveUp(3600, "all 3 run slots are held"))
+        self.assertEqual(
+            metered_run(waiter, self.applicant, after=self.after), protocol.EXIT_TIMEOUT  # type: ignore[arg-type]
+        )
+        self.assertEqual(self.calls, [])
+
+    def test_the_hook_is_not_called_when_the_wrapper_cannot_start(self) -> None:
+        with self.assertRaises(BrokerError):
+            metered_run(
+                self.waiter, self.applicant, RunLimits(0, 1), python="/nonexistent/python", after=self.after  # type: ignore[arg-type]
+            )
+        self.assertEqual(self.calls, [])
+        self.assertTrue(is_closed(self.admitted.fd) and is_closed(self.admitted.ticket.fd))
+
+
 @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 class HandoffTest(unittest.TestCase):
     """What the command of a run is handed: its ticket's device name, prefix and identifier, and a directory."""

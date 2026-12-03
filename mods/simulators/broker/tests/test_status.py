@@ -24,6 +24,7 @@ from broker.errors import StateError
 from broker.family import Family
 from broker.history import HistoryStore
 from broker.leaf import Admitted, TakeTimeLeaf, Waiting
+from broker.leases import Lease
 from broker.policy import Measured, TimedOut, Unmeasurable
 from broker.stateroot import Root, open_root
 from broker.status import status
@@ -49,6 +50,15 @@ APPLICANT = Applicant(
     kind=protocol.KIND_TEST,
 )
 BUSY = "the CPU is 10% idle and a run needs 50%"
+LEASE = Lease(  # a drive's, made as the clock starts, and live for an hour
+    device="claude-sim-0123456789ab",
+    ticket="0123456789ab",
+    session="session-1",
+    cwd="/work/app",
+    command=("xcrun", "simctl", "create"),
+    deadline=EPOCH + 3600,
+    disposition=protocol.DISPOSITION_DELETE,
+)
 
 
 def stamp(epoch: int) -> str:
@@ -106,6 +116,12 @@ class StatusCase(unittest.TestCase):
         assert isinstance(got, Admitted), got
         self.addCleanup(close_quietly, got.fd)
         return got
+
+    def keep(self, **changes: Any) -> Lease:
+        """A lease of the root, made as a drive makes it: `LEASE`, with the fields `changes` give."""
+        lease = dataclasses.replace(LEASE, **changes)
+        self.root.leases(self.clock).write(lease)
+        return lease
 
     def poll(self, ticket: Ticket) -> None:
         """The run's client polls: its ticket is stamped with the time, as each of its attempts stamps it.
@@ -168,6 +184,7 @@ class HeaderTest(StatusCase):
                 "  slot 1: free",
                 "  slot 2: free",
                 "queue: empty",
+                "leases: none",
                 "last decision: none recorded yet",
             ],
         )
@@ -315,7 +332,7 @@ class QueueTest(StatusCase):
                 "    waits: all 3 run slots are held; no estimate yet",
             ],
         )
-        self.assertEqual(lines[at + 5], "last decision: none recorded yet")
+        self.assertEqual(lines[at + 5 :], ["leases: none", "last decision: none recorded yet"])
 
     def test_the_json_queue_has_every_field_of_the_run_and_its_standing(self) -> None:
         self.hold_every_slot()
@@ -546,9 +563,132 @@ class QueueTest(StatusCase):
         self.assertEqual(item["command"], ["echo", "x\ty\x07", "bad\udc80byte"])
 
 
+class LeasesTest(StatusCase):
+    @staticmethod
+    def lease_line(when: str) -> str:
+        """The line of `LEASE` when it says `when` of its deadline."""
+        return f"  lease claude-sim-0123456789ab: {when}, ticket 0123456789ab, session session-1, disposition delete"
+
+    def test_a_lease_is_listed_with_its_device_its_run_and_the_time_it_has_left(self) -> None:
+        self.keep()
+        lines = self.lines()
+        at = lines.index("leases: 1")
+        self.assertEqual(
+            lines[at:],
+            [
+                "leases: 1",
+                self.lease_line("ends in 1h00m"),
+                "    cwd: /work/app",
+                "    command: xcrun simctl create",
+                "last decision: none recorded yet",
+            ],
+        )
+
+    def test_a_lease_that_is_not_live_says_how_long_ago_it_ended(self) -> None:
+        self.keep()
+        self.clock.advance(3600 + 65)
+        self.assertIn(self.lease_line("ended 1m05s ago"), self.lines())
+
+    def test_a_lease_is_not_live_at_its_deadline(self) -> None:
+        self.keep()
+        self.clock.advance(3600 - 1)
+        self.assertIn(self.lease_line("ends in 1s"), self.lines())
+        self.clock.advance(1)
+        self.assertIn(self.lease_line("ended 0s ago"), self.lines())
+
+    def test_the_leases_are_listed_in_the_order_of_their_devices_in_both_forms(self) -> None:
+        names = ["claude-sim-0123456789ac", "claude-sim-0123456789aa", "claude-sim-0123456789ab"]
+        for name in names:
+            self.keep(device=name, ticket=name[len(protocol.DEVICE_PREFIX) :])
+        self.assertEqual([item["device"] for item in self.data()["leases"]], sorted(names))
+        listed = [line.split(":")[0].split()[-1] for line in self.lines() if line.startswith("  lease ")]
+        self.assertEqual(listed, sorted(names))
+        self.assertIn("leases: 3", self.lines())
+
+    def test_the_json_lease_has_every_field_of_the_record_and_the_deadline_is_read_against_now(self) -> None:
+        self.keep()
+        data = self.data()
+        (item,) = data["leases"]
+        self.assertEqual(tuple(item), protocol.LEASE_KEYS)
+        self.assertEqual(
+            item,
+            {
+                "device": "claude-sim-0123456789ab",
+                "ticket": "0123456789ab",
+                "session": "session-1",
+                "cwd": "/work/app",
+                "command": ["xcrun", "simctl", "create"],
+                "deadline": EPOCH + 3600,
+                "disposition": "delete",
+            },
+        )
+        self.assertEqual(data["now"], EPOCH)
+
+    def test_a_root_with_no_lease_has_an_empty_list(self) -> None:
+        self.assertEqual(self.data()["leases"], [])
+
+    def test_a_lease_whose_ticket_is_gone_is_listed_all_the_same(self) -> None:
+        self.keep(ticket="ffffffffffff")  # no record of it is there, as after a sweep retired it
+        self.assertEqual([item["ticket"] for item in self.data()["leases"]], ["ffffffffffff"])
+
+    def test_a_lease_beside_a_record_that_is_no_lease_is_listed(self) -> None:
+        self.keep()
+        directory = self.root.leases(self.clock).directory
+        with open(os.path.join(directory, "claude-sim-ba9876543210.json"), "w", encoding="utf-8") as handle:
+            handle.write("[]")
+        self.assertEqual([item["device"] for item in self.data()["leases"]], ["claude-sim-0123456789ab"])
+
+    def test_a_command_that_holds_control_characters_stays_on_the_lines_of_its_record(self) -> None:
+        self.keep(cwd="/tmp/a\nb", command=("echo", "x\ty\x07", "bad\udc80byte"), session="s\r1")
+        text = self.text()
+        text.encode("utf-8")  # the stream can take it: no byte that was not UTF-8 is left in it
+        lines = text.splitlines()
+        at = [i for i, line in enumerate(lines) if line.startswith("  lease ")][0]
+        self.assertIn("session s\\x0d1", lines[at])
+        self.assertEqual(lines[at + 1], "    cwd: /tmp/a\\x0ab")
+        self.assertEqual(lines[at + 2], "    command: echo x\\x09y\\x07 bad\\udc80byte")
+        (item,) = self.data()["leases"]
+        self.assertEqual((item["cwd"], item["command"]), ("/tmp/a\nb", ["echo", "x\ty\x07", "bad\udc80byte"]))
+
+    def contents(self) -> Dict[str, Optional[bytes]]:
+        found: Dict[str, Optional[bytes]] = {}
+        for path in tree(self.root_path):
+            found[path] = None
+            if os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    found[path] = handle.read()
+        return found
+
+    def test_the_status_of_a_lease_changes_no_record_and_waits_for_no_lock(self) -> None:
+        self.keep()
+        self.keep(device="claude-sim-0123456789ac", ticket="0123456789ac", deadline=EPOCH - 1)  # not live
+        self.text()  # the first status makes the family's directory and its gate, if they are not there
+        contents = self.contents()
+        hold_in_another_process(self, self.root.leases(self.clock).lock_path)  # a change that is under way
+        self.text()  # a reading that took the lock would be refused once the fake clock had waited its ten seconds
+        self.data()
+        self.assertEqual(self.contents(), contents)
+
+    def test_a_leases_directory_that_cannot_be_read_is_a_state_error_naming_it(self) -> None:
+        os.makedirs(self.root.state_dir)
+        with open(self.root.leases(self.clock).directory, "w", encoding="utf-8") as handle:
+            handle.write("")  # a file where the directory goes
+        with self.assertRaisesRegex(StateError, "state/leases"):
+            self.text()
+        self.assertFalse(gate_is_held(self.root.family()))
+
+
 class UnreadableTest(StatusCase):
     def put(self, name: str, text: str) -> str:
         directory = self.root.tickets().directory
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def put_lease(self, name: str, text: str) -> str:
+        directory = self.root.leases(self.clock).directory
         os.makedirs(directory, exist_ok=True)
         path = os.path.join(directory, name)
         with open(path, "w", encoding="utf-8") as handle:
@@ -597,6 +737,46 @@ class UnreadableTest(StatusCase):
         self.put("history.json", "not json")
         self.assertEqual(self.data()["unreadable"], [{"id": "history", "alive": False, "reason": "is not JSON"}])
         self.assertIn("  ticket history is not JSON; dead", self.lines())
+
+    def test_a_record_that_is_not_a_lease_is_listed_with_why_and_the_sweep_is_said_to_leave_its_device(self) -> None:
+        self.put_lease("claude-sim-0123456789ab.json", "not json")
+        self.put_lease("claude-sim-ba9876543210.json", "[]")
+        lines = self.lines()
+        at = lines.index("unreadable records:")
+        self.assertEqual(
+            lines[at + 1 : at + 3],
+            [
+                "  lease claude-sim-0123456789ab is not JSON; the sweep leaves its device alone",
+                "  lease claude-sim-ba9876543210 is not a lease record; the sweep leaves its device alone",
+            ],
+        )
+
+    def test_the_json_lists_a_record_that_is_not_a_lease_after_the_history_by_its_path(self) -> None:
+        self.put("0123456789ab.json", "not json")
+        self.put_history("[]")
+        self.put_lease("claude-sim-0123456789ab.json", "not json")
+        listed = self.data()["unreadable"]
+        self.assertEqual([tuple(item) for item in listed], [tuple(protocol.UNREADABLE_KEYS)] * 3)
+        self.assertEqual(
+            listed,
+            [
+                {"id": "0123456789ab", "alive": False, "reason": "is not JSON"},
+                {"id": "state/history.json", "alive": False, "reason": "is not a history record"},
+                {"id": "state/leases/claude-sim-0123456789ab.json", "alive": False, "reason": "is not JSON"},
+            ],
+        )
+
+    def test_a_record_that_is_not_a_lease_is_no_lease_of_the_list_and_stays_as_it_is(self) -> None:
+        path = self.put_lease("claude-sim-0123456789ab.json", "not json")
+        self.text()
+        self.assertEqual(self.data()["leases"], [])
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "not json")
+
+    def test_the_name_of_a_record_that_is_not_a_lease_stays_on_its_line(self) -> None:
+        self.put_lease("a\nb.json", "[]")
+        self.assertIn("  lease a\\x0ab is not a lease record; the sweep leaves its device alone", self.lines())
+        self.assertEqual(self.data()["unreadable"][0]["id"], "state/leases/a\nb.json")
 
     def test_a_status_over_a_history_that_is_not_ours_goes_on_and_writes_nothing(self) -> None:
         self.machine.cpu = (Measured(10),)
@@ -755,7 +935,8 @@ class JsonTest(StatusCase):
 
     def test_the_fields_of_each_object_are_the_published_ones_in_their_order_and_no_others(self) -> None:
         # The published tuple decides the fields: reversed and one short, the objects follow it. The
-        # last decision's `RECORD_KEYS` is left out, since the record's own reader reads them too.
+        # last decision's `RECORD_KEYS` and a lease's `LEASE_KEYS` are left out, since the record's own
+        # reader reads them too.
         self.busy_root()
         os.makedirs(self.root.tickets().directory, exist_ok=True)
         with open(os.path.join(self.root.tickets().directory, "0123456789ab.json"), "w", encoding="utf-8") as handle:

@@ -34,6 +34,7 @@ class Settings:
     slots: Optional[int] = None
     settle_seconds: Optional[int] = None
     min_idle_percent: Optional[int] = None
+    lease_cap_seconds: Optional[int] = None
 
     def given(self) -> Dict[str, object]:
         return {k: v for k, v in dataclasses.asdict(self).items() if v is not None}
@@ -63,6 +64,7 @@ def _report(path: str, config: Config, out: TextIO) -> None:
     print(f"max runs: {config.max_runs}", file=out)
     print(f"settle seconds: {config.settle_seconds}", file=out)
     print(f"minimum idle percent: {config.min_idle_percent}", file=out)
+    print(f"lease cap seconds: {config.lease_cap_seconds}", file=out)
 
 
 def _try_lock_files(config: Config, out: TextIO) -> None:

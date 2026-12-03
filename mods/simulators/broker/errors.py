@@ -43,6 +43,33 @@ class WrapperError(BrokerError):
     exit_code = protocol.EXIT_CANNOT_EXECUTE
 
 
+class LeaseNotLive(BrokerError):
+    """`drive renew` or `drive end` found no live lease of the name it was given: its deadline has
+    passed, whether or not a sweep has carried out its end, or none was made."""
+
+    exit_code = protocol.EXIT_RECLAIMED
+
+    def __init__(self, lease: str) -> None:
+        super().__init__(protocol.TEXT_NOT_LIVE.format(lease=lease))
+
+
+class NotEnded(BrokerError):
+    """`drive end` made its lease due and the lease is still there: the next sweep carries out its end."""
+
+    exit_code = protocol.EXIT_NOT_ENDED
+
+    def __init__(self, lease: str, reason: str) -> None:
+        super().__init__(protocol.TEXT_NOT_ENDED.format(lease=lease, reason=reason))
+
+
+class LeaseCapNotNamed(BrokerError):
+    """`drive start` found a state root whose configuration is missing or does not name the lease cap,
+    which a client of version 1 may still use and whose sweep reads no lease: no lease is made there."""
+
+    def __init__(self, config: str) -> None:
+        super().__init__(protocol.TEXT_LEASE_CAP_NOT_NAMED.format(config=config))
+
+
 class FamilyDisagreement(BrokerError):
     """The family the client was given is not the family its state root names."""
 

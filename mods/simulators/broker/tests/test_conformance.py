@@ -18,6 +18,7 @@ carries over from `sim-lock.sh`.
 - The devices add `ScratchDirectoryCase`, for what needs no process, and `DevicesCase`, which runs
   the real client and wrapper on macOS and reads what the command was handed.
 - The sweep's cases are in `test_conformance_sweep`, which reads the same two files through `Docs`.
+  The leases' cases are in `test_conformance_leases` and the drive verbs' in `test_conformance_drive`.
 
 The unmeasurable-idle fallback is decided and final (pango PR #546, 68e6e8af). Its case carries no
 provisional marker, and the file's own text is checked for none.
@@ -49,13 +50,14 @@ from broker.errors import ConfigError, StateError
 from broker.family import Family
 from broker.history import HistoryStore
 from broker.leaf import Admitted, TakeTimeLeaf, Waiting
+from broker.leases import Lease
 from broker.policy import Grant, Measured, Sample, TimedOut, Unmeasurable
 from broker.runner import RunLimits, metered_run
 from broker.scratch import Scratch
 from broker.settings import Config, load_config
 from broker.stateroot import open_root
 from broker.status import status
-from broker.sweep import NoLeases, Sweep
+from broker.sweep import Sweep
 from broker.tests import programs
 from broker.tests.conformance import (
     CLIENT_CHECKS,
@@ -335,6 +337,99 @@ class Docs:
                 return found.group(1)
         raise AssertionError("the verbs have no sweep")
 
+    LEASES = "Leases"
+    LEASE = "A lease"
+
+    @staticmethod
+    def lease_text() -> str:
+        """The prose of the leases' section, on one line."""
+        return flat(section(CLIENT_TEXT, Docs.LEASES))
+
+    @staticmethod
+    def lease_match(pattern: str) -> "re.Match[str]":
+        found = re.search(pattern, Docs.lease_text())
+        assert found is not None, f"the leases' section has nothing like {pattern!r}"
+        return found
+
+    @staticmethod
+    def lease_lock() -> str:
+        """The lock a lease's record is changed under, as a path in the state root."""
+        return Docs.lease_match(r"with the flock on `([^`]+)` held").group(1)
+
+    @staticmethod
+    def lease_lock_wait() -> int:
+        """The seconds a change waits for the lease lock."""
+        return int(Docs.lease_match(r"waits for the lock for up to (\d+) seconds").group(1))
+
+    @staticmethod
+    def lease_live_at_its_deadline() -> bool:
+        """Whether the file says a lease is live at its deadline."""
+        found = Docs.lease_match(r"is live while the time is before its deadline, and is (not )?live at its deadline")
+        return found.group(1) is None
+
+    @staticmethod
+    def lease_file_form() -> str:
+        """The name of a lease's file, with `<device>` where the device's name goes, as the state root's table gives it."""
+        for row in first_table(section(CLIENT_TEXT, "The state root")):
+            if "directory of the leases" in row[1]:
+                return spans(row[1])[0]
+        raise AssertionError("the state root's paths have none for the leases")
+
+    @staticmethod
+    def lease_example() -> Dict[str, Any]:
+        """The record the file gives as an example of a lease."""
+        found = re.search(r"```json\n(.*?)\n```", section(CLIENT_TEXT, Docs.LEASE), re.DOTALL)
+        assert found is not None, "the lease has no example"
+        example: Dict[str, Any] = json.loads(found.group(1))
+        return example
+
+    @staticmethod
+    def verb_row(verb: str) -> List[str]:
+        """The row of "Verbs" for `verb`, `drive start` for one: its usage cell, and what the verb does."""
+        for row in first_table(section(CLIENT_TEXT, "Verbs")):
+            words = span_of(row[0]).split()
+            if (" ".join(words[:2]) if words[0] == protocol.VERB_DRIVE else words[0]) == verb:
+                return row
+        raise AssertionError(f"the verbs have no {verb}")
+
+    @staticmethod
+    def verb_run(verb: str) -> Tuple[str, str]:
+        """The class and the kind of the run that `verb` makes of its command, as its row gives them."""
+        found = re.search(r"as an? (\w+) run of kind `(\w+)`", Docs.verb_row(verb)[1])
+        assert found is not None, f"the row of {verb} does not say what run it makes"
+        return found.group(1), found.group(2)
+
+    @staticmethod
+    def drive_wait() -> int:
+        """The seconds `drive end` waits for a sweep that is running, as its row gives them."""
+        found = re.search(r"waiting up to (\d+) seconds", Docs.verb_row("drive end")[1])
+        assert found is not None, "the row of drive end does not say how long it waits"
+        return int(found.group(1))
+
+    @staticmethod
+    def drive_disposition() -> str:
+        """The disposition the leases' section says a `drive start` gives its lease."""
+        return Docs.lease_match(r"its `disposition` is `(\w+)`").group(1)
+
+    @staticmethod
+    def stdout_lines(verb: str) -> List[str]:
+        """The forms of the lines `verb` prints on stdout, in the order the file gives them, `{name}`s left in."""
+        for row in first_table(section(CLIENT_TEXT, "Lines on stdout")):
+            if f"`{verb}`" in row[0]:
+                return spans(row[1])
+        raise AssertionError(f"the lines on stdout have none for {verb}")
+
+    @staticmethod
+    def not_ended_reasons() -> Tuple[str, str]:
+        """The forms of `{reason}` in the line of a `drive end` that left its lease: no sweep took the lock, a sweep ran."""
+        found = re.search(
+            r"`\{reason\}` of the last line is `([^`]+)` when no sweep took the lock, where `\{seconds\}` is .*? "
+            r"and `([^`]+)` when a sweep ran",
+            flat(section(CLIENT_TEXT, "Lines on stderr")),
+        )
+        assert found is not None, "the lines do not say what {reason} of the last line is"
+        return found.group(1), found.group(2)
+
     @staticmethod
     def root_path(phrase: str) -> str:
         """The path in the state root whose "What it is" cell holds `phrase`."""
@@ -392,6 +487,14 @@ class Docs:
             if phrase in row[1]:
                 return whole_number(row[0])
         raise AssertionError(f"the client protocol's exit codes have no row with {phrase!r}")
+
+    @staticmethod
+    def setting_default(setting: str) -> str:
+        """The "Default" cell of the row of the configuration's table for `setting`, without its code span marks."""
+        for row in first_table(section(CLIENT_TEXT, "The configuration"), len(protocol.CONFIG_KEYS)):
+            if span_of(row[0]) == setting:
+                return row[2].strip("`")
+        raise AssertionError(f"the configuration lists no setting {setting}")
 
     @staticmethod
     def fields(title: str, table: int = 0) -> List[str]:
@@ -532,7 +635,8 @@ LOCK_CHANGES = (
 )
 
 CLIENT_CHANGES = (
-    ("the version", "The protocol's version is 1.", "The protocol's version is 2.", "the version"),
+    ("the version", "The protocol's version is 2.", "The protocol's version is 3.", "the version"),
+    ("the setting version 2 added", "the configuration has the setting `lease_cap_seconds`", "the configuration has the setting `lease_cap`", "changed in version 2"),
     ("a path that joined version 1", "`state/tickets` and `state/history.json`, which the queue keeps", "`state/tickets` and `state/runs.json`, which the queue keeps", "joined in version 1"),
     ("a path lost from those that joined version 1", "`state/tickets` and `state/history.json`, which", "`state/tickets`, which", "joined in version 1"),
     ("an exit code", "| 64 |", "| 65 |", "EXIT_USAGE"),
@@ -545,6 +649,7 @@ CLIENT_CHANGES = (
     ("a verb", "| `status [--json]` |", "| `state [--json]` |", "verb"),
     ("the status verb's option", "`status [--json]`", "`status [--format]`", "status option"),
     ("an option", "[--slots N]", "[--slot N]", "configure option"),
+    ("the lease cap's option", "[--lease-cap-seconds N]", "[--lease-cap N]", "configure option"),
     ("the help flags", "`-h` and `--help`", "`-h` and `--usage`", "help flags"),
     ("the state root's setting", "| `CLAUDE_SIMULATORS_STATE_ROOT` |", "| `CLAUDE_SIM_ROOT` |", "variable"),
     ("the working directory's variable", "| `PWD` |", "| `CWD` |", "variable"),
@@ -563,8 +668,11 @@ CLIENT_CHANGES = (
     ("the classes", "`interactive` or `batch`, and of a kind", "`urgent` or `batch`, and of a kind", "class names"),
     ("the session's variable in its section", "the value of `CLAUDE_CODE_SESSION_ID`", "the value of `SESSION_ID`", "the session's section"),
     ("a setting", "| `min_idle_percent` |", "| `min_idle` |", "setting"),
-    ("a default", "| 90 |", "| 60 |", "default"),
+    ("a default", "| 90 | a whole number of at most 7 digits |", "| 60 | a whole number of at most 7 digits |", "default"),
     ("a range", "at most 7 digits", "at most 6 digits", "largest"),
+    ("the lease cap's default", "| 3600 | a whole number from 60 to 86400 |", "| 7200 | a whole number from 60 to 86400 |", "default"),
+    ("the lease cap's least", "a whole number from 60 to 86400", "a whole number from 30 to 86400", "lease cap range"),
+    ("the lease cap's most", "a whole number from 60 to 86400", "a whole number from 60 to 90000", "lease cap range"),
     ("the slots' default", "`max(3, cores / 4)`", "`max(3, cores / 3)`", "default slots"),
     ("a record field", "| `at` |", "| `time` |", "fields are listed"),
     ("a decision value", "`admit` or `wait`", "`admitted` or `wait`", "the field 'decision'"),
@@ -589,6 +697,20 @@ CLIENT_CHANGES = (
     ("the fields of the load", "an object of `cpu_idle_percent` and `memory_free_percent`", "an object of `cpu_idle` and `memory_free_percent`", "status load"),
     ("a key of the example", "\"ticket\": \"3f9a0c5d7e21\",", "\"holder_ticket\": \"3f9a0c5d7e21\",", "status example"),
     ("a key of a queued ticket in the example", "\"overdue\": false", "\"late\": false", "status example"),
+    ("what the status verb prints", "estimate, the leases, and the last admission decision", "estimate, and the last admission decision", "does not say that it prints the leases"),
+    ("the field of the status object that lists the leases", "| `leases` |", "| `lease_list` |", "status object"),
+    ("a field of a lease in the status object", "| `device`, `ticket`, `session`, `cwd`, `command`, `deadline`, `disposition` |", "| `device`, `ticket`, `session`, `cwd`, `command`, `deadline` |", "status lease"),
+    ("what a lease's record is called among the unreadable", "or `state/leases/{name}.json` for a record", "or `leases/{name}.json` for a record", "status unreadable id"),
+    ("a key of a lease in the status example", "      \"disposition\": \"delete\"", "      \"mode\": \"delete\"", "status example lease"),
+    ("the device of a lease in the status example", "      \"device\": \"claude-sim-9d41c7a2e0b5\",", "      \"device\": \"claude-sim-0000000000aa\",", "its device is not the prefix"),
+    ("the disposition of a lease in the status example", "      \"disposition\": \"delete\"", "      \"disposition\": \"shutdown\"", "its disposition"),
+    ("the name of a lease's record in the status example", "      \"id\": \"state/leases/claude-sim-0a1b2c3d4e5f.json\",", "      \"id\": \"leases/claude-sim-0a1b2c3d4e5f.json\",", "no unreadable record is a lease's"),
+    ("when the status reads the leases", "The leases are read after the gate is let go, and take no lock", "The leases are read with the gate held, and take the lock", "read after the gate is let go"),
+    ("what the status verb changes", "so it changes no ticket's place and no lease", "so it changes no ticket's place", "the verb changes no lease"),
+    ("what the times of the leases are read against", "the times of the tickets, the slots and the leases are read against", "the times of the tickets and the slots are read against", "the times of the leases"),
+    ("the order of the leases", "in the order of the devices' names", "in the order of the files' names", "devices' names"),
+    ("the order of the unreadable records", "and every record in the leases directory that cannot be read as a lease, in that order", "and every record in the leases directory that cannot be read as a lease", "in that order"),
+    ("the records that are never alive", "and for the history and for a lease's record", "and for the history", "not alive for the history"),
     ("the added reason", "after {seconds}s`", "after {seconds} s`", "sample timeout"),
     ("the reason behind the first", "`{ahead} ahead in the queue`", "`{ahead} before it in the queue`", "reason behind"),
     ("the reason when the first waits", "and the first waits: {reason}`", "and the first waits {reason}`", "reason behind the first"),
@@ -651,6 +773,110 @@ CLIENT_CHANGES = (
     ("another event of the sweep log", "| `record unreadable` |", "| `record bad` |", "sweep events"),
     ("the form of the detail of a start", "for `sweep started`, `pid=` and the process id", "for `sweep started`, `process=` and the process id", "sweep log's detail"),
     ("a line of the sweep log's example", "\"detail\": \"pid=41377\"", "\"detail\": \"41377\"", "sweep log example"),
+    ("a path that joined version 2", "`state/leases` and `state/lease.lock`, which the leases keep", "`state/leases` and `state/lease.json`, which the leases keep", "joined in version 2"),
+    ("a path lost from those that joined version 2", "`state/leases` and `state/lease.lock`, which", "`state/leases`, which", "joined in version 2"),
+    ("the leases' directory in the root", "| `state/leases` |", "| `state/lease` |", "root path"),
+    ("the lease lock's path in the root", "| `state/lease.lock` |", "| `state/leases.lock` |", "root path"),
+    ("the lock a lease is changed under", "with the flock on `state/lease.lock` held", "with the flock on `state/leases.lock` held", "leases lock"),
+    ("how long a change waits for the lease lock", "A change waits for the lock for up to 10 seconds", "A change waits for the lock for up to 20 seconds", "leases wait"),
+    ("when a lease is live", "and is not live at its deadline or after it", "and is live at its deadline", "a lease is live before its deadline and not at it"),
+    ("a lease that is not live", "is never made live again", "may be made live again", "a lease that is not live is never made live again"),
+    ("when the time of a change is read", "is read once the lock is held", "is read before the lock is held", "the time of a change is read once the lock is held"),
+    ("how a record is replaced", "A record is replaced whole", "A record is replaced in place", "a record is replaced whole"),
+    ("how many leases a device is given", "A device is given one lease", "A device is given two leases", "a device has one lease"),
+    ("a record that cannot be read as a lease", "and no change touches a record", "and a change may touch a record", "a record that cannot be read is changed by no client"),
+    ("a field of a lease", "| `deadline` |", "| `expires` |", "lease fields"),
+    ("the disposition of a lease", "once the lease is not live: `delete` |", "once the lease is not live: `shutdown` |", "the lease field 'disposition'"),
+    ("a key of the example of a lease", "\"cwd\": \"/work/app\", \"command\"", "\"dir\": \"/work/app\", \"command\"", "lease example"),
+    ("the device of the example of a lease", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"9d41c7a2e0b5\"", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"b81c4e6a09d3\"", "lease example, line 1: its device"),
+    ("what keeps a device from a sweep", ", and no lease that is live names it", "", "a lease that is live keeps a device"),
+    ("what a sweep leaves of a lease that is live", "device of a lease that is live;", "device of a lease that is held;", "the device of a lease that is live is left"),
+    ("what a sweep does with a lease it cannot read", "is left and logged in the same way", "is deleted and logged in the same way", "a device whose lease cannot be read is left and logged"),
+    ("when the leases are read", "and then the leases, before it lists the devices", "and then the leases, after it lists the devices", "the leases are read after the records and before the listing"),
+    ("what a lease that is not live does", "is deleted once its ticket is dead", "is deleted at once", "the device of a lease that is not live is deleted once its ticket is dead"),
+    ("when the time is read", "reads the time after it has read the leases", "reads the time before it has read the leases", "the time is read after the leases"),
+    ("when a lease is read again", "with the lease lock held:", "with no lock held:", "a lease is read again before its device is deleted"),
+    ("what a lease that changed keeps", "it leaves the device and the lease", "it deletes the device and the lease", "a lease that changed keeps its device and its record"),
+    ("what a lease that changed counts as", "counts the deletion among those that did not happen", "counts the deletion among those that happened", "a lease that changed is a deletion that did not happen"),
+    ("when a lease is cleared", "A lease that is not live and whose device is not in", "A lease that is live and whose device is not in", "a lease that is not live is cleared once its device is gone"),
+    ("what a lease is cleared by", "its record is removed with the lease lock held, if it is still", "its record is removed with the lease lock held, whether or not it is still", "a lease is cleared only when it is the record that was read"),
+    ("what keeps a ticket from retirement", ", unless a lease that is live or one that cannot be read names it", "", "a ticket that a lease names is not retired"),
+    ("which records are never cleared", "is never retired or cleared", "is never retired", "a record that cannot be read is never cleared"),
+    ("the reason of a lease", "| `lease past its deadline` |", "| `lease expired` |", "deletion reasons"),
+    ("the reason of the end of a drive", "| `drive end` |", "| `drive ended` |", "deletion reasons"),
+    ("the event of a lease that changed", "| `lease changed` |", "| `lease moved` |", "sweep events"),
+    ("a lease's line of the deletion log's example", "\"reason\": \"lease past its deadline\"", "\"reason\": \"lease expired\"", "deletion log example"),
+    ("a lease's line of the sweep log's example", "\"event\": \"lease changed\"", "\"event\": \"lease moved\"", "sweep log example"),
+    ("a drive verb", "| `drive renew LEASE` |", "| `drive prolong LEASE` |", "verb"),
+    ("the verb that starts a drive", "| `drive start [--] COMMAND [ARGUMENT...]` |", "| `drive begin [--] COMMAND [ARGUMENT...]` |", "verb"),
+    ("the class of the run a drive start makes", "as an interactive run of kind `startup`", "as a batch run of kind `startup`", "the run of drive start"),
+    ("the kind of the run a drive start makes", "interactive run of kind `startup`", "interactive run of kind `boot`", "the run of drive start"),
+    ("the kind of the run the run verb makes", "as a batch run of kind `test`, runs the command", "as a batch run of kind `check`, runs the command", "the run of run"),
+    ("how long a drive end waits for a sweep that is running", "waiting up to 60 seconds for a sweep that is running", "waiting up to 30 seconds for a sweep that is running", "drive end wait"),
+    ("the code of a lease that is not live", "| 89 |", "| 91 |", "EXIT_RECLAIMED"),
+    ("the code of a lease that a drive end left", "| 90 |", "| 91 |", "EXIT_NOT_ENDED"),
+    ("how long a drive end waited for the sweep lock, in its code", "no sweep took the sweep lock in 60 seconds", "no sweep took the sweep lock in 30 seconds", "drive end wait in its code"),
+    ("a line of a drive start", "`device: {device}`, `scratch: {scratch}`", "`device: {device}`, `directory: {scratch}`", "stdout lines"),
+    ("the order of the lines of a drive start", "`device: {device}`, `scratch: {scratch}`, `lease: {lease}`", "`scratch: {scratch}`, `device: {device}`, `lease: {lease}`", "stdout lines"),
+    ("the line of a drive renew", "| `deadline: {deadline}` |", "| `expires: {deadline}` |", "stdout lines"),
+    ("where a drive start's own output is", "and what it wrote comes before them", "and what it wrote comes after them", "what a drive start's command wrote comes before the lines"),
+    ("what the device line is", "`{device}` is the name of the run's device", "`{device}` is the name of the run's ticket", "the device line is the name of the run's device"),
+    ("what the scratch line is", "`{scratch}` is the ticket's scratch directory", "`{scratch}` is the device's scratch directory", "the scratch line is the ticket's scratch directory"),
+    ("what the lease line is", "which is the device's, and `{deadline}`", "which is the ticket's, and `{deadline}`", "the lease line is the name the other verbs take"),
+    ("what the deadline line is", "second the lease runs to, as the lease's record gives it.", "second the lease runs to, as the cap gives it.", "the deadline line is the epoch second the lease runs to"),
+    ("when a drive start prints no line", "another status prints no line, nor does", "another status prints its lines, nor does", "a drive start whose command failed prints no line"),
+    ("when a drive renew prints no line", "nor does a `drive renew` that is refused", "nor does a `drive renew` that is renewed", "a drive renew that is refused prints no line"),
+    ("what a drive end prints on stdout", "and a `drive end` prints none", "and a `drive end` prints its deadline", "a drive end prints none on stdout"),
+    ("the line of a lease that is not live", "`sim-lock: the lease {lease} is not live: its deadline has passed, or none was made`", "`sim-lock: the lease {lease} is not live: its deadline passed, or none was made`", "line not live"),
+    ("the line of a lease that a drive end left", "until the next sweep: {reason}`", "until the next sweep, {reason}`", "line not ended"),
+    ("the reason when no sweep took the lock", "`another sweep held the sweep lock for {seconds}s`", "`another sweep held the lock for {seconds}s`", "reason a drive end left its lease"),
+    ("the reason when a sweep ran", "and `the sweep did not end it` when a", "and `the sweep failed` when a", "reason a drive end left its lease"),
+    ("when a drive start makes its lease", "Once its command has exited 0,", "Once its command has started,", "makes its lease once its command has exited 0"),
+    ("when a drive start makes its lease, against the ticket", "before the client lets the run's", "after the client lets the run's", "before the client lets the ticket go"),
+    ("whose the lease's fields are", "`command` are the ticket's,", "`command` are the run's,", "session, cwd and command are the ticket's"),
+    ("the disposition a drive start gives its lease", "its `disposition` is `delete`,", "its `disposition` is `keep`,", "disposition is the one that deletes"),
+    ("the time the deadline of a new lease counts from", "from the time the client makes it.", "from the time the client reads it.", "deadline is the cap from the time the client makes it"),
+    ("what owns the device until the lease does", "and the lease after.", "and no one after.", "the ticket owns the device until the lease does"),
+    ("what a command that failed leaves", "status leaves no lease, and its device", "status leaves a lease, and its device", "leaves no lease"),
+    ("what a lease holds", "run's slot is free again once its command has ended.", "run's slot is free again once its client has ended.", "a lease holds no slot"),
+    ("what a renewal moves the deadline to", "to the lease cap from now. `drive end`", "to the lease cap from the start. `drive end`", "a renewal moves the deadline to the cap from now"),
+    ("what a drive end makes of its lease", "lease due, by setting its deadline to now, and runs a sweep,", "lease due, by setting its deadline to its cap, and runs a sweep,", "an end makes a live lease due and runs a sweep"),
+    ("what the sweep of a drive end does with the lease", "clears the lease; it exits 0", "keeps the lease; it exits 0", "deletes the device and clears the lease"),
+    ("when a drive end is made", "whichever sweep removed it.", "whichever sweep it ran.", "an end is made when the lease's record is gone"),
+    ("what a lease that a drive end left is", "so no renewal revives it and the next sweep carries out its end.", "so a renewal revives it and the next sweep carries out its end.", "is due and is renewed by no one"),
+    ("whether a drive verb waits for a slot", "Neither verb waits for a slot.", "Each verb waits for a slot.", "neither verb waits for a slot"),
+    ("what a drive verb refuses", "refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no", "refuses a lease that is not live, and a name that no", "is refused in the same way"),
+    ("which verbs start a sweep after their first attempt", "A `run` or a `drive start` starts one after its first attempt to take a slot has ended and what", "A `run` starts one after its first attempt to take a slot has ended and what", "a run and a drive start start a sweep after their first attempt"),
+    ("which verbs start a sweep after their output", "and `status` and `drive renew` start one after their output", "and `status` starts one after its output", "status and a drive renew start one after their output"),
+    ("when a drive verb that finds no live lease starts a sweep", "that finds no live lease starts one after its line on stderr.", "that finds no live lease starts none.", "that finds no live lease starts one after its line"),
+    ("whether a drive end starts a sweep after its own", "which starts none after it.", "which starts one after it.", "a drive end runs a sweep and starts none after it"),
+    ("how the sweep of a drive end waits", "runs waits in the same way.", "runs does not wait.", "the sweep of a drive end waits for the lock as the sweep verb does"),
+    ("the line of a drive start that finds the lease cap not named", "run configure first`", "run configurations first`", "line cap not named"),
+    ("the code of a drive start that finds the lease cap not named", "or a `drive start` found a state root whose configuration does not name the lease cap", "or a `drive start` found a state root whose configuration is odd", "a drive start that finds the lease cap not named"),
+    ("what the row of a drive start says of a root whose cap is not named", "it is refused first (see", "it is waited for (see", "is refused first when the cap is not named"),
+    ("whether a drive start makes its lease on a root whose cap is not named", "and makes no lease there", "and makes its lease there", "a drive start is refused on a root whose configuration is missing or does not name the lease cap"),
+    ("whether a drive renew and a drive end are refused for a cap that is not named", "Neither is refused for a configuration that does not name the lease cap", "Each is refused for a configuration that does not name the lease cap", "neither a drive renew nor a drive end is refused"),
+    ("whether the setting version 2 added is a breaking change", "and that is a breaking change", "and that is an addition", "its addition is a breaking change"),
+    ("how a client of version 2 reads a file of version 1", "as the setting's default", "as an error", "reads a file of version 1 as the setting's default"),
+    ("what configure of version 2 writes", "and `configure` of version 2", "and `configure` of version 1", "configure of version 2 writes it"),
+    ("what a client of version 1 exits with", "and exits 78 naming it", "and exits 79 naming it", "a client of version 1 refuses a file that names the setting"),
+    ("which verbs of a client of version 1 a configured root is closed to", "is closed to every verb", "is closed to every client", "closed to every verb of a client of version 1 but configure"),
+    ("what the configure of a client of version 1 does to a root", "which reads no file and writes the configuration over", "which reads the file and keeps its settings", "the configure of a client of version 1 reads no file"),
+    ("whether a root with no configuration is closed", "A root with no configuration is not closed", "A root with no configuration is closed", "a root with no configuration is not closed"),
+    ("what a client of version 1 does on a root with no configuration", "a client of version 1 runs on it", "a client of version 1 refuses it", "a root with no configuration is not closed"),
+    ("whether a root whose file is of version 1 is closed", "Nor is a root whose file is of version 1", "Nor is a root whose file is of version 2", "a root whose file is of version 1 is not closed either"),
+    ("what the sweep of a client of version 1 reads", "sweep reads no lease", "sweep reads every lease", "the sweep of a client of version 1 reads no lease"),
+    ("what the sweep of a client of version 1 does with a leased device", "so it deletes the device of a dead ticket", "so it keeps the device of a dead ticket", "the sweep of a client of version 1 reads no lease"),
+    ("where a client of version 2 makes a lease", "makes a lease only on a root whose", "makes a lease on any root whose", "makes a lease only on a root whose configuration names the setting"),
+    ("what writes the setting a lease needs", "names the setting, which `configure` of version 2 writes", "names the setting, which `configure` of version 2 reads", "makes a lease only on a root whose configuration names the setting"),
+    ("when a drive start on any other root is refused", "is refused, before it waits for a slot, runs its command or starts a sweep", "is refused, once it has waited for a slot", "refused before it waits for a slot, runs its command or starts a sweep"),
+    ("the code of a drive start on any other root", "and exits 78 with", "and exits 79 with", "that refusal exits with the code of a configuration it cannot use"),
+    ("what the line of a drive start on any other root says", "that says to run `configure` first", "that says to run `configure` later", "that refusal exits with the code of a configuration it cannot use"),
+    ("which sweep gives the reason for the end of a drive", "made due when the sweep that the end runs", "made due when a sweep runs", "when the end's own sweep deletes it"),
+    ("which sweep gives the reason of the deadline for a lease the end made due", "A sweep that gets to the device first", "A sweep that gets to the device second", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
+    ("when that sweep gets to the device", "once the end has made the lease due", "once the end has made the lease live", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
+    ("what that sweep gives", "all the same. The sweep reads", "never. The sweep reads", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
+    ("when the reason for the end of a drive is given", "and the sweep is the one that the end ran", "and the sweep is any sweep", "the deletion log's reason"),
 )  # fmt: skip
 
 
@@ -1688,7 +1914,7 @@ class RecordsCase(ConformanceCase):
         (seen,) = root.tickets().scan()
         self.assertFalse(seen.alive)
         parent = os.path.join("/tmp", os.path.basename(self.dir), "scratch")  # where the ticket's directory would be
-        self.assertEqual(Sweep(root, self.clock, (), NoLeases(), scratch_parent=parent).run(0).code, 0)
+        self.assertEqual(Sweep(root, self.clock, (), root.leases(self.clock), scratch_parent=parent).run(0).code, 0)
         self.assertFalse(os.path.exists(ticket.path))
 
     def test_the_history_has_the_files_fields_and_keeps_the_files_numbers(self) -> None:
@@ -1731,6 +1957,21 @@ class StatusObjectCase(ConformanceCase):
             handle.write("not json")
         with open(os.path.join(root.state_dir, protocol.HISTORY_FILE), "w", encoding="utf-8") as handle:
             handle.write("not json")
+        leases = root.leases(self.clock)
+        deadline = self.clock.now() + 3600
+        leases.write(
+            Lease(
+                device="claude-sim-9d41c7a2e0b5",
+                ticket="9d41c7a2e0b5",
+                session="session-1",
+                cwd="/work/app",
+                command=("xcrun", "simctl", "create"),
+                deadline=deadline,
+                disposition=protocol.DISPOSITION_DELETE,
+            )
+        )
+        with open(os.path.join(leases.directory, "claude-sim-0a1b2c3d4e5f.json"), "w", encoding="utf-8") as handle:
+            handle.write("not json")
         out = io.StringIO()
         status(root, out, self.machine, self.clock, as_json=True)
         data = json.loads(out.getvalue())
@@ -1743,19 +1984,31 @@ class StatusObjectCase(ConformanceCase):
         for what, key, table in (
             ("slot", protocol.STATUS_SLOTS, 1),
             ("queued ticket", protocol.STATUS_QUEUE, 2),
-            ("unreadable record", protocol.STATUS_UNREADABLE, 3),
+            ("lease", protocol.STATUS_LEASES, 3),
+            ("unreadable record", protocol.STATUS_UNREADABLE, 4),
         ):
             self.assertTrue(data[key], f"the object lists no {what}")
             for entry in data[key]:
                 with self.subTest(what=what):
                     self.assertEqual(list(entry), Docs.fields(title, table))
         self.assertEqual(list(data[protocol.STATUS_DECISION]), Docs.fields("The last decision"))
-        self.assertEqual([item[protocol.UNREADABLE_ALIVE] for item in data[protocol.STATUS_UNREADABLE]], [False, False])
-        self.assertIn(protocol.UNREADABLE_HISTORY, Docs.values(title, protocol.TICKET_ID, 3))
+        self.assertEqual(
+            [item[protocol.UNREADABLE_ALIVE] for item in data[protocol.STATUS_UNREADABLE]], [False, False, False]
+        )
+        forms = Docs.values(title, protocol.TICKET_ID, 4)
+        self.assertIn(protocol.UNREADABLE_HISTORY, forms)
+        self.assertIn(protocol.UNREADABLE_LEASE, forms)
         self.assertEqual(
             [item[protocol.TICKET_ID] for item in data[protocol.STATUS_UNREADABLE]],
-            ["0a1b2c3d4e5f", protocol.UNREADABLE_HISTORY],
+            [
+                "0a1b2c3d4e5f",
+                protocol.UNREADABLE_HISTORY,
+                protocol.UNREADABLE_LEASE.format(name="claude-sim-0a1b2c3d4e5f"),
+            ],
         )
+        (leased,) = data[protocol.STATUS_LEASES]
+        self.assertEqual(leased[protocol.LEASE_DEVICE], "claude-sim-9d41c7a2e0b5")
+        self.assertEqual(leased[protocol.LEASE_DEADLINE], deadline)
         waits, passed_over = data[protocol.STATUS_QUEUE]  # the ticket in the order, then the one passed over
         self.assertEqual(waits[protocol.TICKET_ID], waiting.record.id)
         self.assertEqual(passed_over[protocol.TICKET_ID], stale.record.id)

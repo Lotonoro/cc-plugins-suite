@@ -1,11 +1,12 @@
-"""The status verb: the slots, the queue and the load of a state root, as one picture.
+"""The status verb: the slots, the queue, the leases and the load of a state root, as one picture.
 
 Everything the family, the tickets, the history and the last decision hold is read under one hold of
 the gate, so the picture is one moment of the queue and no reader of it sees a record half written.
 The load is sampled before that, outside the gate, since a sample takes a second and nothing but
-the first waiter's own may hold the gate for one. The reasons and the estimates are the core's,
-applied as the first waiter would apply them to the sample taken here: the verb decides nothing and
-writes nothing, so it changes no waiter's place.
+the first waiter's own may hold the gate for one. The leases are read after it, with no lock: they
+are no part of the queue, and a lease's record is replaced whole, so a reader sees the old or the
+new. The reasons and the estimates are the core's, applied as the first waiter would apply them to
+the sample taken here: the verb decides nothing and writes nothing, so it changes no waiter's place.
 
 The text and the JSON are both rendered from one `Report`, so they say the same things. The JSON is
 the contract (`PROTOCOL.md`): each of its objects has the fields of the published `protocol.*_KEYS`
@@ -25,6 +26,7 @@ from broker.clock import Clock, epoch_of_stamp, local_stamp
 from broker.decisions import LastDecision
 from broker.history import History
 from broker.leaf import queue_of
+from broker.leases import Lease, LeaseReading, UnreadableLease
 from broker.machine import MachineAdapter
 from broker.policy import Measured, Queue, Sample, explain
 from broker.stateroot import Root
@@ -102,8 +104,10 @@ class Report:
     load: Load
     slots: Tuple[SlotReport, ...]
     queue: Tuple[TicketReport, ...]
+    leases: Tuple[Lease, ...]
     unreadable: Tuple[UnreadableReport, ...]
     history: Optional[str]
+    unreadable_leases: Tuple[UnreadableLease, ...]
     last: Optional[LastDecision]
 
 
@@ -111,7 +115,8 @@ def status(root: Root, out: TextIO, machine: MachineAdapter, clock: Clock, as_js
     """Prints the state root's status, as text or as the JSON object `PROTOCOL.md` describes."""
     cpu = machine.cpu_idle()
     memory = machine.memory_free()
-    report = _report(root, _read(root, clock), cpu, memory)
+    reading = _read(root, clock)
+    report = _report(root, reading, root.leases(clock).read(), cpu, memory)
     out.write(_json(report) if as_json else _text(report))
 
 
@@ -134,7 +139,7 @@ def _percent(sample: Sample) -> Optional[int]:
     return sample.value if isinstance(sample, Measured) else None
 
 
-def _report(root: Root, reading: Reading, cpu: Sample, memory: Sample) -> Report:
+def _report(root: Root, reading: Reading, leases: LeaseReading, cpu: Sample, memory: Sample) -> Report:
     queue = queue_of(reading.seen, reading.history, reading.held, reading.now)
     records = {found.id: found.record for found in reading.seen if isinstance(found.record, TicketRecord)}
     rows = explain(root.rules(), reading.held, reading.last_start, reading.now, queue, cpu)
@@ -147,12 +152,14 @@ def _report(root: Root, reading: Reading, cpu: Sample, memory: Sample) -> Report
         queue=tuple(
             TicketReport(records[row.ticket.id], row.place, row.reason, row.estimate, row.overdue) for row in rows
         ),
+        leases=leases.held,
         unreadable=tuple(
             UnreadableReport(found.id, found.alive, found.record.reason)
             for found in reading.seen
             if isinstance(found.record, Unreadable)
         ),
         history=reading.history.unreadable,
+        unreadable_leases=leases.unreadable,
         last=reading.last,
     )
 
@@ -194,6 +201,10 @@ def _json(report: Report) -> str:
     unreadable = list(report.unreadable)
     if report.history is not None:
         unreadable.append(UnreadableReport(protocol.UNREADABLE_HISTORY, False, report.history))
+    unreadable.extend(
+        UnreadableReport(protocol.UNREADABLE_LEASE.format(name=record.name), False, record.reason)
+        for record in report.unreadable_leases
+    )
     last = report.last
     data = _object(
         protocol.STATUS_KEYS,
@@ -237,6 +248,21 @@ def _json(report: Report) -> str:
                     },
                 )
                 for item in report.queue
+            ],
+            protocol.STATUS_LEASES: [
+                _object(
+                    protocol.LEASE_KEYS,
+                    {
+                        protocol.LEASE_DEVICE: lease.device,
+                        protocol.LEASE_TICKET: lease.ticket,
+                        protocol.LEASE_SESSION: lease.session,
+                        protocol.LEASE_CWD: lease.cwd,
+                        protocol.LEASE_COMMAND: list(lease.command),
+                        protocol.LEASE_DEADLINE: lease.deadline,
+                        protocol.LEASE_DISPOSITION: lease.disposition,
+                    },
+                )
+                for lease in report.leases
             ],
             protocol.STATUS_UNREADABLE: [
                 _object(
@@ -287,12 +313,15 @@ def _text(report: Report) -> str:
     for slot in report.slots:
         lines.extend(_slot_lines(slot))
     lines.extend(_queue_lines(report))
-    if report.unreadable or report.history is not None:
+    lines.extend(_lease_lines(report))
+    if report.unreadable or report.history is not None or report.unreadable_leases:
         lines.append("unreadable records:")
         for item in report.unreadable:
             lines.append(f"  ticket {_plain(item.id)} {_plain(item.reason)}; {'alive' if item.alive else 'dead'}")
         if report.history is not None:
             lines.append(f"  history {_plain(report.history)}; read as empty")
+        for record in report.unreadable_leases:
+            lines.append(f"  lease {_plain(record.name)} {_plain(record.reason)}; the sweep leaves its device alone")
     lines.append(_decision_line(report.last))
     return "\n".join(lines) + "\n"
 
@@ -335,6 +364,24 @@ def _queue_lines(report: Report) -> List[str]:
             lines.append(f"    waits: {item.reason}")
         else:
             lines.append(f"    waits: {item.reason}; {protocol.estimate_text(item.estimate, item.overdue)}")
+    return lines
+
+
+def _lease_lines(report: Report) -> List[str]:
+    if not report.leases:
+        return ["leases: none"]
+    lines = [f"leases: {len(report.leases)}"]
+    for lease in report.leases:
+        if lease.is_live(report.now):
+            when = f"ends in {protocol.duration_text(lease.deadline - report.now)}"
+        else:
+            when = f"ended {protocol.duration_text(report.now - lease.deadline)} ago"
+        lines.append(
+            f"  lease {lease.device}: {when}, ticket {_plain(lease.ticket)}, "
+            f"session {_plain(lease.session)}, disposition {lease.disposition}"
+        )
+        lines.append(f"    cwd: {_plain(lease.cwd)}")
+        lines.append(f"    command: {_plain(' '.join(lease.command))}")
     return lines
 
 

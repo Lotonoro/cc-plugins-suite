@@ -16,6 +16,11 @@ A client that is given a `Handoff` makes its ticket's scratch directory once the
 admitted, and starts the command in the client's environment with the name its device must bear,
 the prefix, the ticket's identifier and that directory added: the name alone ties whatever device
 the command makes to the ticket, which the sweep reads when the run is gone.
+
+A client that is given an `after` hook calls it once the command has ended and its length is
+recorded, while it still holds the slot's flock and the ticket's: a record it makes there takes over
+from the ticket with the ticket alive until the record is made, so a device is never left with no
+owner between the two.
 """
 
 from __future__ import annotations
@@ -27,12 +32,12 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence
 
 from broker import devices, protocol, wrapper
 from broker.errors import WrapperError
 from broker.scratch import Scratch
-from broker.tickets import Applicant
+from broker.tickets import Applicant, Ticket
 from broker.waiter import GaveUp, Waiter
 
 logger = logging.getLogger(__name__)
@@ -138,6 +143,7 @@ def metered_run(
     limits: RunLimits = RunLimits(),
     python: str = sys.executable,
     handoff: Optional[Handoff] = None,
+    after: Optional[Callable[[Ticket, int], None]] = None,
 ) -> int:
     """Waits for a slot, runs the applicant's command under it, and returns the run's exit status.
 
@@ -145,6 +151,11 @@ def metered_run(
     length recorded, whatever its status, once it is over and before the slot and the ticket are let
     go. With a `handoff` the command is handed its ticket's device name and directory, and a
     directory that cannot be made ends the run before the command starts.
+
+    `after`, when given, is called with the run's ticket and the command's status once the length is
+    recorded, while the slot and the ticket are still held: the one place a client can make a record
+    that takes over from the ticket, with the ticket alive until it is made. A failure of it ends the
+    run with that failure, the descriptors closed, and the command's status is lost.
     """
     with _interrupt_ends_the_process():
         outcome = waiter.wait(applicant)
@@ -154,6 +165,8 @@ def metered_run(
         environment = None if handoff is None else handoff.environment(outcome.ticket.record.id)
         status = run_in_wrapper((outcome.fd, outcome.ticket.fd), applicant.command, limits, python, environment)
         waiter.finish(outcome)
+        if after is not None:
+            after(outcome.ticket, status)
         return status
     finally:
         os.close(outcome.fd)

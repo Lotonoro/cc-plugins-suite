@@ -3,23 +3,29 @@
 A sweep holds the sweep lock, a flock of its own in the state directory that the family's gate has
 nothing to do with, so a slow tool never holds up admission. It reads, in this order, the ticket
 records under the gate and then the leases, and lets the gate go before any tool is called; it lists
-the devices of every tool; the decision of `broker.policy` says which to delete and which tickets to
-retire; and it deletes each device, logging the deletion. If it deleted any, it lists again, and
-retires the dead tickets whose devices are gone from that second listing: the scratch directory
-first, then the record under the gate, so a directory that cannot be removed leaves the record for
-the next sweep to retry from.
+the devices of every tool; the decision of `broker.policy` says which to delete, which leases to
+clear and which tickets to retire; and it deletes each device, logging the deletion. If it deleted
+any, it lists again, and clears the leases that are not live and whose devices are gone from that
+second listing, and then retires the dead tickets whose devices are gone from it too: the scratch
+directory first, then the record under the gate, so a directory that cannot be removed leaves the
+record for the next sweep to retry from.
 
 The order is what keeps a device from outliving its record. A ticket is retired only if it was dead
 when the records were read and its device was absent from a listing taken after that: a run that is
 dead then can make no device any more, and a run alive then keeps its record, whatever it did since.
 The leases come after the records for the same reason: a lease a run made before it died is seen by
-the sweep that sees the run dead.
+the sweep that sees the run dead. The time the decision reads comes after the leases and before the
+lease is read again under its lock, so a renewal that the sweep did not see is a renewal that finds
+its lease past the deadline the sweep acted on.
 
 A listing that fails or times out for any tool ends the sweep, and nothing is deleted, since the
 devices it did not list could be anything. A sweep never fails a command: whatever goes wrong is
 logged and ends the sweep, and the sweep verb's status says which steps did not finish. Each device
 tool is a port (`broker.devicetools`), and so is where the leases are read: a `LeaseSource` says
-which leases there are and whether one is still as the decision found it.
+which leases there are, whether one is still as the decision found it, and clears one that is. The
+lease store is the adapter, and the sweep's own tests give it `FakeLeases`, which keeps the records
+in memory and fails a read or a clear when a case asks, so that the sweep is tried without a
+directory of records.
 """
 
 from __future__ import annotations
@@ -36,8 +42,9 @@ from broker import devices, protocol
 from broker.clock import Clock
 from broker.devicetools import DeviceTool, Failure, Listing
 from broker.errors import BrokerError, StateError
+from broker.leases import Lease, LeaseReading
 from broker.logs import DeletionLog, SweepLog
-from broker.policy import Deletion, Device, Lease, Removal, TicketState, plan_sweep
+from broker.policy import Deletion, Device, Removal, TicketState, plan_sweep
 from broker.stateroot import Root
 from broker.tickets import Seen, Unreadable
 
@@ -50,25 +57,19 @@ _ALL_STEPS = sum(protocol.SWEEP_STEPS)
 
 
 class LeaseSource(Protocol):
-    """Where the sweep reads the leases that keep a device past its ticket."""
+    """Where the sweep reads the leases that keep a device past its ticket, and ends one."""
 
-    def read(self) -> Sequence[Lease]:
-        """Every lease record now."""
+    def read(self) -> LeaseReading:
+        """Every lease record now, and the records that are no lease."""
         ...
 
     def unchanged(self, lease: Lease) -> bool:
         """Whether the lease's record is still the one the decision read, read again under its lock."""
         ...
 
-
-class NoLeases:
-    """The lease source of a broker that keeps no lease: none, so none is ever as a decision found it."""
-
-    def read(self) -> Sequence[Lease]:
-        return ()
-
-    def unchanged(self, lease: Lease) -> bool:
-        return False
+    def clear(self, lease: Lease) -> bool:
+        """Removes the lease's record when it is still the one the decision read; whether it is gone."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -144,32 +145,33 @@ class Sweep:
         self._log = SweepLog(root.state_dir)
         self._notes: List[str] = []
 
-    def run(self, wait_seconds: int) -> Outcome:
+    def run(self, wait_seconds: int, ended: Optional[str] = None) -> Outcome:
         """Sweeps once the sweep lock is held, which it waits up to `wait_seconds` for.
 
-        No failure of the state or of a tool is raised: it is logged, and the outcome says which
-        steps did not finish. Another sweep holding the lock for the whole wait is the outcome that
-        says none ran.
+        `ended` is the device whose lease `drive end` has just made due, so that the log says that
+        its deletion is the end of the drive and no reclaim. No failure of the state or of a tool is
+        raised: it is logged, and the outcome says which steps did not finish. Another sweep holding
+        the lock for the whole wait is the outcome that says none ran.
         """
         self._notes = []
         try:
             with _sweep_lock(self._root.state_dir, self._clock, wait_seconds) as taken:
                 if not taken:
                     return Outcome(protocol.EXIT_SWEEP_NOT_RUN, ())
-                steps = self._sweep()
+                steps = self._sweep(ended)
         except (BrokerError, OSError) as err:
             self._note(protocol.EVENT_FAILED, str(err))
             steps = _ALL_STEPS
         return Outcome(protocol.EXIT_SWEEP + steps if steps else 0, tuple(self._notes))
 
-    def _sweep(self) -> int:
+    def _sweep(self, ended: Optional[str]) -> int:
         states, reasons = self._read_records()
         leases = self._leases.read()
         listing = self._list()
         if isinstance(listing, Failure):
             self._note(protocol.EVENT_LISTING_FAILED, f"{listing.reason}; nothing is deleted")
             return _ALL_STEPS
-        plan = plan_sweep(listing.devices, states, leases, self._clock.now(), self._scratch_parent)
+        plan = plan_sweep(listing.devices, states, leases, self._clock.now(), self._scratch_parent, ended)
         for device in plan.unreadable:
             ticket = devices.ticket_of(device.name)
             assert ticket is not None, "the plan lists only the devices that bear a ticket's name"
@@ -177,16 +179,22 @@ class Sweep:
                 protocol.EVENT_RECORD_UNREADABLE,
                 f"{device.name} is left alone: the record of its ticket {ticket} {reasons.get(ticket, 'cannot be read')}",
             )
+        why = {record.name: record.reason for record in leases.unreadable}
+        for device in plan.unreadable_leases:
+            self._note(
+                protocol.EVENT_RECORD_UNREADABLE,
+                f"{device.name} is left alone: its lease {why.get(device.name, 'cannot be read')}",
+            )
         steps, deleted = self._delete(plan.deletions)
-        removals = plan.removals
+        removals, clearances = plan.removals, plan.clearances
         if deleted:
             again = self._list()
             if isinstance(again, Failure):
                 self._note(protocol.EVENT_LISTING_FAILED, f"{again.reason}; no record is removed")
                 return steps | protocol.STEP_LISTING | protocol.STEP_REMOVALS
-            removals = plan_sweep(
-                again.devices, states, self._leases.read(), self._clock.now(), self._scratch_parent
-            ).removals
+            later = plan_sweep(again.devices, states, self._leases.read(), self._clock.now(), self._scratch_parent)
+            removals, clearances = later.removals, later.clearances
+        steps |= self._clear(clearances)
         return steps | self._remove(removals)
 
     def _read_records(self) -> Tuple[Dict[str, TicketState], Dict[str, str]]:
@@ -238,6 +246,24 @@ class Sweep:
         if before in (protocol.RESULT_FAILED, protocol.RESULT_TIMED_OUT):
             return protocol.DELETION_RETRY
         return deletion.reason
+
+    def _clear(self, leases: Sequence[Lease]) -> int:
+        """Clears each lease that is not live and whose device is gone; returns the step left unfinished, if any."""
+        steps = 0
+        for lease in leases:
+            try:
+                gone = self._leases.clear(lease)
+            except StateError as err:
+                self._note(protocol.EVENT_RECORD_KEPT, f"the lease of {lease.device} stays: {err}")
+                steps |= protocol.STEP_REMOVALS
+                continue
+            if not gone:
+                self._note(
+                    protocol.EVENT_RECORD_KEPT,
+                    f"the lease of {lease.device} stays: it changed after the sweep read it",
+                )
+                steps |= protocol.STEP_REMOVALS
+        return steps
 
     def _remove(self, removals: Sequence[Removal]) -> int:
         """Removes each retired ticket's scratch directory, then the records of those whose directory is gone."""

@@ -82,6 +82,7 @@ class WritesTest(ConfigureCase):
                 "slots": 3,
                 "settle_seconds": 90,
                 "min_idle_percent": 50,
+                "lease_cap_seconds": 3600,
             },
         )
 
@@ -89,6 +90,10 @@ class WritesTest(ConfigureCase):
         self.run_configure(Settings(slots=2, settle_seconds=30))
         data = self.written()
         self.assertEqual((data["slots"], data["settle_seconds"], data["min_idle_percent"]), (2, 30, 50))
+
+    def test_a_lease_cap_is_written_as_given_and_read_back(self) -> None:
+        got = self.run_configure(Settings(lease_cap_seconds=60))
+        self.assertEqual((self.written()["lease_cap_seconds"], got.lease_cap_seconds), (60, 60))
 
     def test_it_returns_the_configuration_it_wrote(self) -> None:
         got = self.run_configure(Settings(min_idle_percent=40))
@@ -145,6 +150,8 @@ class ReadsNothingTest(ConfigureCase):
             Settings(shared=True, max_runs=3, slots=4),
             Settings(settle_seconds=10_000_000),
             Settings(min_idle_percent=1000),
+            Settings(lease_cap_seconds=59),
+            Settings(lease_cap_seconds=86401),
             Settings(family="/tmp/\ud800/lock"),  # no file system takes this name
             Settings(family="/tmp/\udc80/lock"),  # nor one that is a byte of no valid UTF-8
         ):
@@ -324,7 +331,7 @@ class DefaultLockFamilyTest(ConfigureCase):
 class VerifiesTest(ConfigureCase):
     def test_the_configuration_is_read_back_through_the_loader(self) -> None:
         # The file written has 3 slots; a loader that reads back 2 shows the verify step compares.
-        other = LoadedConfig(Config.from_mapping({"slots": 2}, self.root, CORES), configured=True)
+        other = LoadedConfig(Config.from_mapping({"slots": 2}, self.root, CORES), configured=True, lease_cap_named=True)
         loader = mock.Mock(return_value=other)
         with mock.patch("broker.configure.load_config", loader):
             with self.assertRaisesRegex(StateError, "read back"):
@@ -332,10 +339,10 @@ class VerifiesTest(ConfigureCase):
         loader.assert_called_once_with(self.root, CORES)
 
     def test_it_prints_the_family_the_slot_count_and_the_settings(self) -> None:
-        self.run_configure(Settings(slots=2, settle_seconds=30, min_idle_percent=40))
+        self.run_configure(Settings(slots=2, settle_seconds=30, min_idle_percent=40, lease_cap_seconds=120))
         family = os.path.join(self.root, "family", "lock")
         self.assertEqual(
-            self.lines()[:7],
+            self.lines()[:8],
             [
                 f"wrote {self.config_path}",
                 f"family: {family}",
@@ -344,6 +351,7 @@ class VerifiesTest(ConfigureCase):
                 "max runs: 3",
                 "settle seconds: 30",
                 "minimum idle percent: 40",
+                "lease cap seconds: 120",
             ],
         )
 
@@ -357,7 +365,7 @@ class VerifiesTest(ConfigureCase):
         self.run_configure()
         family = os.path.join(self.root, "family", "lock")
         self.assertEqual(
-            self.lines()[7:],
+            self.lines()[8:],
             [
                 "lock files, each opened and tried without blocking:",
                 f"  {family}.gate: opened",
