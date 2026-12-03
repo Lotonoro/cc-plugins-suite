@@ -3,7 +3,7 @@
   "owner": {
     "name": "Lotonoro"
   },
-  "description": "Mods for Claude Code: a prompt-cache countdown with keepalive, a reviewer subagent, and a to-do list the agent keeps for you.",
+  "description": "Mods for Claude Code: a prompt-cache countdown with keepalive, a reviewer subagent, a to-do list the agent keeps for you, and skills that drive iOS simulators and Android emulators through one queue every session shares.",
   "plugins": [
     {
       "name": "cachier",
@@ -19,6 +19,11 @@
       "name": "human-plugin",
       "source": "./mods/human-plugin",
       "description": "A to-do list for the user, kept by the agent and pinned above the prompt until the human marks each item done."
+    },
+    {
+      "name": "simulators",
+      "source": "./mods/simulators",
+      "description": "Skills that build, drive and test an app on an iOS simulator or an Android emulator, and a broker the sessions of one Mac share: one queue, device leases, and a sweep of the devices runs leave behind."
     }
   ]
 }
