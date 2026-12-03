@@ -443,8 +443,8 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
 # What the "Version" section says of the move from version 1 to version 2, sentence by sentence, in the
 # words it says it in: the rule, and the words. The setting and the exit code are the code's. A case in
 # `test_conformance_version` drives each. No client of version 1 is in this tree, so what a statement says
-# of one is driven with the broker's own loader and sweep, given what version 1 had: the settings it
-# listed, and a store that holds no lease.
+# of one is driven with the broker's own loader, writer and sweep, given what version 1 had: the settings
+# it listed and wrote, and a store that holds no lease.
 VERSION_RULES = {
     "the setting is one that version 1's configuration has not, and its addition is a breaking change": (
         f"`{protocol.CHANGED_VERSION_2}`, which version 1's has not, and that is a breaking change."
