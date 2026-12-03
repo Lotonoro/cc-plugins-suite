@@ -12,7 +12,8 @@ another test or of another session has not.
 
 A sweep that a client starts outlives the client, so a test waits for the sweeps its root's clients
 started, by the process ids they noted in the sweep log, before its directories go. The wait asks
-whether each process is there and sends no signal.
+whether each process is there and sends no signal. A client that a test ends while its run still waits
+is ended once it has noted its sweep: a sweep that no note names is one the test cannot wait for.
 
 The directories the runs are handed are the real ones, under `/tmp`, named by tickets of the test's
 own root, which a sweep removes and a test removes when its sweep did not.
@@ -379,11 +380,20 @@ class HungListingCase(SweepProcessCase):
         return took
 
     def seconds_until_the_ticket_line(self) -> float:
-        """Seconds from starting a run, whose slots are all held, to its ticket line; the run is then ended."""
+        """Seconds from starting a run, whose slots are all held, to its ticket line; the run is then ended.
+
+        The client prints its line before it starts its sweep and notes the start, so it is ended once the
+        note is there: one ended between the two leaves a sweep that no note names, which the test cannot
+        wait for, and which writes into the test's root after the root is removed.
+        """
+        noted = len(sweeps_started_in(self.root))
         started = time.monotonic()
         client = self.spawn("run", "--", "/bin/sh", "-c", "exit 0")
         self.read_until(client, TICKET_LINE, within=30.0)
         took = time.monotonic() - started
+        self.assertTrue(
+            wait_until(lambda: len(sweeps_started_in(self.root)) > noted, within=30.0), "the client never noted its sweep"
+        )
         stop_process(client)  # it waits for a slot that nothing frees
         return took
 
