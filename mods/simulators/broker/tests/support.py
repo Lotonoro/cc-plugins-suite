@@ -4,19 +4,24 @@ Every scratch directory is made under `/tmp` and removed when its test ends, so 
 a test builds is its own and never the default `/tmp/pango-sim-test.flock`. No test here starts a
 simulator or an emulator: the machine is `FakeMachine`, and the processes a test starts are
 `sleep`, `sh` and Python stand-ins that this module's helpers kill by the id they were started with.
+The sweeps that a client of a test's root starts are found by the ids the client noted in the sweep
+log, and are waited for, never signalled.
 """
 
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from broker import protocol
 from broker.family import Family
 from broker.policy import Measured, Sample
 
@@ -142,6 +147,60 @@ def hold_in_another_process(case: unittest.TestCase, path: str) -> "subprocess.P
     assert child.stdout is not None
     case.assertEqual(child.stdout.readline().strip(), "held")
     return child
+
+
+def sweeps_started_in(state_root: str) -> List[int]:
+    """The ids of the sweeps that the clients of the state root started, from the notes in its sweep log.
+
+    A line that is no note of a start, or whose id is no process's, is passed over.
+    """
+    path = os.path.join(state_root, protocol.STATE_DIRECTORY, protocol.SWEEP_LOG_FILE)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
+        return []
+    ids = []
+    for line in lines:
+        try:
+            note = json.loads(line)
+            if note["event"] == protocol.EVENT_STARTED and note["detail"].startswith(protocol.DETAIL_PID):
+                pid = int(note["detail"][len(protocol.DETAIL_PID) :])
+                if pid > 0:
+                    ids.append(pid)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return ids
+
+
+def process_exists(pid: int) -> bool:
+    """Whether a process of this id is there, which signal 0 says without signalling the process."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it is there, and another user's
+    return True
+
+
+def wait_for_the_sweeps_of(case: unittest.TestCase, state_root: str, within: float = 10.0) -> None:
+    """Waits until every sweep that a client of the state root started has ended, or fails the test.
+
+    A sweep outlives the client that started it. A test whose root is removed, or whose test ends,
+    while one still runs would find it writing into a directory that is gone, so a test waits first.
+    The wait only asks whether each process is there: it sends no signal, so a sweep that does not
+    end in time is a failure of the test and is left as it is.
+    """
+    pending = sweeps_started_in(state_root)
+    deadline = time.monotonic() + within
+    while True:
+        pending = [pid for pid in pending if process_exists(pid)]
+        if not pending:
+            return
+        if time.monotonic() >= deadline:
+            case.fail(f"a sweep the clients started still runs after {within:g} seconds: process {pending}")
+        time.sleep(0.05)
 
 
 def gate_is_held(family: Family) -> bool:

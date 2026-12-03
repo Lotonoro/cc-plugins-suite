@@ -224,6 +224,7 @@ class Sweep:
                 outcome = protocol.RESULT_TIMED_OUT if result.timed_out else protocol.RESULT_FAILED
                 detail: Optional[str] = result.reason
                 steps |= protocol.STEP_DELETIONS
+                self._notes.append(f"deletion {outcome}: {device.name}: {result.reason}")  # the deletion log has it
             else:
                 outcome, detail = protocol.RESULT_DELETED, None
                 deleted += 1

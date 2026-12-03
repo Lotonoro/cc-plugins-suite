@@ -19,12 +19,19 @@ import unittest
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
-from broker import protocol
+from broker import devices, protocol
+from broker.devicetools import Failure
 from broker.dispatcher import USAGE, DeviceKit, main
+from broker.emulators import Emulators
 from broker.history import HistoryStore
+from broker.policy import Device
 from broker.project import project_of
 from broker.scratch import Scratch
+from broker.simctl import Simctl
 from broker.stateroot import open_root
+from broker.starter import DetachedSweep
+from broker.sweep import NoLeases
+from broker.tests.fake_devices import FakeLeases, FakeTool, SpyStarter
 from broker.tests.process_case import ONLY_ON_MACOS, ROOT
 from broker.tests.programs import EXIT_WITH, LEAVE_A_MARK, WRITE_THE_ENVIRONMENT
 from broker.tests.support import (
@@ -36,7 +43,9 @@ from broker.tests.support import (
     inside,
     scratch_dir,
     starts_like,
+    sweeps_started_in,
     tree,
+    wait_for_the_sweeps_of,
 )
 from broker.tickets import Applicant
 
@@ -56,8 +65,19 @@ class DispatcherCase(unittest.TestCase):
         self.machine = FakeMachine(clock=self.clock)
         self.out = io.StringIO()
         self.err = io.StringIO()
-        self.scratch_parent = os.path.join(self.dir, "scratch")
-        self.kit = DeviceKit(scratch=Scratch(self.scratch_parent))
+        # The directories of the runs are made where a sweep may remove them: under /tmp as /tmp
+        # spells it, whereas `scratch_dir` gives the real path, which is not spelled that way.
+        self.scratch_parent = os.path.join("/tmp", os.path.basename(self.dir), "scratch")
+        self.sims = FakeTool(protocol.TOOL_SIMCTL)
+        self.emulators = FakeTool(protocol.TOOL_EMULATOR)
+        self.leases = FakeLeases()
+        self.starter = SpyStarter(self.out, self.err)
+        self.kit = DeviceKit(
+            scratch=Scratch(self.scratch_parent),
+            tools=(self.emulators, self.sims),
+            leases=self.leases,
+            starter=self.starter,
+        )
 
     def main(self, *argv: str, env: Optional[Dict[str, str]] = None) -> int:
         return main(
@@ -532,6 +552,231 @@ class StatusVerbTest(DispatcherCase):
         json.loads(self.out.getvalue())
 
 
+APPLICANT = Applicant(
+    pid=4242,
+    cwd="/work/app",
+    command=("xcodebuild", "test"),
+    session="session-1",
+    project="/work/app/.git",
+    klass=protocol.CLASS_BATCH,
+    kind=protocol.KIND_TEST,
+)
+
+
+class SweepVerbTest(DispatcherCase):
+    """The sweep verb: one sweep of the state root, waited for, with the status naming what it skipped."""
+
+    def dead_run(self) -> Device:
+        """A dead ticket of the root with a simulator bearing its name and a scratch directory, as a killed run leaves them."""
+        root = open_root(self.root, 12)
+        with root.family().gate():
+            made = root.tickets().create(APPLICANT, self.clock.now())
+        os.close(made.fd)
+        device = Device(protocol.TOOL_SIMCTL, devices.device_name(made.record.id), ("UDID-1",))
+        self.sims.add(device)
+        Scratch(self.scratch_parent).make(made.record.id)
+        return device
+
+    def hold_the_sweep_lock(self) -> None:
+        os.makedirs(os.path.join(self.root, "state"), exist_ok=True)
+        hold_in_another_process(self, os.path.join(self.root, "state", protocol.SWEEP_LOCK_FILE))
+
+    def test_it_deletes_the_devices_of_dead_runs_and_retires_their_tickets_and_exits_0_saying_nothing(self) -> None:
+        self.dead_run()
+        self.assertEqual(self.main("sweep"), 0)
+        self.assertEqual((self.out.getvalue(), self.err.getvalue()), ("", ""))
+        self.assertEqual(self.sims.devices, [])
+        self.assertEqual(os.listdir(os.path.join(self.root, "state", "tickets")), [])
+        self.assertEqual(os.listdir(self.scratch_parent), [])
+        with open(os.path.join(self.root, "state", protocol.DELETION_LOG_FILE), encoding="utf-8") as handle:
+            (line,) = [json.loads(text) for text in handle.read().splitlines()]
+        self.assertEqual((line["result"], line["reason"], line["tool"]), ("deleted", "dead ticket", "simctl"))
+
+    def test_it_exits_with_80_plus_the_steps_it_could_not_finish_and_says_why_on_stderr(self) -> None:
+        device = self.dead_run()
+        self.sims.deletion_failures[device.name] = Failure("exit status 1: Unable to delete")
+        self.assertEqual(self.main("sweep"), protocol.EXIT_SWEEP + protocol.STEP_DELETIONS)
+        self.assertEqual(
+            self.err_lines(), [f"sim-lock: sweep: deletion failed: {device.name}: exit status 1: Unable to delete"]
+        )
+        self.sims.listing_failure = Failure("exit status 72: xcrun: error: unable to find utility")
+        self.assertEqual(self.main("sweep"), protocol.EXIT_SWEEP + 7)
+        self.assertEqual(
+            self.err_lines()[1:],
+            ["sim-lock: sweep: listing failed: simctl: exit status 72: xcrun: error: unable to find utility; nothing is deleted"],
+        )
+        self.assertEqual(self.out.getvalue(), "")
+
+    def test_it_exits_with_the_listing_step_and_the_removals_step_when_only_the_second_listing_fails(self) -> None:
+        self.dead_run()
+        failing = Failure("exit status 1")
+        self.sims.during_list = lambda: setattr(self.sims, "listing_failure", failing)
+        self.assertEqual(
+            self.main("sweep"), protocol.EXIT_SWEEP + protocol.STEP_LISTING + protocol.STEP_REMOVALS
+        )
+        self.assertEqual(self.err_lines(), ["sim-lock: sweep: listing failed: simctl: exit status 1; no record is removed"])
+
+    def test_it_exits_88_when_another_sweep_holds_the_lock_the_whole_wait_and_waits_60_seconds_by_the_clock(self) -> None:
+        self.dead_run()
+        self.hold_the_sweep_lock()
+        started = self.clock.time
+        self.assertEqual(self.main("sweep"), protocol.EXIT_SWEEP_NOT_RUN)
+        self.assertGreaterEqual(self.clock.time - started, 60)
+        self.assertLess(self.clock.time - started, 62)
+        self.assertEqual((self.sims.calls, self.err.getvalue()), ([], ""))
+
+    def test_with_no_wait_it_exits_88_at_once_and_says_nothing_when_another_sweep_holds_the_lock(self) -> None:
+        self.dead_run()
+        self.hold_the_sweep_lock()
+        started = self.clock.time
+        self.assertEqual(self.main("sweep", "--no-wait"), protocol.EXIT_SWEEP_NOT_RUN)
+        self.assertEqual(self.clock.time, started)
+        self.assertEqual((self.sims.calls, self.out.getvalue(), self.err.getvalue()), ([], "", ""))
+
+    def test_with_no_wait_it_sweeps_when_the_lock_is_free(self) -> None:
+        self.dead_run()
+        self.assertEqual(self.main("sweep", "--no-wait"), 0)
+        self.assertEqual(self.sims.devices, [])
+
+    def test_it_starts_no_sweep_of_its_own(self) -> None:
+        self.main("sweep")
+        self.assertEqual(self.starter.starts, [])
+
+    def test_it_uses_the_scratch_directories_of_the_parent_the_clients_are_given(self) -> None:
+        device = self.dead_run()
+        other = os.path.join(self.dir, "elsewhere")
+        os.makedirs(other)
+        self.kit = DeviceKit(scratch=Scratch(other), tools=(self.sims,), leases=self.leases, starter=self.starter)
+        self.assertEqual(self.main("sweep"), 0)
+        self.assertEqual(self.sims.deleted(), [device.name])
+        self.assertEqual(len(os.listdir(self.scratch_parent)), 1, "the directory is not in the parent the kit names")
+
+    def test_it_takes_nothing_but_the_no_wait_option(self) -> None:
+        for argv in (["sweep", "extra"], ["sweep", "--bogus"], ["sweep", "--no-wait", "extra"], ["sweep", "--no-wait", "--no-wait"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.main(*argv), protocol.EXIT_USAGE)
+        self.assertFalse(os.path.exists(self.root), "a command line that is wrong is refused before the root is read")
+
+    def test_it_refuses_a_family_other_than_the_roots_and_sweeps_nothing(self) -> None:
+        self.dead_run()
+        self.env[protocol.FAMILY_VARIABLE] = os.path.join(self.dir, "other-lock")
+        self.assertEqual(self.main("sweep"), protocol.EXIT_FAMILY_DISAGREES)
+        self.assertEqual(self.sims.calls, [])
+
+    def test_it_names_the_ignored_knobs_before_anything_else_as_every_verb_does(self) -> None:
+        self.env["SIM_LOCK_POLL"] = "1"
+        self.assertEqual(self.main("sweep"), 0)
+        self.assertTrue(self.err_lines()[0].startswith("sim-lock: ignoring SIM_LOCK_POLL"))
+
+    def test_it_reads_the_leases_through_the_kit(self) -> None:
+        self.main("sweep")
+        self.assertEqual(self.leases.reads, 1)
+
+
+class SweepStartTest(DispatcherCase):
+    """Which verbs start a sweep, and when: after their first output, and never before it."""
+
+    def hold_every_slot(self) -> None:
+        os.makedirs(os.path.dirname(self.family))
+        for slot in range(3):
+            hold_in_another_process(self, self.family if slot == 0 else f"{self.family}.{slot}")
+
+    def test_status_starts_one_once_its_output_is_whole(self) -> None:
+        self.assertEqual(self.main("status"), 0)
+        (start,) = self.starter.starts
+        self.assertEqual((start.state_root, start.environ), (self.root, self.env))
+        self.assertEqual(start.out, self.out.getvalue())
+        self.assertTrue(start.out.endswith("last decision: none recorded yet\n"))
+
+    def test_status_json_starts_one_too(self) -> None:
+        self.assertEqual(self.main("status", "--json"), 0)
+        (start,) = self.starter.starts
+        json.loads(start.out)
+
+    def test_the_state_root_it_is_started_for_is_the_one_the_client_resolved_from_its_environment(self) -> None:
+        home = os.path.join(self.dir, "home")
+        os.makedirs(home)
+        self.main("status", env={"HOME": home})
+        (start,) = self.starter.starts
+        self.assertEqual(start.state_root, os.path.join(home, "Library", "Application Support", "claude-simulators"))
+
+    def test_a_status_that_fails_starts_none(self) -> None:
+        os.makedirs(self.root)
+        with open(os.path.join(self.root, "config.json"), "w", encoding="utf-8") as handle:
+            handle.write('{"slots": 0}')
+        self.assertEqual(self.main("status"), protocol.EXIT_CONFIG)
+        self.assertEqual(self.starter.starts, [])
+
+    def test_a_status_of_a_family_the_root_does_not_have_starts_none(self) -> None:
+        self.env[protocol.FAMILY_VARIABLE] = os.path.join(self.dir, "other-lock")
+        self.assertEqual(self.main("status"), protocol.EXIT_FAMILY_DISAGREES)
+        self.assertEqual(self.starter.starts, [])
+
+    def test_configure_help_and_a_wrong_command_line_start_none(self) -> None:
+        self.main("configure", "--slots", "2")
+        self.main("help")
+        self.main("launch")
+        self.main("status", "extra")
+        self.assertEqual(self.starter.starts, [])
+
+    def test_a_run_that_waits_starts_one_right_after_its_ticket_line_and_before_it_gives_up(self) -> None:
+        self.hold_every_slot()
+        self.assertEqual(self.main("run", "--", *self.python(EXIT_WITH, "0")), protocol.EXIT_TIMEOUT)
+        (start,) = self.starter.starts
+        self.assertEqual((start.state_root, start.environ), (self.root, self.env))
+        self.assertRegex(start.err.splitlines()[-1], r"^sim-lock: ticket [0-9a-f]{12}: place 1, ")
+        self.assertIn("gave up after 3600s", self.err.getvalue())
+        self.assertEqual(self.clock.sleeps[0], 10)  # the first sleep came after the start
+
+    @ON_MACOS
+    def test_a_run_that_is_admitted_at_once_starts_one_before_its_command_runs(self) -> None:
+        mark = os.path.join(self.dir, "mark")
+        before_the_command: List[bool] = []
+
+        class Marking(SpyStarter):
+            def start(self, root: Any, environ: Any) -> None:
+                before_the_command.append(os.path.exists(mark))
+                super().start(root, environ)
+
+        self.kit = DeviceKit(
+            scratch=Scratch(self.scratch_parent), tools=(self.sims,), leases=self.leases, starter=Marking(self.out, self.err)
+        )
+        self.assertEqual(self.main("run", "--", *self.python(LEAVE_A_MARK, "ran", mark)), 0)
+        self.assertEqual(before_the_command, [False])
+        self.assertTrue(os.path.exists(mark))
+        self.assertEqual(self.err.getvalue(), "")
+
+    @ON_MACOS
+    def test_a_run_whose_command_cannot_be_started_still_started_its_sweep_once(self) -> None:
+        self.assertEqual(self.main("run", "--", "/nonexistent/command"), protocol.EXIT_NOT_FOUND)
+        self.assertEqual(len(self.starter.starts), 1)
+
+    def test_a_run_that_is_refused_before_it_waits_starts_none(self) -> None:
+        self.env[protocol.FAMILY_VARIABLE] = os.path.join(self.dir, "other-lock")
+        self.assertEqual(self.main("run", "--", *self.python(EXIT_WITH, "0")), protocol.EXIT_FAMILY_DISAGREES)
+        self.assertEqual(self.starter.starts, [])
+
+
+class KitTest(unittest.TestCase):
+    def test_a_kit_that_is_given_only_a_scratch_directory_has_no_tool_no_lease_and_starts_no_sweep(self) -> None:
+        kit = DeviceKit(scratch=Scratch("/tmp"))
+        self.assertEqual(kit.tools, ())
+        self.assertEqual(kit.leases.read(), ())
+        self.assertIsNone(kit.starter.start(open_root(os.path.join(scratch_dir(self), "root"), cores=1), {}))
+
+    def test_the_entry_gives_the_real_tools_the_real_starter_and_the_clients_scratch_parent(self) -> None:
+        from broker import dispatcher
+
+        with mock.patch.object(dispatcher, "main", return_value=0) as main_spy:
+            self.assertEqual(dispatcher.entry(), 0)
+        kit = main_spy.call_args.args[-1]
+        self.assertEqual({type(tool) for tool in kit.tools}, {Emulators, Simctl})
+        self.assertEqual({tool.tool for tool in kit.tools}, set(protocol.TOOLS))
+        self.assertIsInstance(kit.starter, DetachedSweep)
+        self.assertIsInstance(kit.leases, NoLeases)
+        self.assertEqual(kit.scratch.parent, protocol.SCRATCH_PARENT)
+
+
 class ErrorsTest(DispatcherCase):
     def test_no_verb_is_a_usage_error_with_the_usage(self) -> None:
         self.assertEqual(self.main(), protocol.EXIT_USAGE)
@@ -577,13 +822,18 @@ class ErrorsTest(DispatcherCase):
         self.assertEqual(self.err.getvalue(), "")
 
     def test_the_usage_names_every_verb_and_every_option_of_the_configure_verb(self) -> None:
-        for verb in (protocol.VERB_RUN, protocol.VERB_CONFIGURE, protocol.VERB_STATUS):
+        for verb in (protocol.VERB_RUN, protocol.VERB_CONFIGURE, protocol.VERB_STATUS, protocol.VERB_SWEEP):
             self.assertIn(verb, USAGE)
         for key in protocol.CONFIG_KEYS:
             self.assertIn("--" + key.replace("_", "-"), USAGE)
 
     def test_the_usage_names_the_status_verbs_json_option(self) -> None:
         self.assertIn("broker status [--json]", USAGE)
+
+    def test_the_usage_names_the_sweep_verbs_option_and_what_its_status_says(self) -> None:
+        self.assertIn("broker sweep [--no-wait]", USAGE)
+        self.assertIn(f"{protocol.EXIT_SWEEP}", USAGE)
+        self.assertIn(f"{protocol.EXIT_SWEEP_NOT_RUN}", USAGE)
 
     def test_the_usage_names_the_state_root_setting(self) -> None:
         self.assertIn(protocol.STATE_ROOT_SETTING, USAGE)
@@ -768,18 +1018,35 @@ class ErrorsTest(DispatcherCase):
         self.assertIn("last-decision.json", self.err_lines()[0])
 
 
+FAILS_AT_ONCE = "#!/bin/sh\necho 'stand-in: not for use in a test' >&2\nexit 70\n"
+
+
 class EntryPointTest(unittest.TestCase):
     """The process entry, run for real: the process's own environment and streams and exit status.
 
     The environment is built whole, so a `SIM_LOCK_*` or a state root in the developer's shell
     cannot reach it. The real `iostat` runs, so the root's minimum idle is 0, which any reading
     meets, and a run does not wait on whatever else the machine is doing.
+
+    A run and a status start a sweep in a process that outlives the client, which runs the real
+    adapters. The directory of stand-ins for `xcrun` and `ps`, each of which fails at once, is first
+    on the client's path, so a sweep lists nothing, deletes nothing and touches no simulator or
+    emulator of the machine. A test waits for the sweeps its root's clients started, by the process
+    ids they noted in the sweep log, before its directories are removed.
     """
 
     def setUp(self) -> None:
         self.dir = scratch_dir(self)
         self.root = os.path.join(self.dir, "root")
+        self.tools = os.path.join(self.dir, "tools")
+        os.makedirs(self.tools)
+        for name in ("xcrun", "ps"):
+            path = os.path.join(self.tools, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(FAILS_AT_ONCE)
+            os.chmod(path, 0o755)
         self.addCleanup(self.remove_scratch_directories)
+        self.addCleanup(wait_for_the_sweeps_of, self, self.root)  # runs first: cleanups run last in, first out
 
     def remove_scratch_directories(self) -> None:
         """Removes the directories this test's real runs were handed under /tmp, which no sweep removes here.
@@ -795,7 +1062,7 @@ class EntryPointTest(unittest.TestCase):
 
     def client(self, *argv: str, env: Optional[Dict[str, str]] = None) -> "subprocess.CompletedProcess[str]":
         environment = {
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "PATH": f"{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": self.dir,  # so that a default root, if one were reached, is not the account's
             "PYTHONDONTWRITEBYTECODE": "1",
             protocol.STATE_ROOT_SETTING: self.root,
@@ -867,6 +1134,41 @@ class EntryPointTest(unittest.TestCase):
             read.stdout.splitlines()[-1],
             r"^last decision: admit at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d to slot 0: the checks passed$",
         )
+
+    def sweep_log(self) -> List[Dict[str, Any]]:
+        with open(os.path.join(self.root, "state", protocol.SWEEP_LOG_FILE), encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle.read().splitlines()]
+
+    @ON_MACOS
+    def test_a_run_starts_a_sweep_that_outlives_it_and_notes_its_start_and_why_it_stopped(self) -> None:
+        self.configure()
+        ran = self.client("run", "--", "/bin/sh", "-c", "exit 0")
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "", ""))
+        (pid,) = sweeps_started_in(self.root)
+        wait_for_the_sweeps_of(self, self.root)
+        started, stopped = sorted(self.sweep_log(), key=lambda note: note["event"], reverse=True)
+        self.assertEqual((started["event"], started["detail"]), ("sweep started", f"pid={pid}"))
+        self.assertEqual(
+            (stopped["event"], stopped["detail"]),
+            ("listing failed", "emulator: exit status 70: stand-in: not for use in a test; nothing is deleted"),
+        )
+        (ticket,) = self.tickets()  # the stand-in tools listed nothing, so nothing was judged and nothing removed
+        self.assertTrue(os.path.exists(os.path.join(self.root, "state", "tickets", ticket["id"] + ".json")))
+
+    def test_a_status_starts_a_sweep_too_and_the_clients_streams_hold_only_its_own_output(self) -> None:
+        self.configure()
+        read = self.client("status")
+        self.assertEqual((read.returncode, read.stderr), (0, ""))
+        self.assertEqual(read.stdout.splitlines()[0], f"state root: {self.root}")
+        self.assertEqual(len(sweeps_started_in(self.root)), 1)
+
+    def test_a_sweep_verb_run_for_real_lists_with_the_tools_on_the_clients_path(self) -> None:
+        self.configure()
+        swept = self.client("sweep")
+        self.assertEqual(swept.returncode, 87)  # the first listing failed, so no step was done
+        self.assertEqual(swept.stdout, "")
+        self.assertIn("listing failed", swept.stderr)
+        self.assertEqual(sweeps_started_in(self.root), [], "a sweep verb starts no sweep of its own")
 
     @ON_MACOS
     def test_two_runs_from_one_parent_are_one_session_when_the_environment_names_none(self) -> None:
