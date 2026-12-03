@@ -1,10 +1,12 @@
-"""The sweep's two logs: what each deletion came to, and why a sweep stopped or left something.
+"""The sweep's two logs: what each deletion came to, and what a sweep or the start of one has to say.
 
 Each is a file of JSON objects, one to a line, in the state directory, and keeps its latest lines
-only. A sweep writes them while it holds the sweep lock, so no two writers meet. A line is added by
-replacing the whole file, so a reader sees the log before a line or after it and never half of one.
-A log that cannot be written or read is passed over and never raised: the sweep's work is the
-deletion, and a log that fails must not stop it or fail a command.
+only. A line is added at the end of the file in one write while the log has room, so writers that
+meet, a sweep and the clients that start one, lose no line; once the log is full the file is
+replaced whole, without its oldest line, which a line added at that moment may not survive: the logs
+are for diagnosis, and a lost line there costs nothing a sweep needs. A log that cannot be written
+or read is passed over and never raised: the sweep's work is the deletion, and a log that fails must
+not stop it or fail a command.
 """
 
 from __future__ import annotations
@@ -28,11 +30,27 @@ class _Lines:
 
     def add(self, entry: Dict[str, Any]) -> None:
         """Adds the entry as the last line and drops the oldest lines beyond the number kept."""
+        line = json.dumps(entry) + "\n"
         try:
-            lines = self.read()[-(self._kept - 1) :] if self._kept > 1 else []
-            files.write_whole(self.path, "".join(f"{line}\n" for line in [*lines, json.dumps(entry)]))
+            lines = self.read()
+            if len(lines) < self._kept:
+                self._append(line)
+            else:
+                kept = lines[max(len(lines) - (self._kept - 1), 0) :]
+                files.write_whole(self.path, "".join(f"{text}\n" for text in kept) + line)
         except OSError as err:
             logger.debug("[LOGS] cannot write %s: %s", self.path, err)
+
+    def _append(self, line: str) -> None:
+        """Writes the line at the end of the file, which is made when it is missing, as one write."""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+        try:
+            data = line.encode("utf-8")
+            while data:
+                data = data[os.write(fd, data) :]
+        finally:
+            os.close(fd)
 
     def read(self) -> List[str]:
         """The lines in the order written; none when there is no file yet. Raises OSError otherwise."""
