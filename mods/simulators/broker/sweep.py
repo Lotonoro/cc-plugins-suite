@@ -32,7 +32,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple, Union
 
-from broker import protocol
+from broker import devices, protocol
 from broker.clock import Clock
 from broker.devicetools import DeviceTool, Failure, Listing
 from broker.errors import BrokerError, StateError
@@ -171,7 +171,8 @@ class Sweep:
             return _ALL_STEPS
         plan = plan_sweep(listing.devices, states, leases, self._clock.now(), self._scratch_parent)
         for device in plan.unreadable:
-            ticket = _ticket_of(device)
+            ticket = devices.ticket_of(device.name)
+            assert ticket is not None, "the plan lists only the devices that bear a ticket's name"
             self._note(
                 protocol.EVENT_RECORD_UNREADABLE,
                 f"{device.name} is left alone: the record of its ticket {ticket} {reasons.get(ticket, 'cannot be read')}",
@@ -278,8 +279,3 @@ class Sweep:
     def _note(self, event: str, detail: str) -> None:
         self._log.note(self._clock.now(), event, detail)
         self._notes.append(f"{event}: {detail}")
-
-
-def _ticket_of(device: Device) -> str:
-    """The identifier in the name of a device the decision found to bear a ticket's."""
-    return device.name[len(protocol.DEVICE_PREFIX) :]
