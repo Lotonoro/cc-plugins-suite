@@ -733,7 +733,7 @@ From `M16-1/emulator_first/harness-2`:
 
 The block below is written by `scripts/android-emulator/measure/load_commands.py render --run M17-4` from
 the run it names, which is the run that closes M17; its limit, in `## Limits`, is written by hand. The
-path of 09's pin file in its table, `<home>/.claude/scripts/android-emulator/grpc_audio/emulator-version.txt`,
+path of the emulator version pin file in its table, `<home>/.claude/scripts/android-emulator/grpc_audio/emulator-version.txt`,
 is the one the run read it from, in the main tree of this repository.
 
 <!-- M17:begin -->
@@ -752,13 +752,13 @@ Earlier runs of M17 in this evidence: `M17-1` not measured, reason `report_missi
 | Emulator command line | `/opt/homebrew/share/android-commandlinetools/emulator/emulator -avd aem_m17_20261202075644_17936 -no-window -no-snapshot -no-boot-anim -no-metrics -report-console unix:/private/tmp/aem-17936-d3f422/c.sock -grpc 27231 -grpc-use-token` |
 | uv | requested `uv`, resolved to `<home>/.local/bin/uv` |
 | Installed emulator version | `37.2.12.0` (the first line of `emulator -version`: `Android emulator version 37.2.12.0 (build_id 16428233) (CL:N/A)`) |
-| 09's pin | `37.2.12.0` from `<home>/.claude/scripts/android-emulator/grpc_audio/emulator-version.txt`; the installed version equals it: yes |
+| Emulator version pin | `37.2.12.0` from `<home>/.claude/scripts/android-emulator/grpc_audio/emulator-version.txt`; the installed version equals it: yes |
 | gRPC port | 27231, after 1 start(s) of the emulator; the process listening on it: `[17983]`, the emulator's recorded pid: `17983`, the same: yes |
 | Discovery file | `pid_17983.ini` in `<home>/Library/Caches/TemporaryItems/avd/running`; its keys: `emulator.build, avd.id, emulator.version, port.serial, port.adb, avd.name, avd.dir, cmdline, grpc.token, launcher.dir, grpc.allowlist, grpc.port`; the token's value is withheld |
 | Token equals `~/.emulator_console_auth_token` | no, compared without printing either |
 | Stream length | 120.00 s: given as 120.0 s; sized from M14's recorded instrumented-run duration, 5.893 s, the rule gives 15.79 s |
 | M14's recorded duration | 5.89 s; the instrumentation's start plus the capture's 4 s window: 9.89 s |
-| Startup allowance | 60.00 s for uv and the interpreter and 5.00 s for 09's connect wait: a client has 65.00 s from its start to write its ready line and 190.00 s in all |
+| Startup allowance | 60.00 s for uv and the interpreter and 5.00 s for the client's connect wait: a client has 65.00 s from its start to write its ready line and 190.00 s in all |
 
 | Capture | `am instrument` invocation | Seconds | Bound (s) | Abandoned | Test result | Report | Reading |
 |---|---|---|---|---|---|---|---|
@@ -1188,7 +1188,7 @@ is in the directory of the run it belongs to; the README gives their sizes and S
 each run's window was saved afterwards as `system-log.txt` in the run's directory, from `/usr/bin/log
 show`; the README gives the commands and what each file holds.
 
-- **M17 is not measured, and 08's rule closes it so.** The line the plan requires reads "injectAudio
+- **M17 is not measured, and the harness's closing rule closes it so.** The line that rule requires reads "injectAudio
   delivers a tone to an app's microphone on this emulator, without host audio: not measured". `M17-1`,
   with a stream and a control bound of 15.79 s (twice M14's 5.893 s plus the 4 s window), gave
   `report_missing` for both captures. `M17-2`, given 120 s so that the control's bound would outlast
@@ -1197,7 +1197,7 @@ show`; the README gives the commands and what each file holds.
   only after a recorded diagnosis and a re-run; the diagnosis recorded is in the README (`explore-stream-1`,
   the crash reports and the system log extracts). The harness recorded `M17-2` and `M17-3` as
   `endpoint_failed` with problem `emulator_gone`, which was wrong: the listener check had passed at the
-  start of each run, and 08's `report_missing` covers a capture whose output holds no report. The
+  start of each run, and the harness's `report_missing` covers a capture whose output holds no report. The
   harness now keys such a run `report_missing`. `M17-3` was run under the earlier key, as the re-run of
   `endpoint_failed`. `M17-4`, with the same 120 s, by the harness of the first runs plus the commits
   that changed that key and the render, is the run that closes M17, and the block above is its own: its
@@ -1205,11 +1205,11 @@ show`; the README gives the commands and what each file holds.
   `which` `injected`. `M17-2` and `M17-3` are kept as evidence that the result repeated. No injected
   capture returned a report in any run, so nothing was measured of whether a tone reaches an app's
   recording. The skill's audio route stays the WAV test mode.
-- **The checks made found no defect in how the harness ran 07's capture test or 09's client behind
+- **The checks made found no defect in how the harness ran the capture test or the injection client behind
   the missing reports.** The token came from the discovery file the emulator wrote (`pid_<pid>.ini`, key
   `grpc.token`, not the console's token) and went into the client's environment alone; the process
   listening on the gRPC port was the emulator the harness had recorded, in all four runs; the client,
-  where it ran (`M17-1`, `explore-stream-1`, `M17-4`), wrote the ready and final lines 09 states, and its
+  where it ran (`M17-1`, `explore-stream-1`, `M17-4`), wrote the ready and final lines its contract states, and its
   final status was `UNAVAILABLE`, which the emulator's own end explains. The control capture's
   `am instrument -r` output holds its start block (`INSTRUMENTATION_STATUS_CODE: 1`) and no report in
   the first three runs: the harness abandoned it at its bound in `M17-1`, and it ended with exit status
@@ -1251,11 +1251,11 @@ show`; the README gives the commands and what each file holds.
   was answered and the open completed. They do not show that an app that records the microphone ends
   the emulator, nor what happens from another terminal, so they support no rule of the skill about
   apps that record the microphone. Audio stays validated through files, as the audio ruling says.
-- **The control was not silent.** The plan takes the microphone to deliver zeros unless the emulator
+- **The control was not silent.** The measurement took the microphone to deliver zeros unless the emulator
   starts with `-allow-host-audio`. `M17-4`'s control capture, without `-allow-host-audio` and with no
   stream, reported `peak_level=0.0002` and `frequency_hz=372.95`. `peak_level` is printed to four
   decimals, so the control's largest sample was not zero. What makes it non-zero is not shown by the
-  files. Under 08's rule a control peak above 0 gives `control_not_silent`; `M17-4` did not get to that
+  files. Under the harness's rule a control peak above 0 gives `control_not_silent`; `M17-4` did not get to that
   check, since `report_missing` is judged first.
 - **`injectAudio` ended the emulator on its first call, with no microphone open.** In
   `explore-stream-1`, which opened no microphone on the guest, the emulator was the recorded process
