@@ -65,6 +65,7 @@ class Config:
     max_runs: int
     settle_seconds: int
     min_idle_percent: int
+    lease_cap_seconds: int
 
     @classmethod
     def defaults(
@@ -86,6 +87,7 @@ class Config:
             max_runs=max_runs,
             settle_seconds=protocol.DEFAULT_SETTLE_SECONDS,
             min_idle_percent=protocol.DEFAULT_MIN_IDLE_PERCENT,
+            lease_cap_seconds=protocol.DEFAULT_LEASE_CAP_SECONDS,
         )
 
     @classmethod
@@ -110,6 +112,7 @@ class Config:
             max_runs=max_runs,
             settle_seconds=data.get(protocol.KEY_SETTLE, base.settle_seconds),
             min_idle_percent=data.get(protocol.KEY_MIN_IDLE, base.min_idle_percent),
+            lease_cap_seconds=data.get(protocol.KEY_LEASE_CAP, base.lease_cap_seconds),
         )
         config.validate()
         return config
@@ -182,6 +185,13 @@ class Config:
             protocol.MAX_MIN_IDLE_PERCENT,
             "a whole number of at most 3 digits",
         )
+        _whole(
+            protocol.KEY_LEASE_CAP,
+            self.lease_cap_seconds,
+            protocol.MIN_LEASE_CAP_SECONDS,
+            protocol.MAX_LEASE_CAP_SECONDS,
+            f"a whole number of {protocol.MIN_LEASE_CAP_SECONDS} to {protocol.MAX_LEASE_CAP_SECONDS}",
+        )
 
     @property
     def window(self) -> int:
@@ -199,6 +209,7 @@ class Config:
                     protocol.KEY_SLOTS: self.slots,
                     protocol.KEY_SETTLE: self.settle_seconds,
                     protocol.KEY_MIN_IDLE: self.min_idle_percent,
+                    protocol.KEY_LEASE_CAP: self.lease_cap_seconds,
                 },
                 indent=2,
             )
