@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 import unittest
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from broker.family import Family
 from broker.tests.support import scratch_dir, stop_process
@@ -63,6 +63,7 @@ class ClientCase(unittest.TestCase):
         self.dir = scratch_dir(self)
         self.lock = os.path.join(self.dir, "lock")
         self.state = os.path.join(self.dir, "state")
+        self.scratch = os.path.join(self.dir, "scratch")
         self.program_count = 0
 
     def path(self, name: str) -> str:
@@ -117,12 +118,19 @@ class ClientCase(unittest.TestCase):
         status: int = 0,
         run_limit: int = 0,
         grace: int = 1,
+        env: Optional[Dict[str, str]] = None,
     ) -> "subprocess.Popen[str]":
-        """Starts the stand-in client on this test's family with `command` as the metered command."""
+        """Starts the stand-in client on this test's family with `command` as the metered command.
+
+        The client's environment is this process's, with `env` added; the run's directory is made in
+        this test's own `scratch`.
+        """
         params = dict(
-            lock=self.lock, state=self.state, slots=slots, min_idle=min_idle, poll=poll,
+            lock=self.lock, state=self.state, scratch=self.scratch, slots=slots, min_idle=min_idle, poll=poll,
             timeout=timeout, status=status, run_limit=run_limit, grace=grace,
         )  # fmt: skip
+        environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        environment.update(env or {})
         child = subprocess.Popen(
             [sys.executable, "-m", "broker.tests.client_harness", json.dumps(params), *command],
             cwd=ROOT,
@@ -131,7 +139,7 @@ class ClientCase(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            env=environment,
         )
         self.addCleanup(stop_process, child)
         return child

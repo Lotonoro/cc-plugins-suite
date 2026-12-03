@@ -3,9 +3,9 @@
 A ticket is one JSON record in the state directory's `tickets` directory, named by its identifier
 (`PROTOCOL.md` gives its fields). The process that made it holds an exclusive flock on the record
 for as long as the ticket lives, and hands it to the run's wrapper, so the ticket lives while the
-client or the command does. A ticket whose flock nobody holds is dead. A record is never removed
-here: it is the evidence of what a dead ticket's run owned, and the sweep that follows removes it
-once that is gone.
+client or the command does. A ticket whose flock nobody holds is dead. A record is the evidence of
+what a dead ticket's run owned, so it stays after the ticket dies, and only `remove_dead` removes
+it: the sweep calls that once the run's device is gone.
 
 Making a ticket takes three steps in this order, so that no reader ever sees a ticket whose flock
 is not yet held, and so takes it for dead: the record is written under a temporary name that
@@ -304,6 +304,27 @@ class TicketStore:
             raise StateError(f"cannot read {self.directory}: {err.strerror or err}") from err
         found = [self._look(name) for name in names if name.endswith(protocol.TICKET_SUFFIX) and not name.startswith(".")]
         return [seen for seen in found if seen is not None]
+
+    def remove_dead(self, identifier: str) -> bool:
+        """Removes the record of the ticket `identifier` if its flock is held by nobody.
+
+        True when the record is gone, removed now or before; False when the ticket is alive, whose
+        record stays, or when `identifier` is no identifier, which names no record. The probe is the
+        scan's, so a ticket another reader is probing is not taken for alive. The caller holds the
+        gate, as for every call here. Raises StateError when a dead ticket's record cannot be removed.
+        """
+        if not _IDENTIFIER.fullmatch(identifier):
+            return False
+        path = self._path(identifier)
+        try:
+            if _held(path):
+                return False
+            os.unlink(path)
+        except FileNotFoundError:
+            return True
+        except OSError as err:
+            raise StateError(f"cannot remove {path}: {err.strerror or err}") from err
+        return True
 
     def _look(self, name: str) -> Optional[Seen]:
         identifier = name[: -len(protocol.TICKET_SUFFIX)]
