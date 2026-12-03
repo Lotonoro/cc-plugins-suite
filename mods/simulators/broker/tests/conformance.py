@@ -524,6 +524,8 @@ def check_client_verbs(text: str) -> List[str]:
     if protocol.VERB_STATUS in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_STATUS][0])))
         compare(found, "status option", {o: True for o in options}, {protocol.STATUS_JSON_OPTION: True})
+        if "the leases" not in usage[protocol.VERB_STATUS][1]:
+            found.append("the row of status does not say that it prints the leases")
     if protocol.VERB_SWEEP in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_SWEEP][0])))
         compare(found, "sweep option", {o: True for o in options}, {protocol.SWEEP_NO_WAIT_OPTION: True})
@@ -1159,21 +1161,46 @@ def _keys(found: List[str], what: str, data: object, code: Sequence[str]) -> Non
         found.append(f"status example {what}: its keys are {keys!r}, and the code's {list(code)}")
 
 
+# What the status object's section says of the leases, in the words it says it in: the rule, and the
+# words. A case in `test_conformance` drives each.
+STATUS_RULES = {
+    "the leases are read after the gate is let go and take no lock": (
+        "The leases are read after the gate is let go, and take no lock"
+    ),
+    "the verb changes no lease": "so it changes no ticket's place and no lease",
+    "the times of the leases are read against the time of the reading": (
+        "the times of the tickets, the slots and the leases are read against"
+    ),
+    "the leases are listed in the order of the devices' names": "in the order of the devices' names",
+    "the unreadable records are the tickets', the history and the leases', in that order": (
+        "and every record in the leases directory that cannot be read as a lease, in that order"
+    ),
+    "an unreadable record is not alive for the history or for a lease's record": (
+        "and for the history and for a lease's record"
+    ),
+}
+
+
 def check_client_status(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "The status object")
     parts = tables(block)
-    if len(parts) < 4:
-        raise Missing(f"four tables were expected, and {len(parts)} found")
+    if len(parts) < 5:
+        raise Missing(f"five tables were expected, and {len(parts)} found")
     for what, table, code in (
         ("object", parts[0], protocol.STATUS_KEYS),
         ("slot", parts[1], protocol.SLOT_KEYS),
         ("queued ticket", parts[2], protocol.QUEUE_KEYS),
-        ("unreadable record", parts[3], protocol.UNREADABLE_KEYS),
+        ("lease", parts[3], protocol.LEASE_KEYS),
+        ("unreadable record", parts[4], protocol.UNREADABLE_KEYS),
     ):
         listed = [name for row in table for name in spans(row[0])]
         if listed != list(code):
             found.append(f"status {what}: the file lists {listed}, and the code {list(code)}")
+    prose = flat(block)
+    for rule, words in STATUS_RULES.items():
+        if words not in prose:
+            found.append(f"the status object does not say that {rule}: {words!r}")
     top = {span_of(row[0]): row for row in parts[0]}
     load = top.get(protocol.STATUS_LOAD)
     if load is not None and spans(load[1]) != [*protocol.LOAD_KEYS, "null"]:
@@ -1189,13 +1216,15 @@ def check_client_status(text: str) -> List[str]:
     ):
         if field in queued and spans(queued[field][1]) != wanted:
             found.append(f"status queued {field} says {spans(queued[field][1])}, and the code {wanted}")
-    unreadable = {span_of(row[0]): row for row in parts[3]}
+    unreadable = {span_of(row[0]): row for row in parts[4]}
     alive = unreadable.get(protocol.UNREADABLE_ALIVE)
     if alive is not None and spans(alive[1]) != ["true", "false"]:
         found.append(f"status alive says {spans(alive[1])}, and the code ['true', 'false']")
     identifier = unreadable.get(protocol.TICKET_ID)
-    if identifier is not None and protocol.UNREADABLE_HISTORY not in spans(identifier[1]):
-        found.append(f"status unreadable id does not give {protocol.UNREADABLE_HISTORY!r} for the history")
+    if identifier is not None:
+        for what, form in (("the history", protocol.UNREADABLE_HISTORY), ("a lease's record", protocol.UNREADABLE_LEASE)):
+            if form not in spans(identifier[1]):
+                found.append(f"status unreadable id does not give {form!r} for {what}")
     example = re.search(r"```json\n(.*?)\n```", block, re.DOTALL)
     if example is None:
         raise Missing("the status object has no example")
@@ -1211,6 +1240,7 @@ def check_client_status(text: str) -> List[str]:
     for what, key, code in (
         ("slot", protocol.STATUS_SLOTS, protocol.SLOT_KEYS),
         ("queued ticket", protocol.STATUS_QUEUE, protocol.QUEUE_KEYS),
+        ("lease", protocol.STATUS_LEASES, protocol.LEASE_KEYS),
         ("unreadable record", protocol.STATUS_UNREADABLE, protocol.UNREADABLE_KEYS),
     ):
         shown = members.get(key)
@@ -1222,6 +1252,26 @@ def check_client_status(text: str) -> List[str]:
     for slot in members.get(protocol.STATUS_SLOTS) or []:
         if isinstance(slot, dict) and slot.get(protocol.SLOT_HOLDER) not in protocol.HOLDERS:
             found.append(f"status example holder: {slot.get(protocol.SLOT_HOLDER)!r} is none of {list(protocol.HOLDERS)}")
+    for lease in members.get(protocol.STATUS_LEASES) or []:
+        if isinstance(lease, dict) and lease.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
+            lease.get(protocol.LEASE_TICKET)
+        ):
+            found.append("status example lease: its device is not the prefix and its ticket's identifier")
+        if isinstance(lease, dict) and lease.get(protocol.LEASE_DISPOSITION) not in protocol.DISPOSITIONS:
+            found.append(
+                f"status example lease: its disposition {lease.get(protocol.LEASE_DISPOSITION)!r} is none of {list(protocol.DISPOSITIONS)}"
+            )
+    before, after = protocol.UNREADABLE_LEASE.split("{name}")
+    records = [
+        record.get(protocol.TICKET_ID)
+        for record in members.get(protocol.STATUS_UNREADABLE) or []
+        if isinstance(record, dict)
+    ]
+    if not any(
+        isinstance(record, str) and record.startswith(before) and record.endswith(after) and "/" not in record[len(before) : -len(after)]
+        for record in records
+    ):
+        found.append(f"status example: no unreadable record is a lease's, named {protocol.UNREADABLE_LEASE!r}")
     return found
 
 

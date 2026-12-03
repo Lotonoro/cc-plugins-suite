@@ -225,9 +225,11 @@ class LeaseStore:
     # The readings --------------------------------------------------------------------------------------
 
     def read(self) -> LeaseReading:
-        """Every record now, without the lock: the leases by device, and the records that are none."""
+        """Every record now, without the lock: the leases and the records that are none, each in the
+        order of the device's name, which is not that of the files' names where one name begins the
+        other's: the `-` after it comes before the `.json` that ends it."""
         try:
-            names = sorted(os.listdir(self.directory))
+            names = os.listdir(self.directory)
         except FileNotFoundError:
             return LeaseReading((), ())
         except OSError as err:
@@ -243,6 +245,8 @@ class LeaseStore:
                 held.append(found)
             elif found is not None:  # None: the record was removed since the directory was listed
                 unreadable.append(found)
+        held.sort(key=lambda lease: lease.device)
+        unreadable.sort(key=lambda record: record.name)
         return LeaseReading(tuple(held), tuple(unreadable))
 
     def has(self, device: str) -> bool:

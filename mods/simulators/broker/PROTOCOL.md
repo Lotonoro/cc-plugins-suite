@@ -48,7 +48,7 @@ else, so a command line that is wrong is refused whatever the environment holds.
 | `drive renew LEASE` | moves the deadline of the live lease named LEASE to the lease cap from now and prints it; it waits for no slot, and exits with the code of "Exit codes" for a lease that is not live when no live lease has that name |
 | `drive end LEASE` | makes the live lease named LEASE due and runs a sweep, which deletes the lease's device and clears the lease, waiting up to 60 seconds for a sweep that is running; it waits for no slot, exits 0 when the lease's record is gone afterwards, and otherwise exits with the code of "Exit codes" for a lease that is not live or for one that is still there |
 | `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N] [--lease-cap-seconds N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
-| `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
+| `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, the leases, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
 | `sweep [--no-wait]` | deletes the devices of runs that are over and retires their tickets (see "The sweep"), and returns once a sweep has run; it waits up to 60 seconds for a sweep that is running, and with `--no-wait` it does not wait; it exits with the code of "Exit codes" that names the steps it did not finish |
 | `help` | prints the usage; `-h` and `--help` do the same |
 
@@ -513,17 +513,19 @@ For example, with a lease on the device of a run's ticket:
 One JSON object, indented, and a line end after it. The slots, the tickets, the history and the last
 decision are read together, under one hold of the gate. The load is a sample the verb takes itself
 before that, outside the gate, as a sample takes a second and only the first waiter's may hold the
-gate for one. The verb decides nothing and writes nothing, so it changes no ticket's place.
+gate for one. The leases are read after the gate is let go, and take no lock (see "Leases"). The verb
+decides nothing and writes nothing, so it changes no ticket's place and no lease.
 
 | Field | Value |
 |---|---|
 | `state_root` | the state root's path |
 | `family` | the lock family's path |
-| `now` | the epoch second of the reading, which the times of the tickets and the slots are read against |
+| `now` | the epoch second of the reading, which the times of the tickets, the slots and the leases are read against |
 | `load` | an object of `cpu_idle_percent` and `memory_free_percent`, each a percent, or `null` when it could not be measured |
 | `slots` | every slot of the family's window, in order, each an object of the fields of a slot |
 | `queue` | every ticket that waits for a slot, in the order of the queue, then the tickets that are passed over, the oldest first, each an object of the fields of a queued ticket |
-| `unreadable` | every record in the tickets directory that cannot be read as a ticket, and the history when it cannot be read as one, each an object of the fields of an unreadable record |
+| `leases` | every lease in the leases directory, in the order of the devices' names, each an object of the fields of a lease |
+| `unreadable` | every record in the tickets directory that cannot be read as a ticket, the history when it cannot be read as one, and every record in the leases directory that cannot be read as a lease, in that order, each an object of the fields of an unreadable record |
 | `last_decision` | the last decision, an object of the fields of that record, or `null` when there is none |
 
 The fields of a slot:
@@ -547,18 +549,25 @@ The fields of a queued ticket:
 | `estimate` | the seconds until a slot frees for the ticket, or `null` for no estimate, as for a ticket that is passed over |
 | `overdue` | `true` when the estimate is 0 because the slot the ticket takes is held by a run that is late, and `false` otherwise |
 
+The fields of a lease:
+
+| Field | Value |
+|---|---|
+| `device`, `ticket`, `session`, `cwd`, `command`, `deadline`, `disposition` | the field of the same name in the lease's record |
+
 The fields of an unreadable record:
 
 | Field | Value |
 |---|---|
-| `id` | the record's identifier, which is its file's name without its `.json`, or `state/history.json` for the history |
-| `alive` | `true` when a process holds the record's flock, `false` when none does, and for the history |
+| `id` | the record's identifier, which is its file's name without its `.json`, or `state/history.json` for the history, or `state/leases/{name}.json` for a record of the leases directory, where `{name}` is its file's name without its `.json` |
+| `alive` | `true` when a process holds the record's flock, `false` when none does, and for the history and for a lease's record |
 | `reason` | why the record cannot be read, in words for a reader |
 
 For example, with a run of the broker and a run of `sim-lock.sh` holding two slots, one batch run
-waiting for the CPU, another whose client has stopped polling, a dead record in the tickets directory
-that is not JSON, and a history that is not JSON either (the values are illustrative, and the owner
-records show the machine's local time):
+waiting for the CPU, another whose client has stopped polling, a lease that has an hour to run, a dead
+record in the tickets directory that is not JSON, and a history and a record in the leases directory
+that are not JSON either (the values are illustrative, and the owner records show the machine's local
+time):
 
 ```json
 {
@@ -625,6 +634,17 @@ records show the machine's local time):
       "overdue": false
     }
   ],
+  "leases": [
+    {
+      "device": "claude-sim-9d41c7a2e0b5",
+      "ticket": "9d41c7a2e0b5",
+      "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f",
+      "cwd": "/work/app",
+      "command": ["xcrun", "simctl", "create"],
+      "deadline": 1795719600,
+      "disposition": "delete"
+    }
+  ],
   "unreadable": [
     {
       "id": "0a1b2c3d4e5f",
@@ -633,6 +653,11 @@ records show the machine's local time):
     },
     {
       "id": "state/history.json",
+      "alive": false,
+      "reason": "is not JSON"
+    },
+    {
+      "id": "state/leases/claude-sim-0a1b2c3d4e5f.json",
       "alive": false,
       "reason": "is not JSON"
     }

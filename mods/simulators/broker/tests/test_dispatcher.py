@@ -510,6 +510,7 @@ class StatusVerbTest(DispatcherCase):
                 "  slot 1: free",
                 "  slot 2: free",
                 "queue: empty",
+                "leases: none",
                 "last decision: none recorded yet",
             ],
         )
@@ -1151,6 +1152,7 @@ class EntryPointTest(unittest.TestCase):
                 "  slot 1: free",
                 "  slot 2: free",
                 "queue: empty",
+                "leases: none",
                 "last decision: none recorded yet",
             ],
         )
