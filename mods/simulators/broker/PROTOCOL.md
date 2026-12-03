@@ -216,14 +216,16 @@ devices and its scratch directory whatever has happened since.
 
 The devices come from two tools, which the sweep finds by name on the client's `PATH`.
 `xcrun simctl list devices --json` lists the simulators, and `ps -axww -o pid=,lstart=,command=`
-lists the processes, among them the emulators. An emulator is a process whose command starts with
-`emulator` or `qemu-system-`, by whatever path, and has `-avd` and then the device's name among its
-arguments. A simulator is deleted by `xcrun simctl delete` with the identifier its listing gave it,
-and an emulator by TERM to its process, and KILL if it stays, once its process has been read again
-by its identifier and has the start time and the name it was listed with. An emulator whose process
-has ended, though its parent has not yet collected it, counts as stopped. A call of a tool that
-outlasts its time is killed with its process group and reaped: a listing after 10 seconds and a
-deletion after 60 seconds.
+lists the processes, among them the emulators. An emulator is a process whose command
+starts with a program named `emulator`, or with a program whose name starts with `qemu-system-`,
+by any path that has no space in it, and has `-avd` and then the device's name among its
+arguments. The table shows a command's path and its arguments alike, joined by spaces, so a
+program whose path has a space in it is not found. A simulator is deleted by `xcrun simctl delete`
+with the identifier its listing gave it, and an emulator by TERM to its process, and KILL if it
+stays, once its process has been read again by its identifier and has the start time and the name
+it was listed with. An emulator whose process has ended, though its parent has not yet collected
+it, counts as stopped. A call of a tool that outlasts its time is killed with its process group and
+reaped: a listing after 10 seconds and a deletion after 60 seconds.
 
 A tool that is not there, a listing that fails and a listing that times out each end the sweep before
 it deletes anything, and the sweep log says why: a listing that failed is never read as no devices. A

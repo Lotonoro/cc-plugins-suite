@@ -137,6 +137,44 @@ class ListTest(PsStandIn):
         ).list()
         self.assertEqual(got, Listing(()))
 
+    def test_a_program_whose_name_only_starts_as_the_launchers_does_is_not_the_launcher(self) -> None:
+        got = Emulators(
+            ps=self.table(
+                row(10, f"{SDK}/emulator-check -avd {NAME}"),
+                row(11, f"{SDK}/emulator64-arm -avd {NAME}"),
+                row(12, f"{SDK}/emulator.sh -avd {NAME}"),
+                row(13, f"{SDK}/emulators -avd {NAME}"),
+                row(14, f"emulator-check -avd {NAME}"),
+            )
+        ).list()
+        self.assertEqual(got, Listing(()))
+
+    def test_a_machine_is_found_by_the_start_of_its_name_whatever_comes_after_it(self) -> None:
+        got = Emulators(
+            ps=self.table(
+                row(7, f"{SDK}/qemu/darwin-x86_64/qemu-system-x86_64 -avd {NAME}"),
+                row(8, f"{SDK}/qemu/darwin-aarch64/qemu-system-aarch64 -avd Pixel_8"),
+            )
+        ).list()
+        self.assertEqual(
+            got,
+            Listing(
+                (
+                    Device(protocol.TOOL_EMULATOR, NAME, ("7", STARTED)),
+                    Device(protocol.TOOL_EMULATOR, "Pixel_8", ("8", STARTED)),
+                )
+            ),
+        )
+
+    def test_a_program_with_a_space_in_its_path_is_not_found_because_the_table_shows_its_path_as_arguments(self) -> None:
+        got = Emulators(
+            ps=self.table(
+                row(7, f"/opt/android sdk/emulator/emulator -avd {NAME}"),
+                row(8, f"/opt/android sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd {NAME}"),
+            )
+        ).list()
+        self.assertEqual(got, Listing(()))
+
     def test_every_emulator_of_the_table_is_found_among_other_processes(self) -> None:
         got = Emulators(
             ps=self.table(row(3, "/usr/bin/some thing"), row(4, f"{QEMU} -avd {NAME}"), row(5, "/bin/sleep 1"))
@@ -392,7 +430,13 @@ class SignalTest(PsStandIn):
         self.assertEqual(self.sent, [])
 
     def test_a_process_whose_command_is_no_emulator_of_that_name_is_never_signalled(self) -> None:
-        for command in (f"{QEMU} -avd Pixel_8", "/bin/sleep 60", f"/bin/sh -c emulator -avd {NAME}", f"{QEMU}"):
+        for command in (
+            f"{QEMU} -avd Pixel_8",
+            "/bin/sleep 60",
+            f"/bin/sh -c emulator -avd {NAME}",
+            f"{QEMU}",
+            f"{SDK}/emulator-check -avd {NAME}",
+        ):
             with self.subTest(command=command):
                 got = self.adapter(self.verified(command=command)).delete(self.device())
                 self.assertEqual(got, Failure("process 4242 is not the emulator that was listed"))
