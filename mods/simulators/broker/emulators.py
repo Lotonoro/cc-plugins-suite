@@ -145,7 +145,7 @@ class Emulators:
             return Failure(f"process {pid} is not the emulator that was listed")
         return self._stop(pid, started, device.name)
 
-    def _read(self, pid: int, seconds: float) -> Union[Tuple[str, str], None, Failure]:
+    def _read(self, pid: int, seconds: int) -> Union[Tuple[str, str], None, Failure]:
         """The start time and the command of the process, None when there is no such process, or why it could not be read."""
         result = tools.run([*self.ps, "-p", str(pid), "-ww", "-o", "lstart=,command="], seconds)
         if isinstance(result, tools.Finished) and result.status == 1 and not result.out.strip() and not result.err.strip():
