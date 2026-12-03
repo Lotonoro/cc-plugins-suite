@@ -9,20 +9,23 @@ and the run limit.
 from __future__ import annotations
 
 import errno
+import json
 import os
 import re
 import signal
 import subprocess
 import sys
 import unittest
-from typing import List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from unittest import mock
 
 from broker import protocol
 from broker.decisions import DecisionStore
-from broker.errors import BrokerError
+from broker.errors import BrokerError, ScratchError
 from broker.history import HistoryStore
 from broker.leaf import Admitted
-from broker.runner import RunLimits, SignalForwarder, metered_run, run_in_wrapper
+from broker.runner import Handoff, RunLimits, SignalForwarder, metered_run, run_in_wrapper
+from broker.scratch import Scratch
 from broker.tests import programs
 from broker.tests.process_case import (
     ONLY_ON_MACOS,
@@ -99,24 +102,32 @@ class SignalForwarderTest(unittest.TestCase):
         self.assertEqual(wrapper.sent, [signal.SIGHUP, signal.SIGTERM])
 
 
+def admit(directory: str, applicant: Applicant) -> Admitted:
+    """What a waiter hands over: a slot's descriptor and a granted ticket's, both open."""
+    slot_fd = os.open(os.path.join(directory, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)
+    store = TicketStore(os.path.join(directory, "state"))
+    ticket = store.record_grant(store.create(applicant, EPOCH), 0, EPOCH)
+    return Admitted(slot=0, fd=slot_fd, ticket=ticket)
+
+
+def is_closed(fd: int) -> bool:
+    try:
+        os.fstat(fd)
+    except OSError as err:
+        return err.errno == errno.EBADF
+    return False
+
+
 class MeteredRunTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = scratch_dir(self)
         self.applicant = an_applicant((sys.executable, "-c", "pass"))
 
     def admitted(self) -> Admitted:
-        """What a waiter hands over: a slot's descriptor and a granted ticket's, both open."""
-        slot_fd = os.open(os.path.join(self.dir, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)
-        store = TicketStore(os.path.join(self.dir, "state"))
-        ticket = store.record_grant(store.create(self.applicant, EPOCH), 0, EPOCH)
-        return Admitted(slot=0, fd=slot_fd, ticket=ticket)
+        return admit(self.dir, self.applicant)
 
     def is_closed(self, fd: int) -> bool:
-        try:
-            os.fstat(fd)
-        except OSError as err:
-            return err.errno == errno.EBADF
-        return False
+        return is_closed(fd)
 
     def test_a_wait_that_gave_up_exits_75_and_starts_no_command(self) -> None:
         mark = os.path.join(self.dir, "mark")
@@ -172,6 +183,90 @@ class MeteredRunTest(unittest.TestCase):
         metered_run(StubWaiter(self.admitted()), self.applicant, RunLimits(0, 1))  # type: ignore[arg-type]
         after = [signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
         self.assertEqual(before, after)
+
+
+@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
+class HandoffTest(unittest.TestCase):
+    """What the command of a run is handed: its ticket's device name, prefix and identifier, and a directory."""
+
+    def setUp(self) -> None:
+        self.dir = scratch_dir(self)
+        self.parent = os.path.join(self.dir, "scratch-parent")
+        self.report = os.path.join(self.dir, "report.json")
+        self.client_environment = {"PATH": "/usr/bin:/bin", "KEPT": "yes"}
+        self.applicant = an_applicant(
+            (sys.executable, "-c", programs.WRITE_THE_ENVIRONMENT, self.report, protocol.VARIABLE_SCRATCH)
+        )
+
+    def run_with(self, handoff: Optional[Handoff]) -> Admitted:
+        admitted = admit(self.dir, self.applicant)
+        self.assertEqual(metered_run(StubWaiter(admitted), self.applicant, RunLimits(0, 1), handoff=handoff), 0)  # type: ignore[arg-type]
+        return admitted
+
+    def reported(self) -> Dict[str, Any]:
+        with open(self.report, encoding="utf-8") as handle:
+            data: Dict[str, Any] = json.load(handle)
+        return data
+
+    def handoff(self, parent: Optional[str] = None) -> Handoff:
+        return Handoff(self.client_environment, Scratch(self.parent if parent is None else parent))
+
+    def test_the_command_is_handed_the_device_name_the_prefix_the_ticket_and_its_directory(self) -> None:
+        ticket = self.run_with(self.handoff()).ticket.record.id
+        environment = self.reported()["environment"]
+        self.assertEqual(
+            {name: environment[name] for name in protocol.HANDED_VARIABLES},
+            {
+                protocol.VARIABLE_DEVICE: protocol.DEVICE_PREFIX + ticket,
+                protocol.VARIABLE_DEVICE_PREFIX: protocol.DEVICE_PREFIX,
+                protocol.VARIABLE_TICKET: ticket,
+                protocol.VARIABLE_SCRATCH: os.path.join(self.parent, protocol.DEVICE_PREFIX + ticket),
+            },
+        )
+
+    def test_the_directory_is_there_while_the_command_runs_and_after_it_for_the_sweep_to_remove(self) -> None:
+        ticket = self.run_with(self.handoff()).ticket.record.id
+        self.assertTrue(self.reported()["directory"])
+        self.assertTrue(os.path.isdir(os.path.join(self.parent, protocol.DEVICE_PREFIX + ticket)))
+
+    def test_the_environment_is_the_one_the_client_was_given_and_nothing_of_the_process_s_own(self) -> None:
+        with mock.patch.dict(os.environ, {"ONLY_IN_THE_PROCESS": "leaks"}):
+            self.run_with(self.handoff())
+        environment = self.reported()["environment"]
+        self.assertEqual(environment["KEPT"], "yes")
+        self.assertEqual(environment["PATH"], "/usr/bin:/bin")
+        self.assertNotIn("ONLY_IN_THE_PROCESS", environment)
+        # The interpreter that runs the command adds a locale and a text encoding of its own on macOS.
+        added = set(environment) - set(self.client_environment) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+        self.assertEqual(added, set(protocol.HANDED_VARIABLES))
+
+    def test_with_no_handoff_the_command_runs_in_the_process_s_environment_and_no_directory_is_made(self) -> None:
+        with mock.patch.dict(os.environ, {"ONLY_IN_THE_PROCESS": "seen"}):
+            self.run_with(None)
+        environment = self.reported()["environment"]
+        self.assertEqual(environment["ONLY_IN_THE_PROCESS"], "seen")
+        for name in protocol.HANDED_VARIABLES:
+            self.assertNotIn(name, environment)
+        self.assertFalse(os.path.exists(self.parent))
+
+    def test_a_directory_that_cannot_be_made_stops_the_run_before_the_command_and_closes_the_descriptors(self) -> None:
+        os.makedirs(self.parent)
+        os.chmod(self.parent, 0o500)
+        self.addCleanup(os.chmod, self.parent, 0o700)
+        admitted = admit(self.dir, self.applicant)
+        waiter = StubWaiter(admitted)
+        with self.assertRaises(ScratchError):
+            metered_run(waiter, self.applicant, RunLimits(0, 1), handoff=self.handoff())  # type: ignore[arg-type]
+        self.assertFalse(os.path.exists(self.report), "the command ran")
+        self.assertTrue(is_closed(admitted.fd))
+        self.assertTrue(is_closed(admitted.ticket.fd))
+        self.assertEqual(waiter.finished, [])
+
+    def test_a_wait_that_gave_up_makes_no_directory(self) -> None:
+        waiter = StubWaiter(GaveUp(3600, "all 3 run slots are held"))
+        status = metered_run(waiter, self.applicant, RunLimits(0, 1), handoff=self.handoff())  # type: ignore[arg-type]
+        self.assertEqual(status, protocol.EXIT_TIMEOUT)
+        self.assertFalse(os.path.exists(self.parent))
 
 
 @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)

@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import types
@@ -19,12 +20,13 @@ from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from broker import protocol
-from broker.dispatcher import USAGE, main
+from broker.dispatcher import USAGE, DeviceKit, main
 from broker.history import HistoryStore
 from broker.project import project_of
+from broker.scratch import Scratch
 from broker.stateroot import open_root
 from broker.tests.process_case import ONLY_ON_MACOS, ROOT
-from broker.tests.programs import EXIT_WITH, LEAVE_A_MARK
+from broker.tests.programs import EXIT_WITH, LEAVE_A_MARK, WRITE_THE_ENVIRONMENT
 from broker.tests.support import (
     FakeClock,
     FakeMachine,
@@ -54,6 +56,8 @@ class DispatcherCase(unittest.TestCase):
         self.machine = FakeMachine(clock=self.clock)
         self.out = io.StringIO()
         self.err = io.StringIO()
+        self.scratch_parent = os.path.join(self.dir, "scratch")
+        self.kit = DeviceKit(scratch=Scratch(self.scratch_parent))
 
     def main(self, *argv: str, env: Optional[Dict[str, str]] = None) -> int:
         return main(
@@ -63,6 +67,7 @@ class DispatcherCase(unittest.TestCase):
             err=self.err,
             machine=self.machine,
             clock=self.clock,
+            kit=self.kit,
         )
 
     def python(self, source: str, *args: str) -> List[str]:
@@ -73,6 +78,14 @@ class DispatcherCase(unittest.TestCase):
 
     def err_lines(self) -> List[str]:
         return self.err.getvalue().splitlines()
+
+    def tickets(self) -> List[Dict[str, Any]]:
+        directory = os.path.join(self.root, "state", "tickets")
+        found = []
+        for name in sorted(os.listdir(directory)):
+            with open(os.path.join(directory, name), encoding="utf-8") as handle:
+                found.append(json.load(handle))
+        return found
 
 
 class RoutingTest(DispatcherCase):
@@ -326,14 +339,6 @@ class EnvironmentTest(DispatcherCase):
 class TicketTest(DispatcherCase):
     """What the run verb makes of the run: its ticket's class, kind, session and project, and its history."""
 
-    def tickets(self) -> List[Dict[str, Any]]:
-        directory = os.path.join(self.root, "state", "tickets")
-        found = []
-        for name in sorted(os.listdir(directory)):
-            with open(os.path.join(directory, name), encoding="utf-8") as handle:
-                found.append(json.load(handle))
-        return found
-
     def sessions(self) -> List[str]:
         return [ticket["session"] for ticket in self.tickets()]
 
@@ -402,6 +407,67 @@ class TicketTest(DispatcherCase):
         (grant,) = history.grants
         self.assertEqual((grant.klass, grant.session, grant.project), ("batch", str(os.getppid()), project_of(os.getcwd())))
         self.assertEqual(dict(history.runs), {"test": (0,)})  # the fake clock does not move while the command runs
+
+
+class HandoffTest(DispatcherCase):
+    """What the run verb hands its command: the device's name, the prefix, the ticket and a directory."""
+
+    def reported(self) -> Dict[str, Any]:
+        with open(os.path.join(self.dir, "report.json"), encoding="utf-8") as handle:
+            data: Dict[str, Any] = json.load(handle)
+        return data
+
+    def run_reporting(self) -> None:
+        report = os.path.join(self.dir, "report.json")
+        command = self.python(WRITE_THE_ENVIRONMENT, report, protocol.VARIABLE_SCRATCH)
+        self.assertEqual(self.main("run", "--", *command), 0)
+
+    @ON_MACOS
+    def test_the_command_is_handed_its_tickets_device_name_prefix_identifier_and_directory(self) -> None:
+        self.run_reporting()
+        (ticket,) = self.tickets()
+        environment = self.reported()["environment"]
+        self.assertEqual(environment[protocol.VARIABLE_TICKET], ticket["id"])
+        self.assertEqual(environment[protocol.VARIABLE_DEVICE], protocol.DEVICE_PREFIX + ticket["id"])
+        self.assertEqual(environment[protocol.VARIABLE_DEVICE_PREFIX], protocol.DEVICE_PREFIX)
+        self.assertEqual(
+            environment[protocol.VARIABLE_SCRATCH],
+            os.path.join(self.scratch_parent, protocol.DEVICE_PREFIX + ticket["id"]),
+        )
+        self.assertTrue(self.reported()["directory"])
+
+    @ON_MACOS
+    def test_the_command_starts_in_the_environment_main_was_given_and_not_the_processs_own(self) -> None:
+        self.env["KEPT"] = "yes"
+        with mock.patch.dict(os.environ, {"ONLY_IN_THE_PROCESS": "leaks"}):
+            self.run_reporting()
+        environment = self.reported()["environment"]
+        self.assertEqual(environment["KEPT"], "yes")
+        self.assertEqual(environment[protocol.STATE_ROOT_SETTING], self.root)
+        self.assertNotIn("ONLY_IN_THE_PROCESS", environment)
+
+    @ON_MACOS
+    def test_the_tickets_device_field_stays_null_since_the_name_is_the_registration(self) -> None:
+        self.run_reporting()
+        (ticket,) = self.tickets()
+        self.assertIsNone(ticket["device"])
+
+    @ON_MACOS
+    def test_two_runs_are_handed_two_names_and_two_directories(self) -> None:
+        self.run_reporting()
+        first = self.reported()["environment"]
+        self.run_reporting()
+        second = self.reported()["environment"]
+        for name in (protocol.VARIABLE_DEVICE, protocol.VARIABLE_TICKET, protocol.VARIABLE_SCRATCH):
+            self.assertNotEqual(first[name], second[name])
+        self.assertEqual(len(os.listdir(self.scratch_parent)), 2)
+
+    def test_a_run_that_gave_up_made_no_directory(self) -> None:
+        os.makedirs(os.path.dirname(self.family))
+        for slot in range(3):
+            hold_in_another_process(self, self.family if slot == 0 else f"{self.family}.{slot}")
+        self.assertEqual(self.main("run", "--", *self.python(EXIT_WITH, "0")), protocol.EXIT_TIMEOUT)
+        self.assertFalse(os.path.exists(self.scratch_parent))
 
 
 class StatusVerbTest(DispatcherCase):
@@ -713,6 +779,19 @@ class EntryPointTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = scratch_dir(self)
         self.root = os.path.join(self.dir, "root")
+        self.addCleanup(self.remove_scratch_directories)
+
+    def remove_scratch_directories(self) -> None:
+        """Removes the directories this test's real runs were handed under /tmp, which no sweep removes here.
+
+        Each is named by a ticket of this test's root, so no directory of anyone else's is touched.
+        """
+        if not os.path.isdir(os.path.join(self.root, "state", "tickets")):
+            return
+        for ticket in self.tickets():
+            path = os.path.join(protocol.SCRATCH_PARENT, protocol.DEVICE_PREFIX + ticket["id"])
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
 
     def client(self, *argv: str, env: Optional[Dict[str, str]] = None) -> "subprocess.CompletedProcess[str]":
         environment = {
@@ -803,6 +882,22 @@ class EntryPointTest(unittest.TestCase):
             self.client("run", "--", "/bin/sh", "-c", "exit 0", env={protocol.SESSION_VARIABLE: "abc-123"}).returncode, 0
         )
         self.assertEqual([ticket["session"] for ticket in self.tickets()], ["abc-123"])
+
+    @ON_MACOS
+    def test_a_run_is_handed_a_scratch_directory_under_tmp_of_at_most_63_bytes(self) -> None:
+        self.configure()
+        report = os.path.join(self.dir, "report.json")
+        source = WRITE_THE_ENVIRONMENT
+        ran = self.client("run", "--", sys.executable, "-c", source, report, protocol.VARIABLE_SCRATCH)
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        with open(report, encoding="utf-8") as handle:
+            reported = json.load(handle)
+        scratch = reported["environment"][protocol.VARIABLE_SCRATCH]
+        self.assertRegex(scratch, r"^/tmp/claude-sim-[0-9a-f]{12}$")
+        self.assertLessEqual(len(os.fsencode(scratch)), protocol.SCRATCH_PATH_LIMIT)
+        self.assertTrue(reported["directory"])
+        (ticket,) = self.tickets()
+        self.assertEqual(scratch, "/tmp/" + protocol.DEVICE_PREFIX + ticket["id"])
 
     def test_an_unknown_verb_exits_64_with_the_message_and_the_usage_on_stderr(self) -> None:
         got = self.client("launch")
