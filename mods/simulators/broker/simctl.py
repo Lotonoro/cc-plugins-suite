@@ -19,6 +19,8 @@ from broker.devicetools import Deleted, Failure, Listing, failure_of, refusal
 from broker.policy import Device
 
 COMMAND = ("xcrun", "simctl")
+LIST = ("list", "devices", "--json")
+DELETE = "delete"
 
 
 class Simctl:
@@ -38,7 +40,7 @@ class Simctl:
 
     def list(self) -> Union[Listing, Failure]:
         """Every simulator the tool lists, unavailable ones included, or why it could not."""
-        result = tools.run([*self.command, "list", "devices", "--json"], self.list_seconds)
+        result = tools.run([*self.command, *LIST], self.list_seconds)
         failure = failure_of(result, self.command[0])
         if failure is not None:
             return failure
@@ -54,7 +56,7 @@ class Simctl:
             return Failure(f"refused: {device.name!r} is not a simulator")
         if len(device.handle) != 1 or not device.handle[0] or device.handle[0].startswith("-"):
             return Failure(f"refused: {device.name!r} has no identifier to be deleted by")
-        result = tools.run([*self.command, "delete", device.handle[0]], self.delete_seconds)
+        result = tools.run([*self.command, DELETE, device.handle[0]], self.delete_seconds)
         failure = failure_of(result, self.command[0])
         return Deleted() if failure is None else failure
 

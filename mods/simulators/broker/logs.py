@@ -114,7 +114,8 @@ class DeletionLog:
 
 
 class SweepLog:
-    """What stopped a sweep or left something it meant to end, in a sentence for a reader."""
+    """The start of a sweep, with its process id, and what stopped a sweep or left something it meant to
+    end, in a sentence for a reader."""
 
     def __init__(self, state_dir: str, kept: int = protocol.SWEEP_LOG_KEPT) -> None:
         self._lines = _Lines(state_dir, protocol.SWEEP_LOG_FILE, kept)

@@ -125,9 +125,6 @@ GRANT_PROJECT = "project"
 GRANT_SESSION = "session"
 GRANT_ARRIVED = "arrived"  # when the ticket that was granted arrived
 GRANT_KEYS = (GRANT_AT, GRANT_CLASS, GRANT_PROJECT, GRANT_SESSION, GRANT_ARRIVED)
-# The paths in the state root that joined version 1 as additions, which `PROTOCOL.md`'s "Version"
-# lists: the queue's tickets and its history, neither of which an earlier client reads or writes.
-JOINED_VERSION_1 = (f"{STATE_DIRECTORY}/{TICKETS_DIRECTORY}", f"{STATE_DIRECTORY}/{HISTORY_FILE}")
 # A batch ticket that has waited this many seconds, and has seen an interactive ticket that arrived
 # after it granted a slot, goes ahead of every ticket that has not.
 AGING_SECONDS = 600
@@ -231,6 +228,16 @@ DELETION_LOG_FILE = "deletions.log"
 DELETION_LOG_KEPT = 1000
 SWEEP_LOG_FILE = "sweep.log"
 SWEEP_LOG_KEPT = 200
+# The paths in the state root that joined version 1 as additions, which `PROTOCOL.md`'s "Version"
+# lists: the queue's tickets and its history, and the sweep's lock and its two logs, none of which an
+# earlier client reads or writes.
+JOINED_VERSION_1 = (
+    f"{STATE_DIRECTORY}/{TICKETS_DIRECTORY}",
+    f"{STATE_DIRECTORY}/{HISTORY_FILE}",
+    f"{STATE_DIRECTORY}/{SWEEP_LOCK_FILE}",
+    f"{STATE_DIRECTORY}/{DELETION_LOG_FILE}",
+    f"{STATE_DIRECTORY}/{SWEEP_LOG_FILE}",
+)
 # A line of the deletion log: when the broker started the deletion, what it did, how that ended, to
 # which device of which tool, why, and, for a deletion that did not end well, what the tool said.
 LOG_AT = "at"  # the epoch second

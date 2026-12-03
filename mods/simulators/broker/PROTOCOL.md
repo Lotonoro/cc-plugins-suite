@@ -21,7 +21,8 @@ breaking change, and its migration or drain is decided with that change. A field
 the last decision or to the configuration is one: an earlier client refuses either with a field it
 does not list.
 
-Joined in version 1: `state/tickets` and `state/history.json`, which the queue keeps.
+Joined in version 1: `state/tickets` and `state/history.json`, which the queue keeps, and
+`state/sweep.lock`, `state/deletions.log` and `state/sweep.log`, which the sweep keeps.
 
 ## Verbs
 
@@ -33,11 +34,13 @@ else, so a command line that is wrong is refused whatever the environment holds.
 | `run [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as a batch run of kind `test`, runs the command under it, and exits with the command's status; everything after `run`, or after a `--` that follows it, is the command |
 | `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
 | `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
+| `sweep [--no-wait]` | deletes the devices of runs that are over and retires their tickets (see "The sweep"), and returns once a sweep has run; it waits up to 60 seconds for a sweep that is running, and with `--no-wait` it does not wait; it exits with the code of "Exit codes" that names the steps it did not finish |
 | `help` | prints the usage; `-h` and `--help` do the same |
 
 The options of `configure` are the configuration's settings, each written with `--` and with `-` for
-`_`. The text `configure` prints, and the text `status` prints without `--json`, are for a reader and
-no part of this contract.
+`_`. The text `configure` prints, the text `status` prints without `--json`, and the lines `sweep`
+prints on stderr for what it left undone, are for a reader and no part of this contract; the sweep
+log and the deletion log are the record of the last.
 
 ## The environment
 
@@ -65,6 +68,9 @@ A directory with a configuration and one state directory.
 | `state/last-decision.json` | the last admission decision |
 | `state/tickets` | the directory of the tickets, one `<id>.json` record for each |
 | `state/history.json` | the latest grants and run lengths, which the order and the estimates read |
+| `state/sweep.lock` | the lock that the sweep that is running holds |
+| `state/deletions.log` | the deletions that sweeps started, one JSON object to a line |
+| `state/sweep.log` | what the sweeps, and the clients that started them, had to say, one JSON object to a line |
 
 A root with no configuration runs on the broker's own defaults, its own family included, and says
 so once, before its first waiting line.
@@ -185,6 +191,54 @@ of the same names:
 | `CLAUDE_SIMULATORS_TICKET` | the ticket's identifier |
 | `CLAUDE_SIMULATORS_SCRATCH` | the ticket's scratch directory |
 
+### The sweep
+
+A sweep deletes the devices that runs left behind, and retires a run's ticket once its devices are
+gone. A `run` starts one after its first attempt to take a slot has ended and what the attempt
+printed is out, and `status` starts one after its output. The `sweep` verb runs one and returns when
+it has. A sweep that a client starts is a process of its own, in a session of its own, which the
+client does not wait for and which holds none of the client's streams, slots or tickets, so it
+delays no ticket's line, no slot and no command. A sweep never fails a command: what goes wrong in
+one is logged and ends it, and the status of a command is the command's own.
+
+One sweep runs at a time in a state root: it holds the flock on `state/sweep.lock`. A sweep that a
+client starts tries the lock once, and ends at once when another sweep holds it. The `sweep` verb
+waits for the lock for up to 60 seconds.
+
+A sweep deletes a device only when its name is the prefix and the identifier of a ticket whose record
+is in this state root and whose flock nobody holds. It never deletes a device whose name lacks the
+prefix. It leaves the device of a ticket that is alive; a device whose name has the prefix and
+anything but an identifier after it; the device of a ticket with no record in this state root, which
+is another root's; and the device of a ticket whose record cannot be read, which counts as alive and
+is logged. It reads the records, under the gate, before it lists the devices, and it calls no tool
+while it holds the gate, so a ticket that was alive when the records were read keeps its record, its
+devices and its scratch directory whatever has happened since.
+
+The devices come from two tools, which the sweep finds by name on the client's `PATH`.
+`xcrun simctl list devices --json` lists the simulators, and `ps -axww -o pid=,lstart=,command=`
+lists the processes, among them the emulators. An emulator is a process whose command starts with
+`emulator` or `qemu-system-`, by whatever path, and has `-avd` and then the device's name among its
+arguments. A simulator is deleted by `xcrun simctl delete` with the identifier its listing gave it,
+and an emulator by TERM to its process, and KILL if it stays, once its process has been read again
+by its identifier and has the start time and the name it was listed with. A call of a tool that
+outlasts its time is killed with its process group and reaped: a listing after 10 seconds and a
+deletion after 60 seconds.
+
+A tool that is not there, a listing that fails and a listing that times out each end the sweep before
+it deletes anything, and the sweep log says why: a listing that failed is never read as no devices. A
+deletion that fails or times out leaves the device listed and the record of its ticket in place, and
+the next sweep tries it again.
+
+When a sweep has deleted a device it lists again. A dead ticket none of whose devices is in the
+latest listing is retired: its scratch directory is removed, and then its record, under the gate, if
+its flock is still free. A scratch directory that is not under `/tmp` is never removed. A directory
+under `/tmp` that cannot be removed keeps its ticket's record. A record that cannot be read is never
+retired. Each deletion is logged in `state/deletions.log`, and what else a sweep or the start of one
+has to say in `state/sweep.log` (see "Records").
+
+The `sweep` verb exits 0 when every step finished. "Exit codes" gives its codes for the steps that
+did not finish, and for a sweep that did not run.
+
 ## Exit codes
 
 A client command exits with one of these. A command that itself exits with one of the codes below
@@ -197,6 +251,8 @@ broker's own line on stderr does.
 | 75 | the wait reached the timeout, and the command did not run |
 | 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made |
 | 79 | the family the client was given is not the state root's family, and nothing was run |
+| 81 to 87 | the `sweep` verb ran a sweep, and some of its steps did not finish: 80 plus 1 when a listing failed or timed out, plus 2 when a deletion it meant to make did not happen, and plus 4 when a record or a scratch directory it meant to remove is still there; a sweep that stopped at its first listing, or could not go on at all, finished none of them and exits 87 |
+| 88 | the `sweep` verb ran no sweep, because another sweep held the sweep lock for the whole wait |
 | 124 | the command ran over the run limit and was killed |
 | 126 | starting the command failed with an operating-system error other than a missing file, such as permission denied |
 | 127 | starting the command failed because a file is missing: the command is not found, or the interpreter named on its first line is not |
@@ -249,8 +305,9 @@ at random. A ticket is made under the gate, in three steps that leave no reader 
 is not yet held: the record is written under a temporary name that begins with a dot, its flock is
 taken, and only then is it renamed into place. At each poll the client writes `polled` into the same
 file, under the gate, and when the ticket is granted a slot it writes `slot` and `granted` the same
-way: the whole record, in place, keeping the flock. The broker removes no record in this version: the
-record of a dead ticket stays where it is, so the directory holds one record for each run.
+way: the whole record, in place, keeping the flock. The record of a dead ticket stays where it is
+until a sweep retires it, once the ticket's devices are gone (see "The sweep"), so the directory
+holds one record for each run that has not been retired.
 
 | Field | Value |
 |---|---|
@@ -290,6 +347,65 @@ meets it exit 78, naming the file.
 A length is the seconds from the grant to the end of the command. The client records it when its
 command ends, so a run whose client is gone leaves none, and a client that cannot record one says so
 (see "Lines on stderr") and leaves the command's status as the run's.
+
+### The deletion log, `state/deletions.log`
+
+A file of JSON objects, one to a line, in the order they were written, of which the latest 1000 lines
+are kept. A sweep adds a line for each deletion it starts, whether the deletion ends well or not.
+
+| Field | Value |
+|---|---|
+| `at` | the epoch second the sweep started the deletion |
+| `action` | `delete` |
+| `result` | `deleted`, `failed` or `timed out` |
+| `tool` | `simctl` for a simulator, `emulator` for an emulator |
+| `device` | the device's name |
+| `reason` | why the sweep deleted it: a reason of the next table |
+| `detail` | what the tool said, for a deletion that did not end well, and `null` for one that did |
+
+| Reason | When |
+|---|---|
+| `dead ticket` | the device's ticket was dead when the sweep read the records |
+| `lease past its deadline` | the device's ticket was dead and a lease that kept the device had passed its deadline; a sweep that is given no lease never has this reason |
+| `retry` | the latest line of the log for the device says `failed` or `timed out`, whatever reason it gives; a retry gives this reason in place of the one the device had |
+
+For example, with a simulator deleted at once, and an emulator whose first deletion timed out and
+whose second one ended well:
+
+```json
+{"at": 1795716004, "action": "delete", "result": "deleted", "tool": "simctl", "device": "claude-sim-3f9a0c5d7e21", "reason": "dead ticket", "detail": null}
+{"at": 1795716004, "action": "delete", "result": "timed out", "tool": "emulator", "device": "claude-sim-b81c4e6a09d3", "reason": "dead ticket", "detail": "timed out after 60s"}
+{"at": 1795716131, "action": "delete", "result": "deleted", "tool": "emulator", "device": "claude-sim-b81c4e6a09d3", "reason": "retry", "detail": null}
+```
+
+### The sweep log, `state/sweep.log`
+
+A file of JSON objects, one to a line, in the order they were written, of which the latest 200 lines
+are kept. A client adds a line when it starts a sweep, and a sweep adds one for each thing it has to
+say.
+
+| Field | Value |
+|---|---|
+| `at` | the epoch second of the line |
+| `event` | what the line is about: an event of the next table |
+| `detail` | for `sweep started`, `pid=` and the process id of the sweep the client started; for any other event, a sentence for a reader |
+
+| Event | When |
+|---|---|
+| `sweep started` | a client started a sweep, in a process of its own |
+| `listing failed` | a tool was not there, or its listing failed or timed out, so the sweep went no further; or the listing after the deletions did, so no record was removed |
+| `record unreadable` | a device was left alone because the record of its ticket cannot be read |
+| `lease changed` | a device was left alone because its lease changed after the sweep read it |
+| `scratch directory not removed` | a scratch directory under `/tmp` could not be removed, so its record stays |
+| `record not removed` | a record could not be removed, or its ticket turned out to be alive |
+| `sweep failed` | the sweep could not go on: its lock, the records or the leases could not be used |
+
+For example, with a sweep that a client started, and one that found no listing:
+
+```json
+{"at": 1795716002, "event": "sweep started", "detail": "pid=41377"}
+{"at": 1795716003, "event": "listing failed", "detail": "simctl: timed out after 10s; nothing is deleted"}
+```
 
 ### The status object, `status --json`
 
