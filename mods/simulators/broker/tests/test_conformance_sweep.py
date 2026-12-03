@@ -850,7 +850,7 @@ class ToolsCase(SweepCase):
 
 
 class EmulatorProcessCase(SweepCase, RealProcess):
-    """An emulator is stopped by TERM and then KILL, once its process has been read again and is the one listed."""
+    """An emulator is stopped by TERM and then KILL, each sent once its process has been read again, just before it, and is the one listed."""
 
     def real_sweep(self) -> Outcome:
         adapter = Emulators(delete_seconds=3)
@@ -877,6 +877,26 @@ class EmulatorProcessCase(SweepCase, RealProcess):
         pid = self.started_for(self.ticket(), ignoring_term=True)
         self.assertEqual(self.real_sweep().code, 0)
         self.assertTrue(self.wait_for(lambda: not self.alive(pid)), "the process still runs")
+
+    def test_one_that_stays_after_the_term_is_not_killed_when_the_read_just_before_the_kill_fails(self) -> None:
+        pid = self.started_for(self.ticket(), ignoring_term=True)
+        listed = self.listed(pid)
+        assert listed is not None
+        reads = os.path.join(self.dir, "reads")
+        script = os.path.join(self.dir, "ps-that-fails-after-its-first-read")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(
+                "import os, shutil, sys\n"
+                f"with open({reads!r}, 'a') as handle:\n"
+                "    handle.write('x')\n"
+                f"if os.path.getsize({reads!r}) == 1:\n"
+                "    os.execv(shutil.which('ps'), ['ps', *sys.argv[1:]])\n"
+                "sys.stderr.write('ps: Operation not permitted\\n')\n"
+                "sys.exit(2)\n"
+            )
+        got = Emulators(ps=[sys.executable, script], delete_seconds=3).delete(listed)
+        self.assertIsInstance(got, Failure)
+        self.assertTrue(self.alive(pid), "the process was killed, with no read to show it was the emulator")
 
     def test_one_whose_process_ended_though_its_parent_has_not_collected_it_counts_as_stopped(self) -> None:
         ticket = self.ticket()
