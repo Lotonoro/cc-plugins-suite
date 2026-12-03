@@ -30,7 +30,7 @@ from broker.policy import Device, Lease
 from broker.simctl import Simctl
 from broker.stateroot import open_root
 from broker.sweep import NoLeases, Outcome, Sweep, remove_directory
-from broker.tests.fake_devices import FakeLeases, FakeTool
+from broker.tests.fake_devices import FakeLeases, FakeTool, every_deletion_is_logged
 from broker.tests.support import EPOCH, FakeClock, gate_is_held, hold_in_another_process, scratch_dir, stop_process
 from broker.tickets import Applicant, TicketStore
 
@@ -67,6 +67,14 @@ class SweepCase(unittest.TestCase):
         self.sims = FakeTool(protocol.TOOL_SIMCTL, family=family)
         self.emulators = FakeTool(protocol.TOOL_EMULATOR, family=family)
         self.leases = FakeLeases()
+        self.state_dirs = [self.root.state_dir]  # a test that sweeps another root adds its directory
+        self.log_is_written = True  # the one test that makes the deletion log unwritable says it is not
+        self.addCleanup(self.check_every_deletion_is_logged)  # a cleanup, so that it runs before the directory goes
+
+    def check_every_deletion_is_logged(self) -> None:
+        """Whatever a test is about, each deletion a fake tool was asked for has its line in a deletion log."""
+        if self.log_is_written:
+            every_deletion_is_logged(self, (self.emulators, self.sims), self.state_dirs)
 
     # What the tests build ----------------------------------------------------------------------
 
@@ -563,6 +571,7 @@ class FailuresTest(SweepCase):
         ticket = self.ticket()
         self.sim(ticket)
         os.makedirs(os.path.join(self.root.state_dir, protocol.DELETION_LOG_FILE))  # a directory is in the way
+        self.log_is_written = False
         self.assertEqual(self.sweep().code, 0)
         self.assertEqual((self.sims.devices, self.records()), ([], []))
 

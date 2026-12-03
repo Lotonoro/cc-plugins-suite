@@ -340,6 +340,7 @@ class WhatItDeletesCase(SweepCase):
 
     def test_it_leaves_the_device_of_a_ticket_with_no_record_in_this_state_root_which_is_another_roots(self) -> None:
         other = open_root(os.path.join(self.dir, "other"), 12)
+        self.state_dirs.append(other.state_dir)  # the other root's sweep logs its deletion there
         with other.family().gate():
             made = other.tickets().create(APPLICANT, self.clock.now())
         os.close(made.fd)  # dead, in the other root
