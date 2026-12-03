@@ -1088,9 +1088,54 @@ def check_client_last_decision(text: str) -> List[str]:
     return found
 
 
+# What the queue says of a ticket that names a device or needs no slot, in the words it says it in: the
+# rule, and the words. A case in `test_conformance_device_queue` drives each.
+QUEUE_DEVICE_RULES = {
+    "a ticket waits for the device it names": "waits for the device as well as for its place",
+    "a ticket that needs no slot waits for none": "a ticket whose `needs_slot` is `false` waits for no slot",
+    "a lease holds its device until a sweep has carried out its end": (
+        "while a lease keeps it, to the lease's deadline and until a sweep has carried out the end of the lease"
+    ),
+    "a ticket with its slot that names a device is starting it": (
+        "while a ticket that has its slot and names the device is starting it"
+    ),
+    "a release record holds its device from its deadline": (
+        "and from its deadline, until a sweep has shut the device down, by a release record"
+    ),
+    "a release record whose deadline has not come holds nothing": (
+        "A release record whose deadline has not come holds nothing, since the next attach takes it over"
+    ),
+    "a ticket for a held device is in no place of the order": (
+        "is in no place of the order, as one that is passed over is"
+    ),
+    "it waits for the holder alone": (
+        "it waits for the holder alone, so no check of a slot, of the settle time or of the CPU is made for it, "
+        "whatever the slots are"
+    ),
+    "every other ticket is placed as if it were not there": (
+        "every other ticket is placed, estimated and admitted as if it were not there"
+    ),
+    "it keeps what its arrival gives it": (
+        "It keeps what its arrival gives it, so it is in the order again at its first poll after its device is free"
+    ),
+    "a ticket that needs no slot is cleared": (
+        "is cleared at its first poll with its device free, whatever the slots, the settle time and the CPU are"
+    ),
+    "a cleared ticket takes and writes nothing of a grant": (
+        "it takes no slot, and no grant, history, last start or owner record is written for it"
+    ),
+    "the status lists the tickets in no place after the others": (
+        "lists the tickets that are in no place after those that are, the oldest first"
+    ),
+}
+
+
 def check_client_queue(text: str) -> List[str]:
     found: List[str] = []
     block = flat(section(text, "The queue"))
+    for rule, words in QUEUE_DEVICE_RULES.items():
+        if words not in block:
+            found.append(f"the queue does not say that {rule}: {words!r}")
     stated = {
         "poll": (r"start (\d+) seconds plus the attempt's own time apart", protocol.POLL_SECONDS),
         "passed-over polls": (r"more than (\d+) poll periods", protocol.PASSED_OVER_POLLS),
@@ -1453,13 +1498,16 @@ def check_client_status(text: str) -> List[str]:
 
 def check_client_reasons(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Reasons"), 5)
+    rows = first_table(section(text, "Reasons"), 8)
     phrases = {
         "outlasted the machine adapter's timeout": "sample timeout",
         "is not a wait or there is none": "behind",
         "is a wait": "behind the first",
         "the status shows the first ticket": "next poll",
         "is passed over": "passed over",
+        "that a lease keeps": "device held",
+        "that a ticket with a slot is starting": "device booting",
+        "has reached its deadline": "device ended",
     }
     doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "reason", found)
     code = {
@@ -1468,6 +1516,9 @@ def check_client_reasons(text: str) -> List[str]:
         "behind the first": protocol.REASON_BEHIND_THE_FIRST,
         "next poll": protocol.REASON_NEXT_POLL,
         "passed over": protocol.REASON_PASSED_OVER,
+        "device held": protocol.REASON_DEVICE_HELD,
+        "device booting": protocol.REASON_DEVICE_BOOTING,
+        "device ended": protocol.REASON_DEVICE_ENDED,
     }
     compare(found, "reason", doc, code)
     return found
@@ -1511,11 +1562,13 @@ def check_client_stdout(text: str) -> List[str]:
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stderr")
-    rows = first_table(block, 9)
+    rows = first_table(block, 11)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
         "the first failed attempt": "ticket",
+        "in place of the waiting line": "unplaced waiting",
+        "in place of the line of its place": "unplaced ticket",
         "cannot be started": "cannot start",
         "ran over the run limit": "run limit",
         "could not be put in the history": "not recorded",
@@ -1528,6 +1581,8 @@ def check_client_lines(text: str) -> List[str]:
         "ignored": protocol.LINE_IGNORED,
         "unconfigured": protocol.NOTICE_UNCONFIGURED,
         "ticket": protocol.LINE_TICKET,
+        "unplaced waiting": protocol.LINE_WAITING_UNPLACED,
+        "unplaced ticket": protocol.LINE_TICKET_UNPLACED,
         "cannot start": protocol.LINE_CANNOT_START,
         "run limit": protocol.LINE_RUN_LIMIT,
         "not recorded": protocol.LINE_NOT_RECORDED,

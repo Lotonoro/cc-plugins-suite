@@ -114,8 +114,7 @@ on its file. The client holds it while it waits, and passes it on to the run's w
 lives as long as the client or the command does: a client that is killed while it waits drops its
 ticket, a client that is killed after its command started keeps it until the command ends, and a
 daemon the command leaves behind does not hold it. A ticket whose flock nobody holds is dead, and
-is in no place of the order from the next reading of the queue. A ticket that needs no slot waits
-for none, and is in no place of the order either.
+is in no place of the order from the next reading of the queue.
 
 A waiter's polls are its attempts, which start 10 seconds plus the attempt's own time apart
 (`LOCK-PROTOCOL.md` section 5.6); those 10 seconds are a poll period. Every waiter reads the queue
@@ -138,6 +137,20 @@ sample and of a wait for the gate, and the threshold is sized to leave room for 
 passed over is in no place of the order, as a dead ticket is, so it goes ahead of no ticket and no
 estimate counts it, but it keeps its record and its flock, and it is in its place again at its own
 next poll. The status lists it.
+
+A ticket whose `device` names a device waits for the device as well as for its place, and a ticket whose
+`needs_slot` is `false` waits for no slot. A device is held while a lease keeps it, to the lease's deadline
+and until a sweep has carried out the end of the lease; while a ticket that has its slot and names the
+device is starting it; and from its deadline, until a sweep has shut the device down, by a release record
+(see "Leases"). A release record whose deadline has not come holds nothing, since the next attach takes it
+over. A ticket that waits for a device that is held is in no place of the order, as one that is passed over
+is: it waits for the holder alone, so no check of a slot, of the settle time or of the CPU is made for it,
+whatever the slots are, and every other ticket is placed, estimated and admitted as if it were not there.
+It keeps what its arrival gives it, so it is in the order again at its first poll after its device is free,
+where its class, its project and its session put it. A ticket that needs no slot is in no place of the order
+either, and is cleared at its first poll with its device free, whatever the slots, the settle time and the
+CPU are: it takes no slot, and no grant, history, last start or owner record is written for it. The status
+lists the tickets that are in no place after those that are, the oldest first.
 
 Runs of `sim-lock.sh` are not in the queue. They share the slots through the flocks and the gate,
 and take any slot that is free when their attempt reaches the gate, as often as a broker waiter
@@ -420,7 +433,7 @@ holds one record for each run that has not been retired.
 | `project` | the project the run belongs to |
 | `cwd` | the working directory of the run |
 | `command` | the command line, a list of strings |
-| `device` | the device the run targets, or `null` for a run with none |
+| `device` | the device the run targets, which the ticket waits for to be free (see "The queue"), or `null` for a run with none |
 | `needs_slot` | `true` for a ticket that waits for a slot, `false` for one that waits for none |
 | `arrived` | the epoch second the ticket was made |
 | `polled` | the epoch second of the latest poll of the ticket's client, which is the second the ticket was made until its first poll |
@@ -557,7 +570,7 @@ decides nothing and writes nothing, so it changes no ticket's place and no lease
 | `now` | the epoch second of the reading, which the times of the tickets, the slots and the leases are read against |
 | `load` | an object of `cpu_idle_percent` and `memory_free_percent`, each a percent, or `null` when it could not be measured |
 | `slots` | every slot of the family's window, in order, each an object of the fields of a slot |
-| `queue` | every ticket that waits for a slot, in the order of the queue, then the tickets that are passed over, the oldest first, each an object of the fields of a queued ticket |
+| `queue` | every ticket that waits, in the order of the queue, then the tickets that are in no place of it, the oldest first, each an object of the fields of a queued ticket |
 | `leases` | every lease in the leases directory, in the order of the devices' names, each an object of the fields of a lease |
 | `unreadable` | every record in the tickets directory that cannot be read as a ticket, the history when it cannot be read as one, and every record in the leases directory that cannot be read as a lease, in that order, each an object of the fields of an unreadable record |
 | `last_decision` | the last decision, an object of the fields of that record, or `null` when there is none |
@@ -578,9 +591,9 @@ The fields of a queued ticket:
 | Field | Value |
 |---|---|
 | `id`, `class`, `kind`, `session`, `project`, `cwd`, `command`, `arrived` | the field of the same name in the ticket's record |
-| `place` | the ticket's place in the order, counted from 1, or `null` for a ticket that is passed over |
+| `place` | the ticket's place in the order, counted from 1, or `null` for a ticket that is in no place of it: one that is passed over, one that waits for a device that is held, or one that needs no slot |
 | `reason` | what the ticket waits for if the first ticket polled now with the sample of `load`: a reason of the next section |
-| `estimate` | the seconds until a slot frees for the ticket, or `null` for no estimate, as for a ticket that is passed over |
+| `estimate` | the seconds until a slot frees for the ticket, or `null` for no estimate, as for a ticket that is in no place |
 | `overdue` | `true` when the estimate is 0 because the slot the ticket takes is held by a run that is late, and `false` otherwise |
 
 The fields of a lease:
@@ -714,16 +727,23 @@ which overruns only on a badly loaded Mac, so a run waits with this reason wheth
 alone. The next two are the queue's: they come after checks 1 and 2 of that section, which every
 ticket waits for alike, and before the CPU check, which only the first ticket makes. `{ahead}` is
 the number of tickets before the ticket in the order, and `{reason}` is what the last decision says
-the first waits for. The last two are the status's: the first is for the first ticket, and the
-second for a ticket that is passed over, where `{seconds}` is the time since its client last polled.
+the first waits for. The next two are the status's: the first is for the first ticket, and for a
+ticket that needs no slot and whose device is free, and the second for a ticket that is passed over,
+where `{seconds}` is the time since its client last polled. The last three are for a ticket that waits
+for a device that is held (see "The queue"), in the order that a device can be held: `{session}` is the
+session of the lease that keeps it, or of the ticket that is starting it, and `{deadline}` is the epoch
+second the lease runs to. A ticket says the first of them that applies, before every check of a slot.
 
 | When | Text |
 |---|---|
 | the CPU sample outlasted the machine adapter's timeout | `the CPU sample timed out after {seconds}s` |
 | the ticket is not first in the order, and the last decision is not a wait or there is none | `{ahead} ahead in the queue` |
 | the ticket is not first in the order, and the last decision is a wait | `{ahead} ahead in the queue, and the first waits: {reason}` |
-| the status shows the first ticket, and the checks it makes with the sample of its own would let that ticket start | `its next poll decides` |
+| the status shows the first ticket, and the checks it makes with the sample of its own would let that ticket start; or a ticket that needs no slot and whose device is free | `its next poll decides` |
 | the status shows a ticket that is passed over | `its client has not polled for {seconds}s, so it is passed over` |
+| the ticket waits for a device that a lease keeps, before its deadline | `the device is held by session {session} until {deadline}` |
+| the ticket waits for a device that a ticket with a slot is starting | `the device is held by session {session}, which is booting it` |
+| the ticket waits for a device whose lease or release record has reached its deadline, and no sweep has carried out its end | `the lease on the device has ended, and a sweep has not carried out its end` |
 
 ## Lines on stdout
 
@@ -752,6 +772,8 @@ a usage error then prints the usage. The broker's own lines are these.
 | the environment sets `SIM_LOCK_*` variables the client ignores, before anything else the verb prints; the names are in name order | `sim-lock: ignoring {names}: the broker takes its settings from the state root's configuration, never from the environment` |
 | the state root has no configuration, once, before the first waiting line | `sim-lock: no configuration at {config}; the broker's own defaults apply, with the family {family}` |
 | the first failed attempt of a run, once, after the holders | `sim-lock: ticket {id}: place {place}, {estimate}` |
+| a ticket in no place of the order waits at its first attempt, once, in place of the waiting line and the holders: it waits for a device, and for no slot | `sim-lock: waiting: {reason}` |
+| the same ticket, once, after that line, in place of the line of its place | `sim-lock: ticket {id}: no place in the queue while the device is held` |
 | the command cannot be started | `sim-lock: {command}: {reason}` |
 | the command ran over the run limit | `sim-lock: command ran over the run limit of {limit}s and was killed; its simulator may still be booted, so delete it` |
 | the command has ended and the length of the run could not be put in the history; the status of the run is the command's | `sim-lock: the length of the run was not recorded: {reason}` |

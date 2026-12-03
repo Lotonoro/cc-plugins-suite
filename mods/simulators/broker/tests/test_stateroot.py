@@ -6,6 +6,7 @@ step: it reads no environment, so the dispatcher's reading of it is the only one
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import unittest
@@ -14,6 +15,7 @@ from unittest import mock
 from broker import protocol
 from broker.errors import ConfigError, FamilyDisagreement, FamilyError
 from broker.leaf import Admitted, TakeTimeLeaf
+from broker.leases import Lease
 from broker.policy import Rules
 from broker.settings import Config
 from broker.stateroot import open_root
@@ -123,6 +125,21 @@ class OpenTest(RootCase):
         self.assertEqual(store.directory, os.path.join(got.state_dir, "leases"))
         self.assertEqual(store.lock_path, os.path.join(got.state_dir, "lease.lock"))
         self.assertEqual(store.read().held, ())
+
+    def test_the_leaf_waits_for_a_device_the_roots_leases_hold(self) -> None:
+        got = open_root(self.root, CORES)
+        clock = FakeClock()
+        device = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
+        deadline = clock.now() + 600
+        got.leases(clock).write(
+            Lease(device, "a" * 12, "holder", "/p", ("xcrun",), deadline, protocol.DISPOSITION_SHUTDOWN)
+        )
+        leaf = got.leaf(FakeMachine(), clock)
+        ticket = leaf.enter(dataclasses.replace(APPLICANT, device=device, needs_slot=False))
+        self.addCleanup(close_quietly, ticket.fd)
+        waiting = leaf.attempt(ticket)
+        self.assertEqual(getattr(waiting, "reason", None), f"the device is held by session holder until {deadline}")
+        self.assertIsNone(getattr(waiting, "place", 0))
 
     def test_the_lease_cap_is_the_configurations(self) -> None:
         self.full_configuration(lease_cap_seconds=120)

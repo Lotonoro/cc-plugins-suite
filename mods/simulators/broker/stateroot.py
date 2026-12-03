@@ -90,7 +90,8 @@ class Root:
         )
 
     def leaf(self, machine: MachineAdapter, clock: Clock) -> TakeTimeLeaf:
-        """The take-time leaf over this root's family, state and settings."""
+        """The take-time leaf over this root's family, state and settings, which a ticket that names a
+        device waits for the leases of this root to let go of."""
         return TakeTimeLeaf(
             self.family(),
             self.config.settle_seconds,
@@ -100,6 +101,7 @@ class Root:
             self.decisions(),
             self.tickets(),
             self.history(),
+            self.leases(clock),
         )
 
     def notice(self) -> Optional[str]:

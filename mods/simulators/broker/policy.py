@@ -23,6 +23,14 @@ polled for `PASSED_OVER_SECONDS` is in no place of that order, and the ones behi
 client may be stopped, and nobody waits behind a ticket that cannot take its turn. The estimates play
 the same grants against the slots' holders and the history of run lengths.
 
+A ticket can name the device it is for, which an attach's does, and the core takes which devices are held
+as an input. A ticket that waits for a held device is in no place of the order, as one that is passed over
+is, and it waits for the holder alone, before any check of a slot or of the CPU: the others are placed,
+estimated and admitted as if it were not there, so a slot that is free does not wait for it. It keeps what
+its arrival gives it, so that when its device is free it is in the order again where that puts it. A ticket
+that needs no slot is in no place either, and is admitted at once when its device is free, whatever the
+slots, the settle time and the CPU are.
+
 After an admit the caller takes the slot, and the take can still find none free, as check 5 of
 LOCK-PROTOCOL.md section 3 says: `take_failed` is the decision then.
 
@@ -37,7 +45,7 @@ live is the lease's own say (`broker.leases`), so the decision and the lease sto
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -96,8 +104,9 @@ class Decision:
 
 @dataclass(frozen=True)
 class Queued:
-    """A ticket waiting for a slot, as the order reads it; `arrived` and `polled`, the time of its
-    client's latest poll, are epoch seconds."""
+    """A ticket waiting, as the order reads it; `arrived` and `polled`, the time of its client's latest
+    poll, are epoch seconds. It waits for a slot unless `needs_slot` is false, and for the device it names,
+    if it names one, to be free."""
 
     id: str
     klass: str
@@ -106,6 +115,20 @@ class Queued:
     project: str
     arrived: int
     polled: int
+    device: Optional[str] = None
+    needs_slot: bool = True
+
+
+@dataclass(frozen=True)
+class Holding:
+    """What holds a device a ticket waits for: the `session` that holds it, and `until`, the epoch second its
+    lease runs to, or None when it holds the device through a ticket that has made no lease yet, since it is
+    starting the device. `ended` is true when the lease is past its deadline and no sweep has yet carried out
+    its end: the session is then gone, whatever it is called, and the device is held only until that sweep."""
+
+    session: str
+    until: Optional[int] = None
+    ended: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,14 +154,15 @@ class Holder:
 
 @dataclass(frozen=True)
 class Queue:
-    """What the order and the estimates read: the tickets waiting for a slot, the grants made,
-    the broker's ticket in each slot it holds (a slot held without one is held by the script), and
-    the lengths of the latest runs of each kind."""
+    """What the order and the estimates read: the tickets waiting, the grants made, the broker's ticket
+    in each slot it holds (a slot held without one is held by the script), the lengths of the latest runs
+    of each kind, and the devices that are held, by name."""
 
     waiting: Tuple[Queued, ...]
     grants: Tuple[Grant, ...]
     holders: Mapping[int, Holder]
     runs: Mapping[str, Tuple[int, ...]]
+    held_devices: Mapping[str, Holding] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -146,10 +170,11 @@ class Standing:
     """A ticket's place in the order, counted from 1, and its estimate in seconds (None: no estimate).
 
     `overdue` is true when the estimate is 0 and not because a slot is free: every slot is held, and
-    the run that frees first has held its slot past the median length of its kind's runs.
+    the run that frees first has held its slot past the median length of its kind's runs. A ticket that
+    waits for a held device, or that needs no slot, has no place and no estimate.
     """
 
-    place: int
+    place: Optional[int]
     estimate: Optional[int]
     overdue: bool = False
 
@@ -158,7 +183,9 @@ class Standing:
 class Row:
     """A waiting ticket with its place, the reason it waits and its estimate.
 
-    A ticket that is passed over has no place and no estimate, and its reason says so.
+    A ticket that is in no place of the order has no place and no estimate, and its reason says why:
+    `passed_over` is true when it is because its client has stopped polling, and the reason of a ticket
+    that waits for a held device names the holder.
     """
 
     ticket: Queued
@@ -166,6 +193,7 @@ class Row:
     reason: str
     estimate: Optional[int]
     overdue: bool = False
+    passed_over: bool = False
 
 
 def _wait(reason: str) -> Decision:
@@ -247,10 +275,51 @@ def is_passed_over(ticket: Queued, now: int) -> bool:
     return now - ticket.polled > protocol.PASSED_OVER_SECONDS
 
 
+def holding_of(ticket: Queued, queue: Queue) -> Optional[Holding]:
+    """What holds the device the ticket waits for, or None when it names none or its device is free."""
+    return None if ticket.device is None else queue.held_devices.get(ticket.device)
+
+
+def device_held(queue: Queue, me: str) -> Optional[Holding]:
+    """What holds the device the ticket `me` waits for; None when it names none, its device is free, or
+    `me` is not in the queue."""
+    mine = _waiting(queue, me)
+    return None if mine is None else holding_of(mine, queue)
+
+
+def device_reason(holding: Holding) -> str:
+    """What a ticket says it waits for when something holds its device."""
+    if holding.ended:
+        return protocol.REASON_DEVICE_ENDED
+    if holding.until is None:
+        return protocol.REASON_DEVICE_BOOTING.format(session=holding.session)
+    return protocol.REASON_DEVICE_HELD.format(session=holding.session, deadline=holding.until)
+
+
+def _takes_a_turn(ticket: Queued, queue: Queue) -> bool:
+    """Whether the ticket waits for a slot and its device, if it names one, is free: whether it has a place
+    to be in the order, if its client is polling."""
+    return ticket.needs_slot and holding_of(ticket, queue) is None
+
+
 def passed_over(queue: Queue, now: int) -> List[Queued]:
-    """The waiting tickets that are in no place of the order, the oldest first."""
+    """The waiting tickets that are in no place of the order because their clients have stopped polling,
+    the oldest first."""
     return sorted(
         (ticket for ticket in queue.waiting if is_passed_over(ticket, now)),
+        key=lambda ticket: (ticket.arrived, ticket.id),
+    )
+
+
+def unplaced(queue: Queue, now: int) -> List[Queued]:
+    """The waiting tickets that are in no place of the order, the oldest first: a ticket whose client has
+    stopped polling, one that waits for a device that is held, and one that needs no slot."""
+    return sorted(
+        (
+            ticket
+            for ticket in queue.waiting
+            if is_passed_over(ticket, now) or not _takes_a_turn(ticket, queue)
+        ),
         key=lambda ticket: (ticket.arrived, ticket.id),
     )
 
@@ -261,9 +330,12 @@ def order(queue: Queue, now: int) -> List[Queued]:
     A project or session that was never granted counts as granted before any that was. Each
     grant made here counts as the latest, so a project with three tickets takes its second turn
     after the other projects have had theirs. The grants of the ledger count whichever class they
-    were made to. A ticket that is passed over is not in the order, and takes no turn in it.
+    were made to. A ticket that is in no place, as `unplaced` lists them, is not in the order, and
+    takes no turn in it.
     """
-    waiting = [ticket for ticket in queue.waiting if not is_passed_over(ticket, now)]
+    waiting = [
+        ticket for ticket in queue.waiting if not is_passed_over(ticket, now) and _takes_a_turn(ticket, queue)
+    ]
     last_project: Dict[str, int] = {}
     last_session: Dict[str, int] = {}
     for grant in queue.grants:
@@ -380,10 +452,21 @@ def _place(ordered: Sequence[Queued], me: str) -> int:
 
 
 def standing(rules: Rules, held: Sequence[bool], queue: Queue, me: str, now: int) -> Standing:
-    """The place and estimate of the ticket `me`; one not in the queue, or passed over, stands behind all of it."""
+    """The place and estimate of the ticket `me`; one not in the queue, or passed over, stands behind all of it.
+
+    A ticket that waits for a held device, or needs no slot, has none of either.
+    """
+    mine = _waiting(queue, me)
+    if mine is not None and not _takes_a_turn(mine, queue):
+        return Standing(None, None)
     ordered = order(queue, now)
     estimate, overdue = _estimates(rules, held, queue, ordered).get(me, (None, False))
     return Standing(_place(ordered, me), estimate, overdue)
+
+
+def _waiting(queue: Queue, me: str) -> Optional[Queued]:
+    """The ticket `me` among those waiting, or None for one that is not there."""
+    return next((ticket for ticket in queue.waiting if ticket.id == me), None)
 
 
 def explain(
@@ -398,7 +481,9 @@ def explain(
 
     `sample` is the CPU reading the first ticket would meet. A ticket that is not first waits for
     the ones ahead of it, and for what the first waits for when that is the CPU. The tickets that
-    are passed over follow, with no place and no estimate, and the age of their last poll as the reason.
+    are in no place follow, the oldest first, with no place and no estimate: a ticket whose client has
+    stopped polling gives the age of its last poll as the reason, one that waits for a held device names
+    the holder, and one that needs no slot, with its device free, says its next poll decides.
     """
     ordered = order(queue, now)
     found = _estimates(rules, held, queue, ordered)
@@ -417,9 +502,17 @@ def explain(
             reason = first_waits_for
         estimate, overdue = found[ticket.id]
         rows.append(Row(ticket, place, reason, estimate, overdue))
-    for ticket in passed_over(queue, now):
-        rows.append(Row(ticket, None, protocol.REASON_PASSED_OVER.format(seconds=now - ticket.polled), None))
+    for ticket in unplaced(queue, now):
+        rows.append(Row(ticket, None, _unplaced_reason(ticket, queue, now), None, passed_over=is_passed_over(ticket, now)))
     return rows
+
+
+def _unplaced_reason(ticket: Queued, queue: Queue, now: int) -> str:
+    """What a ticket in no place of the order waits for: its client's poll, its device, or its next poll."""
+    if is_passed_over(ticket, now):
+        return protocol.REASON_PASSED_OVER.format(seconds=now - ticket.polled)
+    holding = holding_of(ticket, queue)
+    return protocol.REASON_NEXT_POLL if holding is None else device_reason(holding)
 
 
 def decide(
@@ -439,7 +532,17 @@ def decide(
     or not all digits; `now` is the epoch second; `sample` is the CPU reading, given only after
     this function has asked for it; `last_reason` is what the last decision says the first ticket
     waits for, when that decision is a wait. A ticket not in `queue` stands behind all of it.
+
+    A ticket whose device is held waits for the holder and for nothing else. One that needs no slot is
+    admitted once its device is free, and no check of a slot, the settle time or the CPU is made for it.
     """
+    mine = _waiting(queue, me)
+    if mine is not None:
+        holding = holding_of(mine, queue)
+        if holding is not None:
+            return _wait(device_reason(holding))
+        if not mine.needs_slot:
+            return Decision(Verdict.ADMIT, protocol.REASON_ADMITTED)
     shared = _shared_wait(rules, held, last_start, now)
     if shared is not None:
         return shared

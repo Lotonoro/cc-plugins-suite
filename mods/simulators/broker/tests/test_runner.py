@@ -8,6 +8,7 @@ and the run limit.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import json
 import os
@@ -136,6 +137,13 @@ class MeteredRunTest(unittest.TestCase):
         self.assertEqual(metered_run(waiter, applicant), protocol.EXIT_TIMEOUT)  # type: ignore[arg-type]
         self.assertFalse(os.path.exists(mark))
         self.assertEqual(waiter.finished, [])
+
+    def test_an_applicant_that_needs_no_slot_has_no_run_to_make_and_the_waiter_is_never_asked(self) -> None:
+        waiter = StubWaiter(GaveUp(0, "never reached"))
+        applicant = dataclasses.replace(self.applicant, needs_slot=False)
+        with self.assertRaises(ValueError):
+            metered_run(waiter, applicant)  # type: ignore[arg-type]
+        self.assertEqual(waiter.applicants, [])
 
     def test_a_wrapper_that_cannot_be_started_is_a_failure_to_execute_and_the_slot_is_still_closed(self) -> None:
         fd = os.open(os.path.join(self.dir, "slot"), os.O_WRONLY | os.O_CREAT, 0o600)

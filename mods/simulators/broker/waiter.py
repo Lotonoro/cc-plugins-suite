@@ -13,6 +13,13 @@ free slot, and its own process is the one that takes when its check passes. It h
 which is how the queue knows it is there, and each attempt stamps the ticket with the time of the
 poll, which is how the queue knows it is still polling: it lets the ticket go when it gives up or
 fails, and hands it on with the slot when it is admitted.
+
+A ticket that names a device, and so waits for it, can be in no place of the order: it then says what it
+waits for and that it has no place, and lists no holders of slots, since it waits for no slot. A ticket that
+needs no slot is returned cleared, with its ticket, as one that is admitted is returned with its slot. A
+client that must not wait on, as an attach must not wait for a holder that renews for ever, gives the waiter a
+`keep_waiting`, which is asked after each failed attempt, with what the attempt said, and ends the wait,
+as the timeout does, by answering that the wait is not to go on.
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ from typing import Callable, Optional, TextIO, Union
 from broker import protocol
 from broker.clock import Clock
 from broker.errors import BrokerError
-from broker.leaf import Admitted, TakeTimeLeaf, Waiting
+from broker.leaf import Admitted, Cleared, TakeTimeLeaf, Waiting
 from broker.tickets import Applicant, Ticket
 
 logger = logging.getLogger(__name__)
@@ -55,7 +62,9 @@ class Waiter:
     no configuration says so. `after_first_attempt`, when given, is called once, after the first
     attempt has ended in a slot or in its first lines and before the waiter sleeps or returns, with
     the gate not held; the slot the attempt took, if it took one, is: how the client starts its
-    sweep, which must neither delay the ticket's line nor the slot.
+    sweep, which must neither delay the ticket's line nor the slot. `keep_waiting`, when given, is called
+    after each failed attempt, after the first attempt's lines and its hook, with what the attempt said it
+    waits for: the wait ends, as at the timeout, when it answers false.
     """
 
     def __init__(
@@ -66,6 +75,7 @@ class Waiter:
         timing: Timing = Timing(),
         notice: Optional[str] = None,
         after_first_attempt: Optional[Callable[[], None]] = None,
+        keep_waiting: Optional[Callable[[Waiting], bool]] = None,
     ) -> None:
         self.leaf = leaf
         self.clock = clock
@@ -73,20 +83,22 @@ class Waiter:
         self.timing = timing
         self.notice = notice
         self.after_first_attempt = after_first_attempt
+        self.keep_waiting = keep_waiting
 
-    def wait(self, applicant: Applicant) -> Union[Admitted, GaveUp]:
-        """Waits in the queue as `applicant`, and returns the slot taken or the giving up.
+    def wait(self, applicant: Applicant) -> Union[Admitted, Cleared, GaveUp]:
+        """Waits in the queue as `applicant`, and returns the slot taken, the clearing or the giving up.
 
-        An admitted run's ticket, and its slot, are the caller's to close. A run that gives up, or
-        is stopped by an exception, lets its ticket go.
+        An admitted run's ticket, and its slot, are the caller's to close, and so is the ticket of a
+        run that is cleared, which took no slot. A run that gives up, or is stopped by an exception,
+        lets its ticket go.
         """
         ticket = self.leaf.enter(applicant)
-        outcome: Optional[Union[Admitted, GaveUp]] = None
+        outcome: Optional[Union[Admitted, Cleared, GaveUp]] = None
         try:
             outcome = self._attempts(ticket)
             return outcome
         finally:
-            if not isinstance(outcome, Admitted):
+            if not isinstance(outcome, (Admitted, Cleared)):
                 os.close(ticket.fd)
 
     def finish(self, admitted: Admitted) -> None:
@@ -104,13 +116,13 @@ class Waiter:
             logger.debug("[WAITER] the length of the run was not recorded: %s", err)
             self._say(protocol.LINE_NOT_RECORDED.format(reason=err))
 
-    def _attempts(self, ticket: Ticket) -> Union[Admitted, GaveUp]:
+    def _attempts(self, ticket: Ticket) -> Union[Admitted, Cleared, GaveUp]:
         started = self.clock.now()
         repeat_at = self.timing.status_seconds
         first_attempt = True
         while True:
             attempt = self.leaf.attempt(ticket)
-            if isinstance(attempt, Admitted):
+            if isinstance(attempt, (Admitted, Cleared)):
                 self._after_the_first(first_attempt)
                 return attempt
             waited = self.clock.now() - started
@@ -121,7 +133,8 @@ class Waiter:
             elif self.timing.status_seconds > 0 and waited >= repeat_at:
                 self._say(protocol.LINE_STILL_WAITING.format(waited=waited, reason=attempt.reason))
                 repeat_at = waited + self.timing.status_seconds
-            if waited >= self.timing.timeout_seconds:
+            go_on = self.keep_waiting is None or self.keep_waiting(attempt)
+            if waited >= self.timing.timeout_seconds or not go_on:
                 self._say(protocol.LINE_GAVE_UP.format(waited=waited, reason=attempt.reason))
                 return GaveUp(waited, attempt.reason)
             self.clock.sleep(self.timing.poll_seconds)
@@ -133,6 +146,10 @@ class Waiter:
     def _say_first(self, ticket: Ticket, attempt: Waiting) -> None:
         if self.notice is not None:
             self._say(self.notice)
+        if attempt.place is None:  # in no place of the order: it waits for a device, and for no slot
+            self._say(protocol.LINE_WAITING_UNPLACED.format(reason=attempt.reason))
+            self._say(protocol.LINE_TICKET_UNPLACED.format(id=ticket.record.id))
+            return
         self._say(protocol.LINE_WAITING.format(reason=attempt.reason))
         for holder in self.leaf.family.list_holders():
             self._say(holder)

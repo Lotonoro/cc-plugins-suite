@@ -143,6 +143,10 @@ class StatusCase(unittest.TestCase):
     def script_record(self, slot: int, started: int, command: str = "xcodebuild test") -> str:
         return f"pid=77 slot={slot} cwd=/script started={stamp(started)} command={command}"
 
+    def hold_every_slot(self) -> None:
+        for slot in range(3):
+            self.script_holds(slot, self.script_record(slot, EPOCH - 1000))
+
     def text(self) -> str:
         out = io.StringIO()
         status(self.root, out, self.machine, self.clock)
@@ -310,10 +314,6 @@ class SlotsTest(StatusCase):
 
 
 class QueueTest(StatusCase):
-    def hold_every_slot(self) -> None:
-        for slot in range(3):
-            self.script_holds(slot, self.script_record(slot, EPOCH - 1000))
-
     def test_a_waiting_run_is_listed_with_its_place_its_run_and_what_it_waits_for(self) -> None:
         self.hold_every_slot()
         ticket = self.enter(session="session-9", command=("xcodebuild", "-scheme", "App", "test"))
@@ -513,12 +513,14 @@ class QueueTest(StatusCase):
         self.enter(session="a")
         self.assertIsNone(self.data()["queue"][0]["estimate"])
 
-    def test_a_dead_run_and_one_that_needs_no_slot_are_not_in_the_queue(self) -> None:
+    def test_a_dead_run_is_not_in_the_queue_and_one_that_needs_no_slot_follows_those_that_do_with_no_place(self) -> None:
         dead = self.leaf().enter(dataclasses.replace(APPLICANT, session="gone"))
         os.close(dead.fd)  # the run ended, or was killed: nothing holds its ticket
-        self.enter(session="quiet", needs_slot=False)
+        quiet = self.enter(session="quiet", needs_slot=False)
         alive = self.enter(session="here")
-        self.assertEqual([item["id"] for item in self.data()["queue"]], [alive.record.id])
+        queue = self.data()["queue"]
+        self.assertEqual([item["id"] for item in queue], [alive.record.id, quiet.record.id])
+        self.assertEqual([item["place"] for item in queue], [1, None])
         self.assertTrue(os.path.exists(dead.path), "the dead run's record is the sweep's to remove")
 
     def test_a_run_that_holds_a_slot_is_in_the_slots_and_not_in_the_queue(self) -> None:
@@ -561,6 +563,123 @@ class QueueTest(StatusCase):
         (item,) = self.data()["queue"]
         self.assertEqual(item["cwd"], "/tmp/a\nb")
         self.assertEqual(item["command"], ["echo", "x\ty\x07", "bad\udc80byte"])
+
+
+DEVICE = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
+BOOT = ("xcrun", "simctl", "bootstatus", DEVICE, "-b")
+
+
+class DeviceQueueTest(StatusCase):
+    """A ticket that waits for a device is in the queue with no place, and the status names the holder."""
+
+    def attach(self, **changes: Any) -> Ticket:
+        """An attach that waits: interactive, of kind startup, for the device, as `drive attach` makes it."""
+        defaults: Dict[str, Any] = dict(
+            klass=protocol.CLASS_INTERACTIVE, kind=protocol.KIND_STARTUP, session="attacher", command=BOOT, device=DEVICE
+        )
+        return self.enter(**{**defaults, **changes})
+
+    def hold(self, **changes: Any) -> Lease:
+        """The lease of an attach by another session on the device, live for ten minutes."""
+        fields: Dict[str, Any] = dict(
+            device=DEVICE,
+            ticket="b" * 12,
+            session="holder",
+            command=BOOT,
+            deadline=EPOCH + 600,
+            disposition=protocol.DISPOSITION_SHUTDOWN,
+        )
+        return self.keep(**{**fields, **changes})
+
+    def test_an_attach_that_waits_for_a_held_device_is_listed_with_no_place_and_the_holders_session(self) -> None:
+        self.hold()
+        ticket = self.attach()
+        (item,) = self.data()["queue"]
+        self.assertEqual(tuple(item), protocol.QUEUE_KEYS)
+        self.assertEqual(
+            (item["id"], item["class"], item["kind"], item["session"], item["command"]),
+            (ticket.record.id, "interactive", "startup", "attacher", list(BOOT)),
+        )
+        self.assertEqual(
+            (item["place"], item["reason"], item["estimate"], item["overdue"]),
+            (None, f"the device is held by session holder until {EPOCH + 600}", None, False),
+        )
+
+    def test_the_text_says_no_place_and_what_the_ticket_waits_for(self) -> None:
+        self.hold()
+        ticket = self.attach()
+        lines = self.lines()
+        at = lines.index("queue: 1 waiting")
+        self.assertEqual(
+            lines[at : at + 5],
+            [
+                "queue: 1 waiting",
+                f"  no place: ticket {ticket.record.id}, interactive startup, session attacher, "
+                "project /work/app/.git, waiting 0s",
+                "    cwd: /work/app",
+                f"    command: xcrun simctl bootstatus {DEVICE} -b",
+                f"    waits: the device is held by session holder until {EPOCH + 600}",
+            ],
+        )
+
+    def test_a_ticket_that_needs_no_slot_and_whose_device_is_free_says_its_next_poll_decides(self) -> None:
+        self.attach(needs_slot=False)
+        (item,) = self.data()["queue"]
+        self.assertEqual((item["place"], item["reason"], item["estimate"]), (None, "its next poll decides", None))
+        self.assertIn("    waits: its next poll decides", self.lines())
+
+    def test_a_ticket_that_is_starting_the_device_holds_it_for_its_session(self) -> None:
+        self.start_run(session="booting", device=DEVICE, command=BOOT, klass=protocol.CLASS_INTERACTIVE)
+        self.attach(needs_slot=False)
+        (item,) = self.data()["queue"]
+        self.assertEqual(item["reason"], "the device is held by session booting, which is booting it")
+
+    def test_a_lease_that_has_ended_says_a_sweep_has_not_carried_out_its_end(self) -> None:
+        self.hold(deadline=EPOCH - 1)
+        self.attach()
+        (item,) = self.data()["queue"]
+        self.assertEqual(item["reason"], "the lease on the device has ended, and a sweep has not carried out its end")
+
+    def test_a_release_record_that_is_live_holds_nothing_for_the_next_attach_takes_it_over(self) -> None:
+        self.keep(
+            device=DEVICE, ticket="", session="", cwd="", command=(), deadline=EPOCH + 1800,
+            disposition=protocol.DISPOSITION_SHUTDOWN,
+        )
+        self.attach(needs_slot=False)
+        (item,) = self.data()["queue"]
+        self.assertEqual(item["reason"], "its next poll decides")
+
+    def test_the_tickets_that_wait_for_a_slot_are_listed_first_whatever_their_arrival(self) -> None:
+        self.hold_every_slot()
+        self.hold()
+        blocked = self.attach()
+        self.clock.advance(1)
+        batch = self.enter(session="batch")
+        self.assertEqual(
+            [(i["id"], i["place"]) for i in self.data()["queue"]], [(batch.record.id, 1), (blocked.record.id, None)]
+        )
+
+    def test_a_batch_ticket_behind_an_attach_that_waits_for_a_device_is_placed_and_estimated_as_if_it_were_not_there(
+        self,
+    ) -> None:
+        self.hold()
+        self.attach()
+        self.clock.advance(1)
+        batch = self.enter(session="batch")
+        got = [item for item in self.data()["queue"] if item["id"] == batch.record.id]
+        self.assertEqual((got[0]["place"], got[0]["estimate"]), (1, 0))
+
+    def test_an_attach_whose_client_has_stopped_polling_is_passed_over_whatever_holds_its_device(self) -> None:
+        self.hold()
+        ticket = self.attach()
+        self.clock.advance(61)
+        (item,) = self.data()["queue"]
+        self.assertEqual(item["reason"], "its client has not polled for 61s, so it is passed over")
+        self.assertIn(
+            f"  passed over: ticket {ticket.record.id}, interactive startup, session attacher, "
+            "project /work/app/.git, waiting 1m01s",
+            self.lines(),
+        )
 
 
 class LeasesTest(StatusCase):
