@@ -32,9 +32,12 @@ from broker.tests import programs
 from broker.tests.fake_devices import SpyStarter
 from broker.tests.support import hold_in_another_process, stop_process
 from broker.tests.test_dispatcher import ON_MACOS, DispatcherCase
+from broker.tests.test_leases import record_text
 from broker.tickets import Applicant
 
 CAP = 3600
+# A name that reaches `state/outside.json` from the leases directory, which is no lease's file.
+REACHING = "../outside"
 # What a `drive start` is refused with on a state root whose configuration does not name the lease cap.
 CAP_NOT_NAMED = (
     "sim-lock: nothing was run: {config} is missing or does not name lease_cap_seconds, so a client of "
@@ -122,6 +125,35 @@ class DriveVerbCase(DispatcherCase):
             )
         )
         return device
+
+    def record_beyond_the_leases(self) -> Tuple[str, str]:
+        """A valid, live record of the device `REACHING`, kept at `state/outside.json` where that name reaches
+        from the leases directory: the path of the file, and its text."""
+        path = os.path.join(self.root, "state", "outside" + protocol.LEASE_SUFFIX)
+        kept = Lease(
+            device=REACHING,
+            ticket="3f9a0c5d7e21",
+            session="session-1",
+            cwd="/work/app",
+            command=("/bin/sh", "-c", "create boot install"),
+            deadline=self.clock.now() + CAP,
+            disposition=protocol.DISPOSITION_DELETE,
+        )
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(record_text(kept))
+        return path, record_text(kept)
+
+    def assert_the_name_reaching_out_is_no_live_lease(self, action: str) -> None:
+        """`drive ACTION REACHING` is refused as a name with no lease is, and the file the name reaches is left as it was."""
+        path, planted = self.record_beyond_the_leases()
+        self.assertEqual(self.main("drive", action, REACHING), protocol.EXIT_RECLAIMED)
+        self.assertEqual(
+            self.err_lines(), [f"sim-lock: the lease {REACHING} is not live: its deadline has passed, or none was made"]
+        )
+        self.assertEqual((self.out.getvalue(), self.sims.calls), ("", []))
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), planted)
 
     def start(self, status: int = 0) -> int:
         """`drive start` of a command that writes its environment, then exits with `status`."""
@@ -234,6 +266,9 @@ class RenewVerbTest(DriveVerbCase):
 
     def test_a_name_no_lease_was_made_for_is_refused_the_same_way(self) -> None:
         self.assertEqual(self.main("drive", "renew", "claude-sim-3f9a0c5d7e21"), protocol.EXIT_RECLAIMED)
+
+    def test_a_name_that_reaches_out_of_the_leases_directory_is_refused_the_same_way_and_the_file_it_reaches_is_left(self) -> None:
+        self.assert_the_name_reaching_out_is_no_live_lease("renew")
 
     def test_a_renewal_that_comes_after_the_sweep_has_read_the_lease_leaves_the_device_and_is_not_refused(self) -> None:
         device = self.leased_run()
@@ -349,6 +384,9 @@ class EndVerbTest(DriveVerbCase):
     def test_a_name_no_lease_was_made_for_is_refused_the_same_way(self) -> None:
         self.assertEqual(self.main("drive", "end", "claude-sim-3f9a0c5d7e21"), protocol.EXIT_RECLAIMED)
         self.assertEqual(self.sims.calls, [])
+
+    def test_a_name_that_reaches_out_of_the_leases_directory_is_refused_the_same_way_and_the_file_it_reaches_is_left(self) -> None:
+        self.assert_the_name_reaching_out_is_no_live_lease("end")
 
     def test_an_end_that_cannot_take_the_sweep_lock_in_60_seconds_exits_90_and_leaves_the_lease_due(self) -> None:
         device = self.leased_run()
