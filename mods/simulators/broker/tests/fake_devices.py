@@ -33,6 +33,10 @@ from broker.tests.support import gate_is_held
 # the start of a test was booted at, and the later one it is booted at after a person boots it again.
 BOOTED_AT = "2026-12-01T10:00:00Z"
 BOOTED_AGAIN_AT = "2026-12-01T11:15:42Z"
+# The most times a test lists one fake tool. A test lists it a handful of times, and a code that asks again for
+# ever, as an attach does that finds a device shut down and never takes the slot to boot it, lists it without end:
+# the fake then fails the test with a message, and the run goes on to the tests after it.
+LISTING_LIMIT = 200
 
 
 def _is(kept: Device, asked: Device) -> bool:
@@ -47,7 +51,8 @@ class FakeTool:
 
     `calls` is every call as text, `list`, `delete NAME`, `shutdown NAME` or `boot-command NAME`, in order.
     `listing_failure` makes every listing fail, and `deletion_failures` makes the deletion of a device by name
-    fail and leave the device listed, as `shutdown_failures` does a shutdown. A successful shutdown leaves the
+    fail and leave the device listed, as `shutdown_failures` does a shutdown. The listing that is made more than
+    `LISTING_LIMIT` times fails the test: something asks again for ever. A successful shutdown leaves the
     device listed, in the state `Shutdown`. A tool of emulators refuses a shutdown and a boot, as the real
     adapter does. `during_list` runs once the listing has been taken and before it is returned, so a test can
     change the world in the sweep's time between its reading and its acting. When a `family` is given, every
@@ -71,6 +76,7 @@ class FakeTool:
         self.during_delete: Optional[Callable[[Device], None]] = None
         self.during_shutdown: Optional[Callable[[Device], None]] = None
         self.gate_held_in_a_call: List[bool] = []
+        self.listings = 0
         self._family = family
 
     def add(self, device: Device) -> None:
@@ -100,6 +106,12 @@ class FakeTool:
 
     def list(self) -> Union[Listing, Failure]:
         self.calls.append("list")
+        self.listings += 1
+        if self.listings > LISTING_LIMIT:
+            raise AssertionError(
+                f"the {self.tool} tool was listed more than {LISTING_LIMIT} times in one test: "
+                "something asks again for ever"
+            )
         self._watch()
         if self.listing_failure is not None:
             return self.listing_failure
