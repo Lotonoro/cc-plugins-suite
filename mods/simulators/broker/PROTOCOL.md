@@ -46,8 +46,13 @@ lease of that disposition that no session holds is kept as a release record (see
 breaking change, since a client of version 2 reads such a lease as a record that cannot be read as a
 lease. It needs no migration: a record of version 2 is a record of version 3. The drain is that
 reading: a client of version 2 lists the record among the unreadable records, leaves the device it
-names alone, and never clears it. The deletion log also gets lines of the action `shutdown`, which are
-an addition: a client of version 2 reads the lines of the action it writes, and passes over the rest.
+names alone, and never clears it. A lease of that disposition has one field more than a lease of
+version 2 has, `booted_at`, as a part of the form that version 3 gives it: it adds nothing to what
+the change breaks, and a lease whose disposition is `delete` has no such field and is the record
+version 2 made. The deletion log also gets lines of the action `shutdown`, which are an addition: a
+client of version 2 reads the lines of the action it writes, and passes over the rest. The sweep log
+also gets the event `device left booted`, which is an addition too: no client reads a line of the
+sweep log by its event.
 
 ## Verbs
 
@@ -279,9 +284,12 @@ such a lease is not live it is not cleared but released, with the flock on `stat
 it is still the record that was read, into a release record. A release record is a lease of the same
 device that no session holds: its `ticket`, `session` and `cwd` are empty strings, its `command` is an
 empty list, its `disposition` is `shutdown`, and its deadline is 1800 seconds from the time the lock
-is held. While a release record is live the device is left as it is, and a client that makes a lease
-of that device takes the record over, with the lock held, replacing it whole; the device needs no
-start. A release record that is not live is not taken over, however little time has passed since its
+is held. A lease of this disposition has a field that a lease of the other has not, `booted_at`: it is
+an empty string while a session holds the lease, and in a release record it is the time the listing
+gave for the device's last boot when the record was made (see "The sweep"). While a release record is
+live the device is left as it is, and a client that makes a lease of that device
+takes the record over, with the lock held, replacing it whole; the device needs no start.
+A release record that is not live is not taken over, however little time has passed since its
 deadline: from the deadline on only a sweep acts on it, so that a take-over and a shutdown never meet.
 A lease that a session holds is not taken over either, live or not: it stands in the way until it has
 been released. A release record is no lease to renew or to end: a `drive renew` or a `drive end` of its
@@ -334,7 +342,8 @@ device has. A boot that exits with another status leaves no lease, and its statu
 boot that runs over its limit is killed, and the wrapper says so with the line of "Lines on stderr"
 for the boot of an attach, which does not tell its reader to delete the simulator. A client that is
 killed while the boot runs leaves the slot and the ticket held until the boot has ended, as for any
-run.
+run, and makes no lease: the simulator that the boot leaves booted has none, stays booted, and is
+shut down by no sweep, since a sweep shuts down only the device of a release record.
 
 Once nobody holds the simulator and it is booted, the attach makes its lease by taking the simulator
 over, with the lease lock held. The lease's `device` is the simulator's identifier, its `ticket`,
@@ -362,8 +371,9 @@ moves the deadline of its lease as it moves any lease's. `drive end` makes the l
 that it runs releases the lease into a release record (see "The sweep"): the simulator stays booted and
 listed for as long as the record is live, and an attach of it in that time takes the record over with
 no boot. Once the record is not live the next sweep shuts the simulator down, clears the record and
-deletes nothing. A lease that is not live is released in the same way whichever of a `drive end` and a
-sweep carries out its end. A simulator that no one has attached is left as it was found: no sweep shuts
+deletes nothing, unless the simulator was booted again since (see "The sweep").
+A lease that is not live is released in the same way whichever of a `drive end` and a sweep carries
+out its end. A simulator that no one has attached is left as it was found: no sweep shuts
 it down or deletes it.
 
 ### The sweep
@@ -381,7 +391,7 @@ wait for and which holds none of the client's streams, slots or tickets, so it d
 line, no slot and no command. A sweep never fails a command: what goes wrong in one is logged and
 ends it, and the status of a command is the command's own. A sweep also ends the leases of attached
 devices: it releases them, and shuts down the device of a release record once its deadline has
-passed, and it deletes no such device.
+passed, unless the device has been booted again since, and it deletes no such device.
 
 One sweep runs at a time in a state root: it holds the flock on `state/sweep.lock`. A sweep that a
 client starts tries the lock once, and ends at once when another sweep holds it. The `sweep` verb
@@ -411,19 +421,40 @@ and counts the deletion among those that did not happen.
 The end of a lease whose disposition is `shutdown` is no deletion. When such a lease is not live and
 its device is in the listing, whatever state the device is in, the sweep releases the lease: it reads
 the lease's record again, with the lease lock held, and when that is still the record it read, it
-replaces it by a release record, which keeps the device as it is. When that is not the record it
+replaces it by a release record, which keeps the device as it is, and the device's boot time (see
+below). When that is not the record it
 read, it leaves the lease, says so in the sweep log, and counts the release among the records it did
 not remove.
 
 A release record that is not live has its device shut down when the listing shows the device
-`Booted`. Before the sweep shuts the device down it reads the record again, with the lease lock held,
-and when that is not the record it read, it leaves the device and the record, says so in the sweep
-log, and counts the shutdown among the deletions that did not happen. A shutdown that fails or times
-out leaves the device booted and the record in place, and the next sweep tries it again. A device that
+`Booted` and gives the boot time that the record kept. Before the sweep shuts the device down
+it reads the record again, with the lease lock held, and when that is not the record it read, it
+leaves the device and the record, says so in the sweep log,
+and counts the shutdown among the deletions that did not happen. A shutdown that fails or times out
+leaves the device booted and the record in place, and the next sweep tries it again. A device that
 the listing shows in a state other than `Booted` and `Shutdown`, as one that is starting or stopping
 is, is left with its record for the next sweep. A sweep shuts down no device but one that a release
 record that is not live names: not a booted device that no lease names, and not one whose lease a
 session holds or whose release record is live.
+
+The boot time of a simulator is the text of `lastBootedAt` in its entry of the listing or, when the
+entry has no such text, of `lastUsedAt`, as the listing wrote it. Two boot times are the same when
+their texts are the same, and a sweep reads none as a time. A simulator whose entry has neither as a
+text has no boot time, and no boot time is the same as another, a missing one included.
+
+A device that the listing shows `Booted`, whose release record is not live, is left booted when its
+boot time is not the one the record kept, and when it has none or the record kept none: it was booted
+again after the record was made, or a sweep cannot tell that it was not, and it is not the sweep's to
+shut down. The sweep says so in the sweep log and clears the record, with the lease lock held, if it
+is still the record it read.
+
+The boot time guards against shutting down a device that someone booted again, and has limits. A boot
+that someone makes after the deadline of an attach's lease and before the sweep that releases the
+lease is the boot that the release record keeps: the device is shut down once the record is not live.
+A boot in the seconds between a sweep's listing and its call of the shutdown is not seen, and the
+device is shut down. A boot time that changes while the device stays booted, from its use and not
+from a boot, is the same as a boot to the sweep: it leaves the device booted and clears the record, so
+that the guard errs toward leaving a device booted.
 
 The devices come from two tools, which the sweep finds by name on the client's `PATH`.
 `xcrun simctl list devices --json` lists the simulators, and `ps -axww -o pid=,lstart=,command=`
@@ -642,17 +673,19 @@ say.
 | `listing failed` | a tool was not there, or its listing failed or timed out, so the sweep went no further; or the listing after the deletions and the shutdowns did, so no record was removed |
 | `record unreadable` | a device was left alone because the record of its ticket, or of its lease, cannot be read |
 | `lease changed` | a device was left alone because its lease was not the record the sweep read when it came to delete the device or to shut it down |
+| `device left booted` | a simulator whose release record is not live was left booted, and the record cleared, because its boot time is not the one the record kept, or it has none, or the record kept none |
 | `scratch directory not removed` | a scratch directory under `/tmp` could not be removed, so its record stays |
 | `record not removed` | a record, a ticket's or a lease's, could not be removed, or a lease could not be released, or its ticket turned out to be alive |
 | `sweep failed` | the sweep could not go on: its lock or the records could not be used |
 
-For example, with a sweep that a client started, one that found no listing, and one that left a
-device whose lease had changed:
+For example, with a sweep that a client started, one that found no listing, one that left a
+device whose lease had changed, and one that left a simulator booted that someone had booted again:
 
 ```json
 {"at": 1795716002, "event": "sweep started", "detail": "pid=41377"}
 {"at": 1795716003, "event": "listing failed", "detail": "simctl: timed out after 10s; nothing is deleted"}
 {"at": 1795719601, "event": "lease changed", "detail": "claude-sim-9d41c7a2e0b5 is left alone: its lease changed after the sweep read it"}
+{"at": 1795721405, "event": "device left booted", "detail": "my-device is left booted: its boot time is 2026-11-26T19:12:09Z and its release record kept 2026-11-26T17:41:07Z"}
 ```
 
 ### A lease, `state/leases/<device>.json`
@@ -669,18 +702,19 @@ One JSON object, in a file named by the device and `.json`, made and changed who
 | `command` | the command line of the run that made the lease, a list of strings, and an empty list for a release record |
 | `deadline` | the epoch second the lease runs to: it is live until then, and not at it |
 | `disposition` | what the sweep does with the device once the lease is not live: `delete` or `shutdown` |
+| `booted_at` | only for a lease whose `disposition` is `shutdown`: an empty string while a session holds the lease, and for a release record the boot time the listing gave for the device when the lease was released, as the listing wrote it, or an empty string when it gave none |
 
 A record that cannot be read as a lease is not one the sweep acts on: it is not JSON, or it lacks a
-field or has one more, or a field is of the wrong form, or its `disposition` is none of the two, or its
-`device` is not its file's name.
+field its disposition has or has one more, or a field is of the wrong form, or its `disposition` is
+none of the two, or its `device` is not its file's name.
 
 For example, with a lease on the device of a run's ticket, the lease of a device that existed
 already, and the release record that lease becomes (the device's identifiers are illustrative):
 
 ```json
 {"device": "claude-sim-9d41c7a2e0b5", "ticket": "9d41c7a2e0b5", "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f", "cwd": "/work/app", "command": ["xcrun", "simctl", "create"], "deadline": 1795719600, "disposition": "delete"}
-{"device": "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "ticket": "b81c4e6a09d3", "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f", "cwd": "/work/app", "command": ["xcrun", "simctl", "bootstatus", "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "-b"], "deadline": 1795719600, "disposition": "shutdown"}
-{"device": "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "ticket": "", "session": "", "cwd": "", "command": [], "deadline": 1795721400, "disposition": "shutdown"}
+{"device": "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "ticket": "b81c4e6a09d3", "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f", "cwd": "/work/app", "command": ["xcrun", "simctl", "bootstatus", "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "-b"], "deadline": 1795719600, "disposition": "shutdown", "booted_at": ""}
+{"device": "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "ticket": "", "session": "", "cwd": "", "command": [], "deadline": 1795721400, "disposition": "shutdown", "booted_at": "2026-11-26T17:41:07Z"}
 ```
 
 ### The status object, `status --json`

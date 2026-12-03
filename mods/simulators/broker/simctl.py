@@ -3,6 +3,8 @@ the shutdown and the boot of one.
 
 The listing is the JSON `simctl list devices --json` prints, whole: a call that fails, outlasts its
 timeout or prints anything this reads differently is a `Failure`, never a listing with no devices.
+Each device is listed with the time the entry gives for its last boot, which is how the sweep tells
+a boot it released from one a person made after.
 A device is deleted by the identifier the listing gave it, and only when it bears the prefix.
 `simctl delete` deletes a booted simulator too, so nothing here shuts one down first. A device is
 shut down by its identifier too, and only an identifier: `simctl shutdown` takes `all` and `booted`
@@ -18,7 +20,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import List, Sequence, Tuple, Union
+from typing import List, Mapping, Sequence, Tuple, Union
 
 from broker import protocol, tools
 from broker.devicetools import Deleted, Failure, Listing, ShutDown, failure_of, refusal
@@ -126,5 +128,19 @@ def _parse(text: str) -> Union[Listing, Failure]:
             if not isinstance(name, str) or not isinstance(udid, str):
                 return Failure("a device in the listing has no name or no identifier")
             state = item.get("state")  # a device that says none is in no state the sweep acts on
-            found.append(Device(protocol.TOOL_SIMCTL, name, (udid,), state if isinstance(state, str) else ""))
+            state = state if isinstance(state, str) else ""
+            found.append(Device(protocol.TOOL_SIMCTL, name, (udid,), state, _boot_time(item)))
     return Listing(tuple(found))
+
+
+def _boot_time(item: Mapping[str, object]) -> str:
+    """The time the listing gives for the simulator's last boot, as it wrote it, or an empty string.
+
+    It is the first of the fields the protocol names that the entry has as a text, and is never
+    read as a time: the sweep compares it with the one a release record kept, for being the same.
+    """
+    for key in protocol.LISTING_BOOT_TIME_KEYS:
+        value = item.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""

@@ -20,6 +20,7 @@ from broker.errors import LeaseNotLive, NotEnded, StateError
 from broker.leases import Lease, LeaseReading
 from broker.scratch import Scratch
 from broker.stateroot import open_root
+from broker.tests.fake_devices import BOOTED_AT
 from broker.tests.support import EPOCH, FakeClock, scratch_dir
 from broker.tickets import Applicant, Ticket
 
@@ -210,7 +211,7 @@ class FakeSweep:
         if self.clears and held:
             self.case.leases.clear(held[0])
         if self.releases and held:
-            assert self.case.leases.release(held[0]) is not None
+            assert self.case.leases.release(held[0], BOOTED_AT) is not None
         return self.code
 
 

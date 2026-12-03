@@ -108,8 +108,15 @@ class LeaseRecordCase(LeaseCase):
 
     def test_the_record_has_the_files_fields_in_the_files_order_and_the_device_is_its_files_name(self) -> None:
         self.store.write(self.lease())
-        self.assertEqual(list(self.record()), Docs.fields(Docs.LEASE))
+        self.assertEqual(list(self.record()), Docs.lease_fields(protocol.DISPOSITION_DELETE))
         self.assertEqual(self.record()["device"], DEVICE)
+
+    def test_the_table_gives_a_lease_of_a_shutdown_every_field_and_a_lease_of_a_delete_all_but_the_boot_time(self) -> None:
+        self.assertEqual(Docs.lease_fields(protocol.DISPOSITION_SHUTDOWN), Docs.fields(Docs.LEASE))
+        self.assertEqual(
+            [name for name in Docs.fields(Docs.LEASE) if name not in Docs.lease_fields(protocol.DISPOSITION_DELETE)],
+            [protocol.LEASE_BOOTED_AT],
+        )
 
     def test_the_directory_and_the_lock_are_in_the_state_directory_where_the_roots_table_puts_them(self) -> None:
         self.store.write(self.lease())
@@ -124,7 +131,8 @@ class LeaseRecordCase(LeaseCase):
         reading = self.store.read()
         self.assertEqual(reading.unreadable, ())
         (read,) = reading.held
-        self.assertEqual({**dataclasses.asdict(read), "command": list(read.command)}, example)
+        record = {**dataclasses.asdict(read), "command": list(read.command)}
+        self.assertEqual({key: record[key] for key in Docs.lease_fields(read.disposition)}, example)
 
     def test_a_record_that_is_not_the_files_form_is_listed_as_none_and_is_no_lease(self) -> None:
         example = Docs.lease_example()
@@ -133,6 +141,7 @@ class LeaseRecordCase(LeaseCase):
             "not JSON": "not json",
             "a field left out": json.dumps({key: value for key, value in example.items() if key != "cwd"}),
             "one field more": json.dumps({**example, "extra": 1}),
+            "a field of the other disposition": json.dumps({**example, protocol.LEASE_BOOTED_AT: ""}),
             "a field of the wrong form": json.dumps({**example, "deadline": "soon"}),
             "a device that is not the file's name": json.dumps({**example, "device": devices.device_name("0a1b2c3d4e5f")}),
         }

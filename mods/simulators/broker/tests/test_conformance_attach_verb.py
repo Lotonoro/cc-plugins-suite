@@ -39,6 +39,7 @@ from broker.scratch import Scratch
 from broker.simctl import Simctl
 from broker.stateroot import open_root
 from broker.tests import programs
+from broker.tests.fake_devices import BOOTED_AT
 from broker.tests.support import stop_process
 from broker.tests.test_conformance import Docs
 from broker.tests.test_conformance_attach import release_record
@@ -295,7 +296,7 @@ class WaitCase(VerbCase):
     def test_a_release_record_that_has_reached_its_deadline_is_in_the_way_until_a_sweep_has_shut_the_simulator_down(
         self,
     ) -> None:
-        self.store().write(release_record(self.clock.now() + 100))
+        self.store().write(dataclasses.replace(release_record(self.clock.now() + 100), booted_at=BOOTED_AT))
         self.clock.advance(100)  # its deadline: from here on only a sweep acts on the record
         under_a_lease: List[bool] = []
         self.sims.during_shutdown = lambda device: under_a_lease.append(any(not kept.is_release for kept in self.held()))
@@ -579,8 +580,18 @@ class EndCase(VerbCase):
         for lease, time in ((by_an_end[0], ended_at), (by_a_sweep[0], swept_at)):
             self.assertEqual(
                 dataclasses.replace(lease, device=release.device),
-                dataclasses.replace(release, deadline=time + Docs.release_seconds()),
-            )
+                dataclasses.replace(release, deadline=time + Docs.release_seconds(), booted_at=BOOTED_AT),
+            )  # the boot time is the one the listing gave the device, which both of the releases kept
+
+    def test_a_simulator_booted_again_since_the_end_is_left_booted_by_the_sweep_once_the_record_is_not_live(self) -> None:
+        self.attached_and_ended()
+        self.sims.set_state(UDID, protocol.STATE_SHUTDOWN)
+        self.sims.boot_by_hand(UDID)  # a person shuts the simulator down and boots it again
+        self.clock.advance(Docs.release_seconds())
+        self.assertEqual(self.main("sweep"), 0)
+        self.assertEqual((self.sims.shut_down(), self.sims.deleted(), self.held()), ([], [], ()))
+        self.assertEqual([(kept.name, kept.state) for kept in self.sims.devices], [(NAME, protocol.STATE_BOOTED)])
+        self.assertEqual(self.deletion_log(), [])
 
     def test_a_simulator_that_no_one_attached_is_left_as_it_was_found_by_every_sweep(self) -> None:
         self.add("my-other-device", OTHER, protocol.STATE_SHUTDOWN)

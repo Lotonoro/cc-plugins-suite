@@ -505,9 +505,19 @@ VERSION_RULES = {
     "a client of version 2 leaves the device of such a record alone and never clears the record": (
         ", leaves the device it names alone, and never clears it."
     ),
+    "a lease of the disposition shutdown has one field more than version 2's, as a part of the form of version 3, and a lease of the disposition delete is the record version 2 made": (
+        "A lease of that disposition has one field more than a lease of version 2 has, "
+        f"`{protocol.LEASE_BOOTED_AT}`, as a part of the form that version 3 gives it: it adds nothing to what the "
+        f"change breaks, and a lease whose disposition is `{protocol.DISPOSITION_DELETE}` has no such field and is the "
+        "record version 2 made."
+    ),
     "the lines of the deletion log of the action shutdown are an addition, which a client of version 2 passes over": (
         f"The deletion log also gets lines of the action `{protocol.ACTION_SHUTDOWN}`, which are an addition: a client "
         "of version 2 reads the lines of the action it writes, and passes over the rest."
+    ),
+    "the event of the sweep log that version 3 added is an addition, since no client reads a line of the log by its event": (
+        f"The sweep log also gets the event `{protocol.EVENT_LEFT_BOOTED}`, which is an addition too: no client reads a "
+        "line of the sweep log by its event."
     ),
 }
 
@@ -870,6 +880,11 @@ SHUTDOWN_LEASE_RULES = {
         "empty strings, its `command` is an empty list, its `disposition` is "
         f"`{protocol.DISPOSITION_SHUTDOWN}`"
     ),
+    "a lease of the disposition shutdown has a field that the other has not, which is empty while a session holds the lease and in a release record is the device's boot time": (
+        f"A lease of this disposition has a field that a lease of the other has not, `{protocol.LEASE_BOOTED_AT}`: it is "
+        "an empty string while a session holds the lease, and in a release record it is the time the listing gave for "
+        "the device's last boot when the record was made (see \"The sweep\")"
+    ),
     "while a release record is live a client that makes a lease of the device takes it over whole, with the lock held, and the device needs no start": (
         "While a release record is live the device is left as it is, and a client that makes a lease of that device "
         "takes the record over, with the lock held, replacing it whole; the device needs no start"
@@ -1024,9 +1039,10 @@ ATTACH_RULES = {
         "A boot that runs over its limit is killed, and the wrapper says so with the line of \"Lines on stderr\" for the "
         "boot of an attach, which does not tell its reader to delete the simulator"
     ),
-    "a client that is killed while the boot runs leaves the slot and the ticket held until the boot has ended": (
+    "a client that is killed while the boot runs leaves the slot and the ticket held until the boot has ended, makes no lease, and the simulator it booted stays booted and is shut down by no sweep": (
         "A client that is killed while the boot runs leaves the slot and the ticket held until the boot has ended, as "
-        "for any run"
+        "for any run, and makes no lease: the simulator that the boot leaves booted has none, stays booted, and is shut "
+        "down by no sweep, since a sweep shuts down only the device of a release record"
     ),
     "the lease is made by taking the simulator over, and has the fields the file gives it": (
         "the attach makes its lease by taking the simulator over, with the lease lock held. The lease's `device` is the "
@@ -1075,8 +1091,9 @@ ATTACH_RULES = {
         "sweep\"): the simulator stays booted and listed for as long as the record is live, and an attach of it in that "
         "time takes the record over with no boot"
     ),
-    "once the record is not live the next sweep shuts the simulator down, clears the record and deletes nothing": (
-        "Once the record is not live the next sweep shuts the simulator down, clears the record and deletes nothing"
+    "once the record is not live the next sweep shuts the simulator down, clears the record and deletes nothing, unless the simulator was booted again since": (
+        "Once the record is not live the next sweep shuts the simulator down, clears the record and deletes nothing, "
+        "unless the simulator was booted again since (see \"The sweep\")"
     ),
     "a lease that is not live is released whichever of an end and a sweep carries out its end": (
         "A lease that is not live is released in the same way whichever of a `drive end` and a sweep carries out its end"
@@ -1165,9 +1182,10 @@ SWEEP_LEASE_RULES = {
 # What the sweep's section says of the leases of a shutdown and of what a sweep shuts down, in the words it says
 # it in: the rule, and the words. A case in `test_conformance_shutdown` drives each.
 SWEEP_SHUTDOWN_RULES = {
-    "a sweep also ends the leases of attached devices, releasing them and shutting down the device of a release record, and deletes no such device": (
+    "a sweep also ends the leases of attached devices, releasing them and shutting down the device of a release record unless it was booted again, and deletes no such device": (
         "A sweep also ends the leases of attached devices: it releases them, and shuts down the device of a release "
-        "record once its deadline has passed, and it deletes no such device"
+        "record once its deadline has passed, unless the device has been booted again since, and it deletes no such "
+        "device"
     ),
     "a sweep never deletes the device that a lease of the disposition shutdown names, whatever it is called": (
         f"and never one that a lease whose disposition is `{protocol.DISPOSITION_SHUTDOWN}` names, whatever it is called"
@@ -1182,16 +1200,17 @@ SWEEP_SHUTDOWN_RULES = {
         "When such a lease is not live and its device is in the listing, whatever state the device is in, the sweep "
         "releases the lease"
     ),
-    "a release reads the lease's record again with the lock held and replaces it by a release record that keeps the device as it is": (
+    "a release reads the lease's record again with the lock held and replaces it by a release record that keeps the device as it is, and its boot time": (
         "it reads the lease's record again, with the lease lock held, and when that is still the record it read, it "
-        "replaces it by a release record, which keeps the device as it is"
+        "replaces it by a release record, which keeps the device as it is, and the device's boot time (see below)"
     ),
     "a lease that changed before its release is left, said so in the sweep log, and counted among the records not removed": (
         "When that is not the record it read, it leaves the lease, says so in the sweep log, and counts the release "
         "among the records it did not remove"
     ),
-    "a release record that is not live has its device shut down when the listing shows it booted": (
-        f"A release record that is not live has its device shut down when the listing shows the device `{protocol.STATE_BOOTED}`"
+    "a release record that is not live has its device shut down when the listing shows it booted with the boot time the record kept": (
+        f"A release record that is not live has its device shut down when the listing shows the device "
+        f"`{protocol.STATE_BOOTED}` and gives the boot time that the record kept"
     ),
     "the record is read again, with the lock held, before the device is shut down": (
         "Before the sweep shuts the device down it reads the record again, with the lease lock held"
@@ -1211,6 +1230,40 @@ SWEEP_SHUTDOWN_RULES = {
     "a sweep shuts down no device but the one of a release record that is not live": (
         "A sweep shuts down no device but one that a release record that is not live names: not a booted device that "
         "no lease names, and not one whose lease a session holds or whose release record is live"
+    ),
+    "the boot time of a simulator is the text of its entry's lastBootedAt or else its lastUsedAt, as the listing wrote it": (
+        f"The boot time of a simulator is the text of `{protocol.LISTING_BOOT_TIME_KEYS[0]}` in its entry of the "
+        f"listing or, when the entry has no such text, of `{protocol.LISTING_BOOT_TIME_KEYS[1]}`, as the listing wrote it"
+    ),
+    "two boot times are the same when their texts are, and a sweep reads none as a time": (
+        "Two boot times are the same when their texts are the same, and a sweep reads none as a time"
+    ),
+    "a simulator whose entry has neither as a text has no boot time, which is the same as no other, a missing one included": (
+        "A simulator whose entry has neither as a text has no boot time, and no boot time is the same as another, a "
+        "missing one included"
+    ),
+    "a device listed booted whose release record is not live is left booted when its boot time is not the one the record kept or either has none, and the record is cleared with the lock held and the sweep log says so": (
+        f"A device that the listing shows `{protocol.STATE_BOOTED}`, whose release record is not live, is left booted "
+        "when its boot time is not the one the record kept, and when it has none or the record kept none: it was "
+        "booted again after the record was made, or a sweep cannot tell that it was not, and it is not the sweep's to "
+        "shut down. The sweep says so in the sweep log and clears the record, with the lease lock held, if it is still "
+        "the record it read"
+    ),
+    "the boot time guards against shutting down a device that someone booted again, and has limits": (
+        "The boot time guards against shutting down a device that someone booted again, and has limits"
+    ),
+    "a boot after the deadline of an attach's lease and before the sweep that releases it is the boot the record keeps, and the device is shut down once the record is not live": (
+        "A boot that someone makes after the deadline of an attach's lease and before the sweep that releases the lease "
+        "is the boot that the release record keeps: the device is shut down once the record is not live"
+    ),
+    "a boot in the seconds between a sweep's listing and its call of the shutdown is not seen, and the device is shut down": (
+        "A boot in the seconds between a sweep's listing and its call of the shutdown is not seen, and the device is "
+        "shut down"
+    ),
+    "a boot time that changes while the device stays booted, from its use, is the same as a boot to the sweep, which leaves the device booted and clears the record": (
+        "A boot time that changes while the device stays booted, from its use and not from a boot, is the same as a "
+        "boot to the sweep: it leaves the device booted and clears the record, so that the guard errs toward leaving "
+        "a device booted"
     ),
     "the sweep reads the states booted and shutdown only": (
         f"of which the sweep reads `{protocol.STATE_BOOTED}` and `{protocol.STATE_SHUTDOWN}` only"
@@ -1537,10 +1590,17 @@ def _example_lines(block: str, what: str) -> List[object]:
 
 
 def _log_lines(
-    found: List[str], what: str, lines: Sequence[object], keys: Sequence[str], allowed: Mapping[str, Sequence[str]]
+    found: List[str],
+    what: str,
+    lines: Sequence[object],
+    keys: Sequence[str],
+    allowed: Mapping[str, Sequence[str]],
+    first: int = 1,
 ) -> None:
-    """Notes each line of a log's example whose keys are not the code's, or whose value is not one the file lists."""
-    for number, line in enumerate(lines, 1):
+    """Notes each line of a log's example whose keys are not the code's, or whose value is not one the file lists.
+
+    The lines are numbered from `first`, so that a caller that gives them one at a time names the line they are."""
+    for number, line in enumerate(lines, first):
         if not isinstance(line, dict) or list(line) != list(keys):
             shown = list(line) if isinstance(line, dict) else line
             found.append(f"{what} example, line {number}: its keys are {shown!r}, and the code's {list(keys)}")
@@ -1708,10 +1768,16 @@ def check_client_sweep_log(text: str) -> List[str]:
 def check_client_lease(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "A lease")
-    rows = first_table(block, len(protocol.LEASE_KEYS))
+    rows = first_table(block, len(protocol.LEASE_KEYS_SHUTDOWN))
     fields = {span_of(row[0]): row for row in rows}
-    if [span_of(row[0]) for row in rows] != list(protocol.LEASE_KEYS):
-        found.append(f"lease fields are listed as {list(fields)}, and the code writes {list(protocol.LEASE_KEYS)}")
+    if [span_of(row[0]) for row in rows] != list(protocol.LEASE_KEYS_SHUTDOWN):
+        found.append(
+            f"lease fields are listed as {list(fields)}, and the code writes {list(protocol.LEASE_KEYS_SHUTDOWN)}"
+        )
+    booted = fields.get(protocol.LEASE_BOOTED_AT)
+    only = f"only for a lease whose `{protocol.LEASE_DISPOSITION}` is `{protocol.DISPOSITION_SHUTDOWN}`"
+    if booted is not None and not flat(booted[1]).startswith(only):
+        found.append(f"the lease field {protocol.LEASE_BOOTED_AT!r} does not say that it is {only!r}")
     disposition = fields.get(protocol.LEASE_DISPOSITION)
     if disposition is not None and spans(disposition[1]) != list(protocol.DISPOSITIONS):
         found.append(
@@ -1727,9 +1793,11 @@ def check_client_lease(text: str) -> List[str]:
     lines = _example_lines(block, "a lease")
     if not lines:
         raise Missing("the example of a lease shows none")
-    _log_lines(found, "lease", lines, protocol.LEASE_KEYS, {protocol.LEASE_DISPOSITION: protocol.DISPOSITIONS})
     for number, line in enumerate(lines, 1):
+        kept = protocol.LEASE_KEYS_SHUTDOWN if _is_shutdown(line) else protocol.LEASE_KEYS
+        _log_lines(found, "lease", [line], kept, {protocol.LEASE_DISPOSITION: protocol.DISPOSITIONS}, number)
         found.extend(f"lease example, line {number}: {problem}" for problem in lease_form_problems(line))
+        found.extend(f"lease example, line {number}: {problem}" for problem in boot_time_problems(line))
     shown = {line.get(protocol.LEASE_DISPOSITION) for line in lines if isinstance(line, dict)}
     for disposition in protocol.DISPOSITIONS:
         if disposition not in shown:
@@ -1742,6 +1810,24 @@ def check_client_lease(text: str) -> List[str]:
 def is_release_record(lease: Mapping[str, object]) -> bool:
     """Whether a lease as the file gives it is a release record: a lease of a shutdown that no session holds."""
     return lease.get(protocol.LEASE_DISPOSITION) == protocol.DISPOSITION_SHUTDOWN and lease.get(protocol.LEASE_SESSION) == ""
+
+
+def _is_shutdown(lease: object) -> bool:
+    """Whether a line of the lease example is a lease of the disposition `shutdown`, which has a field more."""
+    return isinstance(lease, dict) and lease.get(protocol.LEASE_DISPOSITION) == protocol.DISPOSITION_SHUTDOWN
+
+
+def boot_time_problems(lease: object) -> List[str]:
+    """Where a lease record the file gives has a boot time that is not of the form the file describes: it is a text, and
+    empty while a session holds the lease."""
+    if not isinstance(lease, dict) or not _is_shutdown(lease):
+        return []
+    booted_at = lease.get(protocol.LEASE_BOOTED_AT)
+    if not isinstance(booted_at, str):
+        return [f"its {protocol.LEASE_BOOTED_AT!r} is not a string"]
+    if lease.get(protocol.LEASE_SESSION) and booted_at:
+        return [f"a session holds it and its {protocol.LEASE_BOOTED_AT!r} is not empty"]
+    return []
 
 
 def lease_form_problems(lease: object) -> List[str]:

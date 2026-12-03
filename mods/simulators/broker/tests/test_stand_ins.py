@@ -108,6 +108,49 @@ class XcrunTest(unittest.TestCase):
         assert isinstance(got, tools.Finished)
         self.assertEqual((got.status, got.out), (0, "Device already booted, nothing to do.\n"))
         self.assertEqual(self.xcrun.states(), {"UDID-1": "Booted"})
+        self.assertEqual(self.xcrun.booted_ats(), {"UDID-1": stand_ins.BOOTED_AT})
+
+    def test_a_simulator_is_listed_with_the_time_it_was_last_booted_at_as_lastusedat_and_one_never_booted_with_none(self) -> None:
+        self.xcrun.add("never", "UDID-1")
+        self.xcrun.add("booted", "UDID-2", "Booted")
+        self.xcrun.add("shut-down-before", "UDID-3", "Shutdown", "2026-11-30T09:00:00Z")
+        self.xcrun.add("booted-without-one", "UDID-4", "Booted", "")
+        got = self.run_it(*LIST)
+        assert isinstance(got, tools.Finished)
+        items = {item["udid"]: item for runtime in json.loads(got.out)["devices"].values() for item in runtime}
+        self.assertEqual(
+            {udid: item.get("lastUsedAt") for udid, item in items.items()},
+            {"UDID-1": None, "UDID-2": stand_ins.BOOTED_AT, "UDID-3": "2026-11-30T09:00:00Z", "UDID-4": None},
+        )
+        self.assertTrue(all("lastBootedAt" not in item for item in items.values()))  # Xcode 27.2's listing has none
+
+    def test_a_boot_sets_the_time_later_than_any_a_boot_set_and_a_shutdown_leaves_it_as_it_was(self) -> None:
+        self.xcrun.add("a", "UDID-1", "Shutdown", "2026-11-30T09:00:00Z")
+        self.xcrun.add("b", "UDID-2")
+        self.run_it("simctl", "bootstatus", "UDID-1", "-b")
+        first = self.xcrun.booted_ats()["UDID-1"]
+        self.assertNotEqual(first, "2026-11-30T09:00:00Z")
+        self.run_it("simctl", "shutdown", "UDID-1")
+        self.assertEqual(self.xcrun.booted_ats()["UDID-1"], first)  # the shutdown leaves it
+        self.run_it("simctl", "bootstatus", "UDID-2", "-b")
+        self.run_it("simctl", "bootstatus", "UDID-1", "-b")
+        again = self.xcrun.booted_ats()
+        self.assertEqual(len({first, again["UDID-1"], again["UDID-2"]}), 3)
+        self.assertLess(first, again["UDID-2"])
+        self.assertLess(again["UDID-2"], again["UDID-1"])
+        self.assertEqual(self.xcrun.booted_ats()["UDID-2"], again["UDID-2"])
+
+    def test_a_hand_boot_lists_the_simulator_booted_with_a_new_time_and_leaves_no_call_in_the_calls(self) -> None:
+        self.xcrun.add("a", "UDID-1", "Shutdown", "2026-11-30T09:00:00Z")
+        self.xcrun.add("b", "UDID-2", "Booted")
+        self.xcrun.hand_boot("UDID-1")
+        self.xcrun.hand_boot("UDID-2")  # a simulator that is booted, which is used and not booted
+        ats = self.xcrun.booted_ats()
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Booted", "UDID-2": "Booted"})
+        self.assertNotIn(ats["UDID-1"], ("2026-11-30T09:00:00Z", stand_ins.BOOTED_AT))
+        self.assertNotIn(ats["UDID-2"], ("2026-11-30T09:00:00Z", stand_ins.BOOTED_AT))
+        self.assertNotEqual(ats["UDID-1"], ats["UDID-2"])
+        self.assertEqual(self.xcrun.calls(), [])
 
     def test_a_boot_of_a_simulator_that_is_not_there_fails_as_the_tool_does_and_changes_nothing(self) -> None:
         self.xcrun.add("a", "UDID-1")

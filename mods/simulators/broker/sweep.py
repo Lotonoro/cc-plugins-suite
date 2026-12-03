@@ -12,7 +12,9 @@ again, and clears the leases that are not live and whose devices are gone, or sh
 second listing, and then retires the dead tickets whose devices are gone from it too: the scratch
 directory first, then the record under the gate, so a directory that cannot be removed leaves the
 record for the next sweep to retry from. A shutdown that fails leaves its release record, which the
-next sweep acts on again.
+next sweep acts on again. A release record keeps the boot time the listing gave when it was made, and a
+booted device whose listed boot time is not that one was booted again by someone since: it is left
+booted, the sweep log says so, and the record is cleared with no shutdown.
 
 The order is what keeps a device from outliving its record. A ticket is retired only if it was dead
 when the records were read and its device was absent from a listing taken after that: a run that is
@@ -48,7 +50,7 @@ from broker.devicetools import DeviceTool, Failure, Listing
 from broker.errors import BrokerError, StateError
 from broker.leases import Lease, LeaseReading
 from broker.logs import DeletionLog, SweepLog
-from broker.policy import Deletion, Device, Removal, Shutdown, TicketState, plan_sweep
+from broker.policy import Deletion, Device, LeftBooted, Release, Removal, Shutdown, TicketState, plan_sweep
 from broker.stateroot import Root
 from broker.tickets import Seen, Unreadable
 
@@ -71,9 +73,10 @@ class LeaseSource(Protocol):
         """Whether the lease's record is still the one the decision read, read again under its lock."""
         ...
 
-    def release(self, lease: Lease) -> Optional[Lease]:
+    def release(self, lease: Lease, booted_at: str) -> Optional[Lease]:
         """Turns the lease of an attach, when it is still the one the decision read and is not live, into a
-        release record; the record, or None when it is not as it was read."""
+        release record that keeps `booted_at`, the time the listing gave for its device's last boot; the
+        record, or None when it is not as it was read."""
         ...
 
     def clear(self, lease: Lease) -> bool:
@@ -129,6 +132,14 @@ def _state(seen: Seen) -> TicketState:
     if isinstance(seen.record, Unreadable):
         return TicketState.UNREADABLE
     return TicketState.ALIVE if seen.alive else TicketState.DEAD
+
+
+def _left_booted(left: LeftBooted) -> str:
+    """The sweep log's sentence for a device left booted: the time the listing gave for its boot and the one its
+    release record kept, either of which may be none."""
+    listed = left.device.booted_at or "not listed"
+    kept = left.lease.booted_at or "none"
+    return f"{left.device.name} is left booted: its boot time is {listed} and its release record kept {kept}"
 
 
 class Sweep:
@@ -194,6 +205,8 @@ class Sweep:
                 protocol.EVENT_RECORD_UNREADABLE,
                 f"{device.name} is left alone: its lease {why.get(device.name, 'cannot be read')}",
             )
+        for left in plan.left_booted:
+            self._note(protocol.EVENT_LEFT_BOOTED, _left_booted(left))
         steps, deleted = self._delete(plan.deletions)
         shutdown_steps, shut_down = self._shutdown(plan.shutdowns)
         steps |= shutdown_steps | self._release(plan.releases)
@@ -288,13 +301,14 @@ class Sweep:
             return protocol.DELETION_RETRY
         return reason
 
-    def _release(self, leases: Sequence[Lease]) -> int:
-        """Releases each lease of an attach that is not live into a release record; returns the step left
-        unfinished, if any."""
+    def _release(self, releases: Sequence[Release]) -> int:
+        """Releases each lease of an attach that is not live into a release record that keeps the boot time its
+        device was listed with; returns the step left unfinished, if any."""
         steps = 0
-        for lease in leases:
+        for release in releases:
+            lease = release.lease
             try:
-                released = self._leases.release(lease)
+                released = self._leases.release(lease, release.device.booted_at)
             except StateError as err:
                 self._note(protocol.EVENT_RECORD_KEPT, f"the lease of {lease.device} stays: {err}")
                 steps |= protocol.STEP_REMOVALS

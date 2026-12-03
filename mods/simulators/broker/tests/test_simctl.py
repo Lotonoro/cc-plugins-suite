@@ -140,6 +140,46 @@ class ListTest(StandIn):
         assert isinstance(got, Listing)
         self.assertEqual([device.udid for device in got.devices], [UDID])
 
+    def test_each_device_is_listed_with_the_time_the_tool_says_it_was_last_booted(self) -> None:
+        out = listing_text(
+            ios=[
+                entry("old", "U1", lastBootedAt="2026-12-03T18:50:02Z"),
+                entry("new", "U2", lastUsedAt="2026-12-03T18:50:25Z"),
+            ]
+        )
+        got = Simctl(command=self.tool(out=out)).list()
+        assert isinstance(got, Listing)
+        self.assertEqual([device.booted_at for device in got.devices], ["2026-12-03T18:50:02Z", "2026-12-03T18:50:25Z"])
+
+    def test_the_time_of_lastbootedat_is_the_one_read_when_a_device_has_both_fields(self) -> None:
+        out = listing_text(ios=[entry("both", "U1", lastBootedAt="2026-12-03T18:50:02Z", lastUsedAt="2026-12-03T19:00:00Z")])
+        got = Simctl(command=self.tool(out=out)).list()
+        assert isinstance(got, Listing)
+        self.assertEqual([device.booted_at for device in got.devices], ["2026-12-03T18:50:02Z"])
+
+    def test_the_fields_read_for_the_time_are_the_ones_the_protocol_names_in_the_order_it_names_them(self) -> None:
+        self.assertEqual(protocol.LISTING_BOOT_TIME_KEYS, ("lastBootedAt", "lastUsedAt"))
+
+    def test_a_device_the_tool_gives_no_time_for_has_none_and_so_has_one_whose_time_is_no_string(self) -> None:
+        out = listing_text(
+            ios=[
+                entry("never-booted", "U1"),
+                entry("number", "U2", lastUsedAt=1796323802),
+                entry("none", "U3", lastBootedAt=None, lastUsedAt=None),
+                entry("empty", "U4", lastUsedAt=""),
+            ]
+        )
+        got = Simctl(command=self.tool(out=out)).list()
+        assert isinstance(got, Listing)
+        self.assertEqual([device.booted_at for device in got.devices], ["", "", "", ""])
+
+    def test_the_time_is_kept_as_the_tool_wrote_it_and_is_not_read_as_a_time(self) -> None:
+        for text in ("2026-12-03T18:50:02Z", "2026-12-03T10:50:02-08:00", "not a time at all"):
+            with self.subTest(text=text):
+                got = Simctl(command=self.tool(out=listing_text(ios=[entry("x", "U1", lastUsedAt=text)]))).list()
+                assert isinstance(got, Listing)
+                self.assertEqual([device.booted_at for device in got.devices], [text])
+
     def test_no_devices_at_all_is_a_listing_with_none(self) -> None:
         self.assertEqual(Simctl(command=self.tool(out=listing_text())).list(), Listing(()))
         self.assertEqual(Simctl(command=self.tool(out=listing_text(ios=[]))).list(), Listing(()))

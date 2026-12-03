@@ -29,6 +29,18 @@ from broker.policy import Device
 from broker.stateroot import Root
 from broker.tests.support import gate_is_held
 
+# The times a listing gives for the last boot of a simulator in the tests: the one a device that is booted at
+# the start of a test was booted at, and the later one it is booted at after a person boots it again.
+BOOTED_AT = "2026-12-01T10:00:00Z"
+BOOTED_AGAIN_AT = "2026-12-01T11:15:42Z"
+
+
+def _is(kept: Device, asked: Device) -> bool:
+    """Whether `asked`, a device a call is made for, is the device the tool keeps: a call names its device by its
+    name and handle, and does what it does to the device as it is now, whatever the listing the call was decided on
+    said of its state or of its boot time."""
+    return (kept.tool, kept.name, kept.handle) == (asked.tool, asked.name, asked.handle)
+
 
 class FakeTool:
     """A device tool: `devices` is what it lists, and a successful deletion takes the device off it.
@@ -70,6 +82,13 @@ class FakeTool:
         (found,) = [device for device in self.devices if device.udid == identifier]
         self.devices = [dataclasses.replace(kept, state=state) if kept == found else kept for kept in self.devices]
 
+    def boot_by_hand(self, identifier: str, booted_at: str = BOOTED_AGAIN_AT) -> None:
+        """Has a person boot the device of the identifier, which the tool did not do: it is `Booted`, and the
+        listing gives `booted_at` as the time it was last booted, as a boot sets it."""
+        (found,) = [device for device in self.devices if device.udid == identifier]
+        booted = dataclasses.replace(found, state=protocol.STATE_BOOTED, booted_at=booted_at)
+        self.devices = [booted if kept == found else kept for kept in self.devices]
+
     def boot_command(self, device: Device) -> Union[Tuple[str, ...], Failure]:
         self.calls.append(f"boot-command {device.name}")
         if self.tool == protocol.TOOL_EMULATOR:
@@ -100,7 +119,7 @@ class FakeTool:
         failure = self.deletion_failures.get(device.name)
         if failure is not None:
             return failure
-        self.devices = [kept for kept in self.devices if kept != device]
+        self.devices = [kept for kept in self.devices if not _is(kept, device)]
         return Deleted()
 
     def shutdown(self, device: Device) -> Union[ShutDown, Failure]:
@@ -114,7 +133,8 @@ class FakeTool:
         if failure is not None:
             return failure
         self.devices = [
-            dataclasses.replace(kept, state=protocol.STATE_SHUTDOWN) if kept == device else kept for kept in self.devices
+            dataclasses.replace(kept, state=protocol.STATE_SHUTDOWN) if _is(kept, device) else kept
+            for kept in self.devices
         ]
         return ShutDown()
 
@@ -140,8 +160,9 @@ class FakeLeases:
     it is as it was read, says so when none is there, and says no when another is; it notes each
     lease it was asked to clear in `cleared`, and `clear_failing` makes it raise. `release` turns a lease
     of an attach that is as it was read and is not live into the release record the store makes, with the
-    time of the clock it is given, and returns None for a record that is not as it was read or is live; it
-    notes each lease it was asked to release in `released`, and `release_failing` makes it raise.
+    time of the clock it is given and the boot time it is given, and returns None for a record that is not
+    as it was read or is live; it notes each lease it was asked to release in `released`, and
+    `release_failing` makes it raise.
     """
 
     def __init__(
@@ -180,7 +201,7 @@ class FakeLeases:
             return True
         return all(kept.device != lease.device for kept in self.leases)
 
-    def release(self, lease: Lease) -> Optional[Lease]:
+    def release(self, lease: Lease, booted_at: str) -> Optional[Lease]:
         self.released.append(lease)
         if self.release_failing is not None:
             raise self.release_failing
@@ -188,7 +209,9 @@ class FakeLeases:
         now = self._clock.now()
         if lease not in self.leases or lease.is_live(now):
             return None
-        made = Lease(lease.device, "", "", "", (), now + protocol.RELEASE_SECONDS, protocol.DISPOSITION_SHUTDOWN)
+        made = Lease(
+            lease.device, "", "", "", (), now + protocol.RELEASE_SECONDS, protocol.DISPOSITION_SHUTDOWN, booted_at
+        )
         self.leases[self.leases.index(lease)] = made
         return made
 

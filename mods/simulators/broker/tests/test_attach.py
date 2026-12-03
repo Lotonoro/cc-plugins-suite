@@ -26,7 +26,7 @@ from broker.errors import AttachRefused, StateError
 from broker.leaf import Admitted, Cleared, Waiting
 from broker.leases import Lease, LeaseStore
 from broker.policy import Device, Holding, Measured
-from broker.tests.fake_devices import FakeTool
+from broker.tests.fake_devices import BOOTED_AT, FakeTool
 from broker.tests.support import EPOCH, hold_in_another_process, stop_process
 from broker.tests.test_leaf import LeafCase
 from broker.tickets import Applicant, Ticket, TicketRecord
@@ -74,7 +74,7 @@ class AttachCase(LeafCase):
             self.after_a_sweep()
 
     def device(self, state: str = protocol.STATE_BOOTED, udid: str = UDID, name: str = NAME) -> Device:
-        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state)
+        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state, BOOTED_AT)
         self.sims.add(found)
         return found
 
@@ -126,7 +126,7 @@ class AttachCase(LeafCase):
 
     @staticmethod
     def release(deadline: int = EPOCH + 1800) -> Lease:
-        return Lease(UDID, "", "", "", (), deadline, protocol.DISPOSITION_SHUTDOWN)
+        return Lease(UDID, "", "", "", (), deadline, protocol.DISPOSITION_SHUTDOWN, BOOTED_AT)
 
     def held(self) -> Tuple[Lease, ...]:
         return self.leases.read().held
@@ -135,7 +135,7 @@ class AttachCase(LeafCase):
         """What the end of a lease does to its record: it is made due and a sweep releases it."""
         due = self.leases.mark_due(UDID)
         assert due is not None
-        released = self.leases.release(due)
+        released = self.leases.release(due, BOOTED_AT)
         assert released is not None
         return released
 
@@ -494,7 +494,7 @@ class HolderTest(AttachCase):
         def released() -> None:
             for lease in self.held():
                 if not lease.is_live(self.clock.now()) and not lease.is_release:
-                    self.assertIsNotNone(self.leases.release(lease))
+                    self.assertIsNotNone(self.leases.release(lease, BOOTED_AT))
 
         self.after_a_sweep = released  # a sweep that a client starts runs, and releases what has ended
         self.assertEqual(self.attaches(), 0)
@@ -522,7 +522,7 @@ class HolderTest(AttachCase):
         self.leases.write(self.lease(deadline=EPOCH - 5))
 
         def released() -> None:
-            self.assertIsNotNone(self.leases.release(self.held()[0]))
+            self.assertIsNotNone(self.leases.release(self.held()[0], BOOTED_AT))
 
         self.after_a_sweep = released
         self.assertEqual(self.attaches(), 0)

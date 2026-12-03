@@ -400,6 +400,43 @@ class Docs:
         """The record the file gives as an example of a lease of a drive, the first of its examples."""
         return Docs.lease_examples()[0]
 
+    @staticmethod
+    def lease_fields(disposition: str) -> List[str]:
+        """The fields the lease's table gives a lease of `disposition`, in its order: every field the table lists, but
+        those that it says are only for a lease of another disposition."""
+        found: List[str] = []
+        for row in tables(section(CLIENT_TEXT, Docs.LEASE))[0]:
+            only = re.match(r"only for a lease whose `disposition` is `(\w+)`", flat(row[1]))
+            if only is None or only.group(1) == disposition:
+                found.extend(spans(row[0]))
+        return found
+
+    @staticmethod
+    def added_lease_field() -> str:
+        """The field that the version section says a lease of the added disposition has, and version 2's has not."""
+        found = re.search(
+            r"has one field more than a lease of version 2 has, `(\w+)`", flat(section(CLIENT_TEXT, "Version"))
+        )
+        assert found is not None, "the version's section does not name the field a lease of version 3 has more"
+        return found.group(1)
+
+    @staticmethod
+    def version_event() -> str:
+        """The event of the sweep log that the version section says version 3 added."""
+        found = re.search(r"The sweep log also gets the event `([^`]+)`", flat(section(CLIENT_TEXT, "Version")))
+        assert found is not None, "the version's section does not name the event of the sweep log that version 3 added"
+        return found.group(1)
+
+    @staticmethod
+    def boot_time_keys() -> Tuple[str, str]:
+        """The fields of a simulator's listing entry that the sweep's section says its boot time is the text of: the
+        first, and the one that it is when the entry has no such text."""
+        found = Docs.sweep_match(
+            r"The boot time of a simulator is the text of `(\w+)` in its entry of the listing or, when the entry has "
+            r"no such text, of `(\w+)`, as the listing wrote it"
+        )
+        return found.group(1), found.group(2)
+
     ATTACH = "Attaching a device"
 
     @staticmethod
@@ -1109,6 +1146,39 @@ CLIENT_CHANGES = (
     ("what the next sweep does once the record is not live", "Once the record is not live the next sweep shuts the simulator down, clears the record and", "Once the record is not live the next sweep leaves the simulator booted, clears the record and", "once the record is not live the next sweep shuts the simulator down"),
     ("what is released whichever carries out its end", "A lease that is not live is released in the same way", "A lease that is not live is cleared in the same way", "a lease that is not live is released whichever of an end and a sweep"),
     ("what is left as it was found", "A simulator that no one has attached is left as it was found: no sweep shuts", "A simulator that no one has attached is shut down as it was found: no sweep shuts", "a simulator that no one has attached is left as it was found"),
+    ("what a lease of the added disposition has more than version 2's", "has one field more than a lease of", "has the same fields as a lease of", "has one field more than version 2's"),
+    ("the name of the field a lease of the added disposition has more", "version 2 has, `booted_at`, as a part of the form", "version 2 has, `kept_at`, as a part of the form", "has one field more than version 2's"),
+    ("what the field adds to what version 3 breaks", "it adds nothing to what", "it adds to what", "has one field more than version 2's"),
+    ("what a lease of the disposition that version 2 had is", "and a lease whose disposition is `delete` has no such field", "and a lease whose disposition is `delete` has such a field", "a lease of the disposition delete is the record version 2 made"),
+    ("whether the event version 3 added to the sweep log is an addition", "which is an addition too: no client reads a", "which is a breaking change too: no client reads a", "the event of the sweep log that version 3 added is an addition"),
+    ("what the event version 3 added to the sweep log is called", "also gets the event `device left booted`", "also gets the event `device left alone`", "the event of the sweep log that version 3 added is an addition"),
+    ("what a lease of the added disposition has that the other has not", "has a field that a lease of the other has not, `booted_at`", "has a field that a lease of the other has, `booted_at`", "has a field that the other has not"),
+    ("what the boot time of a lease is while a session holds it", "an empty string while a session holds the lease, and in a release record it is the time the listing", "an empty string while a session holds the lease, and in a release record it is the time the sweep", "which is empty while a session holds the lease"),
+    ("when a sweep shuts down the device of a release record", "passed, unless the device has been booted again since, and it deletes no such device.", "passed, whether or not the device has been booted again since, and it deletes no such device.", "unless it was booted again"),
+    ("what a release record keeps besides the device", "which keeps the device as it is, and the device's boot time (see", "which keeps the device as it is, and the device's name (see", "and its boot time"),
+    ("which device of a release record is shut down", "and gives the boot time that the record kept.", "and gives a boot time.", "shows it booted with the boot time the record kept"),
+    ("which field of a listing a boot time is the text of first", "The boot time of a simulator is the text of `lastBootedAt` in", "The boot time of a simulator is the text of `lastUsedAt` in", "the text of its entry's lastBootedAt or else its lastUsedAt"),
+    ("which field of a listing a boot time is the text of otherwise", "entry has no such text, of `lastUsedAt`, as the listing wrote it.", "entry has no such text, of `lastSeenAt`, as the listing wrote it.", "the text of its entry's lastBootedAt or else its lastUsedAt"),
+    ("when two boot times are the same", "their texts are the same, and a sweep reads none as a time.", "their instants are the same, and a sweep reads each as a time.", "two boot times are the same when their texts are"),
+    ("whether a missing boot time is the same as another", "no boot time is the same as another, a missing one included.", "a missing boot time is the same as another.", "which is the same as no other, a missing one included"),
+    ("what a device whose boot time is not the record's is", "is left booted when its", "is shut down when its", "left booted when its boot time is not the one the record kept"),
+    ("what a device with no boot time or a record with none is", "and when it has none or the record kept none", "and when it has none or the record kept one", "or either has none"),
+    ("what the sweep says and does when a device is left booted", "The sweep says so in the sweep log and clears the record, with the lease lock held", "The sweep says nothing in the sweep log and clears the record, with the lease lock held", "the sweep log says so"),
+    ("whether the boot time has limits", "and has limits.", "and has none.", "the boot time guards against shutting down a device that someone booted again"),
+    ("what a boot before the sweep that releases a lease is", "is the boot that the release record keeps: the device is shut down once the record is not live.", "is the boot that the release record keeps: the device is left booted once the record is not live.", "a boot after the deadline of an attach's lease and before the sweep that releases it"),
+    ("whether a boot between a listing and a shutdown is seen", "its call of the shutdown is not seen", "its call of the shutdown is seen", "a boot in the seconds between a sweep's listing and its call of the shutdown"),
+    ("what a boot time that moves by use is", "that the guard errs toward leaving a device booted.", "that the guard errs toward shutting a device down.", "a boot time that changes while the device stays booted"),
+    ("what the next sweep does when the simulator was booted again", "unless the simulator was booted again since (see \"The sweep\")", "whether or not the simulator was booted again since (see \"The sweep\")", "unless the simulator was booted again since"),
+    ("what a client killed in the boot makes", "run, and makes no lease: the simulator that the boot leaves booted has none, stays booted, and is", "run, and makes a lease: the simulator that the boot leaves booted has none, stays booted, and is", "makes no lease, and the simulator it booted stays booted"),
+    ("what shuts down a simulator that a client killed in the boot left booted", "shut down by no sweep, since a sweep shuts down only the device of a release record.", "shut down by a sweep, since a sweep shuts down only the device of a release record.", "makes no lease, and the simulator it booted stays booted"),
+    ("the boot time among the fields of a lease", "| `booted_at` |", "| `booted` |", "lease fields"),
+    ("what the boot time of a lease is for", "only for a lease whose `disposition` is `shutdown`: an empty string", "for every lease: an empty string", "'booted_at' does not say that it is"),
+    ("the boot time in the example of a lease that a session holds", "\"disposition\": \"shutdown\", \"booted_at\": \"\"}", "\"disposition\": \"shutdown\", \"booted_at\": \"2026-11-26T17:41:07Z\"}", "its 'booted_at' is not empty"),
+    ("the boot time in the example of a release record", "\"disposition\": \"shutdown\", \"booted_at\": \"2026-11-26T17:41:07Z\"}", "\"disposition\": \"shutdown\"}", "lease example, line 3: its keys are"),
+    ("the kind of boot time in the example of a release record", "\"booted_at\": \"2026-11-26T17:41:07Z\"", "\"booted_at\": 1795719600", "its 'booted_at' is not a string"),
+    ("the boot time in the example of a lease of a delete", "\"deadline\": 1795719600, \"disposition\": \"delete\"}", "\"deadline\": 1795719600, \"disposition\": \"delete\", \"booted_at\": \"\"}", "lease example, line 1: its keys are"),
+    ("the event of a simulator left booted", "| `device left booted` |", "| `device left on` |", "sweep events"),
+    ("the event of a simulator left booted in the sweep log's example", "\"event\": \"device left booted\"", "\"event\": \"device left on\"", "sweep log example"),
 )  # fmt: skip
 
 
