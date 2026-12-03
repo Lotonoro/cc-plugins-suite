@@ -35,7 +35,6 @@ from broker import devices, protocol
 from broker.devicetools import Failure, Listing
 from broker.dispatcher import DeviceKit
 from broker.emulators import Emulators
-from broker.errors import StateError
 from broker.logs import DeletionLog, SweepLog
 from broker.policy import Device
 from broker.scratch import Scratch
@@ -194,7 +193,7 @@ class SweepVerbCase(DispatcherCase):
 
     def test_a_sweep_that_could_not_go_on_at_all_finished_none_of_them_either(self) -> None:
         self.dead_run()
-        self.leases.failing = StateError("the lease records cannot be read")
+        os.makedirs(os.path.join(self.root, *Docs.sweep_lock().split("/")))  # a directory where the lock's file should be
         base, listing, deletion, removal = Docs.sweep_steps()
         self.assertEqual(self.main("sweep"), base + listing + deletion + removal)
         self.assertEqual([line["event"] for line in self.log(protocol.SWEEP_LOG_FILE)], [Docs.event("could not go on")])
@@ -514,7 +513,7 @@ class RetireCase(SweepCase):
 
 
 class FailureCase(SweepCase):
-    """What a failed deletion and a retry do, in the rows of the deletion log's reasons, and what a lease that changed does."""
+    """What a failed deletion and a retry do, in the rows of the deletion log's reasons."""
 
     def test_a_deletion_that_fails_or_times_out_leaves_the_device_the_record_and_the_directory_for_the_next_sweep(self) -> None:
         for failure, result in (
@@ -551,16 +550,6 @@ class FailureCase(SweepCase):
         self.sim(ticket, "UDID-2")  # the same name again: the line before its deletion says deleted
         self.sweep()
         self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("dead ticket")] * 2)
-
-    def test_a_device_whose_lease_changed_after_the_sweep_read_it_is_left_alone_and_the_sweep_says_so(self) -> None:
-        ticket = self.ticket()
-        device = self.sim(ticket)
-        self.lease(device, ticket, -10)
-        self.sims.during_list = lambda: self.leases.leases.clear()
-        self.sweep()
-        self.assertEqual((self.sims.devices, self.sims.deleted()), ([device], []))
-        (line,) = self.notes()
-        self.assertEqual(line["event"], Docs.event("its lease changed"))
 
 
 class LogsCase(SweepCase):
@@ -641,14 +630,6 @@ class LogsCase(SweepCase):
         self.sweep()
         self.assertIn(device.name, self.check_line(Docs.event("cannot be read"))["detail"])
 
-    def test_a_lease_that_changed_is_a_line_that_names_the_device(self) -> None:
-        ticket = self.ticket()
-        device = self.sim(ticket)
-        self.lease(device, ticket, -10)
-        self.sims.during_list = lambda: self.leases.leases.clear()
-        self.sweep()
-        self.assertIn(device.name, self.check_line(Docs.event("its lease changed"))["detail"])
-
     def test_a_scratch_directory_that_stays_is_a_line_that_names_it(self) -> None:
         scratch = self.scratch(self.ticket())
 
@@ -671,10 +652,18 @@ class LogsCase(SweepCase):
         self.sweep()
         self.assertIn(ticket, self.check_line(Docs.event("turned out to be alive"))["detail"])
 
-    def test_a_sweep_that_could_not_go_on_is_a_line_that_says_what_could_not_be_used(self) -> None:
-        self.leases.failing = StateError("the lease records cannot be read")
+    def test_a_lock_that_cannot_be_used_ends_the_sweep_with_a_line_that_names_it(self) -> None:
+        lock = os.path.join(self.root.path, *Docs.sweep_lock().split("/"))
+        os.makedirs(lock)  # a directory where the lock's file should be
         self.sweep()
-        self.assertIn("lease records", self.check_line(Docs.event("could not go on"))["detail"])
+        self.assertIn(lock, self.check_line(Docs.event("could not go on"))["detail"])
+
+    def test_records_that_cannot_be_used_end_the_sweep_with_a_line_that_names_them(self) -> None:
+        os.makedirs(os.path.dirname(self.tickets_directory), exist_ok=True)
+        with open(self.tickets_directory, "w", encoding="utf-8"):
+            pass  # a file where the directory of the records should be
+        self.sweep()
+        self.assertIn(self.tickets_directory, self.check_line(Docs.event("could not go on"))["detail"])
 
 
 class ToolsCase(SweepCase):

@@ -265,19 +265,21 @@ DETAIL_PID = "pid="
 EVENT_STARTED = "sweep started"
 EVENT_LISTING_FAILED = "listing failed"
 EVENT_RECORD_UNREADABLE = "record unreadable"
-EVENT_LEASE_CHANGED = "lease changed"
 EVENT_SCRATCH_KEPT = "scratch directory not removed"
 EVENT_RECORD_KEPT = "record not removed"
 EVENT_FAILED = "sweep failed"
-SWEEP_EVENTS = (
+SWEEP_EVENTS = (  # the events `PROTOCOL.md` lists
     EVENT_STARTED,
     EVENT_LISTING_FAILED,
     EVENT_RECORD_UNREADABLE,
-    EVENT_LEASE_CHANGED,
     EVENT_SCRATCH_KEPT,
     EVENT_RECORD_KEPT,
     EVENT_FAILED,
 )
+# The event of a device that a lease kept and whose lease changed after the sweep read it, and so was
+# left alone. No broker makes a lease yet, so the file does not list it: the change that makes leases
+# adds it to the events and the file.
+EVENT_LEASE_CHANGED = "lease changed"
 
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10

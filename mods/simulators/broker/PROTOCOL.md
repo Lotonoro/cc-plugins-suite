@@ -398,10 +398,9 @@ say.
 | `sweep started` | a client started a sweep, in a process of its own |
 | `listing failed` | a tool was not there, or its listing failed or timed out, so the sweep went no further; or the listing after the deletions did, so no record was removed |
 | `record unreadable` | a device was left alone because the record of its ticket cannot be read |
-| `lease changed` | a device was left alone because its lease changed after the sweep read it |
 | `scratch directory not removed` | a scratch directory under `/tmp` could not be removed, so its record stays |
 | `record not removed` | a record could not be removed, or its ticket turned out to be alive |
-| `sweep failed` | the sweep could not go on: its lock, the records or the leases could not be used |
+| `sweep failed` | the sweep could not go on: its lock or the records could not be used |
 
 For example, with a sweep that a client started, and one that found no listing:
 
