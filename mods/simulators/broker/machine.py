@@ -12,10 +12,9 @@ from __future__ import annotations
 import logging
 import os
 import re
-import signal
-import subprocess
 from typing import Optional, Protocol, Sequence, Union
 
+from broker import tools
 from broker.policy import Measured, Sample, TimedOut, Unmeasurable
 
 logger = logging.getLogger(__name__)
@@ -48,23 +47,6 @@ def _last_record(text: str) -> str:
     return lines[-1]
 
 
-def _kill_group(child: "subprocess.Popen[bytes]") -> None:
-    try:
-        os.killpg(child.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        # The group is gone, or on macOS holds only the unreaped leader, which refuses with EPERM.
-        pass
-
-
-def _stop(child: "subprocess.Popen[bytes]") -> None:
-    """Kills the child's group if it still runs, reaps the child and closes its pipe."""
-    if child.poll() is None:
-        _kill_group(child)
-        child.wait()
-    if child.stdout is not None:
-        child.stdout.close()
-
-
 class Machine:
     """The real adapter. The commands are parameters so that tests run stand-ins."""
 
@@ -83,25 +65,12 @@ class Machine:
 
         The exit status is not consulted, as the script's is not: only what was printed counts.
         """
-        try:
-            child = subprocess.Popen(
-                list(argv),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError as err:
-            logger.debug("[MACHINE] cannot run %s: %s", argv[0], err.strerror or err)
+        result = tools.run(argv, self.timeout_seconds)
+        if isinstance(result, tools.Outlasted):
+            return TimedOut(result.seconds)
+        if isinstance(result, tools.Unrunnable):
             return ""
-        try:
-            out, _ = child.communicate(timeout=self.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            logger.debug("[MACHINE] %s outlasted %ss and was killed", argv[0], self.timeout_seconds)
-            return TimedOut(self.timeout_seconds)
-        finally:
-            _stop(child)
-        return out.decode("utf-8", errors="replace")
+        return result.out
 
     def cpu_idle(self) -> Sample:
         out = self._capture(self.iostat_command)
