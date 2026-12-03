@@ -870,6 +870,19 @@ class EmulatorProcessCase(SweepCase, RealProcess):
         self.assertEqual(self.real_sweep().code, 0)
         self.assertTrue(self.wait_for(lambda: not self.alive(pid)), "the process still runs")
 
+    def test_one_whose_process_ended_though_its_parent_has_not_collected_it_counts_as_stopped(self) -> None:
+        ticket = self.ticket()
+        child = self.start_as_a_child(Docs.device_prefix() + ticket)
+        self.assertTrue(self.wait_for(lambda: self.listed(child.pid) is not None), "the process was never listed")
+        self.assertEqual(self.real_sweep().code, 0)
+        self.assertTrue(self.alive(child.pid), "the process was collected, so this does not show a zombie")
+        (line,) = self.deletions()
+        self.assertEqual(
+            (line["tool"], line["device"], line["result"], line["detail"]),
+            ("emulator", Docs.device_prefix() + ticket, Docs.values(DELETIONS, "result")[0], None),
+        )
+        self.assertEqual(self.records(), [])
+
     def test_the_emulator_of_a_live_ticket_is_never_stopped(self) -> None:
         pid = self.started_for(self.ticket(alive=True))
         self.assertEqual(self.real_sweep().code, 0)
