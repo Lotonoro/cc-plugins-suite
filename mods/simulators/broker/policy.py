@@ -501,7 +501,9 @@ def explain(
         estimate, overdue = found[ticket.id]
         rows.append(Row(ticket, place, reason, estimate, overdue))
     for ticket in unplaced(queue, now):
-        rows.append(Row(ticket, None, _unplaced_reason(ticket, queue, now), None, passed_over=is_passed_over(ticket, now)))
+        rows.append(
+            Row(ticket, None, _unplaced_reason(ticket, queue, now), None, passed_over=is_passed_over(ticket, now))
+        )
     return rows
 
 

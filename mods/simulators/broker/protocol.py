@@ -283,9 +283,10 @@ STATE_SHUTDOWN = "Shutdown"
 DELETION_DEAD_TICKET = "dead ticket"
 DELETION_LEASE_EXPIRED = "lease past its deadline"  # a device that a lease kept until its deadline passed
 DELETION_DRIVE_END = "drive end"  # a device whose lease `drive end` made due
-SHUTDOWN_RELEASE_EXPIRED = "release past its deadline"  # a device that a release record kept booted until its deadline passed
+SHUTDOWN_RELEASE_EXPIRED = "release past its deadline"  # a device a release record kept booted, past its deadline
 DELETION_RETRY = "retry"  # a deletion or a shutdown that the sweep before had logged as failed
-DELETION_REASONS = (  # the reasons `PROTOCOL.md` lists: the first three are a deletion's, the fourth a shutdown's, the last either's
+# The reasons `PROTOCOL.md` lists: the first three are a deletion's, the fourth a shutdown's, the last either's.
+DELETION_REASONS = (
     DELETION_DEAD_TICKET,
     DELETION_LEASE_EXPIRED,
     DELETION_DRIVE_END,

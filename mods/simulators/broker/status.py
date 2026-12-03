@@ -383,7 +383,9 @@ def _lease_lines(report: Report) -> List[str]:
         else:
             when = f"ended {protocol.duration_text(report.now - lease.deadline)} ago"
         if lease.is_release:  # no session holds it, and it has no run to show
-            lines.append(f"  lease {lease.device}: {when}, released, held by no session, disposition {lease.disposition}")
+            lines.append(
+                f"  lease {lease.device}: {when}, released, held by no session, disposition {lease.disposition}"
+            )
             continue
         lines.append(
             f"  lease {lease.device}: {when}, ticket {_plain(lease.ticket)}, "

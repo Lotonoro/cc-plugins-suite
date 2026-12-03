@@ -70,14 +70,14 @@ usage: broker run [--] COMMAND [ARGUMENT...]
              booted, and print the device, its name, the lease and its deadline; renew: move the lease's
              deadline to the lease cap from now and print it; end: make the lease due and sweep, which
              deletes the device of a start's lease and releases an attach's, whose device stays booted
-             for {protocol.RELEASE_SECONDS // 60} minutes, waiting up to {protocol.SWEEP_WAIT_SECONDS}s for a sweep that is running.
-             LEASE is the name drive start printed, or the identifier drive attach printed.
+             for {protocol.RELEASE_SECONDS // 60} minutes, waiting up to {protocol.SWEEP_WAIT_SECONDS}s for a sweep
+             that is running. LEASE is the name drive start printed, or the identifier drive attach printed.
              renew and end exit {protocol.EXIT_RECLAIMED} when the lease is not live, and end exits
-             {protocol.EXIT_NOT_ENDED} when its lease stays. start and attach run nothing and exit {protocol.EXIT_CONFIG} on a
-             state root whose configuration does not name {protocol.KEY_LEASE_CAP}: run configure first. attach
-             exits {protocol.EXIT_ATTACH_REFUSED} for a simulator it refuses (one the broker made, a name that
-             two simulators bear, or none), and {protocol.EXIT_ATTACH_HELD} when it gives up waiting for a
-             device that is still held
+             {protocol.EXIT_NOT_ENDED} when its lease stays. start and attach run nothing and exit
+             {protocol.EXIT_CONFIG} on a state root whose configuration does not name
+             {protocol.KEY_LEASE_CAP}: run configure first. attach exits {protocol.EXIT_ATTACH_REFUSED} for a
+             simulator it refuses (one the broker made, a name that two simulators bear, or none), and
+             {protocol.EXIT_ATTACH_HELD} when it gives up waiting for a device that is still held
   configure  write the state root's whole configuration from these options and the defaults,
              then read it back and try its lock files
   status     print the state root's slots, the queue of waiting runs, the load and the last
@@ -219,7 +219,11 @@ def _drive_request(arguments: Sequence[str]) -> Request:
         if len(rest) != 1 or rest[0].startswith("-"):
             raise UsageError(f"drive {action} takes the identifier or the name of one simulator")
         return Request(
-            protocol.VERB_DRIVE, klass=protocol.CLASS_INTERACTIVE, kind=protocol.KIND_STARTUP, action=action, device=rest[0]
+            protocol.VERB_DRIVE,
+            klass=protocol.CLASS_INTERACTIVE,
+            kind=protocol.KIND_STARTUP,
+            action=action,
+            device=rest[0],
         )
     if action in (protocol.DRIVE_RENEW, protocol.DRIVE_END):
         if len(rest) != 1 or rest[0].startswith("-"):
