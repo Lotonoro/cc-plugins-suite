@@ -73,12 +73,14 @@ what a run or a drive leaves behind once nobody owns it.
   stderr before the command's output: `sim-lock: waiting for a simulator run slot: <reason>; running now:`
   with each holder under it, and `sim-lock: ticket <id>: place <N>, <estimate>`. Report the wait, its
   reasons, place and estimate to the user.
-- **Exit 124 means the call's bound cut it:** nothing is leased, and a simulator its command had made
-  goes at the next sweep, so shut down and delete nothing by hand. Tell the user you are still
-  waiting, with the reasons, and run the same call again. When a waiting line lists no holder, or
-  after 60 minutes of such calls (a limit this skill sets), run
-  `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the user; after the
-  60 minutes, stop.
+- **Exit 124 means the call's bound cut it:** nothing is leased, and whatever its command had made
+  goes at the next sweep, so stop and delete nothing by hand. Use nothing the cut call printed: no
+  device, UDID, scratch directory or lease. Tell the user you are still waiting, with the reasons, and
+  run the same call again. At the first exit 124, record `date +%s`. When a waiting line lists no
+  holder, run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the
+  user. At each later exit 124, compare `date +%s` with the one recorded: once 3600 s have passed
+  since the first exit 124 (a limit this skill sets), run `status`, report its output to the user,
+  and stop.
 - **Exit 78 with `run configure first`** means the broker on this machine is not set up for leases.
   Never run `configure`: its settings are the user's. Report the line to the user and stop. Any other
   exit the client gives with a `sim-lock:` line, 78 and 79 included, is reported to the user as it
@@ -125,7 +127,8 @@ what a run or a drive leaves behind once nobody owns it.
 
    Create, boot and install took 21 to 41 s for one simulator, and at most 79 s for two under heavy
    load (`measurements.md`, § How long the locked calls took). If the call exits non-zero after its
-   `UDID` line, it made no lease, and the sweep deletes that simulator: run the call again, once. The
+   `UDID` line, it made no lease, and the sweep deletes that simulator: run the call again, once. If
+   the second call fails too, report its output and the boot's progress to the user and stop. The
    boot's progress is in the file its `BOOTLOG` line names.
 3. **Launch** with `xcrun simctl launch <UDID> <bundle-id>`, passing launch arguments after the
    bundle id, or child environment as `SIMCTL_CHILD_<NAME>=<value>` before the command, when the app
@@ -149,7 +152,7 @@ Scratch scripts, fixtures and probe apps you write live under `mktemp -d`, never
   equal screenshots as a drawn screen: they match while a spinner shows and between the stages of a
   staged draw.
 - **Never rely on `screenHash` for settled or changed.** It reported no change before a staged draw
-  finished, and a score session saw it change on a screen that was not moving; the cause is
+  finished, and another session reported it changing on a screen that was not moving; the cause is
   unmeasured. Compare the labels or values you expect in `describe-ui --agent` instead: after a
   command with no agent form, where the content may still be moving, read until they are there,
   within the same 20 reads (Q16 needed 5 to 13 for the element drawn last), and report the screen if they never appear.
@@ -286,7 +289,7 @@ issue #76).
   hand.
 
 - A run whose build and suite together took longer than 300 s, or that a call's bound cut after the
-  suite started, does not fit in one call: PangoTuner's UI tests took 358 to 395 s of testing alone
+  suite started, does not fit in one call: one app's UI tests took 358 to 395 s of testing alone
   (`measurements.md`, § How long the locked calls took). Run it with the same command less
   `/usr/bin/timeout 540`, in the Bash tool's background mode, with `timeout` 7200000, and follow the
   host's own message on when you will hear back. Poll nothing: not its output file, not its
@@ -318,7 +321,6 @@ or UDID the user gave, in one call as § The broker says:
 - Exit 91 means the broker refused it and leased nothing, such as for a name two simulators bear:
   report the line to the user, and attach by the UDID the user then gives. Exit 92 means another
   session kept it past the wait: report the line, which names that session and its deadline.
-- Restore every setting you changed on it before you end the lease.
 - A web page is web content: drive it by coordinates and screenshots (§ Driving rules;
   `measurements.md`, Q7).
 - Never type into a sign-in page or enter credentials. If the sign-in has lapsed, stop and tell the

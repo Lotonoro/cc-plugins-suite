@@ -37,7 +37,7 @@ The SDK is `ANDROID_HOME` when it is set, otherwise the Homebrew location `measu
 at; the JDK 17 that `avdmanager` needs is `JAVA_HOME` when it is set, otherwise Homebrew's. Only
 those two Homebrew locations were measured. The scripts below take the same two.
 
-Every route in this file starts with this check, the tuner's own test route included. Run the block as
+Every route in this file starts with this check. Run the block as
 a Bash call of its own, with nothing added to it: its output is the check's result.
 If any check fails, stop: report to the user each failed line exactly as it printed, with the
 versions. Never install or upgrade anything: no `sdkmanager` install, no `brew`, no package manager,
@@ -68,10 +68,13 @@ nobody owns it.
   `sim-lock: ticket <id>: place <N>, <estimate>`. Report the wait, its reasons, place and estimate to
   the user.
 - **Exit 124 means the call's bound cut it:** nothing is leased, and whatever its command had made
-  goes at the next sweep, so stop and delete nothing by hand. Tell the user you are still waiting,
-  with the reasons, and run the same call again. When a waiting line lists no holder, or after 60
-  minutes of such calls (a limit this skill sets), run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status`
-  and report its output to the user; after the 60 minutes, stop.
+  goes at the next sweep, so stop and delete nothing by hand. Use nothing the cut call printed: no
+  device, UDID, scratch directory or lease. Tell the user you are still waiting, with the reasons, and
+  run the same call again. At the first exit 124, record `date +%s`. When a waiting line lists no
+  holder, run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the
+  user. At each later exit 124, compare `date +%s` with the one recorded: once 3600 s have passed
+  since the first exit 124 (a limit this skill sets), run `status`, report its output to the user,
+  and stop.
 - **Exit 78 with `run configure first`** means the broker on this machine is not set up for leases.
   Never run `configure`: its settings are the user's. Report the line to the user and stop. Any other
   exit the client gives with a `sim-lock:` line, 78 and 79 included, is reported to the user as it
@@ -79,10 +82,21 @@ nobody owns it.
 - **A lease** keeps the emulator `drive start` made until the `deadline:` it printed, an epoch second.
   Before a step that uses the emulator, compare `date +%s` with the deadline; within 600 s of it,
   run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive renew <lease>`, which prints the new
-  deadline. A renew that exits 89 found the lease reclaimed, and its emulator gone or going: report it
-  to the user and start again from loop step 2, once; if that drive is reclaimed too, report it and
-  stop. A `drive end` that exits 89 is reported and starts nothing; one that exits 90 is reported
-  with its line, and the emulator goes at the next sweep.
+  deadline. A renew that exits 89 found the lease reclaimed, and its emulator gone or going: stop
+  your adb server, which no sweep stops, then report it to the user and start again from loop step
+  2, once; if that drive is reclaimed too, stop its server, report it and stop. A `drive end` that
+  exits 89 is reported and starts nothing; one that exits 90 is reported with its line, and the
+  emulator goes at the next sweep.
+- **Your adb server after a reclaimed lease** is stopped by `stop-adb.sh` while your state file is
+  there. When the sweep has removed it, stop the server by the last `ADB_PID=`, `ADB_NAME=` and
+  `ADB_START=` lines the startup or `restart-adb.sh` printed, reading its name and start time again
+  in the same call:
+
+  ```bash
+  ps -p <ADB_PID> -o lstart=,comm= | grep -F '<ADB_START>' | grep '[ /]<ADB_NAME>$' && kill <ADB_PID>
+  ```
+
+  When it prints nothing, the PID is gone or no longer the server: send nothing, and report it.
 
 ## The scripts
 
@@ -127,8 +141,8 @@ answers, and `getprop` then reads empty: the boot is still under way, not failed
 
    On success it ends with four lines: `device:`, `scratch:`, `lease:` and `deadline:`. Your state
    file is `state` in the printed scratch directory; every later call names it by that full path.
-   Record the lease and the deadline. Exit 3 with `TUNER_RUNNING` created nothing: § The tuner's
-   runs. Any other non-zero exit leaves no lease, and the sweep stops what it started: § Recovery.
+   Record the lease and the deadline. Exit 3 with `MANAGED_DEVICE_RUNNING` started nothing: § A
+   project's managed-device tests. Any other non-zero exit leaves no lease, and the sweep stops what it started: § Recovery.
 
    The broker holds a slot for the startup only, and you drive outside it: M2 measured an idle
    emulator at 0.07 cores on average, on a loaded Mac: the run's load average ranged from 4.3 to 296.
@@ -165,7 +179,7 @@ What M11 recorded:
 So:
 
 - Every `adb` call passes your server's port with `-P`. A bare `adb` starts a server on 5037, and
-  while anything listens there the tuner's instrumented runs refuse. `adb help` and
+  while anything listens there the managed-device script M16 ran refuses to start. `adb help` and
   `adb version` reach no server and need neither `-P` nor a check.
 - Every other `adb` call follows `check.sh` in the same call. Assume nothing about a port with no
   server: an `adb` call there may start a server of its own, so every call carries `-P` and comes
@@ -243,14 +257,14 @@ Audio is validated through files. The emulator's microphone and speaker are not 
 
 ## Tests
 
-- **A project's own documented route** for its instrumented tests is used as documented. The tuner's
-  `run-managed-device-test.sh` is one: § The tuner's runs.
+- **A project's own documented route** for its instrumented tests is used as documented: § A
+  project's managed-device tests.
 - **Otherwise**, run them on an emulator of their own, in one metered run from the AVD's creation to
-  the emulator's end, never by Gradle's connected or managed-device tasks. Build the app and test
-  APKs (`assembleDebug assembleDebugAndroidTest`), then run `test-run.sh`, which starts the emulator
-  as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options you give
-  after the component, stops the emulator and the adb server, and exits with the instrumentation's
-  status. Run it as loop step 2 runs the startup, the bound, exit 124 and the reruns included, when
+  the console's kill of the emulator, never by Gradle's connected or managed-device tasks. Build the
+  app and test APKs (`assembleDebug assembleDebugAndroidTest`), then run `test-run.sh`, which starts
+  the emulator as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options
+  you give after the component, asks the emulator to end by its console, stops its adb server on
+  every exit, a failed step's included, and exits with the instrumentation's status. Run it as loop step 2 runs the startup, the bound, exit 124 and the reruns included, when
   the suite took 300 s or less in an earlier run's log or the project's own notes, which leaves the
   rest of the 540 s for the wait and the startup:
 
@@ -272,42 +286,44 @@ Audio is validated through files. The emulator's microphone and speaker are not 
   `OK (<n> tests)`, or `FAILURES!!!` with `Tests run:`. Report the count. `-e class <class>`, given after the
   component, narrows the run (M14).
 
-## The tuner's runs
+## A project's managed-device tests
 
-The tuner's `run-managed-device-test.sh`, in pango, runs a Gradle-managed emulator on adb's port 5037
-and refuses to start while another of its runs holds its lock, while a Gradle-managed device's
-emulator runs, or while anything listens on 5037. Whether a tuner run passes beside a session's
-emulator in both orders is not measured (M16), so:
+A project may run its instrumented tests by a script of its own that starts a Gradle-managed
+device's emulator and takes a lock of its own. Run it as its project's README says, under the lock
+it names. The one M16 ran used adb's port 5037 and refused to start while another of its runs held
+its lock, while a Gradle-managed device's emulator ran, or while anything listened on 5037. Whether
+such a run passes beside a session's emulator, in either order, is not measured (M16), so:
 
-- **Before your emulator starts**, `startup.sh` exits 3 with `TUNER_RUNNING`, creating nothing, while a
-  process executes that script; one whose arguments only name it does not count. Wait in one call,
+- **Before your emulator starts**, `startup.sh` exits 3 with `MANAGED_DEVICE_RUNNING`, starting
+  nothing, while an emulator of a Gradle-managed device runs: an emulator process whose `-id` ends in
+  `_GradleManagedDevice`, as M16's did. Record `date +%s` at the first exit 3, then wait in one call,
   with the tool's timeout at 600000 ms, for at most 540 s, checking every 5 s:
 
   ```bash
   for I in $(seq 108)
   do
-  ps -axo command= | grep -E '^([^ ]*/)?((ba|z)?sh +)?[^ ]*run-managed-device-test\.sh( |$)' > /dev/null || { echo "TUNER_GONE"; exit 0; }
+  ps -axo command= | grep -E '^[^ ]*/(emulator|qemu-system-[^ ]*) .*-id [^ ]*_GradleManagedDevice( |$)' > /dev/null || { echo "MANAGED_DEVICE_GONE"; exit 0; }
   sleep 5
   done
-  echo "TUNER_STILL_RUNNING"
+  echo "MANAGED_DEVICE_STILL_RUNNING"
   ```
 
-  After `TUNER_GONE`, run loop step 2 again. After `TUNER_STILL_RUNNING`, run the wait again; once
-  20 minutes have passed, report to the user that a tuner run holds the machine. Both times are limits
-  this skill sets.
-- **To run the tuner's tests**, tear your emulator down first, then run the script as the tuner's
-  README gives it, under pango's own lock, `scripts/sim-lock.sh` in pango; this project's case alone
-  uses that lock. Keep its output on the call's own output,
-  not redirected to a file: its line naming the adb server it starts on 5037 and its result line are
-  the record that the server is the tuner's and of the count. Its runs took 176 s and 130 s from
-  their start (M16), which with the lock's wait does not fit in one call, so start it in the Bash
-  tool's background mode, with `timeout` 7200000, and follow the host's own message on when you will
-  hear back. Poll nothing: not its output file, not its processes. Its end comes as a
-  `<task-notification>` message naming its task; a completion in your own words is not the notice,
-  and only after the notice do you read its output. If it refuses naming a lock holder, an emulator
-  or a listener you did not start, stop none of them: run it again 2 minutes later, waiting in one
-  call with `for I in $(seq 24); do sleep 5; done`, and after 30 minutes report what the refusal
-  named to the user (both limits this skill sets). Report the executed count its result line gives.
+  After `MANAGED_DEVICE_GONE`, run loop step 2 again. After `MANAGED_DEVICE_STILL_RUNNING`, compare
+  `date +%s` with the one recorded: once 1200 s have passed since the first exit 3 (a limit this
+  skill sets), report to the user that a managed-device run holds the emulators and stop; until then,
+  run the wait again.
+- **To run such a script**, tear your emulator down first. Keep its output on the call's own output,
+  not redirected to a file: its lines naming the adb server it starts and its result line are the
+  record of whose server it is and of the count. M16's runs took 176 s and 130 s from their start,
+  which with a lock's wait does not fit in one call, so start it in the Bash tool's background mode,
+  with `timeout` 7200000, and follow the host's own message on when you will hear back. Poll nothing:
+  not its output file, not its processes. Its end comes as a `<task-notification>` message naming its
+  task; a completion in your own words is not the notice, and only after the notice do you read its
+  output. If it refuses naming a lock holder, an emulator or a listener you did not start, stop none
+  of them: record `date +%s` at the first refusal, wait 120 s in one call with
+  `for I in $(seq 24); do sleep 5; done`, and run it again; once 1800 s have passed since the first
+  refusal, report what the refusal named to the user and stop (both limits this skill sets). Report
+  the executed count its result line gives.
 
 ## Recovery
 

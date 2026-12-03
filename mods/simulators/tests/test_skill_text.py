@@ -5,8 +5,12 @@ says what in it breaks a rule: a name that is not its directory's, a missing `me
 device chosen by `booted`, `all` or `list-simulators` other than in a prohibition, the broker's
 client reached by any path but the plugin's root, the broker's prefix spelled out, a device named for
 `drive attach` (or, in a skill that does not attach, `drive attach` named at all), a heading that
-names a machine, a script the text runs that is not there, and a file name in the scratch directory
-too long for the room the broker leaves. `SkillTextTest` shows that each skill as it stands has none.
+names a machine, a script the text runs that is not there, a file name in the scratch directory
+too long for the room the broker leaves, an exit code that neither the broker's exit table in
+`PROTOCOL.md` nor the skill's own scripts have, a call that waits for a slot without the one wait
+bound, and a rule of the broker's contract missing from the text: the configure prohibition, the
+no-hand-deletion rule, the cut-call rule, the countable cap and the renew rule. `SkillTextTest`
+shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
 that no check passes whatever the text says.
 """
@@ -18,7 +22,7 @@ import re
 import subprocess
 import tempfile
 import unittest
-from typing import Dict, List, Tuple
+from typing import Dict, List, Set, Tuple
 
 from broker import protocol
 
@@ -32,6 +36,30 @@ SCRATCH_SKILL = "android-emulator"
 SCRATCH_NAME_ROOM = protocol.SOCKET_PATH_LIMIT - protocol.SCRATCH_PATH_LIMIT
 MEASUREMENTS = "measurements.md"
 CLIENT = "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
+PROTOCOL_FILE = os.path.join(MOD, "broker", "PROTOCOL.md")
+# The one bound on a call that waits for a slot: under the Bash tool's 600 s, with room for the call to return.
+WAIT_BOUND = "/usr/bin/timeout 540"
+WAITING_CALL = re.compile(re.escape(CLIENT) + r"\"? (?:run|drive start|drive attach)\b")
+ANY_BOUND = re.compile(r"/usr/bin/timeout \d+")
+EXIT_NAMED = re.compile(r"\b(?:[Ee]xit(?:s|ing)?|code) (\d+)\b")
+SCRIPT_EXIT = re.compile(r"\bexit (\d+)\b")
+# Codes a skill names that are another tool's, neither the broker's nor a script's, and what each is.
+OTHER_TOOLS_CODES = {
+    0: "a tool's success, such as a dump that got no tree or a legacy tap that hit the wrong place",
+    255: "`adb shell input text` refusing a character that is not ASCII (M3)",
+}
+# The rules of the broker's contract each skill states, word for word, with its lines joined.
+CONTRACT_RULES = (
+    ("the configure prohibition", "Never run `configure`: its settings are the user's."),
+    ("the no-hand-deletion rule", "goes at the next sweep, so stop and delete nothing by hand."),
+    ("the cut-call rule", "Use nothing the cut call printed: no device, UDID, scratch directory or lease."),
+    (
+        "the countable cap",
+        "once 3600 s have passed since the first exit 124 (a limit this skill sets), run `status`, report its output to"
+        " the user, and stop.",
+    ),
+    ("the renew rule", f"within 600 s of it, run `\"{CLIENT}\" drive renew <lease>`"),
+)
 
 Files = Dict[str, str]
 
@@ -46,6 +74,17 @@ def read_skill(name: str) -> Files:
             with open(path, encoding="utf-8") as handle:
                 files[os.path.relpath(path, root)] = handle.read()
     return files
+
+
+def protocol_exit_codes() -> Set[int]:
+    """The codes of the exit table in `PROTOCOL.md`, a row of a range giving each code in it."""
+    with open(PROTOCOL_FILE, encoding="utf-8") as handle:
+        text = handle.read()
+    section = text.split("\n## Exit codes\n", 1)[1].split("\n## ", 1)[0]
+    codes: Set[int] = set()
+    for first, last in re.findall(r"^\| (\d+)(?: to (\d+))? \|", section, re.MULTILINE):
+        codes.update(range(int(first), int(last or first) + 1))
+    return codes
 
 
 def split_fences(text: str) -> Tuple[str, str]:
@@ -163,6 +202,27 @@ def problems(name: str, files: Files) -> List[str]:
                 found.append(
                     f"{name} puts {each!r} in the scratch directory, longer than the {SCRATCH_NAME_ROOM} bytes left"
                 )
+
+    # An exit code the text names is the broker's, one of the skill's own scripts', or another tool's listed above.
+    scripts_codes = {int(code) for path, text in texts.items() if path.endswith(".sh") for code in SCRIPT_EXIT.findall(text)}
+    known = protocol_exit_codes() | scripts_codes | set(OTHER_TOOLS_CODES)
+    for code in EXIT_NAMED.findall(skill):
+        if int(code) not in known:
+            found.append(f"{name} names exit code {code}, which neither PROTOCOL.md's exit table nor its scripts have")
+
+    # Every call that waits for a slot carries the one wait bound, and no other bound appears.
+    for match in WAITING_CALL.finditer(skill):
+        if not skill[: match.start()].rstrip('"').endswith(WAIT_BOUND + " "):
+            line = skill[skill.rfind("\n", 0, match.start()) + 1 : skill.find("\n", match.end())]
+            found.append(f"{name} makes a call that waits for a slot without the wait bound {WAIT_BOUND!r}: {line.strip()!r}")
+    for bound in ANY_BOUND.findall(skill):
+        if bound != WAIT_BOUND:
+            found.append(f"{name} bounds a call with {bound!r}, not the one wait bound {WAIT_BOUND!r}")
+
+    joined = " ".join(prose.split())
+    for what, rule in CONTRACT_RULES:
+        if rule not in joined:
+            found.append(f"{name} lacks {what}: {rule!r}")
     return found
 
 
@@ -198,6 +258,11 @@ class SkillTextTest(unittest.TestCase):
     def test_the_android_skill_has_scripts_for_bash_to_read(self) -> None:
         self.assertTrue(any(path.endswith(".sh") for path in read_skill(SCRATCH_SKILL)))
 
+    def test_the_exit_table_read_holds_every_code_the_protocol_names(self) -> None:
+        named = {value for key, value in vars(protocol).items() if key.startswith("EXIT_") and isinstance(value, int)}
+        named.discard(protocol.EXIT_SWEEP)  # the base a sweep's codes add to, which no client exits with
+        self.assertLessEqual(named | {protocol.EXIT_SWEEP + 1, protocol.EXIT_SWEEP + 7}, protocol_exit_codes())
+
 
 # One break at a time: the skill, the file, the words to change, what they become, and a word that the problem the
 # check finds for it holds.
@@ -228,6 +293,20 @@ CHANGES = (
      "\"$D/the-emulators-console-report-socket.sock\"", "longer than the 40 bytes"),
     ("android-emulator", "SKILL.md", "scripts/stop-adb.sh\" <scratch>/state", "scripts/stop-adb2.sh\" <scratch>/state",
      "does not have"),
+    ("android-emulator", "SKILL.md", "A renew that exits 89", "A renew that exits 93", "names exit code 93"),
+    ("ios-simulator", "SKILL.md", "Exit 92 means", "Exit 94 means", "names exit code 94"),
+    ("ios-simulator", "SKILL.md", "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach",
+     "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach", "without the wait bound"),
+    ("android-emulator", "SKILL.md", "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run",
+     "/usr/bin/timeout 600 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run", "not the one wait bound"),
+    ("ios-simulator", "SKILL.md", "Never run `configure`: its settings are the user's.",
+     "Run `configure` if the user agrees.", "lacks the configure prohibition"),
+    ("android-emulator", "SKILL.md", "so stop and delete nothing by hand.", "so delete what it made.",
+     "lacks the no-hand-deletion rule"),
+    ("ios-simulator", "SKILL.md", "Use nothing the cut call printed: no\n  device, UDID, scratch directory or lease.",
+     "Use the UDID the cut call printed.", "lacks the cut-call rule"),
+    ("android-emulator", "SKILL.md", "once 3600 s have passed", "once 60 minutes have passed", "lacks the countable cap"),
+    ("ios-simulator", "SKILL.md", "deadline; within 600 s of it", "deadline; within 60 s of it", "lacks the renew rule"),
 )  # fmt: skip
 
 
