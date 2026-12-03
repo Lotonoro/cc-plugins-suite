@@ -37,16 +37,22 @@ The mod installs nothing, and its skills never install or upgrade anything. It n
 
 ## The broker on a machine
 
-The broker is the program `bin/simulators-broker`; the examples here call it `broker`, as its usage text does. Every
-session on the machine shares one broker state, in `Library/Application Support/claude-simulators` in the user's
-home directory unless `CLAUDE_SIMULATORS_STATE_ROOT` names another, so their runs wait in one queue and count against one set of slots.
+The broker is the program `bin/simulators-broker` in the installed plugin's directory; the examples here call it
+`broker`, as its usage text does. That directory is not on a terminal's `PATH`, so a terminal names the program by
+its full path. Every session on the machine shares one broker state, in
+`Library/Application Support/claude-simulators` in the user's home directory unless `CLAUDE_SIMULATORS_STATE_ROOT`
+names another, so their runs wait in one queue and count against one set of slots.
 
-Before the first lease, the machine's user writes the broker's configuration once. With no options it takes the
-broker's defaults and a lock family of its own:
+Before the first lease, the machine's user writes the broker's configuration once, from a terminal. With no options
+it takes the broker's defaults and a lock family of its own. `claude plugin list --json` gives the installed
+plugin's directory:
 
 ```
-broker configure
+BROKER="$(claude plugin list --json | /usr/bin/python3 -c 'import json, sys; print(next(p["installPath"] for p in json.load(sys.stdin) if p["id"].startswith("simulators@")))')/bin/simulators-broker"
+"$BROKER" configure
 ```
+
+From a local clone, the program is `mods/simulators/bin/simulators-broker` in it.
 
 Until then the lease verbs run nothing and exit with code 78, and the skills report that and stop: a session never
 writes the configuration itself. `broker help` lists the options, and `broker/PROTOCOL.md` says what each one is.
