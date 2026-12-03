@@ -22,7 +22,10 @@ A listing that fails or times out for any tool ends the sweep, and nothing is de
 devices it did not list could be anything. A sweep never fails a command: whatever goes wrong is
 logged and ends the sweep, and the sweep verb's status says which steps did not finish. Each device
 tool is a port (`broker.devicetools`), and so is where the leases are read: a `LeaseSource` says
-which leases there are, whether one is still as the decision found it, and clears one that is.
+which leases there are, whether one is still as the decision found it, and clears one that is. The
+lease store is the adapter, and the sweep's own tests give it `FakeLeases`, which keeps the records
+in memory and fails a read or a clear when a case asks, so that the sweep is tried without a
+directory of records.
 """
 
 from __future__ import annotations
