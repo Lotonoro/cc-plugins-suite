@@ -50,6 +50,7 @@ from broker.errors import ConfigError, StateError
 from broker.family import Family
 from broker.history import HistoryStore
 from broker.leaf import Admitted, TakeTimeLeaf, Waiting
+from broker.leases import Lease
 from broker.policy import Grant, Measured, Sample, TimedOut, Unmeasurable
 from broker.runner import RunLimits, metered_run
 from broker.scratch import Scratch
@@ -688,6 +689,20 @@ CLIENT_CHANGES = (
     ("the fields of the load", "an object of `cpu_idle_percent` and `memory_free_percent`", "an object of `cpu_idle` and `memory_free_percent`", "status load"),
     ("a key of the example", "\"ticket\": \"3f9a0c5d7e21\",", "\"holder_ticket\": \"3f9a0c5d7e21\",", "status example"),
     ("a key of a queued ticket in the example", "\"overdue\": false", "\"late\": false", "status example"),
+    ("what the status verb prints", "estimate, the leases, and the last admission decision", "estimate, and the last admission decision", "does not say that it prints the leases"),
+    ("the field of the status object that lists the leases", "| `leases` |", "| `lease_list` |", "status object"),
+    ("a field of a lease in the status object", "| `device`, `ticket`, `session`, `cwd`, `command`, `deadline`, `disposition` |", "| `device`, `ticket`, `session`, `cwd`, `command`, `deadline` |", "status lease"),
+    ("what a lease's record is called among the unreadable", "or `state/leases/{name}.json` for a record", "or `leases/{name}.json` for a record", "status unreadable id"),
+    ("a key of a lease in the status example", "      \"disposition\": \"delete\"", "      \"mode\": \"delete\"", "status example lease"),
+    ("the device of a lease in the status example", "      \"device\": \"claude-sim-9d41c7a2e0b5\",", "      \"device\": \"claude-sim-0000000000aa\",", "its device is not the prefix"),
+    ("the disposition of a lease in the status example", "      \"disposition\": \"delete\"", "      \"disposition\": \"shutdown\"", "its disposition"),
+    ("the name of a lease's record in the status example", "      \"id\": \"state/leases/claude-sim-0a1b2c3d4e5f.json\",", "      \"id\": \"leases/claude-sim-0a1b2c3d4e5f.json\",", "no unreadable record is a lease's"),
+    ("when the status reads the leases", "The leases are read after the gate is let go, and take no lock", "The leases are read with the gate held, and take the lock", "read after the gate is let go"),
+    ("what the status verb changes", "so it changes no ticket's place and no lease", "so it changes no ticket's place", "the verb changes no lease"),
+    ("what the times of the leases are read against", "the times of the tickets, the slots and the leases are read against", "the times of the tickets and the slots are read against", "the times of the leases"),
+    ("the order of the leases", "in the order of the devices' names", "in the order of the files' names", "devices' names"),
+    ("the order of the unreadable records", "and every record in the leases directory that cannot be read as a lease, in that order", "and every record in the leases directory that cannot be read as a lease", "in that order"),
+    ("the records that are never alive", "and for the history and for a lease's record", "and for the history", "not alive for the history"),
     ("the added reason", "after {seconds}s`", "after {seconds} s`", "sample timeout"),
     ("the reason behind the first", "`{ahead} ahead in the queue`", "`{ahead} before it in the queue`", "reason behind"),
     ("the reason when the first waits", "and the first waits: {reason}`", "and the first waits {reason}`", "reason behind the first"),
@@ -1908,6 +1923,21 @@ class StatusObjectCase(ConformanceCase):
             handle.write("not json")
         with open(os.path.join(root.state_dir, protocol.HISTORY_FILE), "w", encoding="utf-8") as handle:
             handle.write("not json")
+        leases = root.leases(self.clock)
+        deadline = self.clock.now() + 3600
+        leases.write(
+            Lease(
+                device="claude-sim-9d41c7a2e0b5",
+                ticket="9d41c7a2e0b5",
+                session="session-1",
+                cwd="/work/app",
+                command=("xcrun", "simctl", "create"),
+                deadline=deadline,
+                disposition=protocol.DISPOSITION_DELETE,
+            )
+        )
+        with open(os.path.join(leases.directory, "claude-sim-0a1b2c3d4e5f.json"), "w", encoding="utf-8") as handle:
+            handle.write("not json")
         out = io.StringIO()
         status(root, out, self.machine, self.clock, as_json=True)
         data = json.loads(out.getvalue())
@@ -1920,19 +1950,31 @@ class StatusObjectCase(ConformanceCase):
         for what, key, table in (
             ("slot", protocol.STATUS_SLOTS, 1),
             ("queued ticket", protocol.STATUS_QUEUE, 2),
-            ("unreadable record", protocol.STATUS_UNREADABLE, 3),
+            ("lease", protocol.STATUS_LEASES, 3),
+            ("unreadable record", protocol.STATUS_UNREADABLE, 4),
         ):
             self.assertTrue(data[key], f"the object lists no {what}")
             for entry in data[key]:
                 with self.subTest(what=what):
                     self.assertEqual(list(entry), Docs.fields(title, table))
         self.assertEqual(list(data[protocol.STATUS_DECISION]), Docs.fields("The last decision"))
-        self.assertEqual([item[protocol.UNREADABLE_ALIVE] for item in data[protocol.STATUS_UNREADABLE]], [False, False])
-        self.assertIn(protocol.UNREADABLE_HISTORY, Docs.values(title, protocol.TICKET_ID, 3))
+        self.assertEqual(
+            [item[protocol.UNREADABLE_ALIVE] for item in data[protocol.STATUS_UNREADABLE]], [False, False, False]
+        )
+        forms = Docs.values(title, protocol.TICKET_ID, 4)
+        self.assertIn(protocol.UNREADABLE_HISTORY, forms)
+        self.assertIn(protocol.UNREADABLE_LEASE, forms)
         self.assertEqual(
             [item[protocol.TICKET_ID] for item in data[protocol.STATUS_UNREADABLE]],
-            ["0a1b2c3d4e5f", protocol.UNREADABLE_HISTORY],
+            [
+                "0a1b2c3d4e5f",
+                protocol.UNREADABLE_HISTORY,
+                protocol.UNREADABLE_LEASE.format(name="claude-sim-0a1b2c3d4e5f"),
+            ],
         )
+        (leased,) = data[protocol.STATUS_LEASES]
+        self.assertEqual(leased[protocol.LEASE_DEVICE], "claude-sim-9d41c7a2e0b5")
+        self.assertEqual(leased[protocol.LEASE_DEADLINE], deadline)
         waits, passed_over = data[protocol.STATUS_QUEUE]  # the ticket in the order, then the one passed over
         self.assertEqual(waits[protocol.TICKET_ID], waiting.record.id)
         self.assertEqual(passed_over[protocol.TICKET_ID], stale.record.id)

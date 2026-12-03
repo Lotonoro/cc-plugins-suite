@@ -318,6 +318,21 @@ class ReadTest(StoreCase):
             LeaseReading((lease(device=other, ticket="0a1b2c3d4e5f", deadline=NOW + 5), lease()), ()),
         )
 
+    def test_the_order_is_that_of_the_names_of_the_devices_and_not_of_their_files(self) -> None:
+        # In the names of the files a `-` comes before the `.json` that ends the shorter name, so the
+        # device whose name the other's begins with would come last.
+        longer = lease(device=DEVICE + "-2", deadline=NOW + 5)
+        self.store.write(longer)
+        self.store.write(lease())
+        self.put("not json", "claude-sim-aaaaaaaaaaa1-2")
+        self.put("not json", "claude-sim-aaaaaaaaaaa1")
+        got = self.store.read()
+        self.assertEqual(got.held, (lease(), longer))
+        self.assertEqual(
+            got.unreadable,
+            (UnreadableLease("claude-sim-aaaaaaaaaaa1", "is not JSON"), UnreadableLease("claude-sim-aaaaaaaaaaa1-2", "is not JSON")),
+        )
+
     def test_a_read_takes_no_lock(self) -> None:
         self.store.write(lease())
         self.hold_the_lock()

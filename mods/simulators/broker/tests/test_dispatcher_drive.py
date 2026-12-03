@@ -566,6 +566,22 @@ class StartVerbTest(DriveVerbCase):
         self.assertEqual(self.main("drive", "end", lease.group(1)), 0)
         self.assertEqual((self.sims.devices, self.held()), ([], ()))
 
+    def test_the_status_lists_the_lease_a_start_made_and_a_renewal_moved_and_none_once_it_is_ended(self) -> None:
+        self.assertEqual(self.start(), 0)
+        (made,) = self.held()
+        self.sims.add(Device(protocol.TOOL_SIMCTL, made.device, ("UDID-1",)))
+        self.clock.advance(100)
+        self.assertEqual(self.main("drive", "renew", made.device), 0)
+        self.forget_output()
+        self.assertEqual(self.main("status", "--json"), 0)
+        (listed,) = json.loads(self.out.getvalue())[protocol.STATUS_LEASES]
+        self.assertEqual(listed[protocol.LEASE_DEVICE], made.device)
+        self.assertEqual(listed[protocol.LEASE_DEADLINE], made.deadline + 100)
+        self.assertEqual(self.main("drive", "end", made.device), 0)
+        self.forget_output()
+        self.assertEqual(self.main("status", "--json"), 0)
+        self.assertEqual(json.loads(self.out.getvalue())[protocol.STATUS_LEASES], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,9 @@ file is found.
 - `LeaseLifeCase`: when a lease is live, and that a lease that is not live is never made live again.
 - `LeaseLockCase`: what a change is made under: the lock, its wait, the time read with it held, a
   record replaced whole, a device given one lease, and a record no change touches.
+- `LeaseStatusCase`: the sentences of "The status object" that name a lease: the order they are listed
+  in, when they are read, that the verb changes none, and the records of the leases directory that
+  are listed as unreadable.
 - `LeaseSweepCase`: the sentences of "The sweep" that name a lease, on the real lease store: what a
   live lease keeps, what one that is not live gets deleted for and cleared by, what a lease that
   changed or cannot be read keeps, and the order the sweep reads the records, the leases and the time in.
@@ -19,6 +22,7 @@ file is found.
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import os
 import re
@@ -30,11 +34,20 @@ from unittest import mock
 from broker import devices, protocol
 from broker.devicetools import Failure
 from broker.errors import StateError
-from broker.leases import Lease, LeaseReading
+from broker.leases import Lease, LeaseReading, LeaseStore
 from broker.policy import Device
 from broker.stateroot import open_root
+from broker.status import status
 from broker.sweep import Outcome, Sweep
-from broker.tests.support import EPOCH, FakeClock, hold_in_another_process, scratch_dir, stop_process
+from broker.tests.support import (
+    EPOCH,
+    FakeClock,
+    FakeMachine,
+    gate_is_held,
+    hold_in_another_process,
+    scratch_dir,
+    stop_process,
+)
 from broker.tests.test_conformance import Docs
 from broker.tests.test_conformance_sweep import reason_with
 from broker.tests.test_leases import WatchedClock
@@ -229,6 +242,111 @@ class LeaseLockCase(LeaseCase):
         self.assertFalse(self.store.clear(self.lease()))
         self.assertFalse(self.store.unchanged(self.lease()))
         self.assertEqual(self.text(), "not json")
+
+
+class LeaseStatusCase(LeaseCase):
+    """The sentences of "The status object" that name a lease, on the real lease store."""
+
+    TITLE = "The status object"
+    LEASE_TABLE = 3
+    UNREADABLE_TABLE = 4
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.machine = FakeMachine(clock=self.clock, sample_seconds=0)
+
+    def data(self) -> Dict[str, Any]:
+        out = io.StringIO()
+        status(self.root, out, self.machine, self.clock, as_json=True)
+        data: Dict[str, Any] = json.loads(out.getvalue())
+        return data
+
+    def kept(self) -> Dict[str, bytes]:
+        """The leases directory as it is: each record's bytes, by the name of its file."""
+        found: Dict[str, bytes] = {}
+        for name in sorted(os.listdir(self.store.directory)):
+            with open(os.path.join(self.store.directory, name), "rb") as handle:
+                found[name] = handle.read()
+        return found
+
+    def test_the_leases_are_listed_in_the_order_of_the_devices_names_with_the_fields_of_a_lease(self) -> None:
+        # A device whose name another's begins with comes after it by name, and before it by file name:
+        # a `-` sorts before the `.json` that ends the shorter name.
+        names = [DEVICE, DEVICE + "-2", devices.device_name("0123456789aa")]
+        for name in names:
+            self.store.write(self.lease(name, EPOCH + CAP + len(name)))
+        data = self.data()
+        listed = data[protocol.STATUS_LEASES]
+        self.assertEqual([item[protocol.LEASE_DEVICE] for item in listed], sorted(names))
+        self.assertNotEqual(sorted(names), sorted(names, key=lambda name: name + protocol.LEASE_SUFFIX))
+        for item in listed:
+            self.assertEqual(list(item), Docs.fields(self.TITLE, self.LEASE_TABLE))
+        self.assertEqual(
+            [item[protocol.LEASE_DEADLINE] for item in listed], [EPOCH + CAP + len(name) for name in sorted(names)]
+        )
+
+    def test_the_times_of_the_leases_are_read_against_the_time_of_the_reading(self) -> None:
+        self.store.write(self.lease(deadline=EPOCH + 100))
+        self.clock.advance(100)  # the deadline is the epoch second the record says, whatever the time is
+        data = self.data()
+        (leased,) = data[protocol.STATUS_LEASES]
+        self.assertEqual((data[protocol.STATUS_NOW], leased[protocol.LEASE_DEADLINE]), (EPOCH + 100, EPOCH + 100))
+
+    def test_the_leases_are_read_after_the_gate_is_let_go_and_take_no_lock(self) -> None:
+        self.store.write(self.lease())
+        gate: List[bool] = []
+        real = LeaseStore.read
+
+        def noting(store: LeaseStore) -> LeaseReading:
+            gate.append(gate_is_held(self.root.family()))
+            return real(store)
+
+        hold_in_another_process(self, self.store.lock_path)  # a change that is under way
+        with mock.patch.object(LeaseStore, "read", noting):
+            listed = self.data()[protocol.STATUS_LEASES]
+        self.assertEqual(([item[protocol.LEASE_DEVICE] for item in listed], gate), ([DEVICE], [False]))
+
+    def test_the_verb_changes_no_lease(self) -> None:
+        self.store.write(self.lease())
+        self.store.write(self.lease(devices.device_name("0123456789aa"), EPOCH - 5))  # not live: a sweep would clear it
+        self.put("not json", devices.device_name("0123456789ab"))
+        before = self.kept()
+        self.data()
+        self.clock.advance(CAP)
+        self.data()
+        self.assertEqual(self.kept(), before)
+
+    def test_the_unreadable_records_are_the_tickets_then_the_history_then_the_leases_and_none_is_alive_but_a_ticket_that_is_held(
+        self,
+    ) -> None:
+        tickets = self.root.tickets().directory
+        os.makedirs(tickets)
+        os.makedirs(self.root.state_dir, exist_ok=True)
+        paths = {
+            "ticket": os.path.join(tickets, "0a1b2c3d4e5f.json"),
+            "history": self.root.history().path,
+        }
+        for path in paths.values():
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("not json")
+        self.put("not json")
+        for path in (paths["history"], self.record_path()):  # a process that holds a flock on a record that no flock owns
+            hold_in_another_process(self, path)
+        (form,) = [
+            v for v in Docs.values(self.TITLE, protocol.TICKET_ID, self.UNREADABLE_TABLE) if "{name}" in v and "/" in v
+        ]
+        listed = self.data()[protocol.STATUS_UNREADABLE]
+        self.assertEqual(
+            [item[protocol.TICKET_ID] for item in listed],
+            ["0a1b2c3d4e5f", protocol.UNREADABLE_HISTORY, form.format(name=DEVICE)],
+        )
+        self.assertEqual([item[protocol.UNREADABLE_ALIVE] for item in listed], [False, False, False])
+        for item in listed:
+            self.assertEqual(list(item), Docs.fields(self.TITLE, self.UNREADABLE_TABLE))
+
+    def test_a_record_that_is_no_lease_is_not_listed_among_the_leases(self) -> None:
+        self.put("not json")
+        self.assertEqual(self.data()[protocol.STATUS_LEASES], [])
 
 
 def made_lease(device: str, ticket: str, deadline: int) -> Lease:

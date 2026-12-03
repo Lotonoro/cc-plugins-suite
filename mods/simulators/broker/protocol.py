@@ -151,6 +151,7 @@ STATUS_NOW = "now"  # the epoch second of the reading, which the arrival times a
 STATUS_LOAD = "load"
 STATUS_SLOTS = "slots"
 STATUS_QUEUE = "queue"
+STATUS_LEASES = "leases"  # each an object of the fields of a lease's record, LEASE_KEYS
 STATUS_UNREADABLE = "unreadable"
 STATUS_DECISION = "last_decision"
 STATUS_KEYS = (
@@ -160,6 +161,7 @@ STATUS_KEYS = (
     STATUS_LOAD,
     STATUS_SLOTS,
     STATUS_QUEUE,
+    STATUS_LEASES,
     STATUS_UNREADABLE,
     STATUS_DECISION,
 )
@@ -245,6 +247,9 @@ LEASE_KEYS = (
 )
 DISPOSITION_DELETE = "delete"  # the disposition of a drive: the device is deleted
 DISPOSITIONS = (DISPOSITION_DELETE,)
+# What a record in the leases directory that is no lease is called where `status --json` lists it among
+# the unreadable records: its path, which no ticket's identifier can be, as for the history.
+UNREADABLE_LEASE = f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}/{{name}}{LEASE_SUFFIX}"
 
 # The sweep deletes the devices of tickets that are dead. A device is of one of these tools, which a
 # line of the deletion log names, and is deleted for one of these reasons.
