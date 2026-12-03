@@ -18,8 +18,10 @@ it as it finds a live one, so the wait for the end reads the table again by the 
 no emulator of the name either. A read that fails shows nothing, and is no sign that the process ended.
 
 The table is read as `ps -axww -o pid=,lstart=,command=` prints it, one process to a line, its
-command with the arguments joined by spaces. So an emulator is found when its executable's path has
-none: the first word of its command, by any path, starts with `emulator` or `qemu-system-`.
+command with the arguments joined by spaces, so a command's program is told from its arguments only
+when its path has no space in it, and a program whose path has one is not found. An emulator is found
+when the first word of its command, by any path, is the launcher, named `emulator`, or a machine,
+whose name starts with `qemu-system-`, and its arguments have `-avd` and then the name.
 """
 
 from __future__ import annotations
@@ -39,15 +41,19 @@ LIST = ("-axww", "-o", "pid=,lstart=,command=")
 _POLL_SECONDS = 0.1
 _CHECK_SECONDS = 2  # the time one read of a process may take while the wait for its end goes on
 _DEFUNCT = "<defunct>"  # what `ps` prints as the command of a process that ended and was not collected
-# The first word of an emulator's command is its executable, by whatever path and under either name
-# the launcher and the machine it starts go by, each with anything after it that a file name has; then
-# any arguments, then the option that names the virtual device, and the name.
-COMMANDS = ("emulator", "qemu-system-")
+# The first word of an emulator's command is its program, by any path that has no space in it: the
+# launcher, whose name is `emulator` and no more, or a machine the launcher starts, whose name starts
+# with `qemu-system-` and goes on as a file name does; then any arguments, then the option that names
+# the virtual device, and the name.
+LAUNCHER = "emulator"
+MACHINE_PREFIX = "qemu-system-"
 AVD_OPTION = "-avd"
 _EMULATOR = re.compile(
     r"^(?:\S*/)?(?:"
-    + "|".join(re.escape(name) for name in COMMANDS)
-    + r")[\w.-]*(?:\s+\S+)*?\s+"
+    + re.escape(LAUNCHER)
+    + "|"
+    + re.escape(MACHINE_PREFIX)
+    + r"[^\s/]*)(?:\s+\S+)*?\s+"
     + re.escape(AVD_OPTION)
     + r"\s+(?P<name>\S+)(?:\s|$)"
 )

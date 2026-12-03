@@ -732,20 +732,22 @@ class ToolsCase(SweepCase):
         self.assertEqual(self.xcrun.deleted(), [udid])
         self.assertEqual(self.xcrun.devices(), [])
 
-    def test_an_emulator_is_a_process_whose_command_starts_with_the_files_names_and_has_the_option_and_the_name(self) -> None:
-        names, option = Docs.emulator_command()
+    def test_an_emulator_is_a_process_whose_command_starts_with_the_launcher_or_a_machine_by_a_path_with_no_space_and_has_the_option_and_the_name(
+        self,
+    ) -> None:
+        launcher, machine, option = Docs.emulator_command()
         rows: List[str] = []
         wanted = set()
         pid = 100
-        for name in names:
+        # A machine's name goes on after its start, and the launcher's does not.
+        for program in (launcher, machine + "x86_64", machine + "aarch64-headless"):
             for command in (
                 "{0} {1} {2}",
                 "/sdk/emulator/{0} {1} {2}",
-                "/sdk/emulator/{0}aarch64-headless {1} {2}",
                 "/sdk/emulator/{0} -no-window {1} {2} -port 5554",
             ):
                 pid += 1
-                rows.append(stand_ins.row(pid, command.format(name, option, f"yes{pid}")))
+                rows.append(stand_ins.row(pid, command.format(program, option, f"yes{pid}")))
                 wanted.add(f"yes{pid}")
             for command in (
                 "/sdk/x{0} {1} {2}",
@@ -754,9 +756,14 @@ class ToolsCase(SweepCase):
                 "/sdk/{0} {1}",
                 "/sdk/{0} {2}",
                 "/sdk/{0} {1}x {2}",
+                "/sdk with a space/{0} {1} {2}",
             ):
                 pid += 1
-                rows.append(stand_ins.row(pid, command.format(name, option, f"no{pid}")))
+                rows.append(stand_ins.row(pid, command.format(program, option, f"no{pid}")))
+        for program in (f"{launcher}-check", f"{launcher}64-arm", f"{launcher}.sh", f"{launcher}aarch64-headless"):
+            for command in ("{0} {1} {2}", "/sdk/emulator/{0} {1} {2}"):
+                pid += 1
+                rows.append(stand_ins.row(pid, command.format(program, option, f"no{pid}")))
         self.ps.show(*rows)
         self.on_the_path(self.xcrun.bin, self.ps.bin)
         got = Emulators().list()

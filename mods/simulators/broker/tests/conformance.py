@@ -671,14 +671,18 @@ def check_client_sweep(text: str) -> List[str]:
         {"simulator": deleting.group(1)},
         {"simulator": " ".join([*simctl.COMMAND, simctl.DELETE])},
     )
-    emulator = re.search(r"starts with `([^`]+)` or `([^`]+)`, by whatever path, and has `([^`]+)` and then the device's name", prose)
+    emulator = re.search(
+        r"starts with a program named `([^`]+)`, or with a program whose name starts with `([^`]+)`, "
+        r"by any path that has no space in it, and has `([^`]+)` and then the device's name",
+        prose,
+    )
     if emulator is None:
         raise Missing("the sweep does not say what the command of an emulator is")
     compare(
         found,
         "emulator command",
         {"names": emulator.group(1, 2), "option": emulator.group(3)},
-        {"names": emulators.COMMANDS, "option": emulators.AVD_OPTION},
+        {"names": (emulators.LAUNCHER, emulators.MACHINE_PREFIX), "option": emulators.AVD_OPTION},
     )
     return found
 

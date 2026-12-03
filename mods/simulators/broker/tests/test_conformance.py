@@ -317,12 +317,13 @@ class Docs:
         return listing.group(1).split(), listing.group(2).split(), deleting.group(1).split()
 
     @staticmethod
-    def emulator_command() -> Tuple[Tuple[str, str], str]:
-        """What the command of an emulator starts with, and the option that is followed by its device's name."""
+    def emulator_command() -> Tuple[str, str, str]:
+        """The launcher's name, what a machine's name starts with, and the option that is followed by the device's name."""
         found = Docs.sweep_match(
-            r"starts with `([^`]+)` or `([^`]+)`, by whatever path, and has `([^`]+)` and then the device's name"
+            r"starts with a program named `([^`]+)`, or with a program whose name starts with `([^`]+)`, "
+            r"by any path that has no space in it, and has `([^`]+)` and then the device's name"
         )
-        return (found.group(1), found.group(2)), found.group(3)
+        return found.group(1), found.group(2), found.group(3)
 
     @staticmethod
     def sweep_option() -> str:
@@ -632,7 +633,9 @@ CLIENT_CHANGES = (
     ("the command that lists simulators", "`xcrun simctl list devices --json`", "`xcrun simctl list --json`", "sweep listing"),
     ("the command that lists processes", "`ps -axww -o pid=,lstart=,command=`", "`ps -axww -o pid=,command=`", "sweep listing"),
     ("the command that deletes a simulator", "deleted by `xcrun simctl delete`", "deleted by `xcrun simctl erase`", "sweep deletion"),
-    ("what the command of an emulator starts with", "`emulator` or `qemu-system-`, by whatever path", "`emulator` or `qemu-system`, by whatever path", "emulator command"),
+    ("the launcher's name", "starts with a program named `emulator`,", "starts with a program named `emulate`,", "emulator command"),
+    ("what a machine's name starts with", "whose name starts with `qemu-system-`,", "whose name starts with `qemu-system`,", "emulator command"),
+    ("the limit on the path of the program", "that has no space in it, and has", "that has no limit, and has", "the command of an emulator"),
     ("the option that names an emulator's device", "and has `-avd` and then the device's name", "and has `-name` and then the device's name", "emulator command"),
     ("the lines the deletion log keeps", "the latest 1000 lines", "the latest 500 lines", "deletion log kept"),
     ("a field of the deletion log", "| `action` |", "| `kind` |", "deletion log fields"),
