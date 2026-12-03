@@ -478,18 +478,45 @@ def check_client_version(text: str) -> List[str]:
     return found
 
 
+DRIVE_VERBS = tuple(f"{protocol.VERB_DRIVE} {action}" for action in protocol.DRIVE_ACTIONS)
+DRIVE_START_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_START}"
+DRIVE_END_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_END}"
+
+
+def _verb_of(usage: str) -> str:
+    """A verb's name from its row of "Verbs": the first word of its usage, and for `drive` its action too."""
+    words = usage.split()
+    return " ".join(words[:2]) if words[0] == protocol.VERB_DRIVE else words[0]
+
+
 def check_client_verbs(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Verbs"), 5)
-    usage = {span_of(row[0]).split()[0]: row for row in rows}
+    rows = first_table(section(text, "Verbs"), 8)
+    usage = {_verb_of(span_of(row[0])): row for row in rows}
     code_verbs = {
         protocol.VERB_RUN,
         protocol.VERB_CONFIGURE,
         protocol.VERB_STATUS,
         protocol.VERB_SWEEP,
         protocol.VERB_HELP,
+        *DRIVE_VERBS,
     }
     compare(found, "verb", {v: True for v in usage}, {v: True for v in code_verbs})
+    runs = {
+        protocol.VERB_RUN: (protocol.CLASS_BATCH, protocol.KIND_TEST),
+        DRIVE_START_VERB: (protocol.CLASS_INTERACTIVE, protocol.KIND_STARTUP),
+    }
+    for verb, wanted in runs.items():
+        if verb in usage:
+            made = re.search(r"as an? (\w+) run of kind `(\w+)`", usage[verb][1])
+            if made is None:
+                raise Missing(f"the row of {verb} does not say what run it makes of its command")
+            compare(found, f"the run of {verb}", {"class and kind": made.groups()}, {"class and kind": wanted})
+    if DRIVE_END_VERB in usage:
+        waits = re.search(r"waiting up to (\d+) seconds", usage[DRIVE_END_VERB][1])
+        if waits is None:
+            raise Missing("the row of drive end does not say how long it waits for a sweep")
+        compare(found, "drive end wait", {"seconds": int(waits.group(1))}, {"seconds": protocol.SWEEP_WAIT_SECONDS})
     if protocol.VERB_CONFIGURE in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_CONFIGURE][0])))
         wanted = {"--" + key.replace("_", "-") for key in protocol.CONFIG_KEYS}
@@ -574,13 +601,29 @@ def check_client_exit_codes(text: str) -> List[str]:
         "other than a missing file": "EXIT_CANNOT_EXECUTE",
         "a file is missing": "EXIT_NOT_FOUND",
         "ran no sweep": "EXIT_SWEEP_NOT_RUN",
+        "found no live lease": "EXIT_RECLAIMED",
+        "is still there after its sweep": "EXIT_NOT_ENDED",
     }
-    table = first_table(section(text, "Exit codes"), 11)
+    table = first_table(section(text, "Exit codes"), 13)
     found = exit_codes(table, phrases, "exit")
     config = [row for row in table if row[0] == str(protocol.EXIT_CONFIG)]
     if config and "scratch directory cannot be made" not in config[0][1]:
         found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a scratch directory that cannot be made")
     found.extend(_sweep_exit_codes(table))
+    found.extend(_drive_exit_codes(table))
+    return found
+
+
+def _drive_exit_codes(table: Sequence[Row]) -> List[str]:
+    """What the row of the code of a `drive end` that left its lease says of the wait for the sweep lock."""
+    rows = [row for row in table if "is still there after its sweep" in row[1]]
+    if len(rows) != 1:
+        raise Missing(f"one row of the code of a lease that is still there was expected, and {len(rows)} found")
+    waits = re.search(r"no sweep took the sweep lock in (\d+) seconds", rows[0][1])
+    if waits is None:
+        raise Missing("the row of the code of a lease that is still there does not say how long the sweep lock was waited for")
+    found: List[str] = []
+    compare(found, "drive end wait in its code", {"seconds": int(waits.group(1))}, {"seconds": protocol.SWEEP_WAIT_SECONDS})
     return found
 
 
@@ -667,6 +710,45 @@ LEASE_RULES = {
     "a record that cannot be read is changed by no client": "no change touches a record that cannot be read as a lease",
 }
 
+# What the leases' section says of the drive verbs and a lease, in the words it says it in: the rule, and
+# the words. A case in `test_conformance_drive` drives each.
+DRIVE_RULES = {
+    "a drive start makes its lease once its command has exited 0": "Once its command has exited 0,",
+    "it makes the lease before the client lets the ticket go": (
+        "and before the client lets the run's ticket go, it writes the lease of the run's device"
+    ),
+    "the lease's ticket, session, cwd and command are the ticket's": (
+        "`ticket`, `session`, `cwd` and `command` are the ticket's"
+    ),
+    "the lease's disposition is the one that deletes": "its `disposition` is `delete`",
+    "the lease's deadline is the cap from the time the client makes it": (
+        f"its deadline is the lease cap, the setting `{protocol.KEY_LEASE_CAP}`, from the time the client makes it"
+    ),
+    "the ticket owns the device until the lease does": "the ticket's flock until the lease is there, and the lease after",
+    "a command that exits with another status leaves no lease": (
+        "A command that exits with any other status leaves no lease, and its device is the device of a dead ticket"
+    ),
+    "a lease holds no slot": "A lease holds no slot, so the run's slot is free again once its command has ended",
+    "a renewal moves the deadline to the cap from now": (
+        "`drive renew` moves the deadline of a live lease to the lease cap from now"
+    ),
+    "an end makes a live lease due and runs a sweep": (
+        "`drive end` makes a live lease due, by setting its deadline to now, and runs a sweep"
+    ),
+    "the sweep of an end deletes the device and clears the lease": "which deletes the lease's device and clears the lease",
+    "an end is made when the lease's record is gone, whichever sweep removed it": (
+        "it exits 0 when the lease's record is gone afterwards, whichever sweep removed it"
+    ),
+    "a lease that an end left is due and is renewed by no one": (
+        "stays due like any lease that is not live, so no renewal revives it and the next sweep carries out its end"
+    ),
+    "neither verb waits for a slot": "Neither verb waits for a slot",
+    "a lease that is not live, or none at all, is refused in the same way": (
+        "Each refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no "
+        "lease was made for, in the same way"
+    ),
+}
+
 
 def check_client_leases(text: str) -> List[str]:
     found: List[str] = []
@@ -682,7 +764,7 @@ def check_client_leases(text: str) -> List[str]:
             raise Missing(f"the leases' section says nothing like {pattern!r}")
         doc[name] = int(number.group(1)) if isinstance(wanted, int) else number.group(1)
     compare(found, "leases", doc, {name: wanted for name, (_, wanted) in stated.items()})
-    for rule, words in LEASE_RULES.items():
+    for rule, words in {**LEASE_RULES, **DRIVE_RULES}.items():
         if words not in prose:
             found.append(f"the leases' section does not say that {rule}: {words!r}")
     return found
@@ -707,10 +789,28 @@ SWEEP_LEASE_RULES = {
 }
 
 
+# What the sweep's section says of the verbs that start a sweep and the one that runs it, in the words it
+# says it in: the rule, and the words. A case in `test_conformance_drive` drives each.
+SWEEP_START_RULES = {
+    "a run and a drive start start a sweep after their first attempt": (
+        "A `run` or a `drive start` starts one after its first attempt to take a slot has ended and what the "
+        "attempt printed is out"
+    ),
+    "status and a drive renew start one after their output": "`status` and `drive renew` start one after their output",
+    "a drive renew or a drive end that finds no live lease starts one after its line": (
+        "A `drive renew` or a `drive end` that finds no live lease starts one after its line on stderr"
+    ),
+    "a drive end runs a sweep and starts none after it": "and so does `drive end`, which starts none after it",
+    "the sweep of a drive end waits for the lock as the sweep verb does": (
+        "the sweep that `drive end` runs waits in the same way"
+    ),
+}
+
+
 def check_client_sweep(text: str) -> List[str]:
     found: List[str] = []
     prose = flat(section(text, "The sweep"))
-    for rule, words in SWEEP_LEASE_RULES.items():
+    for rule, words in {**SWEEP_LEASE_RULES, **SWEEP_START_RULES}.items():
         if words not in prose:
             found.append(f"the sweep does not say that {rule}: {words!r}")
     stated: Dict[str, Tuple[str, object]] = {
@@ -1147,10 +1247,45 @@ def check_client_reasons(text: str) -> List[str]:
     return found
 
 
+# What the section of the lines on stdout says of them, in the words it says it in: the rule, and the
+# words. A case in `test_conformance_drive` drives each.
+STDOUT_RULES = {
+    "what a drive start's command wrote comes before the lines": "and what it wrote comes before them",
+    "the device line is the name of the run's device": "`{device}` is the name of the run's device",
+    "the scratch line is the ticket's scratch directory": "`{scratch}` is the ticket's scratch directory",
+    "the lease line is the name the other verbs take, which is the device's": (
+        "`{lease}` is the name that `drive renew` and `drive end` take, which is the device's"
+    ),
+    "the deadline line is the epoch second the lease runs to, as its record gives it": (
+        "`{deadline}` is the epoch second the lease runs to, as the lease's record gives it"
+    ),
+    "a drive start whose command failed prints no line": (
+        "A `drive start` whose command exits with another status prints no line"
+    ),
+    "a drive renew that is refused prints no line": "nor does a `drive renew` that is refused",
+    "a drive end prints none on stdout": "and a `drive end` prints none on stdout",
+}
+
+
+def check_client_stdout(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "Lines on stdout")
+    rows = first_table(block, 2)
+    phrases = {"`drive start`": "drive start", "`drive renew`": "drive renew"}
+    doc = keyed([(by_phrase(r[0], phrases), tuple(spans(r[1]))) for r in rows], "stdout", found)
+    code = {"drive start": protocol.DRIVE_START_LINES, "drive renew": (protocol.LINE_DRIVE_DEADLINE,)}
+    compare(found, "stdout lines", doc, code)
+    prose = flat(block)
+    for rule, words in STDOUT_RULES.items():
+        if words not in prose:
+            found.append(f"the lines on stdout do not say that {rule}: {words!r}")
+    return found
+
+
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stderr")
-    rows = first_table(block, 6)
+    rows = first_table(block, 8)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
@@ -1158,6 +1293,8 @@ def check_client_lines(text: str) -> List[str]:
         "cannot be started": "cannot start",
         "ran over the run limit": "run limit",
         "could not be put in the history": "not recorded",
+        "found no live lease": "not live",
+        "is still there after its sweep": "not ended",
     }
     doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "stderr", found)
     code = {
@@ -1167,9 +1304,24 @@ def check_client_lines(text: str) -> List[str]:
         "cannot start": protocol.LINE_CANNOT_START,
         "run limit": protocol.LINE_RUN_LIMIT,
         "not recorded": protocol.LINE_NOT_RECORDED,
+        "not live": protocol.LINE_NOT_LIVE,
+        "not ended": protocol.LINE_NOT_ENDED,
     }
     compare(found, "line", doc, code)
     prose = flat(block)
+    reasons = re.search(
+        r"`\{reason\}` of the last line is `([^`]+)` when no sweep took the lock, where `\{seconds\}` is .*? "
+        r"and `([^`]+)` when a sweep ran",
+        prose,
+    )
+    if reasons is None:
+        raise Missing("the lines do not say what {reason} of the line of a drive end that left its lease is")
+    compare(
+        found,
+        "reason a drive end left its lease",
+        {"forms": reasons.groups()},
+        {"forms": (protocol.NOT_ENDED_NO_SWEEP, protocol.NOT_ENDED_LEFT)},
+    )
     forms = re.search(r"`\{estimate\}` is `([^`]+)`, `([^`]+)`, `([^`]+)` or `([^`]+)`", prose)
     if forms is None:
         raise Missing("the lines do not say what {estimate} is")
@@ -1208,6 +1360,7 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_leases,
     check_client_sweep,
     check_client_exit_codes,
+    check_client_stdout,
     check_client_configuration,
     check_client_last_decision,
     check_client_ticket,
