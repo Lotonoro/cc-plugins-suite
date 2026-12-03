@@ -24,14 +24,14 @@ from broker.devicetools import Failure
 from broker.dispatcher import USAGE, DeviceKit, main
 from broker.emulators import Emulators
 from broker.history import HistoryStore
+from broker.leases import Lease
 from broker.policy import Device
 from broker.project import project_of
 from broker.scratch import Scratch
 from broker.simctl import Simctl
 from broker.stateroot import open_root
 from broker.starter import DetachedSweep
-from broker.sweep import NoLeases
-from broker.tests.fake_devices import FakeLeases, FakeTool, SpyStarter, every_deletion_is_logged
+from broker.tests.fake_devices import FakeTool, SpyStarter, every_deletion_is_logged
 from broker.tests.process_case import ONLY_ON_MACOS, ROOT
 from broker.tests.programs import EXIT_WITH, LEAVE_A_MARK, WRITE_THE_ENVIRONMENT
 from broker.tests.support import (
@@ -72,12 +72,10 @@ class DispatcherCase(unittest.TestCase):
         self.emulators = FakeTool(protocol.TOOL_EMULATOR)
         state_dirs = [os.path.join(self.root, protocol.STATE_DIRECTORY)]
         self.addCleanup(every_deletion_is_logged, self, (self.emulators, self.sims), state_dirs)  # before the directory goes
-        self.leases = FakeLeases()
         self.starter = SpyStarter(self.out, self.err)
         self.kit = DeviceKit(
             scratch=Scratch(self.scratch_parent),
             tools=(self.emulators, self.sims),
-            leases=self.leases,
             starter=self.starter,
         )
 
@@ -145,11 +143,17 @@ class RoutingTest(DispatcherCase):
         os.makedirs(shared)
         argv = [
             "configure", "--family", os.path.join(shared, "lock"), "--shared", "--max-runs", "3",
-            "--slots", "2", "--settle-seconds", "45", "--min-idle-percent", "60",
+            "--slots", "2", "--settle-seconds", "45", "--min-idle-percent", "60", "--lease-cap-seconds", "600",
         ]  # fmt: skip
         self.assertEqual(self.main(*argv), 0)
         output = self.out.getvalue()
-        for line in ("shared with sim-lock.sh: yes", "slots: 2", "settle seconds: 45", "minimum idle percent: 60"):
+        for line in (
+            "shared with sim-lock.sh: yes",
+            "slots: 2",
+            "settle seconds: 45",
+            "minimum idle percent: 60",
+            "lease cap seconds: 600",
+        ):
             self.assertIn(line, output)
 
     def test_the_configure_verb_works_on_a_root_whose_configuration_the_loader_refuses(self) -> None:
@@ -506,6 +510,7 @@ class StatusVerbTest(DispatcherCase):
                 "  slot 1: free",
                 "  slot 2: free",
                 "queue: empty",
+                "leases: none",
                 "last decision: none recorded yet",
             ],
         )
@@ -648,7 +653,7 @@ class SweepVerbTest(DispatcherCase):
         device = self.dead_run()
         other = os.path.join(self.dir, "elsewhere")
         os.makedirs(other)
-        self.kit = DeviceKit(scratch=Scratch(other), tools=(self.sims,), leases=self.leases, starter=self.starter)
+        self.kit = DeviceKit(scratch=Scratch(other), tools=(self.sims,), starter=self.starter)
         self.assertEqual(self.main("sweep"), 0)
         self.assertEqual(self.sims.deleted(), [device.name])
         self.assertEqual(len(os.listdir(self.scratch_parent)), 1, "the directory is not in the parent the kit names")
@@ -670,9 +675,49 @@ class SweepVerbTest(DispatcherCase):
         self.assertEqual(self.main("sweep"), 0)
         self.assertTrue(self.err_lines()[0].startswith("sim-lock: ignoring SIM_LOCK_POLL"))
 
-    def test_it_reads_the_leases_through_the_kit(self) -> None:
-        self.main("sweep")
-        self.assertEqual(self.leases.reads, 1)
+    def lease(self, device: Device, seconds: int) -> Lease:
+        """A lease on the device in the leases of the state root itself, that runs `seconds` from now."""
+        ticket = devices.ticket_of(device.name)
+        assert ticket is not None
+        made = Lease(
+            device=device.name,
+            ticket=ticket,
+            session="session-1",
+            cwd="/work/app",
+            command=("xcrun", "simctl", "create"),
+            deadline=self.clock.now() + seconds,
+            disposition=protocol.DISPOSITION_DELETE,
+        )
+        open_root(self.root, 12).leases(self.clock).write(made)
+        return made
+
+    def test_it_reads_the_leases_of_the_state_root_so_a_lease_keeps_a_device_until_its_deadline(self) -> None:
+        device = self.dead_run()
+        self.lease(device, 600)
+        self.assertEqual(self.main("sweep"), 0)
+        self.assertEqual((self.sims.devices, self.sims.deleted()), ([device], []))
+        self.assertEqual(len(os.listdir(os.path.join(self.root, "state", "tickets"))), 1)
+        self.clock.advance(600)
+        self.assertEqual(self.main("sweep"), 0)
+        self.assertEqual(self.sims.devices, [])
+        self.assertEqual(open_root(self.root, 12).leases(self.clock).read().held, ())
+        self.assertEqual(os.listdir(os.path.join(self.root, "state", "tickets")), [])
+        self.assertEqual(os.listdir(self.scratch_parent), [])
+        with open(os.path.join(self.root, "state", protocol.DELETION_LOG_FILE), encoding="utf-8") as handle:
+            (line,) = [json.loads(text) for text in handle.read().splitlines()]
+        self.assertEqual((line["result"], line["reason"]), ("deleted", "lease past its deadline"))
+
+    def test_a_lease_record_that_cannot_be_read_keeps_its_device_and_the_sweep_says_so(self) -> None:
+        device = self.dead_run()
+        leases = os.path.join(self.root, "state", protocol.LEASES_DIRECTORY)
+        os.makedirs(leases)
+        with open(os.path.join(leases, device.name + protocol.LEASE_SUFFIX), "w", encoding="utf-8") as handle:
+            handle.write("not json")
+        self.assertEqual(self.main("sweep"), 0)
+        self.assertEqual(self.sims.devices, [device])
+        self.assertEqual(
+            self.err_lines(), [f"sim-lock: sweep: record unreadable: {device.name} is left alone: its lease is not JSON"]
+        )
 
 
 class SweepStartTest(DispatcherCase):
@@ -740,9 +785,7 @@ class SweepStartTest(DispatcherCase):
                 before_the_command.append(os.path.exists(mark))
                 super().start(root, environ)
 
-        self.kit = DeviceKit(
-            scratch=Scratch(self.scratch_parent), tools=(self.sims,), leases=self.leases, starter=Marking(self.out, self.err)
-        )
+        self.kit = DeviceKit(scratch=Scratch(self.scratch_parent), tools=(self.sims,), starter=Marking(self.out, self.err))
         self.assertEqual(self.main("run", "--", *self.python(LEAVE_A_MARK, "ran", mark)), 0)
         self.assertEqual(before_the_command, [False])
         self.assertTrue(os.path.exists(mark))
@@ -760,10 +803,9 @@ class SweepStartTest(DispatcherCase):
 
 
 class KitTest(unittest.TestCase):
-    def test_a_kit_that_is_given_only_a_scratch_directory_has_no_tool_no_lease_and_starts_no_sweep(self) -> None:
+    def test_a_kit_that_is_given_only_a_scratch_directory_has_no_tool_and_starts_no_sweep(self) -> None:
         kit = DeviceKit(scratch=Scratch("/tmp"))
         self.assertEqual(kit.tools, ())
-        self.assertEqual(kit.leases.read(), ())
         self.assertIsNone(kit.starter.start(open_root(os.path.join(scratch_dir(self), "root"), cores=1), {}))
 
     def test_the_entry_gives_the_real_tools_the_real_starter_and_the_clients_scratch_parent(self) -> None:
@@ -775,7 +817,6 @@ class KitTest(unittest.TestCase):
         self.assertEqual({type(tool) for tool in kit.tools}, {Emulators, Simctl})
         self.assertEqual({tool.tool for tool in kit.tools}, set(protocol.TOOLS))
         self.assertIsInstance(kit.starter, DetachedSweep)
-        self.assertIsInstance(kit.leases, NoLeases)
         self.assertEqual(kit.scratch.parent, protocol.SCRATCH_PARENT)
 
 
@@ -1111,6 +1152,7 @@ class EntryPointTest(unittest.TestCase):
                 "  slot 1: free",
                 "  slot 2: free",
                 "queue: empty",
+                "leases: none",
                 "last decision: none recorded yet",
             ],
         )

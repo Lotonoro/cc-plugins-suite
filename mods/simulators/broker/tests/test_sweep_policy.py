@@ -1,10 +1,10 @@
-"""Tests for the sweep's decision: which listed devices to delete, and which tickets to retire.
+"""Tests for the sweep's decision: which listed devices to delete, and which tickets and leases to retire.
 
 Every input is a value: the devices a listing gave, what each ticket record says (its flock held or
-not, or its record unreadable), the leases and the time. No file, process or tool is involved, and
-the texts are written out here, not read from the code. A device is the broker's to delete only
-when it bears the prefix and the identifier of a ticket of this state root that is dead, and no
-live lease names it; every other case here is a reason to leave it.
+not, or its record unreadable), the leases and the records that were no lease, and the time. No file,
+process or tool is involved, and the texts are written out here, not read from the code. A device is
+the broker's to delete only when it bears the prefix and the identifier of a ticket of this state
+root that is dead, and no live lease names it; every other case here is a reason to leave it.
 """
 
 from __future__ import annotations
@@ -13,10 +13,10 @@ import unittest
 from typing import Dict, Iterable, Optional, Sequence
 
 from broker import devices, protocol
+from broker.leases import Lease, LeaseReading, UnreadableLease
 from broker.policy import (
     Deletion,
     Device,
-    Lease,
     Removal,
     SweepPlan,
     TicketState,
@@ -41,6 +41,19 @@ def emulator(ticket: str) -> Device:
     return Device(protocol.TOOL_EMULATOR, devices.device_name(ticket), ("4242", "Tue Dec  2 20:31:07 2026"))
 
 
+def lease(ticket: str = DEAD_ID, deadline: int = NOW + 1, device: Optional[str] = None) -> Lease:
+    """A lease of `ticket`'s device, or of the device called `device`, that runs to `deadline`."""
+    return Lease(
+        device=devices.device_name(ticket) if device is None else device,
+        ticket=ticket,
+        session="session-1",
+        cwd="/work/app",
+        command=("xcrun", "simctl", "create"),
+        deadline=deadline,
+        disposition=protocol.DISPOSITION_DELETE,
+    )
+
+
 STATES = {
     DEAD_ID: TicketState.DEAD,
     OTHER_DEAD_ID: TicketState.DEAD,
@@ -55,8 +68,12 @@ def plan(
     leases: Sequence[Lease] = (),
     now: int = NOW,
     parent: str = PARENT,
+    unreadable: Sequence[str] = (),
+    ended: Optional[str] = None,
 ) -> SweepPlan:
-    return plan_sweep(listing, STATES if records is None else records, leases, now, parent)
+    """The plan for `listing`, with the records of the leases that cannot be read named by their devices."""
+    reading = LeaseReading(tuple(leases), tuple(UnreadableLease(name, "is not JSON") for name in unreadable))
+    return plan_sweep(listing, STATES if records is None else records, reading, now, parent, ended)
 
 
 def deleted(got: SweepPlan) -> Iterable[str]:
@@ -151,51 +168,164 @@ class WhatIsNeverDeletedTest(unittest.TestCase):
         for deletion in plan(listing).deletions:
             self.assertTrue(devices.has_prefix(deletion.device.name))
 
+    def test_a_lease_past_its_deadline_never_deletes_a_device_without_the_prefix_whatever_it_is_called(self) -> None:
+        for name in ("iPhone 17", DEAD_ID, "my-own-phone", f"x{protocol.DEVICE_PREFIX}{DEAD_ID}"):
+            with self.subTest(name=name):
+                got = plan([Device(protocol.TOOL_SIMCTL, name, ("UDID",))], leases=[lease(DEAD_ID, NOW - 5, name)])
+                self.assertEqual(got.deletions, ())
+
 
 class LeaseTest(unittest.TestCase):
     """A lease keeps its device while its deadline has not passed, whatever its ticket says."""
 
-    def lease(self, ticket: str = DEAD_ID, deadline: int = NOW + 1) -> Lease:
-        return Lease(devices.device_name(ticket), ticket, deadline)
-
     def test_a_dead_tickets_device_is_kept_while_its_lease_is_live(self) -> None:
-        got = plan([sim(DEAD_ID)], leases=[self.lease(deadline=NOW + 1)])
+        got = plan([sim(DEAD_ID)], leases=[lease(deadline=NOW + 1)])
         self.assertEqual(got.deletions, ())
 
     def test_it_is_deleted_for_its_leases_deadline_once_that_has_passed(self) -> None:
-        lease = self.lease(deadline=NOW)  # a lease marked due has a deadline of now
+        due = lease(deadline=NOW)  # a lease marked due has a deadline of now
         device = sim(DEAD_ID)
-        got = plan([device], leases=[lease])
-        self.assertEqual(got.deletions, (Deletion(device, protocol.DELETION_LEASE_EXPIRED, lease),))
+        got = plan([device], leases=[due])
+        self.assertEqual(got.deletions, (Deletion(device, protocol.DELETION_LEASE_EXPIRED, due),))
 
     def test_a_lease_one_second_from_its_deadline_is_live_and_one_second_past_is_not(self) -> None:
-        self.assertEqual(plan([sim(DEAD_ID)], leases=[self.lease(deadline=NOW + 1)]).deletions, ())
-        self.assertEqual(len(plan([sim(DEAD_ID)], leases=[self.lease(deadline=NOW - 1)]).deletions), 1)
+        self.assertEqual(plan([sim(DEAD_ID)], leases=[lease(deadline=NOW + 1)]).deletions, ())
+        self.assertEqual(len(plan([sim(DEAD_ID)], leases=[lease(deadline=NOW - 1)]).deletions), 1)
 
     def test_a_lease_of_another_device_keeps_nothing(self) -> None:
-        got = plan([sim(DEAD_ID)], leases=[self.lease(OTHER_DEAD_ID)])
+        got = plan([sim(DEAD_ID)], leases=[lease(OTHER_DEAD_ID)])
         self.assertEqual(deleted(got), [devices.device_name(DEAD_ID)])
 
     def test_a_live_lease_keeps_only_the_device_it_names(self) -> None:
-        got = plan([sim(DEAD_ID), sim(OTHER_DEAD_ID)], leases=[self.lease(DEAD_ID)])
+        got = plan([sim(DEAD_ID), sim(OTHER_DEAD_ID)], leases=[lease(DEAD_ID)])
         self.assertEqual(deleted(got), [devices.device_name(OTHER_DEAD_ID)])
 
+    def test_a_lease_past_its_deadline_deletes_only_the_device_it_names_and_not_one_another_lease_keeps(self) -> None:
+        got = plan(
+            [sim(DEAD_ID), sim(OTHER_DEAD_ID)],
+            leases=[lease(DEAD_ID, deadline=NOW - 1), lease(OTHER_DEAD_ID, deadline=NOW + 60)],
+        )
+        self.assertEqual(deleted(got), [devices.device_name(DEAD_ID)])
+
     def test_a_due_lease_does_not_delete_the_device_of_a_live_ticket(self) -> None:
-        got = plan([sim(ALIVE_ID)], leases=[self.lease(ALIVE_ID, deadline=NOW - 100)])
+        got = plan([sim(ALIVE_ID)], leases=[lease(ALIVE_ID, deadline=NOW - 100)])
         self.assertEqual(got.deletions, ())
 
     def test_a_due_lease_does_not_delete_the_device_of_a_ticket_with_no_record_here(self) -> None:
-        got = plan([sim(FOREIGN_ID)], leases=[self.lease(FOREIGN_ID, deadline=NOW - 100)])
+        got = plan([sim(FOREIGN_ID)], leases=[lease(FOREIGN_ID, deadline=NOW - 100)])
         self.assertEqual(got.deletions, ())
 
     def test_a_due_lease_does_not_delete_the_device_of_a_ticket_whose_record_cannot_be_read(self) -> None:
-        got = plan([sim(BROKEN_ID)], leases=[self.lease(BROKEN_ID, deadline=NOW - 100)])
+        got = plan([sim(BROKEN_ID)], leases=[lease(BROKEN_ID, deadline=NOW - 100)])
         self.assertEqual((got.deletions, got.unreadable), ((), (sim(BROKEN_ID),)))
 
     def test_of_two_leases_on_one_device_the_one_that_lasts_longer_keeps_it(self) -> None:
-        leases = [self.lease(deadline=NOW - 5), self.lease(deadline=NOW + 5)]
+        leases = [lease(deadline=NOW - 5), lease(deadline=NOW + 5)]
         self.assertEqual(plan([sim(DEAD_ID)], leases=leases).deletions, ())
         self.assertEqual(plan([sim(DEAD_ID)], leases=list(reversed(leases))).deletions, ())
+
+
+class DriveEndTest(unittest.TestCase):
+    """The device of the lease that `drive end` made due is deleted for its own reason."""
+
+    def test_the_device_of_the_lease_that_was_ended_is_deleted_for_that_reason(self) -> None:
+        ended = lease(deadline=NOW)
+        device = sim(DEAD_ID)
+        got = plan([device], leases=[ended], ended=ended.device)
+        self.assertEqual(got.deletions, (Deletion(device, protocol.DELETION_DRIVE_END, ended),))
+
+    def test_another_lease_that_is_due_keeps_its_own_reason(self) -> None:
+        ended, other = lease(DEAD_ID, NOW), lease(OTHER_DEAD_ID, NOW - 5)
+        got = plan([sim(DEAD_ID), sim(OTHER_DEAD_ID)], leases=[ended, other], ended=ended.device)
+        self.assertEqual(
+            [(d.device.name, d.reason) for d in got.deletions],
+            [(ended.device, protocol.DELETION_DRIVE_END), (other.device, protocol.DELETION_LEASE_EXPIRED)],
+        )
+
+    def test_a_lease_that_is_live_keeps_its_device_whoever_ended_it(self) -> None:
+        live = lease(deadline=NOW + 60)
+        self.assertEqual(plan([sim(DEAD_ID)], leases=[live], ended=live.device).deletions, ())
+
+    def test_a_device_with_no_lease_is_deleted_for_its_ticket_whoever_ended_it(self) -> None:
+        got = plan([sim(DEAD_ID)], ended=devices.device_name(DEAD_ID))
+        self.assertEqual([d.reason for d in got.deletions], [protocol.DELETION_DEAD_TICKET])
+
+    def test_the_device_of_a_ticket_that_is_alive_is_kept_whoever_ended_it(self) -> None:
+        ended = lease(ALIVE_ID, NOW)
+        self.assertEqual(plan([sim(ALIVE_ID)], leases=[ended], ended=ended.device).deletions, ())
+
+
+class UnreadableLeaseTest(unittest.TestCase):
+    """A device whose lease cannot be read is not the sweep's to delete, and its ticket is not retired."""
+
+    def test_the_device_of_a_dead_ticket_whose_lease_cannot_be_read_is_kept_and_reported(self) -> None:
+        device = sim(DEAD_ID)
+        got = plan([device], unreadable=[device.name])
+        self.assertEqual((got.deletions, got.unreadable_leases), ((), (device,)))
+
+    def test_it_is_kept_whatever_tool_lists_it(self) -> None:
+        got = plan([sim(DEAD_ID), emulator(DEAD_ID)], unreadable=[devices.device_name(DEAD_ID)])
+        self.assertEqual((got.deletions, len(got.unreadable_leases)), ((), 2))
+
+    def test_the_ticket_its_record_is_named_for_is_not_retired_though_its_device_is_gone(self) -> None:
+        got = plan([], unreadable=[devices.device_name(DEAD_ID)])
+        self.assertEqual([removal.ticket for removal in got.removals], [OTHER_DEAD_ID])
+
+    def test_a_record_that_cannot_be_read_keeps_no_other_device(self) -> None:
+        got = plan([sim(DEAD_ID), sim(OTHER_DEAD_ID)], unreadable=[devices.device_name(OTHER_DEAD_ID)])
+        self.assertEqual((deleted(got), len(got.unreadable_leases)), ([devices.device_name(DEAD_ID)], 1))
+
+    def test_a_record_named_for_no_ticket_keeps_no_ticket(self) -> None:
+        got = plan([], unreadable=["my-own-phone", "has space", f"{protocol.DEVICE_PREFIX}dead"])
+        self.assertEqual({removal.ticket for removal in got.removals}, {DEAD_ID, OTHER_DEAD_ID})
+
+    def test_a_device_of_a_ticket_that_is_alive_is_not_reported_for_its_lease(self) -> None:
+        got = plan([sim(ALIVE_ID)], unreadable=[devices.device_name(ALIVE_ID)])
+        self.assertEqual((got.deletions, got.unreadable_leases), ((), ()))
+
+    def test_a_record_that_cannot_be_read_is_never_cleared(self) -> None:
+        self.assertEqual(plan([], unreadable=[devices.device_name(DEAD_ID)]).clearances, ())
+
+
+class ClearanceTest(unittest.TestCase):
+    """A lease that is not live ends when its device is no longer in the listing."""
+
+    def test_a_lease_past_its_deadline_whose_device_is_not_listed_is_cleared(self) -> None:
+        due = lease(deadline=NOW)
+        self.assertEqual(plan([], leases=[due]).clearances, (due,))
+
+    def test_a_lease_whose_device_is_listed_is_not_cleared_so_the_deletion_that_failed_is_tried_again(self) -> None:
+        due = lease(deadline=NOW - 5)
+        got = plan([sim(DEAD_ID)], leases=[due])
+        self.assertEqual((len(got.deletions), got.clearances), (1, ()))
+
+    def test_a_device_of_either_tool_holds_the_lease(self) -> None:
+        due = lease(deadline=NOW - 5)
+        for device in (sim(DEAD_ID), emulator(DEAD_ID)):
+            with self.subTest(tool=device.tool):
+                self.assertEqual(plan([device], leases=[due]).clearances, ())
+
+    def test_a_lease_that_is_live_is_not_cleared_though_its_device_is_not_listed(self) -> None:
+        self.assertEqual(plan([], leases=[lease(deadline=NOW + 1)]).clearances, ())
+
+    def test_a_lease_is_cleared_whatever_state_its_ticket_is_in(self) -> None:
+        for ticket in (DEAD_ID, ALIVE_ID, BROKEN_ID, FOREIGN_ID):
+            with self.subTest(ticket=ticket):
+                due = lease(ticket, NOW - 1)
+                self.assertEqual(plan([], leases=[due]).clearances, (due,))
+
+    def test_a_lease_of_a_device_without_the_prefix_is_cleared_once_that_device_is_gone(self) -> None:
+        due = lease(DEAD_ID, NOW - 1, "my-own-phone")
+        self.assertEqual(plan([], leases=[due]).clearances, (due,))
+        self.assertEqual(plan([Device(protocol.TOOL_SIMCTL, "my-own-phone", ("UDID",))], leases=[due]).clearances, ())
+
+    def test_the_clearances_come_in_the_order_of_the_devices(self) -> None:
+        late, early = lease(OTHER_DEAD_ID, NOW - 1), lease(DEAD_ID, NOW - 1)
+        self.assertEqual(plan([], leases=[late, early]).clearances, (early, late))
+
+    def test_of_two_leases_on_one_device_the_one_that_lasts_longer_decides_whether_it_is_cleared(self) -> None:
+        leases = [lease(deadline=NOW - 5), lease(deadline=NOW + 5)]
+        self.assertEqual(plan([], leases=leases).clearances, ())
 
 
 class WhatIsRetiredTest(unittest.TestCase):
@@ -230,18 +360,16 @@ class WhatIsRetiredTest(unittest.TestCase):
         self.assertEqual({removal.ticket for removal in got.removals}, {DEAD_ID, OTHER_DEAD_ID})
 
     def test_a_dead_ticket_a_live_lease_names_is_not_retired_though_its_device_is_gone(self) -> None:
-        lease = Lease(devices.device_name(DEAD_ID), DEAD_ID, NOW + 60)
-        got = plan([], leases=[lease])
+        got = plan([], leases=[lease(DEAD_ID, NOW + 60)])
         self.assertEqual([removal.ticket for removal in got.removals], [OTHER_DEAD_ID])
 
     def test_a_lease_past_its_deadline_no_longer_holds_its_ticket(self) -> None:
-        lease = Lease(devices.device_name(DEAD_ID), DEAD_ID, NOW)
-        got = plan([], leases=[lease])
+        got = plan([], leases=[lease(DEAD_ID, NOW)])
         self.assertEqual({removal.ticket for removal in got.removals}, {DEAD_ID, OTHER_DEAD_ID})
 
     def test_a_lease_names_its_ticket_whatever_its_device_is_called(self) -> None:
-        lease = Lease("claude-sim-some-other-name", DEAD_ID, NOW + 60)
-        self.assertNotIn(DEAD_ID, [removal.ticket for removal in plan([], leases=[lease]).removals])
+        got = plan([], leases=[lease(DEAD_ID, NOW + 60, "claude-sim-some-other-name")])
+        self.assertNotIn(DEAD_ID, [removal.ticket for removal in got.removals])
 
     def test_a_scratch_path_outside_the_directory_scratch_directories_are_made_in_is_never_named(self) -> None:
         for parent in ("/var/db", "/", "/tmpx", "/tmp/../etc", "relative/tmp", "/home/someone"):
@@ -266,6 +394,10 @@ class DeterminismTest(unittest.TestCase):
     def test_the_same_inputs_give_the_same_plan_whatever_order_the_listing_came_in(self) -> None:
         listing = [sim(DEAD_ID), sim(OTHER_DEAD_ID), emulator(DEAD_ID)]
         self.assertEqual(plan(listing), plan(list(reversed(listing))))
+
+    def test_the_same_inputs_give_the_same_plan_whatever_order_the_leases_came_in(self) -> None:
+        leases = [lease(DEAD_ID, NOW - 1), lease(OTHER_DEAD_ID, NOW - 1)]
+        self.assertEqual(plan([], leases=leases), plan([], leases=list(reversed(leases))))
 
 
 if __name__ == "__main__":

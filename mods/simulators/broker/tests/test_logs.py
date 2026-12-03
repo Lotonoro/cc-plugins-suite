@@ -179,14 +179,18 @@ class SweepLogTest(unittest.TestCase):
 class EventsTest(unittest.TestCase):
     def test_the_events_and_the_results_and_the_reasons_the_logs_use_are_the_ones_listed(self) -> None:
         self.assertEqual(protocol.DELETION_RESULTS, ("deleted", "failed", "timed out"))
-        self.assertEqual(protocol.DELETION_REASONS, ("dead ticket", "retry"))
+        self.assertEqual(
+            protocol.DELETION_REASONS, ("dead ticket", "lease past its deadline", "drive end", "retry")
+        )
         self.assertEqual(len(set(protocol.SWEEP_EVENTS)), len(protocol.SWEEP_EVENTS))
 
-    def test_the_reason_and_the_event_of_a_lease_are_given_by_the_code_and_the_file_does_not_list_them_yet(self) -> None:
+    def test_the_reasons_and_the_event_of_a_lease_are_listed(self) -> None:
         self.assertEqual(protocol.DELETION_LEASE_EXPIRED, "lease past its deadline")
-        self.assertNotIn(protocol.DELETION_LEASE_EXPIRED, protocol.DELETION_REASONS)
+        self.assertIn(protocol.DELETION_LEASE_EXPIRED, protocol.DELETION_REASONS)
+        self.assertEqual(protocol.DELETION_DRIVE_END, "drive end")
+        self.assertIn(protocol.DELETION_DRIVE_END, protocol.DELETION_REASONS)
         self.assertEqual(protocol.EVENT_LEASE_CHANGED, "lease changed")
-        self.assertNotIn(protocol.EVENT_LEASE_CHANGED, protocol.SWEEP_EVENTS)
+        self.assertIn(protocol.EVENT_LEASE_CHANGED, protocol.SWEEP_EVENTS)
 
 
 if __name__ == "__main__":

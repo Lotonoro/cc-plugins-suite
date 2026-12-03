@@ -14,9 +14,10 @@ from typing import Optional
 # The protocol's version, which `PROTOCOL.md` states. A change to the state directory's layout, or to
 # the form or the place of a record that an earlier client reads or writes, is a breaking change, and
 # raises it. A record, a file or a directory that no earlier client reads or writes is an addition,
-# which keeps it: JOINED_VERSION_1 below joined version 1 so. No field is ever added to a
-# record an earlier client reads, the last decision and the configuration included.
-PROTOCOL_VERSION = 1
+# which keeps it: JOINED_VERSION_1 below joined version 1 so. A field added to a record an earlier
+# client reads, the last decision and the configuration included, is a breaking change, since that
+# client refuses a field it does not list: version 2 added the configuration's KEY_LEASE_CAP.
+PROTOCOL_VERSION = 2
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
 # LOCK-PROTOCOL.md section 5.5 binds them. 64 and 78 follow sysexits.h's EX_USAGE and EX_CONFIG,
@@ -45,6 +46,11 @@ CORES_PER_SLOT = 4
 # The limits a configuration's whole numbers keep to: "at most 7 digits" and "at most 3 digits".
 MAX_SETTLE_SECONDS = 9_999_999
 MAX_MIN_IDLE_PERCENT = 999
+# The lease cap: how long a lease lasts from its start or its latest renewal, in seconds, and the
+# range the configuration holds it to.
+DEFAULT_LEASE_CAP_SECONDS = 3600
+MIN_LEASE_CAP_SECONDS = 60
+MAX_LEASE_CAP_SECONDS = 86400
 
 # The state root's layout. `PROTOCOL.md` states it.
 DEFAULT_ROOT_PARTS = ("Library", "Application Support", "claude-simulators")
@@ -60,7 +66,11 @@ KEY_MAX_RUNS = "max_runs"
 KEY_SLOTS = "slots"
 KEY_SETTLE = "settle_seconds"
 KEY_MIN_IDLE = "min_idle_percent"
-CONFIG_KEYS = (KEY_FAMILY, KEY_SHARED, KEY_MAX_RUNS, KEY_SLOTS, KEY_SETTLE, KEY_MIN_IDLE)
+KEY_LEASE_CAP = "lease_cap_seconds"
+CONFIG_KEYS = (KEY_FAMILY, KEY_SHARED, KEY_MAX_RUNS, KEY_SLOTS, KEY_SETTLE, KEY_MIN_IDLE, KEY_LEASE_CAP)
+# The setting that version 2 added to the configuration, which is a breaking change: `PROTOCOL.md`'s
+# "Version" says so, with its migration and its drain.
+CHANGED_VERSION_2 = KEY_LEASE_CAP
 
 # The last-decision record: one JSON object in the state directory, written under the gate by the
 # waiter that made the decision.
@@ -80,6 +90,7 @@ CLASS_INTERACTIVE = "interactive"
 CLASS_BATCH = "batch"
 CLASSES = (CLASS_INTERACTIVE, CLASS_BATCH)
 KIND_TEST = "test"  # the kind of a run the `run` verb makes, which is a batch run
+KIND_STARTUP = "startup"  # the kind of a run `drive start` makes, which is an interactive run
 TICKETS_DIRECTORY = "tickets"
 TICKET_SUFFIX = ".json"
 TICKET_ID_DIGITS = 12  # a ticket's identifier is that many lowercase hexadecimal digits, at random
@@ -140,6 +151,7 @@ STATUS_NOW = "now"  # the epoch second of the reading, which the arrival times a
 STATUS_LOAD = "load"
 STATUS_SLOTS = "slots"
 STATUS_QUEUE = "queue"
+STATUS_LEASES = "leases"  # each an object of the fields of a lease's record, LEASE_KEYS
 STATUS_UNREADABLE = "unreadable"
 STATUS_DECISION = "last_decision"
 STATUS_KEYS = (
@@ -149,6 +161,7 @@ STATUS_KEYS = (
     STATUS_LOAD,
     STATUS_SLOTS,
     STATUS_QUEUE,
+    STATUS_LEASES,
     STATUS_UNREADABLE,
     STATUS_DECISION,
 )
@@ -209,17 +222,50 @@ SCRATCH_PARENT = "/tmp"
 SCRATCH_PATH_LIMIT = 63
 SOCKET_PATH_LIMIT = 103
 
+# The leases. A lease keeps a device past its ticket until a deadline: one JSON record for each device,
+# in the state directory's `leases` directory, named by the device, and changed only under the flock
+# on the lease lock. `PROTOCOL.md` states all of it.
+LEASES_DIRECTORY = "leases"
+LEASE_SUFFIX = ".json"
+LEASE_LOCK_FILE = "lease.lock"
+LEASE_LOCK_WAIT_SECONDS = 10  # how long a change waits for the lease lock, which is held for a few file operations
+LEASE_DEVICE = "device"
+LEASE_TICKET = "ticket"  # the ticket the lease came from
+LEASE_SESSION = "session"
+LEASE_CWD = "cwd"
+LEASE_COMMAND = "command"
+LEASE_DEADLINE = "deadline"  # the epoch second the lease runs to: it is live until then, and not at it
+LEASE_DISPOSITION = "disposition"  # what the sweep does with the device once the lease is not live
+LEASE_KEYS = (
+    LEASE_DEVICE,
+    LEASE_TICKET,
+    LEASE_SESSION,
+    LEASE_CWD,
+    LEASE_COMMAND,
+    LEASE_DEADLINE,
+    LEASE_DISPOSITION,
+)
+DISPOSITION_DELETE = "delete"  # the disposition of a drive: the device is deleted
+DISPOSITIONS = (DISPOSITION_DELETE,)
+# What a record in the leases directory that is no lease is called where `status --json` lists it among
+# the unreadable records: its path, which no ticket's identifier can be, as for the history.
+UNREADABLE_LEASE = f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}/{{name}}{LEASE_SUFFIX}"
+
 # The sweep deletes the devices of tickets that are dead. A device is of one of these tools, which a
 # line of the deletion log names, and is deleted for one of these reasons.
 TOOL_SIMCTL = "simctl"
 TOOL_EMULATOR = "emulator"
 TOOLS = (TOOL_SIMCTL, TOOL_EMULATOR)
 DELETION_DEAD_TICKET = "dead ticket"
+DELETION_LEASE_EXPIRED = "lease past its deadline"  # a device that a lease kept until its deadline passed
+DELETION_DRIVE_END = "drive end"  # a device whose lease `drive end` made due
 DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
-DELETION_REASONS = (DELETION_DEAD_TICKET, DELETION_RETRY)  # the reasons `PROTOCOL.md` lists
-# The reason of a device that a lease kept until the lease passed its deadline. No broker makes a lease
-# yet, so the file does not list it: the change that makes leases adds it to the reasons and the file.
-DELETION_LEASE_EXPIRED = "lease past its deadline"
+DELETION_REASONS = (  # the reasons `PROTOCOL.md` lists
+    DELETION_DEAD_TICKET,
+    DELETION_LEASE_EXPIRED,
+    DELETION_DRIVE_END,
+    DELETION_RETRY,
+)
 # The seconds a call of a device tool may take before it is killed: a listing, and each deletion.
 LISTING_TIMEOUT_SECONDS = 10
 DELETION_TIMEOUT_SECONDS = 60
@@ -239,6 +285,12 @@ JOINED_VERSION_1 = (
     f"{STATE_DIRECTORY}/{SWEEP_LOCK_FILE}",
     f"{STATE_DIRECTORY}/{DELETION_LOG_FILE}",
     f"{STATE_DIRECTORY}/{SWEEP_LOG_FILE}",
+)
+# The paths in the state root that joined version 2 as additions: the lease records and the lock
+# they are changed under, which no client of version 1 reads or writes.
+JOINED_VERSION_2 = (
+    f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}",
+    f"{STATE_DIRECTORY}/{LEASE_LOCK_FILE}",
 )
 # A line of the deletion log: when the broker started the deletion, what it did, how that ended, to
 # which device of which tool, why, and, for a deletion that did not end well, what the tool said.
@@ -265,6 +317,7 @@ DETAIL_PID = "pid="
 EVENT_STARTED = "sweep started"
 EVENT_LISTING_FAILED = "listing failed"
 EVENT_RECORD_UNREADABLE = "record unreadable"
+EVENT_LEASE_CHANGED = "lease changed"  # a device left alone: its lease changed after the sweep read it
 EVENT_SCRATCH_KEPT = "scratch directory not removed"
 EVENT_RECORD_KEPT = "record not removed"
 EVENT_FAILED = "sweep failed"
@@ -272,14 +325,11 @@ SWEEP_EVENTS = (  # the events `PROTOCOL.md` lists
     EVENT_STARTED,
     EVENT_LISTING_FAILED,
     EVENT_RECORD_UNREADABLE,
+    EVENT_LEASE_CHANGED,
     EVENT_SCRATCH_KEPT,
     EVENT_RECORD_KEPT,
     EVENT_FAILED,
 )
-# The event of a device that a lease kept and whose lease changed after the sweep read it, and so was
-# left alone. No broker makes a lease yet, so the file does not list it: the change that makes leases
-# adds it to the events and the file.
-EVENT_LEASE_CHANGED = "lease changed"
 
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10
@@ -348,6 +398,44 @@ STEP_DELETIONS = 2  # a device the sweep meant to delete is still there
 STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove is still there
 SWEEP_STEPS = (STEP_LISTING, STEP_DELETIONS, STEP_REMOVALS)
 EXIT_SWEEP_NOT_RUN = 88
+
+# The drive verbs, which `PROTOCOL.md` states. `drive start` runs its command as the startup of a
+# device and, when the command succeeds, makes the device's lease; `drive renew` moves the lease's
+# deadline; `drive end` makes it due and runs a sweep. A lease is named by its device. The verbs print
+# these lines on stdout, one to a line, and `drive start` prints its four in this order.
+VERB_DRIVE = "drive"
+DRIVE_START = "start"
+DRIVE_RENEW = "renew"
+DRIVE_END = "end"
+DRIVE_ACTIONS = (DRIVE_START, DRIVE_RENEW, DRIVE_END)
+LINE_DRIVE_DEVICE = "device: {device}"
+LINE_DRIVE_SCRATCH = "scratch: {scratch}"
+LINE_DRIVE_LEASE = "lease: {lease}"
+LINE_DRIVE_DEADLINE = "deadline: {deadline}"
+DRIVE_START_LINES = (LINE_DRIVE_DEVICE, LINE_DRIVE_SCRATCH, LINE_DRIVE_LEASE, LINE_DRIVE_DEADLINE)
+# What a drive verb refuses with. Neither code is in the sweep's range, 80 to 88.
+EXIT_RECLAIMED = 89  # `drive renew` or `drive end` found no live lease of the name it was given
+EXIT_NOT_ENDED = 90  # `drive end` made its lease due, and the lease is still there
+TEXT_NOT_LIVE = "the lease {lease} is not live: its deadline has passed, or none was made"
+LINE_NOT_LIVE = MESSAGE_PREFIX + TEXT_NOT_LIVE
+TEXT_NOT_ENDED = "the lease {lease} is due and its device stays until the next sweep: {reason}"
+LINE_NOT_ENDED = MESSAGE_PREFIX + TEXT_NOT_ENDED
+# The reasons the last line gives: the sweep that `drive end` runs did not take the sweep lock in
+# SWEEP_WAIT_SECONDS, or it ran and the lease is still there.
+NOT_ENDED_NO_SWEEP = "another sweep held the sweep lock for {seconds}s"
+NOT_ENDED_LEFT = "the sweep did not end it"
+# What `drive start` refuses with, before it waits for a slot, on a state root whose configuration is
+# missing or does not name the lease cap. Only a configuration that names it keeps a client of version 1
+# off the root, and that client's sweep reads no lease: it would delete the device of one. The refusal
+# exits EXIT_CONFIG, the default of a refusal.
+TEXT_LEASE_CAP_NOT_NAMED = (
+    "nothing was run: {config} is missing or does not name "
+    + KEY_LEASE_CAP
+    + ", so a client of version 1 may still use this state root, and its sweep would delete a leased device; run "
+    + VERB_CONFIGURE
+    + " first"
+)
+LINE_LEASE_CAP_NOT_NAMED = MESSAGE_PREFIX + TEXT_LEASE_CAP_NOT_NAMED
 
 # The client's environment, which the dispatcher alone reads. A variable set to nothing counts as
 # unset. The session's identifier names the session a run belongs to, for the queue's order.

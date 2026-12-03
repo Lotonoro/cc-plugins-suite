@@ -440,6 +440,51 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
 
 # The checks of PROTOCOL.md --------------------------------------------------------------------------
 
+# What the "Version" section says of the move from version 1 to version 2, sentence by sentence, in the
+# words it says it in: the rule, and the words. The setting and the exit code are the code's. A case in
+# `test_conformance_version` drives each. No client of version 1 is in this tree, so what a statement says
+# of one is driven with the broker's own loader, writer and sweep, given what version 1 had: the settings
+# it listed and wrote, and a store that holds no lease.
+VERSION_RULES = {
+    "the setting is one that version 1's configuration has not, and its addition is a breaking change": (
+        f"`{protocol.CHANGED_VERSION_2}`, which version 1's has not, and that is a breaking change."
+    ),
+    "a client of version 2 reads a file of version 1 as the setting's default, and configure of version 2 writes it": (
+        "It needs no migration: a client of version 2 reads a file of version 1, which leaves the setting out, "
+        "as the setting's default, and `configure` of version 2 writes it."
+    ),
+    "a client of version 1 refuses a file that names the setting, and exits with the code of a configuration it cannot use, naming it": (
+        "The drain is the refusal: a client of version 1 refuses a file that names the setting, and exits "
+        f"{protocol.EXIT_CONFIG} naming it,"
+    ),
+    "a root that a client of version 2 has configured is closed to every verb of a client of version 1 but configure": (
+        "so a root that a client of version 2 has configured is closed to every verb of a client of version 1 "
+        "but `configure`,"
+    ),
+    "the configure of a client of version 1 reads no file and writes the configuration over, without the setting": (
+        "which reads no file and writes the configuration over, without the setting."
+    ),
+    "a root with no configuration is not closed, and a client of version 1 runs on it with the broker's own defaults": (
+        "A root with no configuration is not closed: a client of version 1 runs on it with the broker's own defaults."
+    ),
+    "a root whose file is of version 1 is not closed either": (
+        "Nor is a root whose file is of version 1, which that client reads as it always did."
+    ),
+    "the sweep of a client of version 1 reads no lease, so it deletes the device of a dead ticket whatever lease names it": (
+        "That client's sweep reads no lease, so it deletes the device of a dead ticket whatever lease names it."
+    ),
+    "a client of version 2 makes a lease only on a root whose configuration names the setting, which configure writes": (
+        "A client of version 2 therefore makes a lease only on a root whose configuration names the setting, "
+        "which `configure` of version 2 writes:"
+    ),
+    "a drive start on any other root is refused before it waits for a slot, runs its command or starts a sweep": (
+        "a `drive start` on any other root is refused, before it waits for a slot, runs its command or starts a sweep,"
+    ),
+    "that refusal exits with the code of a configuration it cannot use and the line that says to run configure first": (
+        f"and exits {protocol.EXIT_CONFIG} with the line of \"Lines on stderr\" that says to run `configure` first."
+    ),
+}
+
 
 def check_client_version(text: str) -> List[str]:
     found: List[str] = []
@@ -457,21 +502,79 @@ def check_client_version(text: str) -> List[str]:
         {"paths": tuple(spans(joined.group(1)))},
         {"paths": protocol.JOINED_VERSION_1},
     )
+    joined_two = re.search(r"Joined in version 2: (.*?)\.(?: |$)", flat(block))
+    if joined_two is None:
+        raise Missing("the version's section does not say what joined version 2")
+    compare(
+        found,
+        "joined in version 2",
+        {"paths": tuple(spans(joined_two.group(1)))},
+        {"paths": protocol.JOINED_VERSION_2},
+    )
+    changed = re.search(r"Changed in version 2: the configuration has the setting `(\w+)`", flat(block))
+    if changed is None:
+        raise Missing("the version's section does not say what version 2 changed in the configuration")
+    compare(
+        found,
+        "changed in version 2",
+        {"setting": changed.group(1)},
+        {"setting": protocol.CHANGED_VERSION_2},
+    )
+    prose = flat(block)
+    for rule, words in VERSION_RULES.items():
+        if words not in prose:
+            found.append(f"the version's section does not say that {rule}: {words!r}")
     return found
+
+
+DRIVE_VERBS = tuple(f"{protocol.VERB_DRIVE} {action}" for action in protocol.DRIVE_ACTIONS)
+DRIVE_START_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_START}"
+DRIVE_END_VERB = f"{protocol.VERB_DRIVE} {protocol.DRIVE_END}"
+# What the row of `drive start` says of a state root whose configuration does not name the lease cap.
+DRIVE_START_REFUSED = (
+    f"on a state root whose configuration does not name `{protocol.KEY_LEASE_CAP}` it is refused first"
+)
+
+
+def _verb_of(usage: str) -> str:
+    """A verb's name from its row of "Verbs": the first word of its usage, and for `drive` its action too."""
+    words = usage.split()
+    return " ".join(words[:2]) if words[0] == protocol.VERB_DRIVE else words[0]
 
 
 def check_client_verbs(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "Verbs"), 5)
-    usage = {span_of(row[0]).split()[0]: row for row in rows}
+    rows = first_table(section(text, "Verbs"), 8)
+    usage = {_verb_of(span_of(row[0])): row for row in rows}
     code_verbs = {
         protocol.VERB_RUN,
         protocol.VERB_CONFIGURE,
         protocol.VERB_STATUS,
         protocol.VERB_SWEEP,
         protocol.VERB_HELP,
+        *DRIVE_VERBS,
     }
     compare(found, "verb", {v: True for v in usage}, {v: True for v in code_verbs})
+    runs = {
+        protocol.VERB_RUN: (protocol.CLASS_BATCH, protocol.KIND_TEST),
+        DRIVE_START_VERB: (protocol.CLASS_INTERACTIVE, protocol.KIND_STARTUP),
+    }
+    for verb, wanted in runs.items():
+        if verb in usage:
+            made = re.search(r"as an? (\w+) run of kind `(\w+)`", usage[verb][1])
+            if made is None:
+                raise Missing(f"the row of {verb} does not say what run it makes of its command")
+            compare(found, f"the run of {verb}", {"class and kind": made.groups()}, {"class and kind": wanted})
+    if DRIVE_START_VERB in usage and DRIVE_START_REFUSED not in usage[DRIVE_START_VERB][1]:
+        found.append(
+            f"the row of {DRIVE_START_VERB} does not say that it is refused first when the cap is not named: "
+            f"{DRIVE_START_REFUSED!r}"
+        )
+    if DRIVE_END_VERB in usage:
+        waits = re.search(r"waiting up to (\d+) seconds", usage[DRIVE_END_VERB][1])
+        if waits is None:
+            raise Missing("the row of drive end does not say how long it waits for a sweep")
+        compare(found, "drive end wait", {"seconds": int(waits.group(1))}, {"seconds": protocol.SWEEP_WAIT_SECONDS})
     if protocol.VERB_CONFIGURE in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_CONFIGURE][0])))
         wanted = {"--" + key.replace("_", "-") for key in protocol.CONFIG_KEYS}
@@ -479,6 +582,8 @@ def check_client_verbs(text: str) -> List[str]:
     if protocol.VERB_STATUS in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_STATUS][0])))
         compare(found, "status option", {o: True for o in options}, {protocol.STATUS_JSON_OPTION: True})
+        if "the leases" not in usage[protocol.VERB_STATUS][1]:
+            found.append("the row of status does not say that it prints the leases")
     if protocol.VERB_SWEEP in usage:
         options = set(re.findall(r"--[a-z-]+", span_of(usage[protocol.VERB_SWEEP][0])))
         compare(found, "sweep option", {o: True for o in options}, {protocol.SWEEP_NO_WAIT_OPTION: True})
@@ -528,7 +633,7 @@ def check_client_environment(text: str) -> List[str]:
 
 def check_client_root(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "The state root"), 9)
+    rows = first_table(section(text, "The state root"), 11)
     code = {
         protocol.CONFIG_FILE,
         f"{protocol.FAMILY_DIRECTORY}/{protocol.FAMILY_FILE}",
@@ -539,6 +644,8 @@ def check_client_root(text: str) -> List[str]:
         f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOCK_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.DELETION_LOG_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOG_FILE}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.LEASES_DIRECTORY}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}",
     }
     compare(found, "root path", {span_of(r[0]): True for r in rows}, {p: True for p in code})
     return found
@@ -554,13 +661,32 @@ def check_client_exit_codes(text: str) -> List[str]:
         "other than a missing file": "EXIT_CANNOT_EXECUTE",
         "a file is missing": "EXIT_NOT_FOUND",
         "ran no sweep": "EXIT_SWEEP_NOT_RUN",
+        "found no live lease": "EXIT_RECLAIMED",
+        "is still there after its sweep": "EXIT_NOT_ENDED",
     }
-    table = first_table(section(text, "Exit codes"), 11)
+    table = first_table(section(text, "Exit codes"), 13)
     found = exit_codes(table, phrases, "exit")
     config = [row for row in table if row[0] == str(protocol.EXIT_CONFIG)]
     if config and "scratch directory cannot be made" not in config[0][1]:
         found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a scratch directory that cannot be made")
+    refused = "a `drive start` found a state root whose configuration does not name the lease cap"
+    if config and refused not in config[0][1]:
+        found.append(f"exit {protocol.EXIT_CONFIG}: the row does not name a drive start that finds the lease cap not named")
     found.extend(_sweep_exit_codes(table))
+    found.extend(_drive_exit_codes(table))
+    return found
+
+
+def _drive_exit_codes(table: Sequence[Row]) -> List[str]:
+    """What the row of the code of a `drive end` that left its lease says of the wait for the sweep lock."""
+    rows = [row for row in table if "is still there after its sweep" in row[1]]
+    if len(rows) != 1:
+        raise Missing(f"one row of the code of a lease that is still there was expected, and {len(rows)} found")
+    waits = re.search(r"no sweep took the sweep lock in (\d+) seconds", rows[0][1])
+    if waits is None:
+        raise Missing("the row of the code of a lease that is still there does not say how long the sweep lock was waited for")
+    found: List[str] = []
+    compare(found, "drive end wait in its code", {"seconds": int(waits.group(1))}, {"seconds": protocol.SWEEP_WAIT_SECONDS})
     return found
 
 
@@ -634,9 +760,137 @@ def check_client_devices(text: str) -> List[str]:
     return found
 
 
+# What the file says of a lease that has no number in it for a check to compare: the rule, and the
+# words the file states it in. A case in `test_conformance_leases` drives each.
+LEASE_RULES = {
+    "a lease is live before its deadline and not at it": (
+        "is live while the time is before its deadline, and is not live at its deadline or after it"
+    ),
+    "a lease that is not live is never made live again": "is never made live again",
+    "the time of a change is read once the lock is held": "is read once the lock is held",
+    "a record is replaced whole": "A record is replaced whole",
+    "a device has one lease": "A device is given one lease",
+    "a record that cannot be read is changed by no client": "no change touches a record that cannot be read as a lease",
+}
+
+# What the leases' section says of the drive verbs and a lease, in the words it says it in: the rule, and
+# the words. A case in `test_conformance_drive` drives each.
+DRIVE_RULES = {
+    "a drive start makes its lease once its command has exited 0": "Once its command has exited 0,",
+    "it makes the lease before the client lets the ticket go": (
+        "and before the client lets the run's ticket go, it writes the lease of the run's device"
+    ),
+    "the lease's ticket, session, cwd and command are the ticket's": (
+        "`ticket`, `session`, `cwd` and `command` are the ticket's"
+    ),
+    "the lease's disposition is the one that deletes": "its `disposition` is `delete`",
+    "the lease's deadline is the cap from the time the client makes it": (
+        f"its deadline is the lease cap, the setting `{protocol.KEY_LEASE_CAP}`, from the time the client makes it"
+    ),
+    "the ticket owns the device until the lease does": "the ticket's flock until the lease is there, and the lease after",
+    "a command that exits with another status leaves no lease": (
+        "A command that exits with any other status leaves no lease, and its device is the device of a dead ticket"
+    ),
+    "a lease holds no slot": "A lease holds no slot, so the run's slot is free again once its command has ended",
+    "a renewal moves the deadline to the cap from now": (
+        "`drive renew` moves the deadline of a live lease to the lease cap from now"
+    ),
+    "an end makes a live lease due and runs a sweep": (
+        "`drive end` makes a live lease due, by setting its deadline to now, and runs a sweep"
+    ),
+    "the sweep of an end deletes the device and clears the lease": "which deletes the lease's device and clears the lease",
+    "an end is made when the lease's record is gone, whichever sweep removed it": (
+        "it exits 0 when the lease's record is gone afterwards, whichever sweep removed it"
+    ),
+    "a lease that an end left is due and is renewed by no one": (
+        "stays due like any lease that is not live, so no renewal revives it and the next sweep carries out its end"
+    ),
+    "neither verb waits for a slot": "Neither verb waits for a slot",
+    "a lease that is not live, or none at all, is refused in the same way": (
+        "Each refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no "
+        "lease was made for, in the same way"
+    ),
+    "a drive start is refused on a root whose configuration is missing or does not name the lease cap": (
+        "`drive start` is refused on a state root whose configuration is missing or does not name "
+        f"`{protocol.KEY_LEASE_CAP}`, and makes no lease there"
+    ),
+    "neither a drive renew nor a drive end is refused for a configuration that does not name the lease cap": (
+        "Neither is refused for a configuration that does not name the lease cap"
+    ),
+}
+
+
+def check_client_leases(text: str) -> List[str]:
+    found: List[str] = []
+    prose = flat(section(text, "Leases"))
+    stated: Dict[str, Tuple[str, object]] = {
+        "lock": (r"with the flock on `([^`]+)` held", f"{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}"),
+        "wait": (r"waits for the lock for up to (\d+) seconds", protocol.LEASE_LOCK_WAIT_SECONDS),
+    }
+    doc: Dict[str, object] = {}
+    for name, (pattern, wanted) in stated.items():
+        number = re.search(pattern, prose)
+        if number is None:
+            raise Missing(f"the leases' section says nothing like {pattern!r}")
+        doc[name] = int(number.group(1)) if isinstance(wanted, int) else number.group(1)
+    compare(found, "leases", doc, {name: wanted for name, (_, wanted) in stated.items()})
+    for rule, words in {**LEASE_RULES, **DRIVE_RULES}.items():
+        if words not in prose:
+            found.append(f"the leases' section does not say that {rule}: {words!r}")
+    return found
+
+
+# What the sweep's section says of a lease, in the words it says it in: the rule, and the words. A case
+# in `test_conformance_leases` drives each.
+SWEEP_LEASE_RULES = {
+    "a lease that is live keeps a device": "and no lease that is live names it",
+    "the device of a lease that is live is left": "the device of a lease that is live;",
+    "a device whose lease cannot be read is left and logged": "A device whose lease's record cannot be read is left and logged in the same way",
+    "the leases are read after the records and before the listing": "and then the leases, before it lists the devices",
+    "the device of a lease that is not live is deleted once its ticket is dead": "A device whose lease is not live is deleted once its ticket is dead",
+    "a device whose lease is not live has the reason of its deadline, or of the end of its drive when the end's own sweep deletes it": (
+        "and the deletion log gives the reason `lease past its deadline`, or `drive end` for the lease that the end of its "
+        "drive made due when the sweep that the end runs is the one that deletes the device"
+    ),
+    "a sweep that gets to the device before the end's own gives the reason of the deadline": (
+        "A sweep that gets to the device first, once the end has made the lease due, gives the reason "
+        "`lease past its deadline` all the same"
+    ),
+    "the time is read after the leases": "reads the time after it has read the leases",
+    "a lease is read again before its device is deleted": "it reads the lease's record again, with the lease lock held",
+    "a lease that changed keeps its device and its record": "it leaves the device and the lease, says so in the sweep log",
+    "a lease that changed is a deletion that did not happen": "counts the deletion among those that did not happen",
+    "a lease that is not live is cleared once its device is gone": "A lease that is not live and whose device is not in the latest listing is cleared first",
+    "a lease is cleared only when it is the record that was read": "if it is still the record the sweep read",
+    "a ticket that a lease names is not retired": "unless a lease that is live or one that cannot be read names it",
+    "a record that cannot be read is never cleared": "is never retired or cleared",
+}
+
+
+# What the sweep's section says of the verbs that start a sweep and the one that runs it, in the words it
+# says it in: the rule, and the words. A case in `test_conformance_drive` drives each.
+SWEEP_START_RULES = {
+    "a run and a drive start start a sweep after their first attempt": (
+        "A `run` or a `drive start` starts one after its first attempt to take a slot has ended and what the "
+        "attempt printed is out"
+    ),
+    "status and a drive renew start one after their output": "`status` and `drive renew` start one after their output",
+    "a drive renew or a drive end that finds no live lease starts one after its line": (
+        "A `drive renew` or a `drive end` that finds no live lease starts one after its line on stderr"
+    ),
+    "a drive end runs a sweep and starts none after it": "and so does `drive end`, which starts none after it",
+    "the sweep of a drive end waits for the lock as the sweep verb does": (
+        "the sweep that `drive end` runs waits in the same way"
+    ),
+}
+
+
 def check_client_sweep(text: str) -> List[str]:
     found: List[str] = []
     prose = flat(section(text, "The sweep"))
+    for rule, words in {**SWEEP_LEASE_RULES, **SWEEP_START_RULES}.items():
+        if words not in prose:
+            found.append(f"the sweep does not say that {rule}: {words!r}")
     stated: Dict[str, Tuple[str, object]] = {
         "lock": (r"holds the flock on `([^`]+)`", f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOCK_FILE}"),
         "wait": (r"waits for the lock for up to (\d+) seconds", protocol.SWEEP_WAIT_SECONDS),
@@ -703,6 +957,7 @@ def check_client_configuration(text: str) -> List[str]:
         protocol.KEY_MAX_RUNS: protocol.DEFAULT_MAX_RUNS,
         protocol.KEY_SETTLE: protocol.DEFAULT_SETTLE_SECONDS,
         protocol.KEY_MIN_IDLE: protocol.DEFAULT_MIN_IDLE_PERCENT,
+        protocol.KEY_LEASE_CAP: protocol.DEFAULT_LEASE_CAP_SECONDS,
     }
     compare(
         found,
@@ -737,6 +992,16 @@ def check_client_configuration(text: str) -> List[str]:
         if digits is None:
             raise Missing(f"the range of {key} does not say how many digits")
         compare(found, "largest", {key: 10 ** int(digits.group(1)) - 1}, {key: limit})
+    if protocol.KEY_LEASE_CAP in by_key:
+        bounds = re.search(r"from (\d+) to (\d+)", by_key[protocol.KEY_LEASE_CAP][3])
+        if bounds is None:
+            raise Missing("the range of the lease cap is not 'from N to M'")
+        compare(
+            found,
+            "lease cap range",
+            {"bounds": (int(bounds.group(1)), int(bounds.group(2)))},
+            {"bounds": (protocol.MIN_LEASE_CAP_SECONDS, protocol.MAX_LEASE_CAP_SECONDS)},
+        )
     return found
 
 
@@ -863,6 +1128,11 @@ def _log_lines(
                 found.append(f"{what} example, line {number}: {key} {line[key]!r} is none of {list(values)}")
 
 
+# What the deletion log's table says of when the reason for the end of a drive is given, in the words it says
+# it in. A case in `test_conformance_drive` drives it, and the sweep's section says the rest of it.
+DRIVE_END_REASON = "the lease is the one that the end of its drive made due, and the sweep is the one that the end ran"
+
+
 def check_client_deletion_log(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "The deletion log")
@@ -885,6 +1155,9 @@ def check_client_deletion_log(text: str) -> List[str]:
     reasons = [span_of(row[0]) for row in parts[1]]
     if reasons != list(protocol.DELETION_REASONS):
         found.append(f"deletion reasons are listed as {reasons}, and the code gives {list(protocol.DELETION_REASONS)}")
+    for row in parts[1]:
+        if span_of(row[0]) == protocol.DELETION_DRIVE_END and DRIVE_END_REASON not in flat(row[1]):
+            found.append(f"the deletion log's reason {protocol.DELETION_DRIVE_END!r} is not given when {DRIVE_END_REASON!r}")
     kept = re.search(r"latest (\d+) lines", flat(block))
     if kept is None:
         raise Missing("the deletion log does not say how many lines it keeps")
@@ -941,6 +1214,30 @@ def check_client_sweep_log(text: str) -> List[str]:
     return found
 
 
+def check_client_lease(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "A lease")
+    rows = first_table(block, len(protocol.LEASE_KEYS))
+    fields = {span_of(row[0]): row for row in rows}
+    if [span_of(row[0]) for row in rows] != list(protocol.LEASE_KEYS):
+        found.append(f"lease fields are listed as {list(fields)}, and the code writes {list(protocol.LEASE_KEYS)}")
+    disposition = fields.get(protocol.LEASE_DISPOSITION)
+    if disposition is not None and spans(disposition[1]) != list(protocol.DISPOSITIONS):
+        found.append(
+            f"the lease field {protocol.LEASE_DISPOSITION!r} says {spans(disposition[1])}, and the code {list(protocol.DISPOSITIONS)}"
+        )
+    lines = _example_lines(block, "a lease")
+    if not lines:
+        raise Missing("the example of a lease shows none")
+    _log_lines(found, "lease", lines, protocol.LEASE_KEYS, {protocol.LEASE_DISPOSITION: protocol.DISPOSITIONS})
+    for number, line in enumerate(lines, 1):
+        if isinstance(line, dict) and line.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
+            line.get(protocol.LEASE_TICKET)
+        ):
+            found.append(f"lease example, line {number}: its device is not the prefix and its ticket's identifier")
+    return found
+
+
 def _keys(found: List[str], what: str, data: object, code: Sequence[str]) -> None:
     """Notes an object of the status example whose keys are not the code's, in the code's order."""
     keys = list(data) if isinstance(data, dict) else data
@@ -948,21 +1245,46 @@ def _keys(found: List[str], what: str, data: object, code: Sequence[str]) -> Non
         found.append(f"status example {what}: its keys are {keys!r}, and the code's {list(code)}")
 
 
+# What the status object's section says of the leases, in the words it says it in: the rule, and the
+# words. A case in `test_conformance` drives each.
+STATUS_RULES = {
+    "the leases are read after the gate is let go and take no lock": (
+        "The leases are read after the gate is let go, and take no lock"
+    ),
+    "the verb changes no lease": "so it changes no ticket's place and no lease",
+    "the times of the leases are read against the time of the reading": (
+        "the times of the tickets, the slots and the leases are read against"
+    ),
+    "the leases are listed in the order of the devices' names": "in the order of the devices' names",
+    "the unreadable records are the tickets', the history and the leases', in that order": (
+        "and every record in the leases directory that cannot be read as a lease, in that order"
+    ),
+    "an unreadable record is not alive for the history or for a lease's record": (
+        "and for the history and for a lease's record"
+    ),
+}
+
+
 def check_client_status(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "The status object")
     parts = tables(block)
-    if len(parts) < 4:
-        raise Missing(f"four tables were expected, and {len(parts)} found")
+    if len(parts) < 5:
+        raise Missing(f"five tables were expected, and {len(parts)} found")
     for what, table, code in (
         ("object", parts[0], protocol.STATUS_KEYS),
         ("slot", parts[1], protocol.SLOT_KEYS),
         ("queued ticket", parts[2], protocol.QUEUE_KEYS),
-        ("unreadable record", parts[3], protocol.UNREADABLE_KEYS),
+        ("lease", parts[3], protocol.LEASE_KEYS),
+        ("unreadable record", parts[4], protocol.UNREADABLE_KEYS),
     ):
         listed = [name for row in table for name in spans(row[0])]
         if listed != list(code):
             found.append(f"status {what}: the file lists {listed}, and the code {list(code)}")
+    prose = flat(block)
+    for rule, words in STATUS_RULES.items():
+        if words not in prose:
+            found.append(f"the status object does not say that {rule}: {words!r}")
     top = {span_of(row[0]): row for row in parts[0]}
     load = top.get(protocol.STATUS_LOAD)
     if load is not None and spans(load[1]) != [*protocol.LOAD_KEYS, "null"]:
@@ -978,13 +1300,15 @@ def check_client_status(text: str) -> List[str]:
     ):
         if field in queued and spans(queued[field][1]) != wanted:
             found.append(f"status queued {field} says {spans(queued[field][1])}, and the code {wanted}")
-    unreadable = {span_of(row[0]): row for row in parts[3]}
+    unreadable = {span_of(row[0]): row for row in parts[4]}
     alive = unreadable.get(protocol.UNREADABLE_ALIVE)
     if alive is not None and spans(alive[1]) != ["true", "false"]:
         found.append(f"status alive says {spans(alive[1])}, and the code ['true', 'false']")
     identifier = unreadable.get(protocol.TICKET_ID)
-    if identifier is not None and protocol.UNREADABLE_HISTORY not in spans(identifier[1]):
-        found.append(f"status unreadable id does not give {protocol.UNREADABLE_HISTORY!r} for the history")
+    if identifier is not None:
+        for what, form in (("the history", protocol.UNREADABLE_HISTORY), ("a lease's record", protocol.UNREADABLE_LEASE)):
+            if form not in spans(identifier[1]):
+                found.append(f"status unreadable id does not give {form!r} for {what}")
     example = re.search(r"```json\n(.*?)\n```", block, re.DOTALL)
     if example is None:
         raise Missing("the status object has no example")
@@ -1000,6 +1324,7 @@ def check_client_status(text: str) -> List[str]:
     for what, key, code in (
         ("slot", protocol.STATUS_SLOTS, protocol.SLOT_KEYS),
         ("queued ticket", protocol.STATUS_QUEUE, protocol.QUEUE_KEYS),
+        ("lease", protocol.STATUS_LEASES, protocol.LEASE_KEYS),
         ("unreadable record", protocol.STATUS_UNREADABLE, protocol.UNREADABLE_KEYS),
     ):
         shown = members.get(key)
@@ -1011,6 +1336,26 @@ def check_client_status(text: str) -> List[str]:
     for slot in members.get(protocol.STATUS_SLOTS) or []:
         if isinstance(slot, dict) and slot.get(protocol.SLOT_HOLDER) not in protocol.HOLDERS:
             found.append(f"status example holder: {slot.get(protocol.SLOT_HOLDER)!r} is none of {list(protocol.HOLDERS)}")
+    for lease in members.get(protocol.STATUS_LEASES) or []:
+        if isinstance(lease, dict) and lease.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
+            lease.get(protocol.LEASE_TICKET)
+        ):
+            found.append("status example lease: its device is not the prefix and its ticket's identifier")
+        if isinstance(lease, dict) and lease.get(protocol.LEASE_DISPOSITION) not in protocol.DISPOSITIONS:
+            found.append(
+                f"status example lease: its disposition {lease.get(protocol.LEASE_DISPOSITION)!r} is none of {list(protocol.DISPOSITIONS)}"
+            )
+    before, after = protocol.UNREADABLE_LEASE.split("{name}")
+    records = [
+        record.get(protocol.TICKET_ID)
+        for record in members.get(protocol.STATUS_UNREADABLE) or []
+        if isinstance(record, dict)
+    ]
+    if not any(
+        isinstance(record, str) and record.startswith(before) and record.endswith(after) and "/" not in record[len(before) : -len(after)]
+        for record in records
+    ):
+        found.append(f"status example: no unreadable record is a lease's, named {protocol.UNREADABLE_LEASE!r}")
     return found
 
 
@@ -1036,10 +1381,45 @@ def check_client_reasons(text: str) -> List[str]:
     return found
 
 
+# What the section of the lines on stdout says of them, in the words it says it in: the rule, and the
+# words. A case in `test_conformance_drive` drives each.
+STDOUT_RULES = {
+    "what a drive start's command wrote comes before the lines": "and what it wrote comes before them",
+    "the device line is the name of the run's device": "`{device}` is the name of the run's device",
+    "the scratch line is the ticket's scratch directory": "`{scratch}` is the ticket's scratch directory",
+    "the lease line is the name the other verbs take, which is the device's": (
+        "`{lease}` is the name that `drive renew` and `drive end` take, which is the device's"
+    ),
+    "the deadline line is the epoch second the lease runs to, as its record gives it": (
+        "`{deadline}` is the epoch second the lease runs to, as the lease's record gives it"
+    ),
+    "a drive start whose command failed prints no line": (
+        "A `drive start` whose command exits with another status prints no line"
+    ),
+    "a drive renew that is refused prints no line": "nor does a `drive renew` that is refused",
+    "a drive end prints none on stdout": "and a `drive end` prints none on stdout",
+}
+
+
+def check_client_stdout(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "Lines on stdout")
+    rows = first_table(block, 2)
+    phrases = {"`drive start`": "drive start", "`drive renew`": "drive renew"}
+    doc = keyed([(by_phrase(r[0], phrases), tuple(spans(r[1]))) for r in rows], "stdout", found)
+    code = {"drive start": protocol.DRIVE_START_LINES, "drive renew": (protocol.LINE_DRIVE_DEADLINE,)}
+    compare(found, "stdout lines", doc, code)
+    prose = flat(block)
+    for rule, words in STDOUT_RULES.items():
+        if words not in prose:
+            found.append(f"the lines on stdout do not say that {rule}: {words!r}")
+    return found
+
+
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stderr")
-    rows = first_table(block, 6)
+    rows = first_table(block, 9)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
@@ -1047,6 +1427,9 @@ def check_client_lines(text: str) -> List[str]:
         "cannot be started": "cannot start",
         "ran over the run limit": "run limit",
         "could not be put in the history": "not recorded",
+        "found no live lease": "not live",
+        "is still there after its sweep": "not ended",
+        "does not name": "cap not named",
     }
     doc = keyed([(by_phrase(r[0], phrases), span_of(r[1])) for r in rows], "stderr", found)
     code = {
@@ -1056,9 +1439,25 @@ def check_client_lines(text: str) -> List[str]:
         "cannot start": protocol.LINE_CANNOT_START,
         "run limit": protocol.LINE_RUN_LIMIT,
         "not recorded": protocol.LINE_NOT_RECORDED,
+        "not live": protocol.LINE_NOT_LIVE,
+        "not ended": protocol.LINE_NOT_ENDED,
+        "cap not named": protocol.LINE_LEASE_CAP_NOT_NAMED,
     }
     compare(found, "line", doc, code)
     prose = flat(block)
+    reasons = re.search(
+        r"`\{reason\}` of the last line is `([^`]+)` when no sweep took the lock, where `\{seconds\}` is .*? "
+        r"and `([^`]+)` when a sweep ran",
+        prose,
+    )
+    if reasons is None:
+        raise Missing("the lines do not say what {reason} of the line of a drive end that left its lease is")
+    compare(
+        found,
+        "reason a drive end left its lease",
+        {"forms": reasons.groups()},
+        {"forms": (protocol.NOT_ENDED_NO_SWEEP, protocol.NOT_ENDED_LEFT)},
+    )
     forms = re.search(r"`\{estimate\}` is `([^`]+)`, `([^`]+)`, `([^`]+)` or `([^`]+)`", prose)
     if forms is None:
         raise Missing("the lines do not say what {estimate} is")
@@ -1094,14 +1493,17 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_root,
     check_client_queue,
     check_client_devices,
+    check_client_leases,
     check_client_sweep,
     check_client_exit_codes,
+    check_client_stdout,
     check_client_configuration,
     check_client_last_decision,
     check_client_ticket,
     check_client_history,
     check_client_deletion_log,
     check_client_sweep_log,
+    check_client_lease,
     check_client_status,
     check_client_reasons,
     check_client_lines,

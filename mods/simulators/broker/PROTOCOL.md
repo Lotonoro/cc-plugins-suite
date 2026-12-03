@@ -10,7 +10,7 @@ A text in a code span is exact. In such a text `{name}` stands for the value the
 
 ## Version
 
-The protocol's version is 1.
+The protocol's version is 2.
 
 An addition is a record, a file or a directory that no earlier client reads or writes, and that
 leaves every record an earlier client does read or write as it was, in form and in place.
@@ -24,6 +24,22 @@ does not list.
 Joined in version 1: `state/tickets` and `state/history.json`, which the queue keeps, and
 `state/sweep.lock`, `state/deletions.log` and `state/sweep.log`, which the sweep keeps.
 
+Joined in version 2: `state/leases` and `state/lease.lock`, which the leases keep.
+
+Changed in version 2: the configuration has the setting `lease_cap_seconds`, which version 1's has
+not, and that is a breaking change. It needs no migration: a client of version 2 reads a file of
+version 1, which leaves the setting out, as the setting's default, and `configure` of version 2
+writes it. The drain is the refusal: a client of version 1 refuses a file that names the setting,
+and exits 78 naming it, so a root that a client of version 2 has configured is closed to every verb
+of a client of version 1 but `configure`, which reads no file and writes the configuration over,
+without the setting. A root with no configuration is not closed: a client of version 1 runs on it
+with the broker's own defaults. Nor is a root whose file is of version 1, which that client reads as
+it always did. That client's sweep reads no lease, so it deletes the device of a dead ticket
+whatever lease names it. A client of version 2 therefore makes a lease only on a root whose
+configuration names the setting, which `configure` of version 2 writes: a `drive start` on any other
+root is refused, before it waits for a slot, runs its command or starts a sweep, and exits 78 with
+the line of "Lines on stderr" that says to run `configure` first.
+
 ## Verbs
 
 Every verb enters through one dispatcher, which reads the command line before it reads anything
@@ -32,15 +48,18 @@ else, so a command line that is wrong is refused whatever the environment holds.
 | Verb | What it does |
 |---|---|
 | `run [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as a batch run of kind `test`, runs the command under it, and exits with the command's status; everything after `run`, or after a `--` that follows it, is the command |
-| `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
-| `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
+| `drive start [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as an interactive run of kind `startup`, runs the command under it, and exits with the command's status; when the command exits 0 it makes the lease of the run's device (see "Leases") and prints the lines of "Lines on stdout"; on a state root whose configuration does not name `lease_cap_seconds` it is refused first (see "Version"); everything after `start`, or after a `--` that follows it, is the command |
+| `drive renew LEASE` | moves the deadline of the live lease named LEASE to the lease cap from now and prints it; it waits for no slot, and exits with the code of "Exit codes" for a lease that is not live when no live lease has that name |
+| `drive end LEASE` | makes the live lease named LEASE due and runs a sweep, which deletes the lease's device and clears the lease, waiting up to 60 seconds for a sweep that is running; it waits for no slot, exits 0 when the lease's record is gone afterwards, and otherwise exits with the code of "Exit codes" for a lease that is not live or for one that is still there |
+| `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N] [--lease-cap-seconds N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
+| `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, the leases, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
 | `sweep [--no-wait]` | deletes the devices of runs that are over and retires their tickets (see "The sweep"), and returns once a sweep has run; it waits up to 60 seconds for a sweep that is running, and with `--no-wait` it does not wait; it exits with the code of "Exit codes" that names the steps it did not finish |
 | `help` | prints the usage; `-h` and `--help` do the same |
 
 The options of `configure` are the configuration's settings, each written with `--` and with `-` for
-`_`. The text `configure` prints, the text `status` prints without `--json`, and the lines `sweep`
-prints on stderr for what it left undone, are for a reader and no part of this contract; the sweep
-log and the deletion log are the record of the last.
+`_`. The text `configure` prints, the text `status` prints without `--json`, and the lines that
+`sweep`, and the sweep that `drive end` runs, print on stderr for what they left undone, are for a
+reader and no part of this contract; the sweep log and the deletion log are the record of the last.
 
 ## The environment
 
@@ -71,6 +90,8 @@ A directory with a configuration and one state directory.
 | `state/sweep.lock` | the lock that the sweep that is running holds |
 | `state/deletions.log` | the deletions that sweeps started, one JSON object to a line |
 | `state/sweep.log` | what the sweeps, and the clients that started them, had to say, one JSON object to a line |
+| `state/leases` | the directory of the leases, one `<device>.json` record for each |
+| `state/lease.lock` | the lock that a lease's record is changed under |
 
 A root with no configuration runs on the broker's own defaults, its own family included, and says
 so once, before its first waiting line.
@@ -78,8 +99,8 @@ so once, before its first waiting line.
 ## The queue
 
 A run waits as a ticket, and every run of the broker waits in one order. A run is of a class,
-`interactive` or `batch`, and of a kind that names what it does, such as `test`; the `run` verb makes
-batch runs of kind `test`.
+`interactive` or `batch`, and of a kind that names what it does, such as `test` or `startup`; the
+verbs table gives the class and the kind that each verb makes of its command.
 
 A ticket is a record in `state/tickets` (see "A ticket") and lives while some process holds a flock
 on its file. The client holds it while it waits, and passes it on to the run's wrapper, so the ticket
@@ -191,28 +212,78 @@ of the same names:
 | `CLAUDE_SIMULATORS_TICKET` | the ticket's identifier |
 | `CLAUDE_SIMULATORS_SCRATCH` | the ticket's scratch directory |
 
+### Leases
+
+A lease keeps a device until its deadline, whether the device's ticket is alive or not. Its record is
+one file in `state/leases`, named by the device (see "A lease").
+
+A lease is live while the time is before its deadline, and is not live at its deadline or after it. A
+lease that is not live is never made live again: a client that would move the deadline of one finds
+it reclaimed, whether or not a sweep has yet carried out its end.
+
+A record is changed with the flock on `state/lease.lock` held, and the time that the change compares
+with the deadline is read once the lock is held, so a change that finds a lease live is made before
+any later change finds it not. A change waits for the lock for up to 10 seconds, and one that cannot
+take it fails and names the lock. A record is replaced whole, so a reader that takes no lock reads
+the old record or the new one. A device is given one lease: a record that is there, live or not,
+readable or not, is refused a second one, and no change touches a record that cannot be read as a
+lease.
+
+`drive start` makes a lease. Once its command has exited 0, and before the client lets the run's
+ticket go, it writes the lease of the run's device: the lease's `ticket`, `session`, `cwd` and
+`command` are the ticket's, its `disposition` is `delete`, and its deadline is the lease cap, the
+setting `lease_cap_seconds`, from the time the client makes it. The device so has an owner at every
+moment: the ticket's flock until the lease is there, and the lease after. A command that exits with
+any other status leaves no lease, and its device is the device of a dead ticket. A lease holds no
+slot, so the run's slot is free again once its command has ended.
+
+`drive start` is refused on a state root whose configuration is missing or does not name
+`lease_cap_seconds`, and makes no lease there (see "Version").
+
+`drive renew` moves the deadline of a live lease to the lease cap from now. `drive end` makes a live
+lease due, by setting its deadline to now, and runs a sweep, which deletes the lease's device and
+clears the lease; it exits 0 when the lease's record is gone afterwards, whichever sweep removed it.
+A lease that `drive end` made due and that is still there stays due like any lease that is not live,
+so no renewal revives it and the next sweep carries out its end. Neither verb waits for a slot. Each
+refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no
+lease was made for, in the same way: with a line on stderr and the code of "Exit codes" for a lease
+that is not live. Neither is refused for a configuration that does not name the lease cap.
+
 ### The sweep
 
 A sweep deletes the devices that runs left behind, and retires a run's ticket once its devices are
-gone. A `run` starts one after its first attempt to take a slot has ended and what the attempt
-printed is out, and `status` starts one after its output. The `sweep` verb runs one and returns when
-it has. A sweep that a client starts is a process of its own, in a session of its own, which the
-client does not wait for and which holds none of the client's streams, slots or tickets, so it
-delays no ticket's line, no slot and no command. A sweep never fails a command: what goes wrong in
-one is logged and ends it, and the status of a command is the command's own.
+gone. A `run` or a `drive start` starts one after its first attempt to take a slot has ended and what
+the attempt printed is out, and `status` and `drive renew` start one after their output. A
+`drive renew` or a `drive end` that finds no live lease starts one after its line on stderr. The
+`sweep` verb runs one and returns when it has, and so does `drive end`, which starts none after it. A
+sweep that a client starts is a process of its own, in a session of its own, which the client does not
+wait for and which holds none of the client's streams, slots or tickets, so it delays no ticket's
+line, no slot and no command. A sweep never fails a command: what goes wrong in one is logged and
+ends it, and the status of a command is the command's own.
 
 One sweep runs at a time in a state root: it holds the flock on `state/sweep.lock`. A sweep that a
 client starts tries the lock once, and ends at once when another sweep holds it. The `sweep` verb
-waits for the lock for up to 60 seconds.
+waits for the lock for up to 60 seconds, and the sweep that `drive end` runs waits in the same way.
 
 A sweep deletes a device only when its name is the prefix and the identifier of a ticket whose record
-is in this state root and whose flock nobody holds. It never deletes a device whose name lacks the
-prefix. It leaves the device of a ticket that is alive; a device whose name has the prefix and
-anything but an identifier after it; the device of a ticket with no record in this state root, which
-is another root's; and the device of a ticket whose record cannot be read, which counts as alive and
-is logged. It reads the records, under the gate, before it lists the devices, and it calls no tool
-while it holds the gate, so a ticket that was alive when the records were read keeps its record, its
-devices and its scratch directory whatever has happened since.
+is in this state root and whose flock nobody holds, and no lease that is live names it. It never
+deletes a device whose name lacks the prefix. It leaves the device of a ticket that is alive; the
+device of a lease that is live; a device whose name has the prefix and anything but an identifier
+after it; the device of a ticket with no record in this state root, which is another root's; and the
+device of a ticket whose record cannot be read, which counts as alive and is logged. A device whose
+lease's record cannot be read is left and logged in the same way. It reads the records, under the
+gate, and then the leases, before it lists the devices, and it calls no tool while it holds the gate,
+so a ticket that was alive when the records were read keeps its record, its devices and its scratch
+directory whatever has happened since.
+
+A device whose lease is not live is deleted once its ticket is dead, as the device of a dead ticket
+is, and the deletion log gives the reason `lease past its deadline`, or `drive end` for the lease
+that the end of its drive made due when the sweep that the end runs is the one that deletes the
+device. A sweep that gets to the device first, once the end has made the lease due, gives the reason
+`lease past its deadline` all the same. The sweep reads the time after it has read the leases, and
+before it deletes the device of a lease it reads the lease's record again, with the lease lock held:
+when that is not the record it read, it leaves the device and the lease, says so in the sweep log,
+and counts the deletion among those that did not happen.
 
 The devices come from two tools, which the sweep finds by name on the client's `PATH`.
 `xcrun simctl list devices --json` lists the simulators, and `ps -axww -o pid=,lstart=,command=`
@@ -230,15 +301,18 @@ reaped: a listing after 10 seconds and a deletion after 60 seconds.
 
 A tool that is not there, a listing that fails and a listing that times out each end the sweep before
 it deletes anything, and the sweep log says why: a listing that failed is never read as no devices. A
-deletion that fails or times out leaves the device listed and the record of its ticket in place, and
-the next sweep tries it again.
+deletion that fails or times out leaves the device listed and the records of its ticket and of its
+lease in place, and the next sweep tries it again.
 
-When a sweep has deleted a device it lists again. A dead ticket none of whose devices is in the
-latest listing is retired: its scratch directory is removed, and then its record, under the gate, if
-its flock is still free. A scratch directory that is not under `/tmp` is never removed. A directory
-under `/tmp` that cannot be removed keeps its ticket's record. A record that cannot be read is never
-retired. Each deletion is logged in `state/deletions.log`, and what else a sweep or the start of one
-has to say in `state/sweep.log` (see "Records").
+When a sweep has deleted a device it lists again. A lease that is not live and whose device is not in
+the latest listing is cleared first: its record is removed with the lease lock held, if it is still
+the record the sweep read. A dead ticket none of whose devices is in the latest listing is then
+retired, unless a lease that is live or one that cannot be read names it: its scratch directory is
+removed, and then its record, under the gate, if its flock is still free. A scratch directory that
+is not under `/tmp` is never removed. A directory under `/tmp` that cannot be removed keeps its
+ticket's record. A record that cannot be read is never retired or cleared. Each deletion is logged
+in `state/deletions.log`, and what else a sweep or the start of one has to say in `state/sweep.log`
+(see "Records").
 
 The `sweep` verb exits 0 when every step finished. "Exit codes" gives its codes for the steps that
 did not finish, and for a sweep that did not run.
@@ -253,10 +327,12 @@ broker's own line on stderr does.
 |---|---|
 | 64 | the command line is not one the client takes |
 | 75 | the wait reached the timeout, and the command did not run |
-| 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made |
+| 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made; or a `drive start` found a state root whose configuration does not name the lease cap, and nothing was run |
 | 79 | the family the client was given is not the state root's family, and nothing was run |
 | 81 to 87 | the `sweep` verb ran a sweep, and some of its steps did not finish: 80 plus 1 when a listing failed or timed out, plus 2 when a deletion it meant to make did not happen, and plus 4 when a record or a scratch directory it meant to remove is still there; a sweep that stopped at its first listing, or could not go on at all, finished none of them and exits 87 |
 | 88 | the `sweep` verb ran no sweep, because another sweep held the sweep lock for the whole wait |
+| 89 | `drive renew` or `drive end` found no live lease of the name it was given: the lease's deadline has passed, whether or not a sweep has cleared its record, or no lease was made for the name |
+| 90 | `drive end` made its lease due and the lease's record is still there after its sweep: no sweep took the sweep lock in 60 seconds, or one ran and did not end the device |
 | 124 | the command ran over the run limit and was killed |
 | 126 | starting the command failed with an operating-system error other than a missing file, such as permission denied |
 | 127 | starting the command failed because a file is missing: the command is not found, or the interpreter named on its first line is not |
@@ -285,6 +361,7 @@ client that meets such a file exits 78 naming it.
 | `slots` | the number of slots the broker takes | `max(3, cores / 4)`, at most `max_runs` on a shared family | a positive whole number, at most `max_runs` on a shared family |
 | `settle_seconds` | from the last start to a start beside another run | 90 | a whole number of at most 7 digits |
 | `min_idle_percent` | the idle CPU a run needs | 50 | a whole number of at most 3 digits |
+| `lease_cap_seconds` | how long a lease lasts from its start or its latest renewal | 3600 | a whole number from 60 to 86400 |
 
 The timeout, the run limit, the repeat, the poll and the kill grace are constants, `LOCK-PROTOCOL.md`'s
 defaults, and no setting.
@@ -369,16 +446,20 @@ are kept. A sweep adds a line for each deletion it starts, whether the deletion 
 
 | Reason | When |
 |---|---|
-| `dead ticket` | the device's ticket was dead when the sweep read the records |
+| `dead ticket` | the device's ticket was dead when the sweep read the records, and no lease named the device |
+| `lease past its deadline` | the device's ticket was dead, and its lease was not live when the sweep read the time |
+| `drive end` | as the last, and the lease is the one that the end of its drive made due, and the sweep is the one that the end ran |
 | `retry` | the latest line of the log for the device says `failed` or `timed out`, whatever reason it gives; a retry gives this reason in place of the one the device had |
 
-For example, with a simulator deleted at once, and an emulator whose first deletion timed out and
-whose second one ended well:
+For example, with a simulator deleted at once, an emulator whose first deletion timed out and whose
+second one ended well, a simulator whose lease passed its deadline, and an emulator whose drive ended:
 
 ```json
 {"at": 1795716004, "action": "delete", "result": "deleted", "tool": "simctl", "device": "claude-sim-3f9a0c5d7e21", "reason": "dead ticket", "detail": null}
 {"at": 1795716004, "action": "delete", "result": "timed out", "tool": "emulator", "device": "claude-sim-b81c4e6a09d3", "reason": "dead ticket", "detail": "timed out after 60s"}
 {"at": 1795716131, "action": "delete", "result": "deleted", "tool": "emulator", "device": "claude-sim-b81c4e6a09d3", "reason": "retry", "detail": null}
+{"at": 1795719601, "action": "delete", "result": "deleted", "tool": "simctl", "device": "claude-sim-9d41c7a2e0b5", "reason": "lease past its deadline", "detail": null}
+{"at": 1795719700, "action": "delete", "result": "deleted", "tool": "emulator", "device": "claude-sim-0a1b2c3d4e5f", "reason": "drive end", "detail": null}
 ```
 
 ### The sweep log, `state/sweep.log`
@@ -397,16 +478,43 @@ say.
 |---|---|
 | `sweep started` | a client started a sweep, in a process of its own |
 | `listing failed` | a tool was not there, or its listing failed or timed out, so the sweep went no further; or the listing after the deletions did, so no record was removed |
-| `record unreadable` | a device was left alone because the record of its ticket cannot be read |
+| `record unreadable` | a device was left alone because the record of its ticket, or of its lease, cannot be read |
+| `lease changed` | a device was left alone because its lease was not the record the sweep read when it came to delete the device |
 | `scratch directory not removed` | a scratch directory under `/tmp` could not be removed, so its record stays |
-| `record not removed` | a record could not be removed, or its ticket turned out to be alive |
+| `record not removed` | a record, a ticket's or a lease's, could not be removed, or its ticket turned out to be alive |
 | `sweep failed` | the sweep could not go on: its lock or the records could not be used |
 
-For example, with a sweep that a client started, and one that found no listing:
+For example, with a sweep that a client started, one that found no listing, and one that left a
+device whose lease had changed:
 
 ```json
 {"at": 1795716002, "event": "sweep started", "detail": "pid=41377"}
 {"at": 1795716003, "event": "listing failed", "detail": "simctl: timed out after 10s; nothing is deleted"}
+{"at": 1795719601, "event": "lease changed", "detail": "claude-sim-9d41c7a2e0b5 is left alone: its lease changed after the sweep read it"}
+```
+
+### A lease, `state/leases/<device>.json`
+
+One JSON object, in a file named by the device's name and `.json`, made and changed whole under
+`state/lease.lock` (see "Leases").
+
+| Field | Value |
+|---|---|
+| `device` | the device's name, which is the file's name without its `.json` |
+| `ticket` | the identifier of the ticket of the run that made the device |
+| `session` | the session the lease belongs to |
+| `cwd` | the working directory of the client that made the lease |
+| `command` | the command line of the run that made the device, a list of strings |
+| `deadline` | the epoch second the lease runs to: it is live until then, and not at it |
+| `disposition` | what the sweep does with the device once the lease is not live: `delete` |
+
+A record that cannot be read as a lease is not one the sweep acts on: it is not JSON, or it lacks a
+field or has one more, or a field is of the wrong form, or its `device` is not its file's name.
+
+For example, with a lease on the device of a run's ticket:
+
+```json
+{"device": "claude-sim-9d41c7a2e0b5", "ticket": "9d41c7a2e0b5", "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f", "cwd": "/work/app", "command": ["xcrun", "simctl", "create"], "deadline": 1795719600, "disposition": "delete"}
 ```
 
 ### The status object, `status --json`
@@ -414,17 +522,19 @@ For example, with a sweep that a client started, and one that found no listing:
 One JSON object, indented, and a line end after it. The slots, the tickets, the history and the last
 decision are read together, under one hold of the gate. The load is a sample the verb takes itself
 before that, outside the gate, as a sample takes a second and only the first waiter's may hold the
-gate for one. The verb decides nothing and writes nothing, so it changes no ticket's place.
+gate for one. The leases are read after the gate is let go, and take no lock (see "Leases"). The verb
+decides nothing and writes nothing, so it changes no ticket's place and no lease.
 
 | Field | Value |
 |---|---|
 | `state_root` | the state root's path |
 | `family` | the lock family's path |
-| `now` | the epoch second of the reading, which the times of the tickets and the slots are read against |
+| `now` | the epoch second of the reading, which the times of the tickets, the slots and the leases are read against |
 | `load` | an object of `cpu_idle_percent` and `memory_free_percent`, each a percent, or `null` when it could not be measured |
 | `slots` | every slot of the family's window, in order, each an object of the fields of a slot |
 | `queue` | every ticket that waits for a slot, in the order of the queue, then the tickets that are passed over, the oldest first, each an object of the fields of a queued ticket |
-| `unreadable` | every record in the tickets directory that cannot be read as a ticket, and the history when it cannot be read as one, each an object of the fields of an unreadable record |
+| `leases` | every lease in the leases directory, in the order of the devices' names, each an object of the fields of a lease |
+| `unreadable` | every record in the tickets directory that cannot be read as a ticket, the history when it cannot be read as one, and every record in the leases directory that cannot be read as a lease, in that order, each an object of the fields of an unreadable record |
 | `last_decision` | the last decision, an object of the fields of that record, or `null` when there is none |
 
 The fields of a slot:
@@ -448,18 +558,25 @@ The fields of a queued ticket:
 | `estimate` | the seconds until a slot frees for the ticket, or `null` for no estimate, as for a ticket that is passed over |
 | `overdue` | `true` when the estimate is 0 because the slot the ticket takes is held by a run that is late, and `false` otherwise |
 
+The fields of a lease:
+
+| Field | Value |
+|---|---|
+| `device`, `ticket`, `session`, `cwd`, `command`, `deadline`, `disposition` | the field of the same name in the lease's record |
+
 The fields of an unreadable record:
 
 | Field | Value |
 |---|---|
-| `id` | the record's identifier, which is its file's name without its `.json`, or `state/history.json` for the history |
-| `alive` | `true` when a process holds the record's flock, `false` when none does, and for the history |
+| `id` | the record's identifier, which is its file's name without its `.json`, or `state/history.json` for the history, or `state/leases/{name}.json` for a record of the leases directory, where `{name}` is its file's name without its `.json` |
+| `alive` | `true` when a process holds the record's flock, `false` when none does, and for the history and for a lease's record |
 | `reason` | why the record cannot be read, in words for a reader |
 
 For example, with a run of the broker and a run of `sim-lock.sh` holding two slots, one batch run
-waiting for the CPU, another whose client has stopped polling, a dead record in the tickets directory
-that is not JSON, and a history that is not JSON either (the values are illustrative, and the owner
-records show the machine's local time):
+waiting for the CPU, another whose client has stopped polling, a lease that has an hour to run, a dead
+record in the tickets directory that is not JSON, and a history and a record in the leases directory
+that are not JSON either (the values are illustrative, and the owner records show the machine's local
+time):
 
 ```json
 {
@@ -526,6 +643,17 @@ records show the machine's local time):
       "overdue": false
     }
   ],
+  "leases": [
+    {
+      "device": "claude-sim-9d41c7a2e0b5",
+      "ticket": "9d41c7a2e0b5",
+      "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f",
+      "cwd": "/work/app",
+      "command": ["xcrun", "simctl", "create"],
+      "deadline": 1795719600,
+      "disposition": "delete"
+    }
+  ],
   "unreadable": [
     {
       "id": "0a1b2c3d4e5f",
@@ -534,6 +662,11 @@ records show the machine's local time):
     },
     {
       "id": "state/history.json",
+      "alive": false,
+      "reason": "is not JSON"
+    },
+    {
+      "id": "state/leases/claude-sim-0a1b2c3d4e5f.json",
       "alive": false,
       "reason": "is not JSON"
     }
@@ -567,6 +700,22 @@ second for a ticket that is passed over, where `{seconds}` is the time since its
 | the status shows the first ticket, and the checks it makes with the sample of its own would let that ticket start | `its next poll decides` |
 | the status shows a ticket that is passed over | `its client has not polled for {seconds}s, so it is passed over` |
 
+## Lines on stdout
+
+The `drive` verbs print these lines, one to a line, each once what it says is done. The command of a
+`drive start` writes to the same stream, and what it wrote comes before them.
+
+| When | Text |
+|---|---|
+| `drive start`, once its command has exited 0 and its lease is made | `device: {device}`, `scratch: {scratch}`, `lease: {lease}` and `deadline: {deadline}`, in this order |
+| `drive renew`, once the deadline is moved | `deadline: {deadline}` |
+
+`{device}` is the name of the run's device, `{scratch}` is the ticket's scratch directory, `{lease}` is
+the name that `drive renew` and `drive end` take, which is the device's, and `{deadline}` is the epoch
+second the lease runs to, as the lease's record gives it. A `drive start` whose command exits with
+another status prints no line, nor does a `drive renew` that is refused, and a `drive end` prints none
+on stdout.
+
 ## Lines on stderr
 
 The three waiting lines and the holders under the first are `LOCK-PROTOCOL.md` section 5.1's. A
@@ -581,6 +730,13 @@ a usage error then prints the usage. The broker's own lines are these.
 | the command cannot be started | `sim-lock: {command}: {reason}` |
 | the command ran over the run limit | `sim-lock: command ran over the run limit of {limit}s and was killed; its simulator may still be booted, so delete it` |
 | the command has ended and the length of the run could not be put in the history; the status of the run is the command's | `sim-lock: the length of the run was not recorded: {reason}` |
+| `drive renew` or `drive end` found no live lease of the name it was given | `sim-lock: the lease {lease} is not live: its deadline has passed, or none was made` |
+| `drive end` made its lease due and the lease's record is still there after its sweep, after the lines of the sweep | `sim-lock: the lease {lease} is due and its device stays until the next sweep: {reason}` |
+| `drive start` found a state root whose configuration is missing or does not name `lease_cap_seconds`, before it waited for a slot | `sim-lock: nothing was run: {config} is missing or does not name lease_cap_seconds, so a client of version 1 may still use this state root, and its sweep would delete a leased device; run configure first` |
+
+`{reason}` of the last line is `another sweep held the sweep lock for {seconds}s` when no sweep took the
+lock, where `{seconds}` is the time `drive end` waited for it, and `the sweep did not end it` when a
+sweep ran.
 
 `{estimate}` is `no estimate yet`, `a slot is free`, `any moment now` or `about {duration} to wait`.
 `a slot is free` is for a slot that is free, and `any moment now` for a slot whose run is late (see
