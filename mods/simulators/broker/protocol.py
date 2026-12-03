@@ -219,6 +219,32 @@ SCRATCH_PARENT = "/tmp"
 SCRATCH_PATH_LIMIT = 63
 SOCKET_PATH_LIMIT = 103
 
+# The leases. A lease keeps a device past its ticket until a deadline: one JSON record for each device,
+# in the state directory's `leases` directory, named by the device, and changed only under the flock
+# on the lease lock. `PROTOCOL.md` states all of it.
+LEASES_DIRECTORY = "leases"
+LEASE_SUFFIX = ".json"
+LEASE_LOCK_FILE = "lease.lock"
+LEASE_LOCK_WAIT_SECONDS = 10  # how long a change waits for the lease lock, which is held for a few file operations
+LEASE_DEVICE = "device"
+LEASE_TICKET = "ticket"  # the ticket the lease came from
+LEASE_SESSION = "session"
+LEASE_CWD = "cwd"
+LEASE_COMMAND = "command"
+LEASE_DEADLINE = "deadline"  # the epoch second the lease runs to: it is live until then, and not at it
+LEASE_DISPOSITION = "disposition"  # what the sweep does with the device once the lease is not live
+LEASE_KEYS = (
+    LEASE_DEVICE,
+    LEASE_TICKET,
+    LEASE_SESSION,
+    LEASE_CWD,
+    LEASE_COMMAND,
+    LEASE_DEADLINE,
+    LEASE_DISPOSITION,
+)
+DISPOSITION_DELETE = "delete"  # the disposition of a drive: the device is deleted
+DISPOSITIONS = (DISPOSITION_DELETE,)
+
 # The sweep deletes the devices of tickets that are dead. A device is of one of these tools, which a
 # line of the deletion log names, and is deleted for one of these reasons.
 TOOL_SIMCTL = "simctl"
@@ -249,6 +275,12 @@ JOINED_VERSION_1 = (
     f"{STATE_DIRECTORY}/{SWEEP_LOCK_FILE}",
     f"{STATE_DIRECTORY}/{DELETION_LOG_FILE}",
     f"{STATE_DIRECTORY}/{SWEEP_LOG_FILE}",
+)
+# The paths in the state root that joined version 2 as additions: the lease records and the lock
+# they are changed under, which no client of version 1 reads or writes.
+JOINED_VERSION_2 = (
+    f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}",
+    f"{STATE_DIRECTORY}/{LEASE_LOCK_FILE}",
 )
 # A line of the deletion log: when the broker started the deletion, what it did, how that ended, to
 # which device of which tool, why, and, for a deletion that did not end well, what the tool said.

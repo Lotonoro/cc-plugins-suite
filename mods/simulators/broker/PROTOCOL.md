@@ -24,6 +24,8 @@ does not list.
 Joined in version 1: `state/tickets` and `state/history.json`, which the queue keeps, and
 `state/sweep.lock`, `state/deletions.log` and `state/sweep.log`, which the sweep keeps.
 
+Joined in version 2: `state/leases` and `state/lease.lock`, which the leases keep.
+
 Changed in version 2: the configuration has the setting `lease_cap_seconds`, which version 1's has
 not, and that is a breaking change. It needs no migration: a client of version 2 reads a file of
 version 1, which leaves the setting out, as the setting's default, and `configure` of version 2
@@ -81,6 +83,8 @@ A directory with a configuration and one state directory.
 | `state/sweep.lock` | the lock that the sweep that is running holds |
 | `state/deletions.log` | the deletions that sweeps started, one JSON object to a line |
 | `state/sweep.log` | what the sweeps, and the clients that started them, had to say, one JSON object to a line |
+| `state/leases` | the directory of the leases, one `<device>.json` record for each |
+| `state/lease.lock` | the lock that a lease's record is changed under |
 
 A root with no configuration runs on the broker's own defaults, its own family included, and says
 so once, before its first waiting line.
@@ -200,6 +204,23 @@ of the same names:
 | `CLAUDE_SIMULATORS_DEVICE_PREFIX` | the prefix, `claude-sim-` |
 | `CLAUDE_SIMULATORS_TICKET` | the ticket's identifier |
 | `CLAUDE_SIMULATORS_SCRATCH` | the ticket's scratch directory |
+
+### Leases
+
+A lease keeps a device until its deadline, whether the device's ticket is alive or not. Its record is
+one file in `state/leases`, named by the device (see "A lease").
+
+A lease is live while the time is before its deadline, and is not live at its deadline or after it. A
+lease that is not live is never made live again: a client that would move the deadline of one finds
+it reclaimed, whether or not a sweep has yet carried out its end.
+
+A record is changed with the flock on `state/lease.lock` held, and the time that the change compares
+with the deadline is read once the lock is held, so a change that finds a lease live is made before
+any later change finds it not. A change waits for the lock for up to 10 seconds, and one that cannot
+take it fails and names the lock. A record is replaced whole, so a reader that takes no lock reads
+the old record or the new one. A device is given one lease: a record that is there, live or not,
+readable or not, is refused a second one, and no change touches a record that cannot be read as a
+lease.
 
 ### The sweep
 
@@ -418,6 +439,30 @@ For example, with a sweep that a client started, and one that found no listing:
 ```json
 {"at": 1795716002, "event": "sweep started", "detail": "pid=41377"}
 {"at": 1795716003, "event": "listing failed", "detail": "simctl: timed out after 10s; nothing is deleted"}
+```
+
+### A lease, `state/leases/<device>.json`
+
+One JSON object, in a file named by the device's name and `.json`, made and changed whole under
+`state/lease.lock` (see "Leases").
+
+| Field | Value |
+|---|---|
+| `device` | the device's name, which is the file's name without its `.json` |
+| `ticket` | the identifier of the ticket of the run that made the device |
+| `session` | the session the lease belongs to |
+| `cwd` | the working directory of the client that made the lease |
+| `command` | the command line of the run that made the device, a list of strings |
+| `deadline` | the epoch second the lease runs to: it is live until then, and not at it |
+| `disposition` | what the sweep does with the device once the lease is not live: `delete` |
+
+A record that cannot be read as a lease is not one the sweep acts on: it is not JSON, or it lacks a
+field or has one more, or a field is of the wrong form, or its `device` is not its file's name.
+
+For example, with a lease on the device of a run's ticket:
+
+```json
+{"device": "claude-sim-9d41c7a2e0b5", "ticket": "9d41c7a2e0b5", "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f", "cwd": "/work/app", "command": ["xcrun", "simctl", "create"], "deadline": 1795719600, "disposition": "delete"}
 ```
 
 ### The status object, `status --json`

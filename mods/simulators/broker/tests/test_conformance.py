@@ -335,6 +335,52 @@ class Docs:
                 return found.group(1)
         raise AssertionError("the verbs have no sweep")
 
+    LEASES = "Leases"
+    LEASE = "A lease"
+
+    @staticmethod
+    def lease_text() -> str:
+        """The prose of the leases' section, on one line."""
+        return flat(section(CLIENT_TEXT, Docs.LEASES))
+
+    @staticmethod
+    def lease_match(pattern: str) -> "re.Match[str]":
+        found = re.search(pattern, Docs.lease_text())
+        assert found is not None, f"the leases' section has nothing like {pattern!r}"
+        return found
+
+    @staticmethod
+    def lease_lock() -> str:
+        """The lock a lease's record is changed under, as a path in the state root."""
+        return Docs.lease_match(r"with the flock on `([^`]+)` held").group(1)
+
+    @staticmethod
+    def lease_lock_wait() -> int:
+        """The seconds a change waits for the lease lock."""
+        return int(Docs.lease_match(r"waits for the lock for up to (\d+) seconds").group(1))
+
+    @staticmethod
+    def lease_live_at_its_deadline() -> bool:
+        """Whether the file says a lease is live at its deadline."""
+        found = Docs.lease_match(r"is live while the time is before its deadline, and is (not )?live at its deadline")
+        return found.group(1) is None
+
+    @staticmethod
+    def lease_file_form() -> str:
+        """The name of a lease's file, with `<device>` where the device's name goes, as the state root's table gives it."""
+        for row in first_table(section(CLIENT_TEXT, "The state root")):
+            if "directory of the leases" in row[1]:
+                return spans(row[1])[0]
+        raise AssertionError("the state root's paths have none for the leases")
+
+    @staticmethod
+    def lease_example() -> Dict[str, Any]:
+        """The record the file gives as an example of a lease."""
+        found = re.search(r"```json\n(.*?)\n```", section(CLIENT_TEXT, Docs.LEASE), re.DOTALL)
+        assert found is not None, "the lease has no example"
+        example: Dict[str, Any] = json.loads(found.group(1))
+        return example
+
     @staticmethod
     def root_path(phrase: str) -> str:
         """The path in the state root whose "What it is" cell holds `phrase`."""
@@ -656,6 +702,22 @@ CLIENT_CHANGES = (
     ("another event of the sweep log", "| `record unreadable` |", "| `record bad` |", "sweep events"),
     ("the form of the detail of a start", "for `sweep started`, `pid=` and the process id", "for `sweep started`, `process=` and the process id", "sweep log's detail"),
     ("a line of the sweep log's example", "\"detail\": \"pid=41377\"", "\"detail\": \"41377\"", "sweep log example"),
+    ("a path that joined version 2", "`state/leases` and `state/lease.lock`, which the leases keep", "`state/leases` and `state/lease.json`, which the leases keep", "joined in version 2"),
+    ("a path lost from those that joined version 2", "`state/leases` and `state/lease.lock`, which", "`state/leases`, which", "joined in version 2"),
+    ("the leases' directory in the root", "| `state/leases` |", "| `state/lease` |", "root path"),
+    ("the lease lock's path in the root", "| `state/lease.lock` |", "| `state/leases.lock` |", "root path"),
+    ("the lock a lease is changed under", "with the flock on `state/lease.lock` held", "with the flock on `state/leases.lock` held", "leases lock"),
+    ("how long a change waits for the lease lock", "A change waits for the lock for up to 10 seconds", "A change waits for the lock for up to 20 seconds", "leases wait"),
+    ("when a lease is live", "and is not live at its deadline or after it", "and is live at its deadline", "a lease is live before its deadline and not at it"),
+    ("a lease that is not live", "is never made live again", "may be made live again", "a lease that is not live is never made live again"),
+    ("when the time of a change is read", "is read once the lock is held", "is read before the lock is held", "the time of a change is read once the lock is held"),
+    ("how a record is replaced", "A record is replaced whole", "A record is replaced in place", "a record is replaced whole"),
+    ("how many leases a device is given", "A device is given one lease", "A device is given two leases", "a device has one lease"),
+    ("a record that cannot be read as a lease", "and no change touches a record", "and a change may touch a record", "a record that cannot be read is changed by no client"),
+    ("a field of a lease", "| `deadline` |", "| `expires` |", "lease fields"),
+    ("the disposition of a lease", "once the lease is not live: `delete` |", "once the lease is not live: `shutdown` |", "the lease field 'disposition'"),
+    ("a key of the example of a lease", "\"cwd\": \"/work/app\", \"command\"", "\"dir\": \"/work/app\", \"command\"", "lease example"),
+    ("the device of the example of a lease", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"9d41c7a2e0b5\"", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"b81c4e6a09d3\"", "lease example, line 1: its device"),
 )  # fmt: skip
 
 

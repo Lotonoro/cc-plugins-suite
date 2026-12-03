@@ -109,6 +109,19 @@ class OpenTest(RootCase):
         self.assertEqual(got.tickets().directory, os.path.join(got.state_dir, "tickets"))
         self.assertEqual(got.history().path, os.path.join(got.state_dir, "history.json"))
 
+    def test_the_leases_are_in_the_state_directory_under_the_clock_they_are_given(self) -> None:
+        got = open_root(self.root, CORES)
+        clock = FakeClock()
+        store = got.leases(clock)
+        self.assertEqual(store.directory, os.path.join(got.state_dir, "leases"))
+        self.assertEqual(store.lock_path, os.path.join(got.state_dir, "lease.lock"))
+        self.assertEqual(store.read().held, ())
+
+    def test_the_lease_cap_is_the_configurations(self) -> None:
+        self.full_configuration(lease_cap_seconds=120)
+        self.assertEqual(open_root(self.root, CORES).config.lease_cap_seconds, 120)
+        self.assertEqual(open_root(os.path.join(self.dir, "none"), CORES).config.lease_cap_seconds, 3600)
+
     def test_the_leaf_decides_with_the_configured_settings_and_the_window(self) -> None:
         self.full_configuration(shared=True, max_runs=3, slots=2, settle_seconds=45, min_idle_percent=60)
         rules = open_root(self.root, CORES).leaf(FakeMachine(), FakeClock()).rules

@@ -457,6 +457,15 @@ def check_client_version(text: str) -> List[str]:
         {"paths": tuple(spans(joined.group(1)))},
         {"paths": protocol.JOINED_VERSION_1},
     )
+    joined_two = re.search(r"Joined in version 2: (.*?)\.(?: |$)", flat(block))
+    if joined_two is None:
+        raise Missing("the version's section does not say what joined version 2")
+    compare(
+        found,
+        "joined in version 2",
+        {"paths": tuple(spans(joined_two.group(1)))},
+        {"paths": protocol.JOINED_VERSION_2},
+    )
     changed = re.search(r"Changed in version 2: the configuration has the setting `(\w+)`", flat(block))
     if changed is None:
         raise Missing("the version's section does not say what version 2 changed in the configuration")
@@ -537,7 +546,7 @@ def check_client_environment(text: str) -> List[str]:
 
 def check_client_root(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "The state root"), 9)
+    rows = first_table(section(text, "The state root"), 11)
     code = {
         protocol.CONFIG_FILE,
         f"{protocol.FAMILY_DIRECTORY}/{protocol.FAMILY_FILE}",
@@ -548,6 +557,8 @@ def check_client_root(text: str) -> List[str]:
         f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOCK_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.DELETION_LOG_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOG_FILE}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.LEASES_DIRECTORY}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}",
     }
     compare(found, "root path", {span_of(r[0]): True for r in rows}, {p: True for p in code})
     return found
@@ -640,6 +651,40 @@ def check_client_devices(text: str) -> List[str]:
     for row in rows:
         if span_of(row[0]) == protocol.VARIABLE_DEVICE_PREFIX and spans(row[1]) != [protocol.DEVICE_PREFIX]:
             found.append(f"the row of {protocol.VARIABLE_DEVICE_PREFIX} gives {spans(row[1])}, not the device prefix")
+    return found
+
+
+# What the file says of a lease that has no number in it for a check to compare: the rule, and the
+# words the file states it in. A case in `test_conformance_leases` drives each.
+LEASE_RULES = {
+    "a lease is live before its deadline and not at it": (
+        "is live while the time is before its deadline, and is not live at its deadline or after it"
+    ),
+    "a lease that is not live is never made live again": "is never made live again",
+    "the time of a change is read once the lock is held": "is read once the lock is held",
+    "a record is replaced whole": "A record is replaced whole",
+    "a device has one lease": "A device is given one lease",
+    "a record that cannot be read is changed by no client": "no change touches a record that cannot be read as a lease",
+}
+
+
+def check_client_leases(text: str) -> List[str]:
+    found: List[str] = []
+    prose = flat(section(text, "Leases"))
+    stated: Dict[str, Tuple[str, object]] = {
+        "lock": (r"with the flock on `([^`]+)` held", f"{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}"),
+        "wait": (r"waits for the lock for up to (\d+) seconds", protocol.LEASE_LOCK_WAIT_SECONDS),
+    }
+    doc: Dict[str, object] = {}
+    for name, (pattern, wanted) in stated.items():
+        number = re.search(pattern, prose)
+        if number is None:
+            raise Missing(f"the leases' section says nothing like {pattern!r}")
+        doc[name] = int(number.group(1)) if isinstance(wanted, int) else number.group(1)
+    compare(found, "leases", doc, {name: wanted for name, (_, wanted) in stated.items()})
+    for rule, words in LEASE_RULES.items():
+        if words not in prose:
+            found.append(f"the leases' section does not say that {rule}: {words!r}")
     return found
 
 
@@ -961,6 +1006,30 @@ def check_client_sweep_log(text: str) -> List[str]:
     return found
 
 
+def check_client_lease(text: str) -> List[str]:
+    found: List[str] = []
+    block = section(text, "A lease")
+    rows = first_table(block, len(protocol.LEASE_KEYS))
+    fields = {span_of(row[0]): row for row in rows}
+    if [span_of(row[0]) for row in rows] != list(protocol.LEASE_KEYS):
+        found.append(f"lease fields are listed as {list(fields)}, and the code writes {list(protocol.LEASE_KEYS)}")
+    disposition = fields.get(protocol.LEASE_DISPOSITION)
+    if disposition is not None and spans(disposition[1]) != list(protocol.DISPOSITIONS):
+        found.append(
+            f"the lease field {protocol.LEASE_DISPOSITION!r} says {spans(disposition[1])}, and the code {list(protocol.DISPOSITIONS)}"
+        )
+    lines = _example_lines(block, "a lease")
+    if not lines:
+        raise Missing("the example of a lease shows none")
+    _log_lines(found, "lease", lines, protocol.LEASE_KEYS, {protocol.LEASE_DISPOSITION: protocol.DISPOSITIONS})
+    for number, line in enumerate(lines, 1):
+        if isinstance(line, dict) and line.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
+            line.get(protocol.LEASE_TICKET)
+        ):
+            found.append(f"lease example, line {number}: its device is not the prefix and its ticket's identifier")
+    return found
+
+
 def _keys(found: List[str], what: str, data: object, code: Sequence[str]) -> None:
     """Notes an object of the status example whose keys are not the code's, in the code's order."""
     keys = list(data) if isinstance(data, dict) else data
@@ -1114,6 +1183,7 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_root,
     check_client_queue,
     check_client_devices,
+    check_client_leases,
     check_client_sweep,
     check_client_exit_codes,
     check_client_configuration,
@@ -1122,6 +1192,7 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_history,
     check_client_deletion_log,
     check_client_sweep_log,
+    check_client_lease,
     check_client_status,
     check_client_reasons,
     check_client_lines,
