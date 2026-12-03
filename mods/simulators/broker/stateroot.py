@@ -1,7 +1,7 @@
 """The open step: a state root's configuration, checked against the family a client was given.
 
 The root is a directory holding `config.json` and one state directory, which holds the last
-decision, the tickets and the history. Opening it loads and validates the configuration, and when
+decision, the tickets, the leases and the history. Opening it loads and validates the configuration, and when
 the dispatcher hands it a family, compares that with the configuration's: a client whose
 environment names another family than its root's would run one queue against two families, so it
 reports both and runs nothing.
@@ -23,6 +23,7 @@ from broker.errors import FamilyDisagreement
 from broker.family import Family
 from broker.history import HistoryStore
 from broker.leaf import TakeTimeLeaf
+from broker.leases import LeaseStore
 from broker.machine import MachineAdapter
 from broker.policy import Rules
 from broker.settings import Config, LoadedConfig, load_config
@@ -69,6 +70,10 @@ class Root:
 
     def history(self) -> HistoryStore:
         return HistoryStore(self.state_dir)
+
+    def leases(self, clock: Clock) -> LeaseStore:
+        """The leases of this root, which read the time from `clock` where a change needs it."""
+        return LeaseStore(self.state_dir, clock)
 
     def rules(self) -> Rules:
         """The rules a run is admitted by here, which a reading of the queue applies as a run would."""
