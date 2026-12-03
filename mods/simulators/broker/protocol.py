@@ -18,7 +18,9 @@ from typing import Optional
 # client reads, the last decision and the configuration included, is a breaking change, since that
 # client refuses a field it does not list: version 2 added the configuration's KEY_LEASE_CAP. A new
 # value of a field of a record an earlier client reads is one too, since that client reads the record
-# as one that cannot be read: version 3 added the lease's DISPOSITION_SHUTDOWN.
+# as one that cannot be read: version 3 added the lease's DISPOSITION_SHUTDOWN. A field that only the
+# records of that new value have, as LEASE_BOOTED_AT, is a part of the form version 3 gave them and
+# adds nothing to it.
 PROTOCOL_VERSION = 3
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
@@ -247,6 +249,15 @@ LEASE_KEYS = (
     LEASE_DEADLINE,
     LEASE_DISPOSITION,
 )
+# The field that only a lease whose disposition is `shutdown` has: the time the listing gave as the device's
+# last boot when the lease was released, which the shutdown of the release record is held to. A lease of the
+# disposition `delete` has the fields of LEASE_KEYS and no other, as it did in version 2.
+LEASE_BOOTED_AT = "booted_at"
+LEASE_KEYS_SHUTDOWN = (*LEASE_KEYS, LEASE_BOOTED_AT)
+# The fields of a simulator's listing that give the time it was last booted, in the order they are read: the
+# first one a listing has is the boot time. The listing of Xcode 27.2 has `lastUsedAt`, which each boot sets, and
+# no `lastBootedAt`.
+LISTING_BOOT_TIME_KEYS = ("lastBootedAt", "lastUsedAt")
 DISPOSITION_DELETE = "delete"  # the disposition of a drive: the device is deleted
 DISPOSITION_SHUTDOWN = "shutdown"  # the disposition of an attach: the device is shut down, and never deleted
 DISPOSITIONS = (DISPOSITION_DELETE, DISPOSITION_SHUTDOWN)
@@ -343,6 +354,7 @@ EVENT_STARTED = "sweep started"
 EVENT_LISTING_FAILED = "listing failed"
 EVENT_RECORD_UNREADABLE = "record unreadable"
 EVENT_LEASE_CHANGED = "lease changed"  # a device left alone: its lease changed after the sweep read it
+EVENT_LEFT_BOOTED = "device left booted"  # a device left booted: its boot time is not the one its record kept
 EVENT_SCRATCH_KEPT = "scratch directory not removed"
 EVENT_RECORD_KEPT = "record not removed"
 EVENT_FAILED = "sweep failed"
@@ -351,6 +363,7 @@ SWEEP_EVENTS = (  # the events `PROTOCOL.md` lists
     EVENT_LISTING_FAILED,
     EVENT_RECORD_UNREADABLE,
     EVENT_LEASE_CHANGED,
+    EVENT_LEFT_BOOTED,
     EVENT_SCRATCH_KEPT,
     EVENT_RECORD_KEPT,
     EVENT_FAILED,

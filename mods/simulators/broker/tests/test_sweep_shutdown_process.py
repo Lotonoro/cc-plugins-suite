@@ -19,6 +19,7 @@ from broker.clock import SystemClock
 from broker.leases import Lease
 from broker.stateroot import open_root
 from broker.tests.process_case import ONLY_ON_MACOS
+from broker.tests.stand_ins import BOOTED_AT
 from broker.tests.support import wait_for_the_sweeps_of
 from broker.tests.test_sweep_process import SweepProcessCase
 
@@ -35,9 +36,10 @@ class ShutdownProcessCase(SweepProcessCase):
     def put(self, lease: Lease) -> None:
         open_root(self.root, 12).leases(SystemClock()).write(lease)
 
-    def release_record(self, seconds_left: int, udid: str = UDID) -> Lease:
-        """A release record that runs `seconds_left` more seconds, which is none past its deadline."""
-        kept = Lease(udid, "", "", "", (), int(time.time()) + seconds_left, protocol.DISPOSITION_SHUTDOWN)
+    def release_record(self, seconds_left: int, udid: str = UDID, booted_at: str = BOOTED_AT) -> Lease:
+        """A release record that runs `seconds_left` more seconds, which is none past its deadline, and keeps the
+        boot time that the stand-in lists a simulator that is booted with unless another is given."""
+        kept = Lease(udid, "", "", "", (), int(time.time()) + seconds_left, protocol.DISPOSITION_SHUTDOWN, booted_at)
         self.put(kept)
         return kept
 
@@ -95,6 +97,38 @@ class ShutdownByTheSweepVerbCase(ShutdownProcessCase):
             [("shutdown", "failed", "release past its deadline"), ("shutdown", "shut down", "retry")],
         )
 
+    def test_a_device_booted_again_since_the_record_was_made_is_left_booted_and_the_record_cleared_and_never_shut_down(
+        self,
+    ) -> None:
+        self.xcrun.add(NAME, UDID, "Booted")
+        self.release_record(-5)
+        self.xcrun.hand_boot(UDID)  # a person boots it again, and the listing gives another time for it
+        listed = self.xcrun.booted_ats()[UDID]
+        self.assertNotEqual(listed, BOOTED_AT)
+        done = self.client("sweep")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertEqual(  # the sweep that leaves a device booted says so, as it says what else it left undone
+            done.stderr,
+            f"sim-lock: sweep: device left booted: {NAME} is left booted: its boot time is {listed} and its "
+            f"release record kept {BOOTED_AT}\n",
+        )
+        self.assertEqual((self.states(), self.leases()), ({UDID: "Booted"}, []))
+        self.assertEqual((self.xcrun.shut_down(), self.xcrun.deleted(), self.deletions()), ([], [], []))
+        self.assertEqual(self.xcrun.calls(), [LIST])  # the listing, and no call that changes a device
+        (line,) = self.notes()
+        self.assertEqual(line["event"], protocol.EVENT_LEFT_BOOTED)
+        self.assertIn(NAME, line["detail"])
+
+    def test_a_listing_that_gives_the_device_no_boot_time_leaves_it_booted_whatever_the_record_kept(self) -> None:
+        for kept in (BOOTED_AT, ""):
+            with self.subTest(kept=kept):
+                self.xcrun.add(NAME, UDID, "Booted", "")
+                self.release_record(-5, booted_at=kept)
+                done = self.client("sweep")
+                self.assertEqual((done.returncode, done.stdout), (0, ""))
+                self.assertIn(f"device left booted: {NAME} is left booted: its boot time is not listed", done.stderr)
+                self.assertEqual((self.states(), self.leases(), self.xcrun.shut_down()), ({UDID: "Booted"}, [], []))
+
     def test_a_record_that_is_live_leaves_its_device_booted_and_the_record_in_place(self) -> None:
         self.xcrun.add(NAME, UDID, "Booted")
         kept = self.release_record(600)
@@ -132,6 +166,7 @@ class ReleaseByAClientCallCase(ShutdownProcessCase):
         self.sweep_by_a_client_call()
         (kept,) = self.leases()
         self.assertTrue(kept.is_release)
+        self.assertEqual(kept.booted_at, BOOTED_AT)  # the time that the listing gave the device
         self.assertGreaterEqual(kept.deadline, before + protocol.RELEASE_SECONDS)
         self.assertLessEqual(kept.deadline, int(time.time()) + protocol.RELEASE_SECONDS)
         self.assertEqual((self.states(), self.xcrun.shut_down(), self.deletions()), ({UDID: "Booted"}, [], []))

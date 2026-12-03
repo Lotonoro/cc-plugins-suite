@@ -44,8 +44,10 @@ live is the lease's own say (`broker.leases`), so the decision and the lease sto
 
 The decision also says what becomes of the leases of an attach, whose device exists already and is
 never deleted: a lease that is not live is released into a release record, and the device of a
-release record that is not live is shut down when it is booted, and the record cleared once it is
-not. A device is shut down only through a release record that names it, by its identifier.
+release record that is not live is shut down when it is booted and the listing gives the boot time the
+record kept, and the record cleared once it is not booted. A device that was booted again since is the
+user's: it is left booted and its record cleared. A device is shut down only through a release record
+that names it, by its identifier.
 """
 
 from __future__ import annotations
@@ -573,13 +575,17 @@ class Device:
     The `handle` is the tool's own: a simulator's identifier, or an emulator's process id with the start
     time of that process. The decision reads only a simulator's identifier from it, as `udid`, which the
     lease of an attach names its device by, since a name is nobody's alone. `state` is the state the tool
-    listed the device in, and is empty for a tool that gives none.
+    listed the device in, and is empty for a tool that gives none. `booted_at` is the time the tool listed
+    the device as last booted, as the tool wrote it, and is empty for a tool or a device that gives none. It is
+    compared for being the same and never read as a time, and an empty one is the same as none, not even another
+    empty one.
     """
 
     tool: str
     name: str
     handle: Tuple[str, ...] = ()
     state: str = ""
+    booted_at: str = ""
 
     @property
     def udid(self) -> str:
@@ -614,6 +620,24 @@ class Shutdown:
 
 
 @dataclass(frozen=True)
+class Release:
+    """A lease of an attach to release, and the device it keeps as the listing gave it: the release record keeps
+    the time the device was booted at, which is how a later sweep tells the boot it released from another."""
+
+    device: Device
+    lease: Lease
+
+
+@dataclass(frozen=True)
+class LeftBooted:
+    """A device whose release record is not live that is left booted, with the record: the time the listing gives
+    for its boot is not the one the record kept, or one of them is none."""
+
+    device: Device
+    lease: Lease
+
+
+@dataclass(frozen=True)
 class Removal:
     """A dead ticket whose device is gone: its record is to be removed, after its scratch directory.
 
@@ -629,40 +653,52 @@ class SweepPlan:
     """What a sweep does: the devices to delete, the tickets to retire, the leases to clear, and the
     devices it leaves only because a record cannot be read, which it says: a ticket's, or a lease's.
     The leases of an attach that are not live are to be released, and the devices of the release records
-    that are not live are to be shut down."""
+    that are not live are to be shut down, or left booted, with their records cleared, when they were
+    booted again."""
 
     deletions: Tuple[Deletion, ...]
     removals: Tuple[Removal, ...]
     unreadable: Tuple[Device, ...]
     clearances: Tuple[Lease, ...]
     unreadable_leases: Tuple[Device, ...]
-    releases: Tuple[Lease, ...] = ()
+    releases: Tuple[Release, ...] = ()
     shutdowns: Tuple[Shutdown, ...] = ()
+    left_booted: Tuple[LeftBooted, ...] = ()
 
 
 def _device_key(device: Device) -> Tuple[str, str, Tuple[str, ...]]:
     return (device.name, device.tool, device.handle)
 
 
+def _same_boot(device: Device, lease: Lease) -> bool:
+    """Whether the listing shows the device booted as it was when the release record was made: it gives a time
+    for the boot, the record kept one, and they are the same. A time that is not there is never the same."""
+    return bool(device.booted_at) and device.booted_at == lease.booted_at
+
+
 def _plan_attached(
     listing: Sequence[Device], leases: Sequence[Lease], now: int
-) -> Tuple[List[Lease], List[Shutdown], List[Lease]]:
+) -> Tuple[List[Release], List[Shutdown], List[Lease], List[LeftBooted]]:
     """What the sweep does with the leases of a shutdown, which name their device by its identifier.
 
     A lease that is not live is released when its device is listed, whatever state the device is in, and
     cleared when it is not: there is nothing left for a release record to keep booted. A release record
-    that is not live has its device shut down when the listing shows it booted, and is cleared when the
-    device is shut down or gone. A device listed in any other state is left, and so is its record, for the
-    next sweep. No other device is shut down: the decision names a device only through a release record.
-    Returns the leases to release, the shutdowns and the records to clear.
+    that is not live has its device shut down when the listing shows it booted and shows the boot the record
+    kept, and is cleared when the device is shut down or gone. A device that is booted and was booted at
+    another time, or at one the listing or the record does not give, was booted by someone after the release:
+    it is left booted, and its record is cleared. A device listed in any other state is left, and so is its
+    record, for the next sweep. No other device is shut down: the decision names a device only through a
+    release record. Returns the leases to release, the shutdowns, the records to clear and the devices left
+    booted.
     """
     by_udid: Dict[str, Device] = {}
     for device in sorted(listing, key=_device_key):
         if device.udid:
             by_udid.setdefault(device.udid, device)
-    releases: List[Lease] = []
+    releases: List[Release] = []
     shutdowns: List[Shutdown] = []
     clearances: List[Lease] = []
+    left_booted: List[LeftBooted] = []
     ours = [lease for lease in leases if lease.disposition == protocol.DISPOSITION_SHUTDOWN]
     for lease in sorted(ours, key=lambda lease: (lease.device, lease.deadline)):
         if lease.is_live(now):
@@ -671,12 +707,16 @@ def _plan_attached(
         if device is None:
             clearances.append(lease)
         elif lease.session:
-            releases.append(lease)
+            releases.append(Release(device, lease))
         elif device.state == protocol.STATE_BOOTED:
-            shutdowns.append(Shutdown(device, protocol.SHUTDOWN_RELEASE_EXPIRED, lease))
+            if _same_boot(device, lease):
+                shutdowns.append(Shutdown(device, protocol.SHUTDOWN_RELEASE_EXPIRED, lease))
+            else:
+                left_booted.append(LeftBooted(device, lease))
+                clearances.append(lease)
         elif device.state == protocol.STATE_SHUTDOWN:
             clearances.append(lease)
-    return releases, shutdowns, clearances
+    return releases, shutdowns, clearances, left_booted
 
 
 def plan_sweep(
@@ -742,7 +782,7 @@ def plan_sweep(
         for _, lease in sorted(leased.items())
         if lease.disposition == protocol.DISPOSITION_DELETE and not lease.is_live(now) and lease.device not in listed
     ]
-    releases, shutdowns, attach_clearances = _plan_attached(listing, leases.held, now)
+    releases, shutdowns, attach_clearances, left_booted = _plan_attached(listing, leases.held, now)
     clearances = sorted([*clearances, *attach_clearances], key=lambda lease: (lease.device, lease.deadline))
     kept = {lease.ticket for lease in leases.held if lease.is_live(now)}
     kept.update(ticket for ticket in map(devices.ticket_of, unreadable_leases) if ticket is not None)
@@ -759,4 +799,5 @@ def plan_sweep(
         tuple(left_for_their_leases),
         tuple(releases),
         tuple(shutdowns),
+        tuple(left_booted),
     )

@@ -14,6 +14,12 @@ is not or is not there, and shuts down every simulator that is booted when it is
 the boot flag is the tool's own too: it puts a simulator that is shut down in the state `Booted` and
 leaves one that is booted as it is, and fails with the status 164 for one that is not there.
 
+The listing gives a simulator that has been booted the time of its last boot as `lastUsedAt`, as the
+listing of Xcode 27.2 does, and a simulator that never was has none: a boot that changes a simulator's
+state sets it, to a time later than any a boot set before, and a shutdown leaves it as it was. The call
+`xcrun hand-boot IDENTIFIER` is a person's boot, which only a test makes and the calls do not show: it
+sets the state `Booted` and the time as a boot does, and does the same to a simulator that is booted.
+
 A file that a test makes in a stand-in's directory changes the calls that follow, for `xcrun` of a
 kind of call, `list`, `delete`, `shutdown`, `bootstatus` or `create`: `<kind>.fail` makes it print a line on stderr and exit 70,
 `<kind>.hang` makes it start a `sleep` of its own and wait for two minutes, writing its own process
@@ -26,11 +32,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
 LAUNCHD = "    1 Mon Jan  1 00:00:00 2001 /sbin/launchd"  # a row of the table that is no emulator
+# The time a simulator that is added in the state `Booted` is listed as last booted at, unless the test says another.
+BOOTED_AT = "2026-12-01T10:00:00Z"
 
 _XCRUN = """#!/usr/bin/python3
 import json, os, subprocess, sys, time
@@ -77,7 +86,26 @@ def save(world):
     os.rename(path + "." + str(os.getpid()), path)
 
 
+def stamp():
+    tick = 0
+    if there("tick"):
+        with open(os.path.join(HOME, "tick")) as handle:
+            tick = int(handle.read())
+    tick += 1
+    write("tick", str(tick))
+    return "2026-12-01T11:%02d:%02dZ" % divmod(tick, 60)
+
+
 args = sys.argv[1:]
+if len(args) == 2 and args[0] == "hand-boot":
+    world = load()
+    for runtime in world["devices"].values():
+        for d in runtime:
+            if d["udid"] == args[1]:
+                d["state"] = "Booted"
+                d["lastUsedAt"] = stamp()
+    save(world)
+    sys.exit(0)
 note(json.dumps(args))
 if args == ["simctl", "list", "devices", "--json"]:
     misbehave("list")
@@ -117,6 +145,7 @@ elif len(args) == 4 and args[:2] == ["simctl", "bootstatus"] and args[3] == "-b"
         sys.stdout.write("Device already booted, nothing to do." + chr(10))
     else:
         found[0]["state"] = "Booted"
+        found[0]["lastUsedAt"] = stamp()
         sys.stdout.write("Status=0, isTransitioning=NO" + chr(10))
     save(world)
 elif len(args) == 5 and args[:2] == ["simctl", "create"]:
@@ -192,11 +221,43 @@ class Xcrun:
         assert isinstance(data, dict)
         return data
 
-    def add(self, name: str, udid: str, state: str = "Shutdown") -> None:
-        """A simulator the listing shows from now on, in the state given."""
+    def add(self, name: str, udid: str, state: str = "Shutdown", booted_at: Optional[str] = None) -> None:
+        """A simulator the listing shows from now on, in the state given, with `booted_at` for the time it was last
+        booted at: `BOOTED_AT` for one that is booted, none for any other, unless the test says, and none at all
+        when `booted_at` is an empty string."""
         world = self._world()
-        world["devices"][RUNTIME].append({"name": name, "udid": udid, "state": state, "isAvailable": True})
+        entry = {"name": name, "udid": udid, "state": state, "isAvailable": True}
+        kept = (BOOTED_AT if state == "Booted" else "") if booted_at is None else booted_at
+        if kept:
+            entry["lastUsedAt"] = kept
+        world["devices"][RUNTIME].append(entry)
         self._save(world)
+
+    def give(self, udid: str, **fields: Any) -> None:
+        """Sets fields of the simulator's entry of the listing as they are given, and takes out one that is None, as a
+        listing of another version of the tool would give, or give differently, a field the tests read."""
+        world = self._world()
+        for items in world["devices"].values():
+            for item in items:
+                if item["udid"] == udid:
+                    for key, value in fields.items():
+                        if value is None:
+                            item.pop(key, None)
+                        else:
+                            item[key] = value
+        self._save(world)
+
+    def hand_boot(self, udid: str) -> None:
+        """Has a person boot the simulator, or use one that is booted: it is listed `Booted` with a later time, and
+        the calls do not show it."""
+        subprocess.run([os.path.join(self.bin, "xcrun"), "hand-boot", udid], check=True, capture_output=True)
+
+    def booted_ats(self) -> Dict[str, str]:
+        """The time each simulator that is still there is listed as last booted at, by its identifier, or an empty
+        string for one that has none."""
+        return {
+            item["udid"]: item.get("lastUsedAt", "") for items in self._world()["devices"].values() for item in items
+        }
 
     def devices(self) -> List[Tuple[str, str]]:
         """The name and the identifier of each simulator that is still there, in order."""

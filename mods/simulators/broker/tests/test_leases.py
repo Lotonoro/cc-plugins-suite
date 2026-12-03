@@ -19,6 +19,7 @@ from unittest import mock
 from broker import devices, protocol
 from broker.errors import StateError
 from broker.leases import Lease, LeaseReading, LeaseStore, UnreadableLease
+from broker.tests.fake_devices import BOOTED_AGAIN_AT, BOOTED_AT
 from broker.tests.support import EPOCH, FakeClock, scratch_dir
 
 NOW = EPOCH
@@ -54,16 +55,25 @@ def attach(device: str = UDID, deadline: int = NOW + CAP, session: str = "sessio
     )
 
 
-def release(device: str = UDID, deadline: int = NOW + protocol.RELEASE_SECONDS) -> Lease:
-    """What an attach lease becomes when it ends: a lease of the same device that no session holds."""
+def release(device: str = UDID, deadline: int = NOW + protocol.RELEASE_SECONDS, booted_at: str = BOOTED_AT) -> Lease:
+    """What an attach lease becomes when it ends: a lease of the same device that no session holds, which keeps
+    the time the listing gave for the device's last boot."""
     return Lease(
-        device=device, ticket="", session="", cwd="", command=(), deadline=deadline, disposition=protocol.DISPOSITION_SHUTDOWN
+        device=device,
+        ticket="",
+        session="",
+        cwd="",
+        command=(),
+        deadline=deadline,
+        disposition=protocol.DISPOSITION_SHUTDOWN,
+        booted_at=booted_at,
     )
 
 
 def record_text(kept: Lease) -> str:
     """The text of a valid record of `kept`, for a test that puts it where the store did not: it names every
-    field the protocol lists, so that a record that the store reads as no lease is never this one."""
+    field the protocol lists for its disposition, so that a record that the store reads as no lease is never this
+    one."""
     record = {
         protocol.LEASE_DEVICE: kept.device,
         protocol.LEASE_TICKET: kept.ticket,
@@ -73,7 +83,10 @@ def record_text(kept: Lease) -> str:
         protocol.LEASE_DEADLINE: kept.deadline,
         protocol.LEASE_DISPOSITION: kept.disposition,
     }
-    assert set(record) == set(protocol.LEASE_KEYS), "the record lacks a field the protocol lists, or has one it does not"
+    if kept.disposition == protocol.DISPOSITION_SHUTDOWN:
+        record[protocol.LEASE_BOOTED_AT] = kept.booted_at
+    listed = protocol.LEASE_KEYS_SHUTDOWN if kept.disposition == protocol.DISPOSITION_SHUTDOWN else protocol.LEASE_KEYS
+    assert set(record) == set(listed), "the record lacks a field the protocol lists, or has one it does not"
     return json.dumps(record) + "\n"
 
 
@@ -534,6 +547,38 @@ class AttachRecordTest(StoreCase):
         reading = self.store.read()
         self.assertEqual((reading.held, [record.name for record in reading.unreadable]), ((), [UDID]))
 
+    def test_the_fields_of_a_record_are_those_of_its_disposition(self) -> None:
+        self.assertEqual(protocol.LEASE_KEYS_SHUTDOWN, (*protocol.LEASE_KEYS, protocol.LEASE_BOOTED_AT))
+        self.store.write(lease())
+        self.store.write(attach())
+        self.assertEqual(list(self.record(DEVICE)), list(protocol.LEASE_KEYS))  # as version 2 wrote it
+        self.assertEqual(list(self.record(UDID)), list(protocol.LEASE_KEYS_SHUTDOWN))
+        self.assertEqual(self.record(UDID)[protocol.LEASE_BOOTED_AT], "")  # nothing is kept until the lease is released
+
+    def test_a_record_that_has_a_field_its_disposition_has_not_or_lacks_one_it_has_is_no_lease(self) -> None:
+        delete = json.loads(record_text(lease()))
+        shutdown = json.loads(record_text(release()))
+        too_many = {**delete, protocol.LEASE_BOOTED_AT: BOOTED_AT}
+        too_few = {key: value for key, value in shutdown.items() if key != protocol.LEASE_BOOTED_AT}
+        for what, data, device in (("a delete with a boot time", too_many, DEVICE), ("a shutdown with none", too_few, UDID)):
+            with self.subTest(what):
+                self.put(json.dumps(data), device)
+                reading = self.store.read()
+                self.assertEqual((reading.held, [record.name for record in reading.unreadable]), ((), [device]))
+                os.unlink(self.path(device))
+
+    def test_a_record_whose_boot_time_is_no_string_is_no_lease(self) -> None:
+        for bad in (None, 7, ["2026-12-01T10:00:00Z"], {"at": BOOTED_AT}):
+            with self.subTest(bad=bad):
+                self.put(json.dumps({**json.loads(record_text(release())), protocol.LEASE_BOOTED_AT: bad}), UDID)
+                reading = self.store.read()
+                self.assertEqual((reading.held, [record.name for record in reading.unreadable]), ((), [UDID]))
+
+    def test_a_lease_of_a_delete_that_has_a_boot_time_is_refused_and_nothing_is_written(self) -> None:
+        with self.assertRaises(ValueError):
+            self.store.write(dataclasses.replace(lease(), booted_at=BOOTED_AT))
+        self.assertFalse(os.path.exists(self.path(DEVICE)))
+
     def test_a_release_record_is_a_lease_of_a_shutdown_that_no_session_holds(self) -> None:
         self.assertTrue(release().is_release)
         self.assertFalse(attach().is_release)
@@ -557,6 +602,11 @@ class TakeOverTest(StoreCase):
         self.clock.advance(99)
         self.assertIsNone(self.store.take_over(attach(deadline=NOW + 99 + CAP)))
         self.assertEqual(self.store.read(), LeaseReading((attach(deadline=NOW + 99 + CAP),), ()))
+
+    def test_the_boot_time_of_a_release_record_that_is_taken_over_goes_with_it_and_the_new_lease_has_none(self) -> None:
+        self.put(record_text(release(deadline=NOW + 100)), UDID)
+        self.assertIsNone(self.store.take_over(attach()))
+        self.assertEqual(self.record(UDID)[protocol.LEASE_BOOTED_AT], "")
 
     def test_a_release_record_at_its_deadline_is_not_taken_over_and_is_left_as_it_is(self) -> None:
         # The sweep shuts a device down once its release record is not live, and only the sweep acts on a record that
@@ -624,15 +674,26 @@ class ReleaseTest(StoreCase):
     def test_an_attach_lease_that_is_not_live_becomes_a_release_record_that_holds_nothing_of_its_session(self) -> None:
         self.store.write(attach(deadline=NOW + 100))
         self.clock.advance(100)
-        released = self.store.release(attach(deadline=NOW + 100))
+        released = self.store.release(attach(deadline=NOW + 100), BOOTED_AT)
         self.assertEqual(released, release(deadline=NOW + 100 + protocol.RELEASE_SECONDS))
         self.assertEqual(self.store.read(), LeaseReading((release(deadline=NOW + 100 + protocol.RELEASE_SECONDS),), ()))
-        self.assertEqual(list(self.record(UDID)), list(protocol.LEASE_KEYS))
+        self.assertEqual(list(self.record(UDID)), list(protocol.LEASE_KEYS_SHUTDOWN))
+
+    def test_the_release_record_keeps_the_boot_time_it_is_given_as_the_listing_gave_it(self) -> None:
+        for number, booted_at in enumerate((BOOTED_AT, BOOTED_AGAIN_AT, "not a time at all", "")):
+            device = f"{number:08d}-2222-3333-4444-555555555555"
+            with self.subTest(booted_at=booted_at):
+                self.store.write(attach(device, deadline=NOW))
+                released = self.store.release(attach(device, deadline=NOW), booted_at)
+                assert released is not None
+                self.assertEqual(released.booted_at, booted_at)
+                self.assertEqual(self.record(device)[protocol.LEASE_BOOTED_AT], booted_at)
+                self.assertIn(release(device, released.deadline, booted_at), self.store.read().held)
 
     def test_the_release_runs_from_the_time_of_the_release_and_not_from_the_deadline_it_had(self) -> None:
         self.store.write(attach(deadline=NOW + 100))
         self.clock.advance(7000)  # a reclaim that a sweep made long after the deadline
-        released = self.store.release(attach(deadline=NOW + 100))
+        released = self.store.release(attach(deadline=NOW + 100), BOOTED_AT)
         assert released is not None
         self.assertEqual(released.deadline, NOW + 7000 + protocol.RELEASE_SECONDS)
 
@@ -641,26 +702,26 @@ class ReleaseTest(StoreCase):
         self.clock.advance(5)
         due = self.store.mark_due(UDID)
         assert due is not None
-        self.assertEqual(self.store.release(due), release(deadline=NOW + 5 + protocol.RELEASE_SECONDS))
+        self.assertEqual(self.store.release(due, BOOTED_AT), release(deadline=NOW + 5 + protocol.RELEASE_SECONDS))
 
     def test_a_lease_that_is_live_is_not_released_and_stays(self) -> None:
         self.store.write(attach(deadline=NOW + 100))
         before = self.text(UDID)
         self.clock.advance(99)
-        self.assertIsNone(self.store.release(attach(deadline=NOW + 100)))
+        self.assertIsNone(self.store.release(attach(deadline=NOW + 100), BOOTED_AT))
         self.assertEqual(self.text(UDID), before)
 
     def test_a_lease_that_changed_since_it_was_read_is_not_released(self) -> None:
         self.put(record_text(attach(session="another", deadline=NOW + 100)), UDID)  # a record that is not the one read
         self.clock.advance(200)
         before = self.text(UDID)
-        self.assertIsNone(self.store.release(attach(deadline=NOW + 100)))
+        self.assertIsNone(self.store.release(attach(deadline=NOW + 100), BOOTED_AT))
         self.assertEqual(self.text(UDID), before)
 
     def test_a_record_that_is_gone_or_cannot_be_read_is_not_released(self) -> None:
-        self.assertIsNone(self.store.release(attach(deadline=NOW)))
+        self.assertIsNone(self.store.release(attach(deadline=NOW), BOOTED_AT))
         self.put("not json", UDID)
-        self.assertIsNone(self.store.release(attach(deadline=NOW)))
+        self.assertIsNone(self.store.release(attach(deadline=NOW), BOOTED_AT))
         self.assertEqual(self.text(UDID), "not json")
 
     def test_only_the_lease_of_an_attach_is_released(self) -> None:
@@ -669,14 +730,14 @@ class ReleaseTest(StoreCase):
             ("a record that is released already", release(deadline=NOW)),
         ):
             with self.subTest(what), self.assertRaises(ValueError):
-                self.store.release(refused)
+                self.store.release(refused, BOOTED_AT)
 
     def test_the_time_is_read_with_the_lock_held(self) -> None:
         clock = WatchedClock(os.path.join(self.state, protocol.LEASE_LOCK_FILE))
         store = LeaseStore(self.state, clock)
         store.write(attach(deadline=NOW))
         clock.held_when_read.clear()
-        store.release(attach(deadline=NOW))
+        store.release(attach(deadline=NOW), BOOTED_AT)
         self.assertEqual(clock.held_when_read, [True])
 
     def test_a_release_that_cannot_take_the_lock_is_a_state_error_that_names_it_and_changes_nothing(self) -> None:
@@ -684,7 +745,7 @@ class ReleaseTest(StoreCase):
         before = self.text(UDID)
         self.hold_the_lock()
         with self.assertRaisesRegex(StateError, protocol.LEASE_LOCK_FILE):
-            self.store.release(attach(deadline=NOW))
+            self.store.release(attach(deadline=NOW), BOOTED_AT)
         self.assertEqual(self.text(UDID), before)
 
 
@@ -734,7 +795,7 @@ class LockTest(StoreCase):
         store.unchanged(lease())
         store.clear(lease())
         store.take_over(attach(deadline=NOW))
-        store.release(attach(deadline=NOW))
+        store.release(attach(deadline=NOW), BOOTED_AT)
         self.assertFalse(watch.is_held())
 
 

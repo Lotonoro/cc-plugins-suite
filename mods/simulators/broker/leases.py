@@ -59,7 +59,9 @@ class Lease:
     An attach's lease, whose disposition is `shutdown`, becomes a release record when it ends: the same
     record with nothing of the run in it and no session, which keeps the device booted for a while, so
     that the next attach finds it so. No session holds a release record, and it is no lease to renew or
-    to end.
+    to end. A lease of that disposition has `booted_at`, which is empty until the lease is released and
+    then the time the listing gave as the device's last boot, so that the sweep shuts the device down only
+    if no one has booted it since; a lease of the disposition `delete` has none, and none is written.
     """
 
     device: str
@@ -69,6 +71,7 @@ class Lease:
     command: Tuple[str, ...]
     deadline: int
     disposition: str
+    booted_at: str = ""
 
     def is_live(self, now: int) -> bool:
         return now < self.deadline
@@ -97,27 +100,35 @@ class LeaseReading:
 
 
 def _text(lease: Lease) -> str:
-    return (
-        json.dumps(
-            {
-                protocol.LEASE_DEVICE: lease.device,
-                protocol.LEASE_TICKET: lease.ticket,
-                protocol.LEASE_SESSION: lease.session,
-                protocol.LEASE_CWD: lease.cwd,
-                protocol.LEASE_COMMAND: list(lease.command),
-                protocol.LEASE_DEADLINE: lease.deadline,
-                protocol.LEASE_DISPOSITION: lease.disposition,
-            }
-        )
-        + "\n"
-    )
+    fields = {
+        protocol.LEASE_DEVICE: lease.device,
+        protocol.LEASE_TICKET: lease.ticket,
+        protocol.LEASE_SESSION: lease.session,
+        protocol.LEASE_CWD: lease.cwd,
+        protocol.LEASE_COMMAND: list(lease.command),
+        protocol.LEASE_DEADLINE: lease.deadline,
+        protocol.LEASE_DISPOSITION: lease.disposition,
+    }
+    if lease.disposition == protocol.DISPOSITION_SHUTDOWN:
+        fields[protocol.LEASE_BOOTED_AT] = lease.booted_at
+    elif lease.booted_at:
+        raise ValueError(f"{lease.device}: only a lease of a shutdown has a time its device was booted at")
+    return json.dumps(fields) + "\n"
 
 
 def _record(data: object, name: str) -> Union[Lease, UnreadableLease]:
-    """The lease `data` is, when it is one, of the device `name` the file is named by."""
-    if not isinstance(data, dict) or set(data) != set(protocol.LEASE_KEYS) or not _KEY.fullmatch(name):
+    """The lease `data` is, when it is one, of the device `name` the file is named by.
+
+    The fields a record has are those of its disposition: a lease of a shutdown has one more than a lease of a
+    delete, and a record that has too many or too few for its disposition is no lease.
+    """
+    if not isinstance(data, dict) or not _KEY.fullmatch(name):
+        return UnreadableLease(name, NOT_A_LEASE)
+    shutdown = data.get(protocol.LEASE_DISPOSITION) == protocol.DISPOSITION_SHUTDOWN
+    if set(data) != set(protocol.LEASE_KEYS_SHUTDOWN if shutdown else protocol.LEASE_KEYS):
         return UnreadableLease(name, NOT_A_LEASE)
     command = data[protocol.LEASE_COMMAND]
+    booted_at = data.get(protocol.LEASE_BOOTED_AT, "")
     well_formed = (
         data[protocol.LEASE_DEVICE] == name
         and all(isinstance(data[key], str) for key in (protocol.LEASE_TICKET, protocol.LEASE_SESSION, protocol.LEASE_CWD))
@@ -125,6 +136,7 @@ def _record(data: object, name: str) -> Union[Lease, UnreadableLease]:
         and all(isinstance(part, str) for part in command)
         and is_whole(data[protocol.LEASE_DEADLINE])
         and data[protocol.LEASE_DISPOSITION] in protocol.DISPOSITIONS
+        and isinstance(booted_at, str)
     )
     if not well_formed:
         return UnreadableLease(name, NOT_A_LEASE)
@@ -136,6 +148,7 @@ def _record(data: object, name: str) -> Union[Lease, UnreadableLease]:
         command=tuple(command),
         deadline=data[protocol.LEASE_DEADLINE],
         disposition=data[protocol.LEASE_DISPOSITION],
+        booted_at=booted_at,
     )
 
 
@@ -211,13 +224,15 @@ class LeaseStore:
             self._put(path, lease)
             return None
 
-    def release(self, lease: Lease) -> Optional[Lease]:
+    def release(self, lease: Lease, booted_at: str) -> Optional[Lease]:
         """Turns the attach lease the sweep read, once it is not live, into a release record, and returns it.
 
         The release record holds nothing of the run and no session, and runs for `RELEASE_SECONDS` from
         the time read with the lock held, so that a lease that a sweep reclaims long after its deadline
-        keeps its device booted for as long as one that its drive ended. None when the record is no
-        longer `lease` as the sweep read it, or `lease` is live: the holder is still there.
+        keeps its device booted for as long as one that its drive ended. It keeps `booted_at`, the time
+        the sweep's listing gave for the device's last boot, which an empty string is when it gave none.
+        None when the record is no longer `lease` as the sweep read it, or `lease` is live: the holder is
+        still there.
         """
         if lease.disposition != protocol.DISPOSITION_SHUTDOWN or not lease.session:
             raise ValueError(f"{lease.device}: only the lease of an attach, which a session holds, is released")
@@ -233,6 +248,7 @@ class LeaseStore:
                 command=(),
                 deadline=now + protocol.RELEASE_SECONDS,
                 disposition=protocol.DISPOSITION_SHUTDOWN,
+                booted_at=booted_at,
             )
             self._put(self._path(lease.device), released)
             return released

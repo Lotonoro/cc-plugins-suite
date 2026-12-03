@@ -24,6 +24,7 @@ from broker.clock import SystemClock
 from broker.leases import Lease
 from broker.stateroot import open_root
 from broker.tests.process_case import wait_until
+from broker.tests.stand_ins import BOOTED_AT
 from broker.tests.support import hold_in_another_process, wait_for_the_sweeps_of
 from broker.tests.test_dispatcher_drive import CAP_NOT_NAMED
 from broker.tests.test_drive_process import DriveProcessCase
@@ -102,6 +103,7 @@ class BootedProcessTest(AttachProcessCase):
             (record["device"], record["session"], record["disposition"], record["deadline"]),
             (UDID, str(os.getpid()), "shutdown", int(lines["deadline"])),
         )
+        self.assertEqual(record["booted_at"], "")  # a release record keeps the boot time, a lease a session holds none
         self.assertAlmostEqual(record["deadline"], time.time() + 3600, delta=60)
         self.assertEqual(record["command"], ["xcrun", *BOOT_ARGUMENTS])
         self.assertEqual(self.xcrun.boots(), [])
@@ -217,10 +219,11 @@ class BootProcessTest(AttachProcessCase):
         self.assertTrue(wait_until(lambda: self.slots_held() == [False, False, False], within=30.0), "the slot stayed")
         self.assertEqual(self.state_of_the_device(), "Booted")
         self.assertEqual(self.leases(), [], "a client that was killed made a lease")
-        # Nobody attached it, so no sweep shuts it down or deletes it.
+        # Nobody attached it, so no sweep shuts it down or deletes it: not one that a client call starts, and not the verb.
         self.sweep_by_a_client_call()
+        self.assertEqual(self.client("sweep").returncode, 0)
         self.assertEqual((self.xcrun.shut_down(), self.xcrun.deleted(), self.state_of_the_device()), ([], [], "Booted"))
-        self.assertEqual((self.records(), self.leases()), ([], []))
+        self.assertEqual((self.records(), self.leases(), self.deletion_lines()), ([], [], []))
 
     def test_a_boot_that_fails_exits_with_its_status_and_makes_no_lease_and_prints_no_line(self) -> None:
         self.xcrun.make("bootstatus.fail")
@@ -284,6 +287,7 @@ class ReleaseProcessTest(AttachProcessCase):
         wait_for_the_sweeps_of(self, self.root, within=30.0)
         release = self.lease_record(UDID)
         self.assertEqual((release["session"], release["ticket"], release["command"], release["disposition"]), ("", "", [], "shutdown"))
+        self.assertEqual(release["booted_at"], BOOTED_AT)  # the time that the listing gave the device at the release
         self.assertAlmostEqual(release["deadline"], time.time() + protocol.RELEASE_SECONDS, delta=60)
         self.assertEqual((self.state_of_the_device(), self.xcrun.shut_down(), self.xcrun.deleted()), ("Booted", [], []))
 
@@ -310,6 +314,19 @@ class ReleaseProcessTest(AttachProcessCase):
         )
         self.sweep_by_a_client_call()  # no sweep deletes it, nor shuts it down twice
         self.assertEqual((self.xcrun.shut_down(), self.xcrun.deleted(), self.xcrun.devices()), ([UDID], [], [(NAME, UDID)]))
+
+    def test_a_simulator_booted_again_since_the_end_is_left_booted_by_the_sweep_that_the_record_made_due(self) -> None:
+        self.attached()
+        self.client("drive", "end", UDID)
+        wait_for_the_sweeps_of(self, self.root, within=30.0)
+        self.assertEqual(self.lease_record(UDID)["booted_at"], BOOTED_AT)
+        self.xcrun.hand_boot(UDID)  # a person boots it again, and the listing gives another time for it
+        self.age(UDID, -5)
+        self.sweep_by_a_client_call()
+        self.assertEqual((self.xcrun.shut_down(), self.xcrun.deleted(), self.state_of_the_device()), ([], [], "Booted"))
+        self.assertEqual((self.leases(), self.deletion_lines()), ([], []))
+        self.sweep_by_a_client_call()  # nor does a later sweep, with no record to go by
+        self.assertEqual((self.xcrun.shut_down(), self.state_of_the_device()), ([], "Booted"))
 
     def test_a_simulator_nobody_attached_is_left_as_found_by_every_sweep_whatever_its_state_or_name(self) -> None:
         self.xcrun.add("my-other-device", OTHER, "Booted")

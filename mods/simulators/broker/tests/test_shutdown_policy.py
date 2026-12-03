@@ -3,8 +3,9 @@ attach to release, which device to shut down and which record to clear.
 
 Every input is a value, as in `test_sweep_policy`. A lease of the disposition `shutdown` names its device by the
 identifier the tool lists it by, which is a simulator's UDID, and not by its name. The sweep shuts a device down
-only when a release record that is not live names it and the listing shows it booted; it deletes no device of
-such a lease; and a booted device that no lease names is left as it is, whatever it is called.
+only when a release record that is not live names it, the listing shows it booted and the time the listing gives
+for its boot is the one the record kept; it deletes no device of such a lease; and a booted device that no lease
+names is left as it is, whatever it is called.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ from typing import Dict, Optional, Sequence
 
 from broker import devices, protocol
 from broker.leases import Lease, LeaseReading, UnreadableLease
-from broker.policy import Device, Shutdown, SweepPlan, TicketState, plan_sweep
+from broker.policy import Device, LeftBooted, Release, Shutdown, SweepPlan, TicketState, plan_sweep
+from broker.tests.fake_devices import BOOTED_AGAIN_AT, BOOTED_AT
 
 NOW = 1_000_000
 UDID = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
@@ -26,9 +28,11 @@ PARENT = "/tmp"
 BOOT = ("xcrun", "simctl", "bootstatus", UDID, "-b")
 
 
-def simulator(udid: str = UDID, state: str = protocol.STATE_BOOTED, name: str = "my-device") -> Device:
-    """A simulator as its listing gives it, that bears no prefix."""
-    return Device(protocol.TOOL_SIMCTL, name, (udid,), state)
+def simulator(
+    udid: str = UDID, state: str = protocol.STATE_BOOTED, name: str = "my-device", booted_at: str = BOOTED_AT
+) -> Device:
+    """A simulator as its listing gives it, that bears no prefix and was last booted at `booted_at`."""
+    return Device(protocol.TOOL_SIMCTL, name, (udid,), state, booted_at)
 
 
 def attached(deadline: int, udid: str = UDID, session: str = "session-2") -> Lease:
@@ -36,9 +40,9 @@ def attached(deadline: int, udid: str = UDID, session: str = "session-2") -> Lea
     return Lease(udid, ATTACH_TICKET, session, "/work/app", BOOT, deadline, protocol.DISPOSITION_SHUTDOWN)
 
 
-def released(deadline: int, udid: str = UDID) -> Lease:
-    """A release record, which no session holds."""
-    return Lease(udid, "", "", "", (), deadline, protocol.DISPOSITION_SHUTDOWN)
+def released(deadline: int, udid: str = UDID, booted_at: str = BOOTED_AT) -> Lease:
+    """A release record, which no session holds, made when its device was last booted at `booted_at`."""
+    return Lease(udid, "", "", "", (), deadline, protocol.DISPOSITION_SHUTDOWN, booted_at)
 
 
 def drive(deadline: int, ticket: str = DEAD_ID) -> Lease:
@@ -65,16 +69,27 @@ class ReleaseTest(unittest.TestCase):
     def test_a_lease_of_a_shutdown_that_is_not_live_is_released_and_its_device_is_left_booted(self) -> None:
         lease = attached(NOW - 1)
         got = plan([simulator()], [lease])
-        self.assertEqual((got.releases, got.shutdowns, got.deletions, got.clearances), ((lease,), (), (), ()))
+        self.assertEqual(
+            (got.releases, got.shutdowns, got.deletions, got.clearances),
+            ((Release(simulator(), lease),), (), (), ()),
+        )
+
+    def test_a_release_names_the_device_as_the_listing_gave_it_so_that_the_record_can_keep_its_boot_time(self) -> None:
+        device = simulator(booted_at=BOOTED_AGAIN_AT)
+        (release,) = plan([device], [attached(NOW)]).releases
+        self.assertEqual((release.device, release.device.booted_at), (device, BOOTED_AGAIN_AT))
 
     def test_a_lease_at_its_deadline_is_not_live_and_is_released_and_one_second_before_it_is_live_and_is_not(self) -> None:
-        self.assertEqual(plan([simulator()], [attached(NOW)]).releases, (attached(NOW),))
+        self.assertEqual(plan([simulator()], [attached(NOW)]).releases, (Release(simulator(), attached(NOW)),))
         self.assertEqual(plan([simulator()], [attached(NOW + 1)]).releases, ())
 
     def test_a_lease_is_released_whatever_state_its_device_is_in(self) -> None:
         for state in (protocol.STATE_BOOTED, protocol.STATE_SHUTDOWN, "Booting", "Shutting Down", ""):
             with self.subTest(state=state):
-                self.assertEqual(plan([simulator(state=state)], [attached(NOW)]).releases, (attached(NOW),))
+                self.assertEqual(
+                    plan([simulator(state=state)], [attached(NOW)]).releases,
+                    (Release(simulator(state=state), attached(NOW)),),
+                )
 
     def test_a_lease_whose_device_is_not_listed_is_cleared_and_not_released_for_there_is_nothing_to_keep_booted(self) -> None:
         lease = attached(NOW)
@@ -95,7 +110,7 @@ class ReleaseTest(unittest.TestCase):
     def test_the_leases_are_released_in_the_order_of_their_devices(self) -> None:
         late, early = attached(NOW, THIRD_UDID), attached(NOW, OTHER_UDID)
         got = plan([simulator(THIRD_UDID), simulator(OTHER_UDID)], [late, early])
-        self.assertEqual(got.releases, (early, late))
+        self.assertEqual([release.lease for release in got.releases], [early, late])
 
 
 class ShutdownTest(unittest.TestCase):
@@ -106,6 +121,56 @@ class ShutdownTest(unittest.TestCase):
         got = plan([device], [record])
         self.assertEqual(got.shutdowns, (Shutdown(device, protocol.SHUTDOWN_RELEASE_EXPIRED, record),))
         self.assertEqual((got.releases, got.deletions, got.clearances), ((), (), ()))
+
+    def test_a_booted_device_that_was_booted_again_since_its_record_kept_the_time_is_left_booted_and_the_record_cleared(
+        self,
+    ) -> None:
+        device, record = simulator(booted_at=BOOTED_AGAIN_AT), released(NOW - 1, booted_at=BOOTED_AT)
+        got = plan([device], [record])
+        self.assertEqual((got.shutdowns, got.releases, got.deletions), ((), (), ()))
+        self.assertEqual((got.clearances, got.left_booted), ((record,), (LeftBooted(device, record),)))
+
+    def test_a_booted_device_the_listing_gives_no_boot_time_for_is_left_booted_whatever_its_record_kept(self) -> None:
+        device = simulator(booted_at="")
+        for kept in (BOOTED_AT, ""):
+            with self.subTest(kept=kept):
+                record = released(NOW - 1, booted_at=kept)
+                got = plan([device], [record])
+                self.assertEqual((got.shutdowns, got.clearances), ((), (record,)))
+                self.assertEqual(got.left_booted, (LeftBooted(device, record),))
+
+    def test_a_record_that_kept_no_boot_time_shuts_nothing_down_whatever_the_listing_gives(self) -> None:
+        record = released(NOW - 1, booted_at="")
+        for listed in (BOOTED_AT, BOOTED_AGAIN_AT):
+            with self.subTest(listed=listed):
+                got = plan([simulator(booted_at=listed)], [record])
+                self.assertEqual((got.shutdowns, got.clearances), ((), (record,)))
+
+    def test_a_boot_time_is_the_same_only_when_it_is_the_same_text(self) -> None:
+        for listed in ("2026-12-01T10:00:00+00:00", "2026-12-01T10:00:00", "2026-12-01t10:00:00z", BOOTED_AT + " "):
+            with self.subTest(listed=listed):
+                got = plan([simulator(booted_at=listed)], [released(NOW - 1)])
+                self.assertEqual((got.shutdowns, len(got.left_booted)), ((), 1))
+
+    def test_a_device_that_is_left_booted_is_not_shut_down_in_any_order_of_the_listing(self) -> None:
+        left, shut = simulator(UDID, booted_at=BOOTED_AGAIN_AT), simulator(OTHER_UDID, name="my-other-device")
+        for listing in ([left, shut], [shut, left]):
+            got = plan(listing, [released(NOW - 1, UDID), released(NOW - 1, OTHER_UDID)])
+            self.assertEqual([found.device.udid for found in got.shutdowns], [OTHER_UDID])
+            self.assertEqual([found.device.udid for found in got.left_booted], [UDID])
+
+    def test_a_record_that_is_live_leaves_its_device_and_says_nothing_of_the_boot_whatever_time_the_listing_gives(self) -> None:
+        got = plan([simulator(booted_at=BOOTED_AGAIN_AT)], [released(NOW + 1)])
+        self.assertEqual((got.shutdowns, got.clearances, got.left_booted), ((), (), ()))
+
+    def test_a_device_that_is_shut_down_has_its_record_cleared_whatever_time_the_listing_gives_and_is_not_left_booted(
+        self,
+    ) -> None:
+        record = released(NOW - 1)
+        for listed in (BOOTED_AT, BOOTED_AGAIN_AT, ""):
+            with self.subTest(listed=listed):
+                got = plan([simulator(state=protocol.STATE_SHUTDOWN, booted_at=listed)], [record])
+                self.assertEqual((got.shutdowns, got.clearances, got.left_booted), ((), (record,), ()))
 
     def test_a_record_at_its_deadline_is_not_live_and_one_second_before_it_is_live(self) -> None:
         self.assertEqual(len(plan([simulator()], [released(NOW)]).shutdowns), 1)

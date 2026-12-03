@@ -26,6 +26,7 @@ from broker.policy import Device, Measured
 from broker.scratch import Scratch
 from broker.stateroot import open_root
 from broker.tests import programs
+from broker.tests.fake_devices import BOOTED_AT
 from broker.tests.test_dispatcher import ON_MACOS
 from broker.tests.test_dispatcher_drive import CAP, CAP_NOT_NAMED, ConfiguredCase, DriveVerbCase
 from broker.tickets import Applicant
@@ -45,7 +46,7 @@ class AttachCase(ConfiguredCase):
         self.booted = self.add()
 
     def add(self, name: str = NAME, udid: str = UDID, state: str = protocol.STATE_BOOTED) -> Device:
-        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state)
+        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state, BOOTED_AT)
         self.sims.add(found)
         return found
 

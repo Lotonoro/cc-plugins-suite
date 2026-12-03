@@ -9,6 +9,7 @@ what the logs say. The decision itself is tested apart, from values alone, in `t
 from __future__ import annotations
 
 import dataclasses
+from typing import Optional
 from unittest import mock
 
 from broker import devices, protocol
@@ -18,6 +19,7 @@ from broker.leases import Lease
 from broker.logs import DeletionLog
 from broker.policy import Device
 from broker.sweep import Outcome
+from broker.tests.fake_devices import BOOTED_AGAIN_AT, BOOTED_AT
 from broker.tests.test_sweep import NOW, SweepCase
 
 UDID = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
@@ -26,9 +28,11 @@ RELEASE = protocol.RELEASE_SECONDS
 
 
 class AttachCase(SweepCase):
-    def device(self, udid: str = UDID, state: str = protocol.STATE_BOOTED, name: str = "my-device") -> Device:
-        """A simulator that exists already, which the tool lists."""
-        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state)
+    def device(
+        self, udid: str = UDID, state: str = protocol.STATE_BOOTED, name: str = "my-device", booted_at: str = BOOTED_AT
+    ) -> Device:
+        """A simulator that exists already, which the tool lists as last booted at `booted_at`."""
+        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state, booted_at)
         self.sims.add(found)
         return found
 
@@ -46,9 +50,19 @@ class AttachCase(SweepCase):
         self.leases.leases.append(kept)
         return kept
 
-    def released(self, device: Device, seconds_left: int) -> Lease:
-        """The release record of the device, which runs `seconds_left` more seconds."""
-        kept = Lease(device.udid, "", "", "", (), NOW + seconds_left, protocol.DISPOSITION_SHUTDOWN)
+    def released(self, device: Device, seconds_left: int, booted_at: Optional[str] = None) -> Lease:
+        """The release record of the device, which runs `seconds_left` more seconds and kept the time the device
+        was booted at when it was made, unless `booted_at` says another."""
+        kept = Lease(
+            device.udid,
+            "",
+            "",
+            "",
+            (),
+            NOW + seconds_left,
+            protocol.DISPOSITION_SHUTDOWN,
+            device.booted_at if booted_at is None else booted_at,
+        )
         self.leases.leases.append(kept)
         return kept
 
@@ -64,11 +78,29 @@ class ReleaseTest(AttachCase):
         self.assertEqual(self.sweep(), Outcome(0, ()))
         self.assertEqual(
             self.leases.leases,
-            [Lease(UDID, "", "", "", (), NOW + RELEASE, protocol.DISPOSITION_SHUTDOWN)],
+            [Lease(UDID, "", "", "", (), NOW + RELEASE, protocol.DISPOSITION_SHUTDOWN, BOOTED_AT)],
         )
         self.assertEqual((self.leases.released, self.leases.cleared), ([lease], []))
         self.assertEqual((self.sims.devices, self.sims.calls), ([device], ["list"]))
         self.assertEqual((self.deletions(), self.notes()), ([], []))
+
+    def test_the_release_record_keeps_the_time_the_listing_gave_for_the_boot_of_the_device(self) -> None:
+        for number, booted_at in enumerate((BOOTED_AT, BOOTED_AGAIN_AT, "")):
+            udid = f"3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B{number:02d}"
+            with self.subTest(booted_at=booted_at):
+                self.attached(self.device(udid, name=f"device-{number}", booted_at=booted_at), -1)
+                self.sweep()
+                (kept,) = [record for record in self.leases.leases if record.device == udid]
+                self.assertEqual((kept.is_release, kept.booted_at), (True, booted_at))
+
+    def test_the_release_record_keeps_the_time_whatever_state_the_device_is_in(self) -> None:
+        for number, state in enumerate((protocol.STATE_SHUTDOWN, "Booting", "Shutting Down")):
+            udid = f"3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1C{number:02d}"
+            with self.subTest(state=state):
+                self.attached(self.device(udid, state, f"device-{number}", BOOTED_AGAIN_AT), -1)
+                self.sweep()
+                (kept,) = [record for record in self.leases.leases if record.device == udid]
+                self.assertEqual((kept.is_release, kept.booted_at), (True, BOOTED_AGAIN_AT))
 
     def test_the_release_record_runs_from_the_time_of_the_release_whenever_the_lease_ended(self) -> None:
         self.attached(self.device(), -5000)
@@ -164,6 +196,56 @@ class ShutdownTest(AttachCase):
         self.sweep()
         self.assertEqual(self.sims.deleted(), [])
         self.assertEqual([found.udid for found in self.sims.devices], [device.udid])
+
+    def test_a_device_booted_again_since_its_record_kept_the_time_is_left_booted_and_the_record_cleared_and_the_sweep_says_so(
+        self,
+    ) -> None:
+        device = self.device(booted_at=BOOTED_AGAIN_AT)
+        record = self.released(device, -1, booted_at=BOOTED_AT)
+        said = f"{device.name} is left booted: its boot time is {BOOTED_AGAIN_AT} and its release record kept {BOOTED_AT}"
+        self.assertEqual(self.sweep(), Outcome(0, (f"device left booted: {said}",)))
+        self.assertEqual((self.sims.shut_down(), self.sims.deleted(), self.state_of()), ([], [], protocol.STATE_BOOTED))
+        self.assertEqual((self.leases.cleared, self.leases.leases), ([record], []))
+        self.assertEqual((self.sims.calls, self.deletions()), (["list"], []))
+        (line,) = self.notes()
+        self.assertEqual((line["event"], line["detail"]), ("device left booted", said))
+
+    def test_a_device_the_listing_gives_no_boot_time_for_is_left_booted_and_the_sweep_says_so(self) -> None:
+        device = self.device(booted_at="")
+        record = self.released(device, -1, booted_at=BOOTED_AT)
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.leases.cleared), ([], protocol.STATE_BOOTED, [record]))
+        (line,) = self.notes()
+        self.assertEqual(line["detail"], f"{device.name} is left booted: its boot time is not listed and its release record kept {BOOTED_AT}")
+
+    def test_a_record_that_kept_no_boot_time_leaves_its_device_booted_and_the_sweep_says_so(self) -> None:
+        device = self.device()
+        record = self.released(device, -1, booted_at="")
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.leases.cleared), ([], protocol.STATE_BOOTED, [record]))
+        (line,) = self.notes()
+        self.assertEqual(line["detail"], f"{device.name} is left booted: its boot time is {BOOTED_AT} and its release record kept none")
+
+    def test_a_device_booted_by_hand_after_its_release_is_left_booted_when_the_record_ends_and_one_that_was_not_is_shut_down(
+        self,
+    ) -> None:
+        by_hand = self.device(UDID, name="booted-by-hand")
+        untouched = self.device(OTHER_UDID, name="untouched")
+        self.attached(by_hand, -1)
+        self.attached(untouched, -1)
+        self.assertEqual(self.sweep(), Outcome(0, ()))  # the release: both are released with the boot they were listed with
+        self.assertEqual(self.sims.shut_down(), [])
+        self.sims.set_state(UDID, protocol.STATE_SHUTDOWN)  # a person shuts it down, and then boots it again
+        self.sims.boot_by_hand(UDID)
+        self.clock.advance(RELEASE)
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual(self.sims.shut_down(), ["untouched"])
+        self.assertEqual(
+            {found.name: found.state for found in self.sims.devices},
+            {"booted-by-hand": protocol.STATE_BOOTED, "untouched": protocol.STATE_SHUTDOWN},
+        )
+        self.assertEqual(self.leases.leases, [])
+        self.assertEqual([line["device"] for line in self.deletions()], ["untouched"])
 
     def test_a_record_at_its_deadline_is_not_live_and_one_second_before_it_is_live(self) -> None:
         self.released(self.device(), 0)

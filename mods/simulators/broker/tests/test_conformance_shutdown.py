@@ -30,16 +30,17 @@ from broker import devices, protocol
 from broker.devicetools import Failure, ShutDown
 from broker.emulators import Emulators
 from broker.leases import Lease
-from broker.logs import DeletionLog
+from broker.logs import DeletionLog, SweepLog
 from broker.policy import Device
 from broker.simctl import Simctl
 from broker.sweep import Outcome, Sweep
 from broker.tests import stand_ins
 from broker.tests.conformance import REASONS_OF_ACTION, log_line_problems
+from broker.tests.fake_devices import BOOTED_AGAIN_AT
 from broker.tests.process_case import ONLY_ON_MACOS, wait_until
 from broker.tests.support import hold_in_another_process, process_exists
 from broker.tests.test_conformance import Docs
-from broker.tests.test_conformance_attach import UDID, a_client_of_version_2, attached, release_record
+from broker.tests.test_conformance_attach import UDID, a_client_of_version_2, attached, kept_boot_time, release_record
 from broker.tests.test_leases import record_text
 from broker.tests.test_sweep import NOW, SweepCase
 
@@ -62,9 +63,12 @@ class ShutdownSweepCase(SweepCase):
         arguments.update(changes)
         return Sweep(self.root, self.clock, [self.emulators, self.sims], self.store, **arguments).run(wait, ended)
 
-    def device(self, state: str = protocol.STATE_BOOTED, udid: str = UDID, name: str = NAME) -> Device:
-        """A simulator that exists already, which the tool lists in the state given."""
-        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state)
+    def device(
+        self, state: str = protocol.STATE_BOOTED, udid: str = UDID, name: str = NAME, booted_at: Optional[str] = None
+    ) -> Device:
+        """A simulator that exists already, which the tool lists in the state given, as last booted at the time the
+        file's release record keeps unless `booted_at` says another."""
+        found = Device(protocol.TOOL_SIMCTL, name, (udid,), state, kept_boot_time() if booted_at is None else booted_at)
         self.sims.add(found)
         return found
 
@@ -80,9 +84,11 @@ class ShutdownSweepCase(SweepCase):
         """The lease of an attach that a session holds, and that runs `seconds` from now."""
         return self.put(dataclasses.replace(attached(self.clock.now() + seconds, session), device=udid))
 
-    def release(self, seconds: int, udid: str = UDID) -> Lease:
-        """The release record of a device, which runs `seconds` from now."""
-        return self.put(dataclasses.replace(release_record(self.clock.now() + seconds), device=udid))
+    def release(self, seconds: int, udid: str = UDID, booted_at: Optional[str] = None) -> Lease:
+        """The release record of a device, which runs `seconds` from now and keeps the boot time the file's does
+        unless `booted_at` says another."""
+        record = dataclasses.replace(release_record(self.clock.now() + seconds), device=udid)
+        return self.put(record if booted_at is None else dataclasses.replace(record, booted_at=booted_at))
 
     def state_of(self, udid: str = UDID) -> str:
         (found,) = [device for device in self.sims.devices if device.udid == udid]
@@ -129,6 +135,27 @@ class ReleaseCase(ShutdownSweepCase):
         self.assertEqual(self.sweep().code, 0)
         self.assertEqual(self.held(), [release_record(NOW + Docs.release_seconds())])
         self.assertEqual((self.sims.devices, self.sims.calls), ([device], ["list"]))
+
+    def test_the_release_record_keeps_the_boot_time_the_listing_gave_the_device_whatever_state_the_device_is_in(self) -> None:
+        for number, state in enumerate((protocol.STATE_BOOTED, protocol.STATE_SHUTDOWN, *OTHER_STATES)):
+            listed = f"2026-12-01T10:00:{number:02d}Z"
+            with self.subTest(state=state, listed=listed):
+                self.sims.devices.clear()
+                self.device(state, booted_at=listed)
+                self.attach(-1)
+                self.assertEqual(self.sweep().code, 0)
+                (kept,) = self.held()
+                self.assertEqual((kept.is_release, kept.booted_at), (True, listed))
+
+    def test_the_release_record_keeps_the_time_as_the_listing_wrote_it_and_none_when_it_gave_none(self) -> None:
+        for listed in ("2026-12-01T10:00:00+00:00", "yesterday, about ten", ""):
+            with self.subTest(listed=listed):
+                self.sims.devices.clear()
+                self.device(booted_at=listed)
+                self.attach(-1)
+                self.assertEqual(self.sweep().code, 0)
+                (kept,) = self.held()
+                self.assertEqual(kept.booted_at, listed)
 
     def test_a_lease_that_changed_after_the_sweep_read_it_is_left_and_counted_among_the_records_it_did_not_remove(self) -> None:
         device = self.device()
@@ -188,6 +215,121 @@ class ShutdownCase(ShutdownSweepCase):
         self.assertEqual(self.sweep().code, 0)
         self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([NAME], protocol.STATE_SHUTDOWN, []))
         self.assertEqual(self.sims.deleted(), [])
+
+    def test_a_device_booted_again_since_the_record_was_made_is_left_booted_and_the_record_cleared_and_the_sweep_says_so(
+        self,
+    ) -> None:
+        self.device()
+        self.release(-1)
+        self.sims.set_state(UDID, protocol.STATE_SHUTDOWN)  # a person shuts it down, and boots it again
+        self.sims.boot_by_hand(UDID)
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([], protocol.STATE_BOOTED, []))
+        self.assertEqual(self.deletions(), [])
+        (line,) = self.notes()
+        self.assertEqual(line["event"], Docs.event("left booted"))
+        self.assertIn(NAME, line["detail"])
+        self.assertEqual(self.sims.deleted(), [])
+
+    def test_a_device_with_no_boot_time_is_left_booted_whatever_the_record_kept_and_so_is_one_whose_record_kept_none(self) -> None:
+        for what, listed, kept in (
+            ("none listed", "", kept_boot_time()),
+            ("none kept", kept_boot_time(), ""),
+            ("none of either, which is not the same", "", ""),
+        ):
+            with self.subTest(what):
+                self.sims.devices.clear()
+                self.device(booted_at=listed)
+                self.release(-1, booted_at=kept)
+                self.assertEqual(self.sweep().code, 0)
+                self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([], protocol.STATE_BOOTED, []))
+                self.assertEqual(self.notes()[-1]["event"], Docs.event("left booted"))
+
+    def test_two_boot_times_are_the_same_when_their_texts_are_and_a_sweep_reads_none_as_a_time(self) -> None:
+        text = kept_boot_time()
+        for what, listed, same in (
+            ("the same text", text, True),
+            ("the same instant written as another text", text.replace("Z", "+00:00"), False),
+            ("the same text in another case", text.lower(), False),
+            ("a later time", "2099-01-01T00:00:00Z", False),
+            ("an earlier time", "1999-01-01T00:00:00Z", False),
+        ):
+            with self.subTest(what):
+                self.sims.devices.clear()
+                self.sims.calls.clear()
+                self.device(booted_at=listed)
+                self.release(-1)
+                self.assertEqual(self.sweep().code, 0)
+                self.assertEqual(self.sims.shut_down(), [NAME] if same else [])
+                self.assertEqual(self.state_of(), protocol.STATE_SHUTDOWN if same else protocol.STATE_BOOTED)
+                self.assertEqual(self.held(), [])
+
+    def test_the_record_of_a_device_left_booted_is_cleared_with_the_lease_lock_held_and_only_if_it_is_the_record_the_sweep_read(
+        self,
+    ) -> None:
+        self.device(booted_at=BOOTED_AGAIN_AT)
+        record = self.release(-1)
+        changed = dataclasses.replace(record, deadline=record.deadline + 1)
+        self.sims.during_list = lambda: self.put(changed)
+        base, _, _, removal = Docs.sweep_steps()
+        self.assertEqual(self.sweep().code, base + removal)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([], protocol.STATE_BOOTED, [changed]))
+        self.assertEqual(
+            [line["event"] for line in self.notes()],
+            [Docs.event("left booted"), Docs.event("a ticket's or a lease's, could not be removed")],
+        )
+
+    def test_a_lock_that_is_held_keeps_the_record_of_a_device_left_booted_and_the_sweep_says_so(self) -> None:
+        self.device(booted_at=BOOTED_AGAIN_AT)
+        record = self.release(-1)
+        os.makedirs(os.path.dirname(self.store.lock_path), exist_ok=True)
+        hold_in_another_process(self, self.store.lock_path)
+        base, _, _, removal = Docs.sweep_steps()
+        self.assertEqual(self.sweep().code, base + removal)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([], protocol.STATE_BOOTED, [record]))
+        self.assertEqual(
+            [line["event"] for line in self.notes()],
+            [Docs.event("left booted"), Docs.event("a ticket's or a lease's, could not be removed")],
+        )
+
+    def test_a_device_someone_booted_again_after_its_release_is_left_booted_by_the_sweep_that_ends_the_record(self) -> None:
+        self.device()
+        self.attach(-1)
+        self.assertEqual(self.sweep().code, 0)  # released: the record keeps the boot time the listing gave
+        self.assertEqual([record.booted_at for record in self.held()], [kept_boot_time()])
+        self.sims.set_state(UDID, protocol.STATE_SHUTDOWN)  # a person shuts it down, and boots it again
+        self.sims.boot_by_hand(UDID)
+        self.clock.advance(Docs.release_seconds())
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([], protocol.STATE_BOOTED, []))
+
+    def test_a_boot_between_the_deadline_of_a_lease_and_the_sweep_that_releases_it_is_the_boot_the_record_keeps(self) -> None:
+        self.device()
+        self.attach(-1)  # its deadline has passed, and no sweep has released it
+        self.sims.set_state(UDID, protocol.STATE_SHUTDOWN)
+        self.sims.boot_by_hand(UDID)  # someone boots the device before the sweep
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual([record.booted_at for record in self.held()], [BOOTED_AGAIN_AT])
+        self.clock.advance(Docs.release_seconds())
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([NAME], protocol.STATE_SHUTDOWN, []))
+
+    def test_a_boot_between_the_listing_and_the_call_of_the_shutdown_is_not_seen_and_the_device_is_shut_down(self) -> None:
+        self.device()
+        self.release(-1)
+        self.sims.during_shutdown = lambda device: self.sims.boot_by_hand(UDID)
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([NAME], protocol.STATE_SHUTDOWN, []))
+
+    def test_a_boot_time_that_changes_while_the_device_stays_booted_is_read_as_a_boot_and_the_device_is_left_booted(
+        self,
+    ) -> None:
+        self.device()
+        self.release(-1)
+        self.sims.boot_by_hand(UDID)  # the device was booted all along: it is used, and its time moves
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.shut_down(), self.state_of(), self.held()), ([], protocol.STATE_BOOTED, []))
+        self.assertEqual([line["event"] for line in self.notes()], [Docs.event("left booted")])
 
     def test_a_release_record_is_not_live_at_its_deadline_and_is_live_a_second_before_it(self) -> None:
         self.device()
@@ -459,8 +601,9 @@ class StandInCase(SweepCase):
         )
 
     def due(self, state: str = protocol.STATE_BOOTED) -> Lease:
-        """A device the stand-in lists in the state given, and the release record that is not live which names it."""
-        self.xcrun.add(NAME, UDID, state)
+        """A device the stand-in lists in the state given, and the release record that is not live which names it and
+        keeps the time the stand-in lists the device as last booted at."""
+        self.xcrun.add(NAME, UDID, state, kept_boot_time())
         kept = release_record(NOW - 1)
         os.makedirs(self.store.directory, exist_ok=True)
         with open(os.path.join(self.store.directory, UDID + protocol.LEASE_SUFFIX), "w", encoding="utf-8") as handle:
@@ -476,6 +619,39 @@ class StandInCase(SweepCase):
         self.assertEqual(self.xcrun.calls(), [listing[1:], [*shutdown[1:], UDID], listing[1:]])
         self.assertEqual(self.xcrun.states(), {UDID: protocol.STATE_SHUTDOWN})
         self.assertEqual((self.xcrun.deleted(), self.store.read().held), ([], ()))
+
+    def test_a_simulator_booted_again_since_the_record_was_made_is_left_booted_and_no_call_shuts_it_down(self) -> None:
+        listing, _, _ = Docs.sweep_commands()
+        self.due()
+        self.xcrun.hand_boot(UDID)  # a person boots it again: the stand-in lists it with a time of its own
+        self.assertNotEqual(self.xcrun.booted_ats()[UDID], kept_boot_time())
+        outcome = self.real().run(0)
+        self.assertEqual(outcome.code, 0)
+        self.assertEqual(self.xcrun.calls(), [listing[1:]])
+        self.assertEqual((self.xcrun.states(), self.xcrun.shut_down(), self.store.read().held), ({UDID: protocol.STATE_BOOTED}, [], ()))
+        self.assertEqual(len(outcome.notes), 1)
+        self.assertTrue(outcome.notes[0].startswith(Docs.event("left booted")), outcome.notes)
+
+    def test_the_boot_time_of_a_simulator_is_the_text_of_the_first_of_the_files_two_fields_that_its_entry_has_as_a_text(
+        self,
+    ) -> None:
+        first, second = Docs.boot_time_keys()
+        self.assertEqual((first, second), tuple(protocol.LISTING_BOOT_TIME_KEYS))
+        self.xcrun.add(NAME, UDID, protocol.STATE_BOOTED, "")
+        for what, fields, wanted in (
+            ("only the second", {second: "second"}, "second"),
+            ("both", {first: "first", second: "second"}, "first"),
+            ("only the first", {first: "first", second: None}, "first"),
+            ("the first is no text", {first: 12, second: "second"}, "second"),
+            ("neither", {first: None, second: None}, ""),
+            ("neither is a text", {first: None, second: ["second"]}, ""),
+        ):
+            with self.subTest(what):
+                self.xcrun.give(UDID, **fields)
+                got = Simctl().list()
+                assert hasattr(got, "devices")
+                (found,) = got.devices
+                self.assertEqual(found.booted_at, wanted)
 
     def test_a_target_that_is_no_identifier_is_refused_before_the_tool_is_called_and_so_is_an_emulator(self) -> None:
         for handle in (("all",), ("booted",), (NAME,), (), (UDID, UDID), (UDID + " ",), ("-" + UDID,)):
@@ -578,6 +754,12 @@ class VersionTwoCase(ShutdownSweepCase):
         with open(log.path, encoding="utf-8") as handle:
             (line,) = [json.loads(text) for text in handle.read().splitlines()]
         self.assertEqual(list(line), Docs.fields(DELETIONS))  # the lines keep the form version 2 writes
+
+    def test_no_client_reads_a_line_of_the_sweep_log_by_its_event_so_an_event_added_to_it_is_an_addition(self) -> None:
+        self.assertEqual(sorted(name for name in dir(SweepLog) if not name.startswith("_")), ["note", "path"])
+        self.assertEqual(Docs.version_event(), protocol.EVENT_LEFT_BOOTED)
+        self.assertEqual(Docs.version_event(), Docs.event("left booted"))
+        self.assertIn(Docs.version_event(), protocol.SWEEP_EVENTS)
 
     def test_a_deletion_of_version_2_is_still_a_line_of_the_action_it_wrote(self) -> None:
         ticket = self.ticket()
