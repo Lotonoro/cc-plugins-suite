@@ -12,6 +12,11 @@ that were listed, so a process that took the id since is never signalled. It get
 if it is still there after a third of the deletion's time, and the call is a failure that says so if
 it is still there after a sixth more.
 
+A process that ended and that its parent has not collected yet is stopped: `kill` with signal 0 finds
+it as it finds a live one, so the wait for the end reads the table again by the id, where `ps` prints
+`<defunct>` for it. The same read shows a process that took the id after the emulator ended, which is
+no emulator of the name either. A read that fails shows nothing, and is no sign that the process ended.
+
 The table is read as `ps -axww -o pid=,lstart=,command=` prints it, one process to a line, its
 command with the arguments joined by spaces. So an emulator is found when its executable's path has
 none: the first word of its command, by any path, starts with `emulator` or `qemu-system-`.
@@ -32,6 +37,8 @@ from broker.policy import Device
 PS = ("ps",)
 LIST = ("-axww", "-o", "pid=,lstart=,command=")
 _POLL_SECONDS = 0.1
+_CHECK_SECONDS = 2  # the time one read of a process may take while the wait for its end goes on
+_DEFUNCT = "<defunct>"  # what `ps` prints as the command of a process that ended and was not collected
 # The first word of an emulator's command is its executable, by whatever path and under either name
 # the launcher and the machine it starts go by, each with anything after it that a file name has; then
 # any arguments, then the option that names the virtual device, and the name.
@@ -127,19 +134,32 @@ class Emulators:
         if process is None:
             return Failure(f"refused: {device.name!r} has no process to be stopped by")
         pid, started = process
-        result = tools.run([*self.ps, "-p", str(pid), "-ww", "-o", "lstart=,command="], self.list_seconds)
-        if isinstance(result, tools.Finished) and result.status == 1 and not result.out.strip() and not result.err.strip():
+        seen = self._read(pid, self.list_seconds)
+        if seen is None:
             return Deleted()  # no such process: it ended since it was listed
+        if isinstance(seen, Failure):
+            return seen
+        if seen[1] == _DEFUNCT:
+            return Deleted()  # it ended since it was listed, and its parent has not collected it
+        if seen[0] != started or _name_of(seen[1]) != device.name:
+            return Failure(f"process {pid} is not the emulator that was listed")
+        return self._stop(pid, started, device.name)
+
+    def _read(self, pid: int, seconds: float) -> Union[Tuple[str, str], None, Failure]:
+        """The start time and the command of the process, None when there is no such process, or why it could not be read."""
+        result = tools.run([*self.ps, "-p", str(pid), "-ww", "-o", "lstart=,command="], seconds)
+        if isinstance(result, tools.Finished) and result.status == 1 and not result.out.strip() and not result.err.strip():
+            return None
         failure = failure_of(result, self.ps[0])
         if failure is not None:
             return failure
         assert isinstance(result, tools.Finished)
         parts = result.out.split(None, 5)
-        if len(parts) < 6 or " ".join(parts[:5]) != started or _name_of(parts[5].strip()) != device.name:
-            return Failure(f"process {pid} is not the emulator that was listed")
-        return self._stop(pid)
+        if len(parts) < 6:
+            return "", result.out.strip()
+        return " ".join(parts[:5]), parts[5].strip()
 
-    def _stop(self, pid: int) -> Union[Deleted, Failure]:
+    def _stop(self, pid: int, started: str, name: str) -> Union[Deleted, Failure]:
         for sig, seconds in ((signal.SIGTERM, self.delete_seconds / 3), (signal.SIGKILL, self.delete_seconds / 6)):
             try:
                 self._kill(pid, sig)
@@ -147,14 +167,25 @@ class Emulators:
                 return Deleted()
             except OSError as err:
                 return Failure(f"cannot signal process {pid}: {err.strerror or err}")
-            if self._ends_within(pid, seconds):
+            if self._ends_within(pid, started, name, seconds):
                 return Deleted()
         return Failure(f"process {pid} is still running after a kill", timed_out=True)
 
-    def _ends_within(self, pid: int, seconds: float) -> bool:
+    def _ends_within(self, pid: int, started: str, name: str, seconds: float) -> bool:
         deadline = self._monotonic() + seconds
-        while self._exists(pid):
+        while self._running(pid, started, name):
             if self._monotonic() >= deadline:
                 return False
             self._sleep(_POLL_SECONDS)
         return True
+
+    def _running(self, pid: int, started: str, name: str) -> bool:
+        """Whether the process is still the emulator that was listed, and has not ended."""
+        if not self._exists(pid):
+            return False
+        seen = self._read(pid, _CHECK_SECONDS)
+        if seen is None:
+            return False
+        if isinstance(seen, Failure):
+            return True  # a read that failed shows nothing: the process is not known to have ended
+        return seen[0] == started and _name_of(seen[1]) == name

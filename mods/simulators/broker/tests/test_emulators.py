@@ -21,7 +21,7 @@ from broker import devices, emulators, protocol
 from broker.devicetools import Deleted, Failure, Listing
 from broker.emulators import Emulators
 from broker.policy import Device
-from broker.tests.support import scratch_dir
+from broker.tests.support import scratch_dir, stop_process
 
 TICKET = "0123456789ab"
 NAME = devices.device_name(TICKET)
@@ -60,6 +60,31 @@ class PsStandIn(unittest.TestCase):
     def table(self, *rows: str) -> List[str]:
         """A stand-in whose process table is `rows`, with a first row for a process that is not an emulator."""
         return self.ps(out="\n".join([row(1, "/sbin/launchd"), *rows]) + "\n")
+
+    def ps_sequence(self, *outs: Optional[str]) -> List[str]:
+        """A stand-in whose nth call prints the nth of `outs`, and the last for each call after it.
+
+        An out that is None is a call that fails, with a line on stderr and status 2, and an empty one is
+        the call of `ps` for an id that no process has, which prints nothing and ends 1.
+        """
+        source = (
+            "import json, sys\n"
+            f"with open({self.calls!r}, 'a') as handle:\n"
+            "    handle.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"with open({self.calls!r}) as handle:\n"
+            "    number = len(handle.read().splitlines())\n"
+            f"outs = {list(outs)!r}\n"
+            "out = outs[min(number, len(outs)) - 1]\n"
+            "if out is None:\n"
+            "    sys.stderr.write('ps: Operation not permitted\\n')\n"
+            "    sys.exit(2)\n"
+            "sys.stdout.write(out)\n"
+            "sys.exit(0 if out else 1)\n"
+        )
+        script = os.path.join(self.dir, "ps")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(source)
+        return [sys.executable, script]
 
 
 class ListTest(PsStandIn):
@@ -184,6 +209,22 @@ class RealProcess(unittest.TestCase):
         self.addCleanup(self.kill, pid)
         return pid
 
+    def start_as_a_child(self, name: str = NAME) -> "subprocess.Popen[str]":
+        """Starts a process as `start` does, but as a child of this test, which no one collects until the test does.
+
+        When it is signalled it ends as a zombie: `kill` with signal 0 finds it still, and `ps` prints
+        `<defunct>` for it. It is killed and collected again when the test ends.
+        """
+        child = subprocess.Popen(
+            ["/bin/bash", "-c", 'exec -a "$0 -avd $1" /bin/sleep 60', os.path.join(self.dir, "emulator"), name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        self.addCleanup(stop_process, child)
+        return child
+
     def kill(self, pid: int) -> None:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -243,6 +284,17 @@ class DeleteTest(RealProcess):
         self.assertEqual(self.adapter().delete(device), Deleted())
         self.assertFalse(self.alive(pid))
         self.assertGreaterEqual(time.monotonic() - started, 0.9)  # a third of its 3 seconds, waited for the term
+
+    def test_one_that_ended_and_is_not_collected_by_its_parent_is_deleted_without_waiting_for_its_end(self) -> None:
+        child = self.start_as_a_child()
+        self.assertTrue(self.wait_for(lambda: self.listed(child.pid) is not None))
+        device = self.listed(child.pid)
+        assert device is not None
+        started = time.monotonic()
+        self.assertEqual(self.adapter().delete(device), Deleted())
+        self.assertLess(time.monotonic() - started, 0.9)  # the wait for the term is a third of its 3 seconds
+        self.assertTrue(self.alive(child.pid), "the process was collected, so this does not show a zombie")
+        self.assertEqual(child.wait(timeout=10), -signal.SIGTERM)
 
     def test_one_that_has_ended_since_it_was_listed_is_deleted_already(self) -> None:
         pid = self.start()
@@ -397,6 +449,37 @@ class SignalTest(PsStandIn):
             raise ProcessLookupError(3, "No such process")
 
         self.assertEqual(self.adapter(self.verified(), gone).delete(self.device()), Deleted())
+
+    def test_a_process_that_ended_and_is_not_collected_yet_is_stopped_though_kill_finds_it(self) -> None:
+        # `exists` is true throughout, as `kill` with signal 0 is for a zombie; `ps` prints it as <defunct>.
+        ps = self.ps_sequence(f"Tue Dec  2 20:31:07 2026 {QEMU} -avd {NAME}\n", "Tue Dec  2 20:31:07 2026 <defunct>\n")
+        got = self.adapter(ps, exists=lambda pid: True).delete(self.device())
+        self.assertEqual(got, Deleted())
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+        self.assertLess(self.ticker.time, 0.5)  # no wait for the term's time
+
+    def test_a_process_that_took_the_id_after_the_emulator_ended_is_no_emulator_and_the_stop_is_done(self) -> None:
+        ps = self.ps_sequence(f"Tue Dec  2 20:31:07 2026 {QEMU} -avd {NAME}\n", "Wed Dec  3 09:00:00 2026 /bin/sleep 60\n")
+        got = self.adapter(ps, exists=lambda pid: True).delete(self.device())
+        self.assertEqual(got, Deleted())
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+
+    def test_a_process_that_is_no_more_in_the_table_though_kill_still_finds_it_is_stopped(self) -> None:
+        ps = self.ps_sequence(f"Tue Dec  2 20:31:07 2026 {QEMU} -avd {NAME}\n", "")
+        got = self.adapter(ps, exists=lambda pid: True).delete(self.device())
+        self.assertEqual(got, Deleted())
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM])
+
+    def test_a_read_that_fails_while_the_process_is_waited_for_is_no_sign_that_it_ended(self) -> None:
+        ps = self.ps_sequence(f"Tue Dec  2 20:31:07 2026 {QEMU} -avd {NAME}\n", None)
+        got = self.adapter(ps, exists=lambda pid: True).delete(self.device())
+        self.assertEqual(got, Failure("process 4242 is still running after a kill", timed_out=True))
+        self.assertEqual([sig for _, sig in self.sent], [signal.SIGTERM, signal.SIGKILL])
+
+    def test_a_process_that_was_not_collected_when_it_was_read_first_is_deleted_and_never_signalled(self) -> None:
+        got = self.adapter(self.ps(out="Tue Dec  2 20:31:07 2026 <defunct>\n")).delete(self.device())
+        self.assertEqual(got, Deleted())
+        self.assertEqual(self.sent, [])
 
     def test_a_device_without_the_prefix_is_refused_and_nothing_is_read_or_signalled(self) -> None:
         for name in ("Pixel_8", TICKET, "claude-sim", f"my-{NAME}", ""):
