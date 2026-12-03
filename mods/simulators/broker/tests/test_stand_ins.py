@@ -52,6 +52,45 @@ class XcrunTest(unittest.TestCase):
         self.assertEqual(self.xcrun.devices(), [("b", "UDID-2")])
         self.assertEqual(self.xcrun.deleted(), ["UDID-1"])
 
+    def test_a_simulator_is_listed_in_the_state_it_was_given_and_by_default_shut_down(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        self.xcrun.add("b", "UDID-2", "Booted")
+        got = self.run_it(*LIST)
+        assert isinstance(got, tools.Finished)
+        items = [item for runtime in json.loads(got.out)["devices"].values() for item in runtime]
+        self.assertEqual([(item["udid"], item["state"]) for item in items], [("UDID-1", "Shutdown"), ("UDID-2", "Booted")])
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown", "UDID-2": "Booted"})
+
+    def test_a_shutdown_puts_a_booted_simulator_in_the_state_shutdown_and_leaves_it_listed_and_the_others_as_they_are(self) -> None:
+        self.xcrun.add("a", "UDID-1", "Booted")
+        self.xcrun.add("b", "UDID-2", "Booted")
+        got = self.run_it("simctl", "shutdown", "UDID-1")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual(got.status, 0)
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown", "UDID-2": "Booted"})
+        self.assertEqual(self.xcrun.shut_down(), ["UDID-1"])
+        self.assertEqual(self.xcrun.deleted(), [])
+
+    def test_a_shutdown_of_a_simulator_that_is_not_booted_or_not_there_fails_as_the_tool_does_and_changes_nothing(self) -> None:
+        self.xcrun.add("a", "UDID-1")
+        for target, said in (("UDID-1", "Unable to shutdown device in current state: Shutdown\n"), ("UDID-9", "Invalid device: UDID-9\n")):
+            with self.subTest(target=target):
+                got = self.run_it("simctl", "shutdown", target)
+                assert isinstance(got, tools.Finished)
+                self.assertEqual((got.status, got.err), (164, said))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Shutdown"})
+
+    def test_a_shutdown_of_all_or_of_booted_shuts_down_every_simulator_that_is_booted_as_the_tool_does(self) -> None:
+        for target in ("all", "booted"):
+            with self.subTest(target=target):
+                self.xcrun.add(f"{target}-1", f"{target}-U1", "Booted")
+                self.xcrun.add(f"{target}-2", f"{target}-U2", "Shutdown")
+                got = self.run_it("simctl", "shutdown", target)
+                assert isinstance(got, tools.Finished)
+                self.assertEqual(got.status, 0)
+                self.assertEqual({state for state in self.xcrun.states().values()}, {"Shutdown"})
+        self.assertEqual(self.xcrun.shut_down(), ["all", "booted"])
+
     def test_a_creation_makes_the_simulator_and_prints_its_identifier(self) -> None:
         got = self.run_it("simctl", "create", "claude-sim-0123456789ab", "iPhone 16", "iOS-18-0")
         assert isinstance(got, tools.Finished)
@@ -87,6 +126,22 @@ class XcrunTest(unittest.TestCase):
         assert isinstance(got, tools.Finished)
         self.assertEqual(got.status, 0)
         self.assertEqual(self.xcrun.devices(), [])
+
+    def test_a_control_file_makes_the_shutdowns_fail_and_leaves_the_simulator_booted(self) -> None:
+        self.xcrun.add("a", "UDID-1", "Booted")
+        self.xcrun.make("shutdown.fail")
+        got = self.run_it("simctl", "shutdown", "UDID-1")
+        assert isinstance(got, tools.Finished)
+        self.assertEqual((got.status, got.err), (70, "stand-in xcrun: shutdown failed\n"))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Booted"})
+
+    def test_a_shutdown_that_hangs_is_killed_with_its_group(self) -> None:
+        self.xcrun.add("a", "UDID-1", "Booted")
+        self.xcrun.make("shutdown.hang")
+        self.assertEqual(self.run_it("simctl", "shutdown", "UDID-1", seconds=1), tools.Outlasted(1))
+        direct, grandchild = self.xcrun.wait_for_pids("shutdown")
+        self.assertTrue(wait_until(lambda: not process_exists(direct) and not process_exists(grandchild), within=5.0))
+        self.assertEqual(self.xcrun.states(), {"UDID-1": "Booted"})
 
     def test_a_call_that_hangs_writes_down_its_own_id_and_its_sleeps_and_is_killed_with_its_group(self) -> None:
         self.xcrun.make("list.hang")

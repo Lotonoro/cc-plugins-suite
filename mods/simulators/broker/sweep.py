@@ -1,14 +1,18 @@
-"""The sweep: deletes the devices of dead runs and retires the tickets whose devices are gone.
+"""The sweep: deletes the devices of dead runs and retires the tickets whose devices are gone, and ends
+the leases of attached devices, which it releases and then shuts down and never deletes.
 
 A sweep holds the sweep lock, a flock of its own in the state directory that the family's gate has
 nothing to do with, so a slow tool never holds up admission. It reads, in this order, the ticket
 records under the gate and then the leases, and lets the gate go before any tool is called; it lists
 the devices of every tool; the decision of `broker.policy` says which to delete, which leases to
-clear and which tickets to retire; and it deletes each device, logging the deletion. If it deleted
-any, it lists again, and clears the leases that are not live and whose devices are gone from that
+release, which devices to shut down, which leases to clear and which tickets to retire; and it
+deletes each device, logging the deletion, shuts down each device, logging that, and releases each
+lease of an attach that is not live into a release record. If it deleted or shut down any, it lists
+again, and clears the leases that are not live and whose devices are gone, or shut down, in that
 second listing, and then retires the dead tickets whose devices are gone from it too: the scratch
 directory first, then the record under the gate, so a directory that cannot be removed leaves the
-record for the next sweep to retry from.
+record for the next sweep to retry from. A shutdown that fails leaves its release record, which the
+next sweep acts on again.
 
 The order is what keeps a device from outliving its record. A ticket is retired only if it was dead
 when the records were read and its device was absent from a listing taken after that: a run that is
@@ -22,10 +26,10 @@ A listing that fails or times out for any tool ends the sweep, and nothing is de
 devices it did not list could be anything. A sweep never fails a command: whatever goes wrong is
 logged and ends the sweep, and the sweep verb's status says which steps did not finish. Each device
 tool is a port (`broker.devicetools`), and so is where the leases are read: a `LeaseSource` says
-which leases there are, whether one is still as the decision found it, and clears one that is. The
-lease store is the adapter, and the sweep's own tests give it `FakeLeases`, which keeps the records
-in memory and fails a read or a clear when a case asks, so that the sweep is tried without a
-directory of records.
+which leases there are, whether one is still as the decision found it, releases one that is not live
+and clears one that is. The lease store is the adapter, and the sweep's own tests give it
+`FakeLeases`, which keeps the records in memory and fails a read, a release or a clear when a case
+asks, so that the sweep is tried without a directory of records.
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from broker.devicetools import DeviceTool, Failure, Listing
 from broker.errors import BrokerError, StateError
 from broker.leases import Lease, LeaseReading
 from broker.logs import DeletionLog, SweepLog
-from broker.policy import Deletion, Device, Removal, TicketState, plan_sweep
+from broker.policy import Deletion, Device, Removal, Shutdown, TicketState, plan_sweep
 from broker.stateroot import Root
 from broker.tickets import Seen, Unreadable
 
@@ -65,6 +69,11 @@ class LeaseSource(Protocol):
 
     def unchanged(self, lease: Lease) -> bool:
         """Whether the lease's record is still the one the decision read, read again under its lock."""
+        ...
+
+    def release(self, lease: Lease) -> Optional[Lease]:
+        """Turns the lease of an attach, when it is still the one the decision read and is not live, into a
+        release record; the record, or None when it is not as it was read."""
         ...
 
     def clear(self, lease: Lease) -> bool:
@@ -186,8 +195,10 @@ class Sweep:
                 f"{device.name} is left alone: its lease {why.get(device.name, 'cannot be read')}",
             )
         steps, deleted = self._delete(plan.deletions)
+        shutdown_steps, shut_down = self._shutdown(plan.shutdowns)
+        steps |= shutdown_steps | self._release(plan.releases)
         removals, clearances = plan.removals, plan.clearances
-        if deleted:
+        if deleted or shut_down:
             again = self._list()
             if isinstance(again, Failure):
                 self._note(protocol.EVENT_LISTING_FAILED, f"{again.reason}; no record is removed")
@@ -237,15 +248,64 @@ class Sweep:
             else:
                 outcome, detail = protocol.RESULT_DELETED, None
                 deleted += 1
-            self._deletions.record(at, device.tool, device.name, self._reason(deletion), outcome, detail)
+            reason = self._reason(device, deletion.reason, protocol.ACTION_DELETE)
+            self._deletions.record(at, device.tool, device.name, reason, outcome, detail)
         return steps, deleted
 
-    def _reason(self, deletion: Deletion) -> str:
-        """Why the device is deleted: a deletion the log says failed before is a retry, whatever its first reason."""
-        before = self._deletions.last_result(deletion.device.name)
+    def _shutdown(self, shutdowns: Sequence[Shutdown]) -> Tuple[int, int]:
+        """Shuts down each device whose release record is still as it was read, and logs it; returns the steps
+        left unfinished and the devices shut down."""
+        steps = 0
+        done = 0
+        for shutdown in shutdowns:
+            device = shutdown.device
+            if not self._leases.unchanged(shutdown.lease):
+                self._note(
+                    protocol.EVENT_LEASE_CHANGED,
+                    f"{device.name} is left alone: its lease changed after the sweep read it",
+                )
+                steps |= protocol.STEP_DELETIONS
+                continue
+            at = self._clock.now()
+            result = self._by_name[device.tool].shutdown(device)
+            if isinstance(result, Failure):
+                outcome = protocol.RESULT_TIMED_OUT if result.timed_out else protocol.RESULT_FAILED
+                detail: Optional[str] = result.reason
+                steps |= protocol.STEP_DELETIONS
+                self._notes.append(f"shutdown {outcome}: {device.name}: {result.reason}")  # the deletion log has it
+            else:
+                outcome, detail = protocol.RESULT_SHUT_DOWN, None
+                done += 1
+            reason = self._reason(device, shutdown.reason, protocol.ACTION_SHUTDOWN)
+            self._deletions.record(at, device.tool, device.name, reason, outcome, detail, protocol.ACTION_SHUTDOWN)
+        return steps, done
+
+    def _reason(self, device: Device, reason: str, action: str) -> str:
+        """Why the device is deleted or shut down: one the log says failed before, in the same action, is a retry,
+        whatever its first reason."""
+        before = self._deletions.last_result(device.name, action)
         if before in (protocol.RESULT_FAILED, protocol.RESULT_TIMED_OUT):
             return protocol.DELETION_RETRY
-        return deletion.reason
+        return reason
+
+    def _release(self, leases: Sequence[Lease]) -> int:
+        """Releases each lease of an attach that is not live into a release record; returns the step left
+        unfinished, if any."""
+        steps = 0
+        for lease in leases:
+            try:
+                released = self._leases.release(lease)
+            except StateError as err:
+                self._note(protocol.EVENT_RECORD_KEPT, f"the lease of {lease.device} stays: {err}")
+                steps |= protocol.STEP_REMOVALS
+                continue
+            if released is None:
+                self._note(
+                    protocol.EVENT_RECORD_KEPT,
+                    f"the lease of {lease.device} stays: it changed after the sweep read it",
+                )
+                steps |= protocol.STEP_REMOVALS
+        return steps
 
     def _clear(self, leases: Sequence[Lease]) -> int:
         """Clears each lease that is not live and whose device is gone; returns the step left unfinished, if any."""

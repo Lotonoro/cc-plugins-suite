@@ -260,24 +260,31 @@ RELEASE_SECONDS = 1800
 # the unreadable records: its path, which no ticket's identifier can be, as for the history.
 UNREADABLE_LEASE = f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}/{{name}}{LEASE_SUFFIX}"
 
-# The sweep deletes the devices of tickets that are dead. A device is of one of these tools, which a
-# line of the deletion log names, and is deleted for one of these reasons.
+# The sweep deletes the devices of tickets that are dead, and shuts down the device that a release record
+# kept until its deadline passed. A device is of one of these tools, which a line of the deletion log
+# names, and is deleted or shut down for one of these reasons. A simulator is listed in a state, of which
+# the sweep acts on these two only.
 TOOL_SIMCTL = "simctl"
 TOOL_EMULATOR = "emulator"
 TOOLS = (TOOL_SIMCTL, TOOL_EMULATOR)
+STATE_BOOTED = "Booted"
+STATE_SHUTDOWN = "Shutdown"
 DELETION_DEAD_TICKET = "dead ticket"
 DELETION_LEASE_EXPIRED = "lease past its deadline"  # a device that a lease kept until its deadline passed
 DELETION_DRIVE_END = "drive end"  # a device whose lease `drive end` made due
-DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
-DELETION_REASONS = (  # the reasons `PROTOCOL.md` lists
+SHUTDOWN_RELEASE_EXPIRED = "release past its deadline"  # a device that a release record kept booted until its deadline passed
+DELETION_RETRY = "retry"  # a deletion or a shutdown that the sweep before had logged as failed
+DELETION_REASONS = (  # the reasons `PROTOCOL.md` lists: the first three are a deletion's, the fourth a shutdown's, the last either's
     DELETION_DEAD_TICKET,
     DELETION_LEASE_EXPIRED,
     DELETION_DRIVE_END,
+    SHUTDOWN_RELEASE_EXPIRED,
     DELETION_RETRY,
 )
-# The seconds a call of a device tool may take before it is killed: a listing, and each deletion.
+# The seconds a call of a device tool may take before it is killed: a listing, each deletion and each shutdown.
 LISTING_TIMEOUT_SECONDS = 10
 DELETION_TIMEOUT_SECONDS = 60
+SHUTDOWN_TIMEOUT_SECONDS = 60
 # The sweep's files in the state directory: the lock a sweep holds, and two logs, each of which is
 # JSON objects, one to a line, and keeps its latest lines only.
 SWEEP_LOCK_FILE = "sweep.lock"
@@ -301,8 +308,8 @@ JOINED_VERSION_2 = (
     f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}",
     f"{STATE_DIRECTORY}/{LEASE_LOCK_FILE}",
 )
-# A line of the deletion log: when the broker started the deletion, what it did, how that ended, to
-# which device of which tool, why, and, for a deletion that did not end well, what the tool said.
+# A line of the deletion log: when the broker started the deletion or the shutdown, what it did, how that
+# ended, to which device of which tool, why, and, for one that did not end well, what the tool said.
 LOG_AT = "at"  # the epoch second
 LOG_ACTION = "action"
 LOG_RESULT = "result"
@@ -312,10 +319,19 @@ LOG_REASON = "reason"
 LOG_DETAIL = "detail"
 DELETION_KEYS = (LOG_AT, LOG_ACTION, LOG_RESULT, LOG_TOOL, LOG_DEVICE, LOG_REASON, LOG_DETAIL)
 ACTION_DELETE = "delete"
+ACTION_SHUTDOWN = "shutdown"
+ACTIONS = (ACTION_DELETE, ACTION_SHUTDOWN)
 RESULT_DELETED = "deleted"
+RESULT_SHUT_DOWN = "shut down"
 RESULT_FAILED = "failed"
 RESULT_TIMED_OUT = "timed out"
-DELETION_RESULTS = (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT)
+DELETION_RESULTS = (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT, RESULT_SHUT_DOWN)
+# What a line of each action may end in: a deletion in `deleted`, a shutdown in `shut down`, and either in
+# the two ways it fails.
+ACTION_RESULTS = {
+    ACTION_DELETE: (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT),
+    ACTION_SHUTDOWN: (RESULT_SHUT_DOWN, RESULT_FAILED, RESULT_TIMED_OUT),
+}
 # A line of the sweep log: when, what happened, and what a reader needs of it. What happened is a
 # client starting a sweep, whose detail is the process id of the sweep it started and so is
 # DETAIL_PID followed by that number, or a sweep stopping or leaving something it meant to end,
@@ -408,8 +424,8 @@ SWEEP_WAIT_SECONDS = 60
 SWEEP_NO_WAIT_OPTION = "--no-wait"
 EXIT_SWEEP = 80
 STEP_LISTING = 1  # a tool's listing failed or timed out, so the sweep knew nothing of its devices
-STEP_DELETIONS = 2  # a device the sweep meant to delete is still there
-STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove is still there
+STEP_DELETIONS = 2  # a device the sweep meant to delete, or to shut down, is still there
+STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove, or a lease to release, is still there
 SWEEP_STEPS = (STEP_LISTING, STEP_DELETIONS, STEP_REMOVALS)
 EXIT_SWEEP_NOT_RUN = 88
 

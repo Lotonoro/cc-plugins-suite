@@ -2,9 +2,10 @@
 
 A device tool is an adapter at the edge, one for the tool that makes simulators and one for the
 emulators the process table shows. Each lists the devices it knows, with the name each bears, and
-deletes one it listed. A listing is whole or it is a `Failure`: a call that failed, outlasted its
-timeout or printed what the adapter cannot read is never an empty listing, because the sweep
-retires a dead ticket once its device is gone from the listing, and a device that could not be
+deletes one it listed. A tool that can also shuts a device down, which leaves the device listed and
+shut down; one that cannot refuses. A listing is whole or it is a `Failure`: a call that failed,
+outlasted its timeout or printed what the adapter cannot read is never an empty listing, because the
+sweep retires a dead ticket once its device is gone from the listing, and a device that could not be
 listed is not gone. A tool never deletes a device that does not bear the prefix, whatever it is
 asked: the sweep decides, and this is the second lock on the same door.
 """
@@ -33,6 +34,11 @@ class Deleted:
 
 
 @dataclass(frozen=True)
+class ShutDown:
+    """The device is shut down, and still listed."""
+
+
+@dataclass(frozen=True)
 class Failure:
     """A call that did not do what it was asked: why, and whether it outlasted its timeout."""
 
@@ -48,6 +54,8 @@ class DeviceTool(Protocol):
     def list(self) -> Union[Listing, Failure]: ...
 
     def delete(self, device: Device) -> Union[Deleted, Failure]: ...
+
+    def shutdown(self, device: Device) -> Union[ShutDown, Failure]: ...
 
 
 def brief(text: str) -> str:

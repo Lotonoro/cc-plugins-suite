@@ -299,7 +299,7 @@ class RenewAndEndCase(DriveCase):
         self.assertEqual(self.main("drive", "end", second.name), 0)  # the end's own sweep gets to this one first
         self.assertEqual(
             [(line["device"], line["reason"]) for line in self.deletion_log()],
-            [(first.name, reason_with("past its deadline")), (second.name, reason_with("drive end"))],
+            [(first.name, reason_with("lease past its deadline")), (second.name, reason_with("drive end"))],
         )
 
     def test_a_lease_that_an_end_left_stays_due_and_no_renewal_revives_it_and_the_next_sweep_carries_out_its_end(self) -> None:
