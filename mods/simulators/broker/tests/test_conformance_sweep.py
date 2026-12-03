@@ -42,7 +42,7 @@ from broker.scratch import Scratch
 from broker.simctl import Simctl
 from broker.starter import DetachedSweep
 from broker.stateroot import open_root
-from broker.sweep import NoLeases, Outcome, Sweep
+from broker.sweep import Outcome, Sweep
 from broker.tests import programs, stand_ins
 from broker.tests.conformance import first_table, section
 from broker.tests.fake_devices import FakeTool, SpyStarter
@@ -514,7 +514,7 @@ class RetireCase(SweepCase):
 
 
 class FailureCase(SweepCase):
-    """What a failed deletion, a retry and a lease do, in the rows of the deletion log's reasons."""
+    """What a failed deletion and a retry do, in the rows of the deletion log's reasons, and what a lease that changed does."""
 
     def test_a_deletion_that_fails_or_times_out_leaves_the_device_the_record_and_the_directory_for_the_next_sweep(self) -> None:
         for failure, result in (
@@ -539,12 +539,11 @@ class FailureCase(SweepCase):
     def test_a_retry_gives_its_reason_in_place_of_the_one_the_device_had(self) -> None:
         ticket = self.ticket()
         device = self.sim(ticket)
-        self.lease(device, ticket, -10)  # a lease that was past its deadline: the first reason
         self.sims.deletion_failures[device.name] = Failure("exit status 1: Unable to delete")
         self.sweep()
         self.sims.deletion_failures.clear()
         self.sweep()
-        self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("lease"), reason_with("retry")])
+        self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("dead ticket"), reason_with("retry")])
 
     def test_the_reason_is_a_retry_only_while_the_latest_line_for_the_device_says_failed_or_timed_out(self) -> None:
         ticket = self.ticket()
@@ -552,13 +551,6 @@ class FailureCase(SweepCase):
         self.sim(ticket, "UDID-2")  # the same name again: the line before its deletion says deleted
         self.sweep()
         self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("dead ticket")] * 2)
-
-    def test_a_sweep_that_is_given_no_lease_never_has_the_reason_of_a_lease(self) -> None:
-        ticket = self.ticket()
-        device = self.sim(ticket)
-        self.lease(device, ticket, -10)  # a lease the sweep is not given
-        Sweep(self.root, self.clock, [self.emulators, self.sims], NoLeases(), scratch_parent=self.parent).run(0)
-        self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("dead ticket")])
 
     def test_a_device_whose_lease_changed_after_the_sweep_read_it_is_left_alone_and_the_sweep_says_so(self) -> None:
         ticket = self.ticket()
@@ -578,7 +570,6 @@ class LogsCase(SweepCase):
         deleted, stuck, slow = self.ticket(), self.ticket(), self.ticket()
         first, second = self.sim(deleted, "UDID-1"), self.sim(stuck, "UDID-2")
         third = self.emulator(slow)
-        self.lease(third, slow, -10)
         self.sims.deletion_failures[second.name] = Failure("exit status 1: Unable to delete")
         self.emulators.deletion_failures[third.name] = Failure("timed out after 60s", timed_out=True)
         self.sims.during_delete = self.emulators.during_delete = lambda device: self.clock.advance(7)
@@ -592,7 +583,7 @@ class LogsCase(SweepCase):
         self.assertEqual([by_device[d.name]["tool"] for d in (first, second, third)], ["simctl", "simctl", "emulator"])
         self.assertEqual(
             [by_device[d.name]["reason"] for d in (first, second, third)],
-            [reason_with("dead ticket"), reason_with("dead ticket"), reason_with("lease")],
+            [reason_with("dead ticket")] * 3,
         )
         for line in lines:
             self.assertEqual(list(line), Docs.fields(DELETIONS))

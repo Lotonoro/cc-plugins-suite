@@ -370,7 +370,6 @@ are kept. A sweep adds a line for each deletion it starts, whether the deletion 
 | Reason | When |
 |---|---|
 | `dead ticket` | the device's ticket was dead when the sweep read the records |
-| `lease past its deadline` | the device's ticket was dead and a lease that kept the device had passed its deadline; a sweep that is given no lease never has this reason |
 | `retry` | the latest line of the log for the device says `failed` or `timed out`, whatever reason it gives; a retry gives this reason in place of the one the device had |
 
 For example, with a simulator deleted at once, and an emulator whose first deletion timed out and
