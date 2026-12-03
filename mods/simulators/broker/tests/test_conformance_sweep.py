@@ -262,9 +262,7 @@ class SweepVerbCase(DispatcherCase):
                 before_the_command.append(os.path.exists(mark))
                 super().start(root, environ)
 
-        self.kit = DeviceKit(
-            scratch=Scratch(self.scratch_parent), tools=(self.sims,), leases=self.leases, starter=Marking(self.out, self.err)
-        )
+        self.kit = DeviceKit(scratch=Scratch(self.scratch_parent), tools=(self.sims,), starter=Marking(self.out, self.err))
         self.assertEqual(self.main("run", "--", *self.python(programs.LEAVE_A_MARK, "ran", mark)), 0)
         self.assertEqual(before_the_command, [False])
         self.assertTrue(os.path.exists(mark))
@@ -287,7 +285,6 @@ class SweepVerbCase(DispatcherCase):
         self.kit = DeviceKit(
             scratch=Scratch(self.scratch_parent),
             tools=(self.sims,),
-            leases=self.leases,
             starter=DetachedSweep(python="/nonexistent/interpreter"),
         )
         self.assertEqual(self.main("run", "--", *self.python(programs.EXIT_WITH, "7")), 7)

@@ -251,11 +251,15 @@ TOOL_SIMCTL = "simctl"
 TOOL_EMULATOR = "emulator"
 TOOLS = (TOOL_SIMCTL, TOOL_EMULATOR)
 DELETION_DEAD_TICKET = "dead ticket"
+DELETION_LEASE_EXPIRED = "lease past its deadline"  # a device that a lease kept until its deadline passed
+DELETION_DRIVE_END = "drive end"  # a device whose lease `drive end` made due
 DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
-DELETION_REASONS = (DELETION_DEAD_TICKET, DELETION_RETRY)  # the reasons `PROTOCOL.md` lists
-# The reason of a device that a lease kept until the lease passed its deadline. No broker makes a lease
-# yet, so the file does not list it: the change that makes leases adds it to the reasons and the file.
-DELETION_LEASE_EXPIRED = "lease past its deadline"
+DELETION_REASONS = (  # the reasons `PROTOCOL.md` lists
+    DELETION_DEAD_TICKET,
+    DELETION_LEASE_EXPIRED,
+    DELETION_DRIVE_END,
+    DELETION_RETRY,
+)
 # The seconds a call of a device tool may take before it is killed: a listing, and each deletion.
 LISTING_TIMEOUT_SECONDS = 10
 DELETION_TIMEOUT_SECONDS = 60
@@ -307,6 +311,7 @@ DETAIL_PID = "pid="
 EVENT_STARTED = "sweep started"
 EVENT_LISTING_FAILED = "listing failed"
 EVENT_RECORD_UNREADABLE = "record unreadable"
+EVENT_LEASE_CHANGED = "lease changed"  # a device left alone: its lease changed after the sweep read it
 EVENT_SCRATCH_KEPT = "scratch directory not removed"
 EVENT_RECORD_KEPT = "record not removed"
 EVENT_FAILED = "sweep failed"
@@ -314,14 +319,11 @@ SWEEP_EVENTS = (  # the events `PROTOCOL.md` lists
     EVENT_STARTED,
     EVENT_LISTING_FAILED,
     EVENT_RECORD_UNREADABLE,
+    EVENT_LEASE_CHANGED,
     EVENT_SCRATCH_KEPT,
     EVENT_RECORD_KEPT,
     EVENT_FAILED,
 )
-# The event of a device that a lease kept and whose lease changed after the sweep read it, and so was
-# left alone. No broker makes a lease yet, so the file does not list it: the change that makes leases
-# adds it to the events and the file.
-EVENT_LEASE_CHANGED = "lease changed"
 
 # The timing of a waiting run. These are constants and no setting: the script's own.
 POLL_SECONDS = 10

@@ -10,6 +10,7 @@ is left in the state root and in the logs.
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import json
 import os
@@ -19,17 +20,18 @@ import subprocess
 import sys
 import threading
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from broker import devices, protocol
 from broker.devicetools import Failure
 from broker.emulators import Emulators
 from broker.errors import StateError
-from broker.policy import Device, Lease
+from broker.leases import Lease, UnreadableLease
+from broker.policy import Device
 from broker.simctl import Simctl
 from broker.stateroot import open_root
-from broker.sweep import NoLeases, Outcome, Sweep, remove_directory
+from broker.sweep import Outcome, Sweep, remove_directory
 from broker.tests.fake_devices import FakeLeases, FakeTool, every_deletion_is_logged
 from broker.tests.support import EPOCH, FakeClock, gate_is_held, hold_in_another_process, scratch_dir, stop_process
 from broker.tickets import Applicant, TicketStore
@@ -107,16 +109,25 @@ class SweepCase(unittest.TestCase):
         return path
 
     def lease(self, device: Device, ticket: str, seconds_left: int) -> Lease:
-        kept = Lease(device.name, ticket, NOW + seconds_left)
+        """A lease of the device, as the fake lease source holds it, that is live for `seconds_left` more seconds."""
+        kept = Lease(
+            device=device.name,
+            ticket=ticket,
+            session="session-1",
+            cwd="/work/app",
+            command=("xcrun", "simctl", "create"),
+            deadline=NOW + seconds_left,
+            disposition=protocol.DISPOSITION_DELETE,
+        )
         self.leases.leases.append(kept)
         return kept
 
     # What the tests ask ------------------------------------------------------------------------
 
-    def sweep(self, wait: int = 0, **changes: Any) -> Outcome:
+    def sweep(self, wait: int = 0, ended: Optional[str] = None, **changes: Any) -> Outcome:
         arguments: Dict[str, Any] = dict(scratch_parent=self.parent)
         arguments.update(changes)
-        return Sweep(self.root, self.clock, [self.emulators, self.sims], self.leases, **arguments).run(wait)
+        return Sweep(self.root, self.clock, [self.emulators, self.sims], self.leases, **arguments).run(wait, ended)
 
     @property
     def tickets_directory(self) -> str:
@@ -606,6 +617,111 @@ class LeaseTest(SweepCase):
         self.assertEqual((line["reason"], line["result"]), ("lease past its deadline", "deleted"))
         self.assertEqual((self.records(), os.path.isdir(scratch)), ([], False))
 
+    def test_the_lease_is_cleared_once_its_device_is_gone_and_before_its_ticket_is_retired(self) -> None:
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        self.scratch(ticket)
+        due = self.lease(device, ticket, -1)
+        kept_when_the_record_went: List[List[Lease]] = []
+        real = TicketStore.remove_dead
+
+        def remove_dead(store: TicketStore, identifier: str) -> bool:
+            kept_when_the_record_went.append(list(self.leases.leases))
+            return real(store, identifier)
+
+        with mock.patch.object(TicketStore, "remove_dead", remove_dead):
+            self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.leases.cleared, self.leases.leases), ([due], []))
+        self.assertEqual(kept_when_the_record_went, [[]])
+
+    def test_a_lease_whose_device_was_never_listed_is_cleared_and_its_ticket_retired(self) -> None:
+        ticket = self.ticket()
+        due = self.lease(self.sim(ticket), ticket, -1)
+        self.sims.devices.clear()
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.leases.cleared, self.records(), self.sims.calls), ([due], [], ["list"]))
+
+    def test_a_lease_that_is_live_is_not_cleared_though_its_device_is_gone(self) -> None:
+        ticket = self.ticket()
+        live = self.lease(self.sim(ticket), ticket, 60)
+        self.sims.devices.clear()
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.leases.cleared, self.leases.leases, self.records()), ([], [live], [ticket]))
+
+    def test_a_lease_whose_deletion_failed_stays_for_the_next_sweep_which_deletes_the_device_again(self) -> None:
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        due = self.lease(device, ticket, -1)
+        self.sims.deletion_failures[device.name] = Failure("simctl: boom", False)
+        outcome = self.sweep()
+        self.assertEqual(outcome.code, protocol.EXIT_SWEEP + protocol.STEP_DELETIONS)
+        self.assertEqual((self.leases.cleared, self.leases.leases, self.records()), ([], [due], [ticket]))
+        self.sims.deletion_failures.clear()
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.devices, self.leases.leases, self.records()), ([], [], []))
+        self.assertEqual([line["reason"] for line in self.deletions()], ["lease past its deadline", "retry"])
+
+    def test_a_lease_that_cannot_be_cleared_keeps_its_record_and_says_so_and_the_ticket_is_still_retired(self) -> None:
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        self.lease(device, ticket, -1)
+        self.leases.clear_failing = StateError("cannot remove the lease")
+        outcome = self.sweep()
+        self.assertEqual(outcome.code, protocol.EXIT_SWEEP + protocol.STEP_REMOVALS)
+        (line,) = self.notes()
+        self.assertEqual(line["event"], "record not removed")
+        self.assertIn(device.name, line["detail"])
+        self.assertIn("cannot remove the lease", line["detail"])
+        self.assertEqual(self.records(), [])
+
+    def test_a_lease_that_is_not_the_one_read_when_it_is_to_be_cleared_stays_and_the_sweep_says_so(self) -> None:
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        self.lease(device, ticket, -1)
+        with mock.patch.object(self.leases, "clear", return_value=False):
+            outcome = self.sweep()
+        self.assertEqual(outcome.code, protocol.EXIT_SWEEP + protocol.STEP_REMOVALS)
+        (line,) = self.notes()
+        self.assertEqual(line["event"], "record not removed")
+        self.assertIn(device.name, line["detail"])
+
+    def test_the_device_of_a_lease_that_cannot_be_read_is_left_alone_and_its_ticket_kept_and_the_sweep_says_so(self) -> None:
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        self.scratch(ticket)
+        self.leases.unreadable.append(UnreadableLease(device.name, "is not JSON"))
+        outcome = self.sweep()
+        self.assertEqual(outcome.code, 0)
+        self.assertEqual((self.sims.devices, self.records(), self.sims.deleted()), ([device], [ticket], []))
+        (line,) = self.notes()
+        self.assertEqual(line["event"], "record unreadable")
+        self.assertIn(device.name, line["detail"])
+        self.assertIn("lease", line["detail"])
+        self.assertIn("is not JSON", line["detail"])
+        self.sims.devices.clear()
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual(self.records(), [ticket])  # nor is the ticket retired when the device is gone
+
+    def test_the_device_of_a_lease_that_was_ended_is_deleted_for_that_reason(self) -> None:
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        due = self.lease(device, ticket, 0)
+        self.assertEqual(self.sweep(ended=device.name).code, 0)
+        (line,) = self.deletions()
+        self.assertEqual((line["reason"], line["result"]), ("drive end", "deleted"))
+        self.assertEqual((self.leases.checked, self.leases.cleared), ([due], [due]))
+
+    def test_another_lease_that_is_due_is_deleted_for_its_own_reason_beside_the_one_that_was_ended(self) -> None:
+        ended, other = self.ticket(), self.ticket()
+        ended_device, other_device = self.sim(ended, "UDID-1"), self.sim(other, "UDID-2")
+        self.lease(ended_device, ended, 0)
+        self.lease(other_device, other, -5)
+        self.sweep(ended=ended_device.name)
+        self.assertEqual(
+            sorted((line["device"], line["reason"]) for line in self.deletions()),
+            sorted([(ended_device.name, "drive end"), (other_device.name, "lease past its deadline")]),
+        )
+
     def test_a_lease_made_due_at_the_time_of_the_sweep_does_not_keep_anything(self) -> None:
         ticket = self.ticket()
         device = self.sim(ticket)
@@ -621,7 +737,7 @@ class LeaseTest(SweepCase):
 
         def renewed() -> None:
             self.leases.leases.remove(due)
-            self.leases.leases.append(Lease(device.name, ticket, NOW + 600))
+            self.leases.leases.append(dataclasses.replace(due, deadline=NOW + 600))
 
         self.sims.during_list = renewed
         outcome = self.sweep()
@@ -658,8 +774,8 @@ class LeaseTest(SweepCase):
         ticket = self.ticket()
         device = self.sim(ticket)
         self.scratch(ticket)
-        self.lease(device, ticket, -1)
-        renewal = Lease(device.name, ticket, NOW + 600)
+        due = self.lease(device, ticket, -1)
+        renewal = dataclasses.replace(due, deadline=NOW + 600)
 
         def renew_once_deleted(deleted: Device) -> None:
             self.leases.leases[:] = [renewal]
@@ -667,14 +783,7 @@ class LeaseTest(SweepCase):
         self.sims.during_delete = renew_once_deleted
         self.sweep()
         self.assertEqual(self.sims.deleted(), [device.name])
-        self.assertEqual(self.records(), [ticket])  # a lease that came in since keeps the ticket
-
-    def test_a_sweep_with_no_lease_source_has_no_leases(self) -> None:
-        ticket = self.ticket()
-        self.sim(ticket)
-        Sweep(self.root, self.clock, [self.sims], NoLeases(), scratch_parent=self.parent).run(0)
-        self.assertEqual((self.sims.devices, self.records()), ([], []))
-        self.assertEqual((NoLeases().read(), NoLeases().unchanged(Lease("claude-sim-aaaaaaaaaaaa", "aaaaaaaaaaaa", NOW))), ((), False))
+        self.assertEqual((self.records(), self.leases.cleared), ([ticket], []))  # a lease that came in since keeps both
 
 
 class OrderTest(SweepCase):
@@ -918,7 +1027,7 @@ class RealAdaptersTest(SweepCase):
                     Emulators(ps=[sys.executable, paths["ps.py"]], kill=kill, exists=lambda pid: pid not in ended),
                     Simctl(command=[sys.executable, paths["xcrun.py"]]),
                 ],
-                NoLeases(),
+                self.leases,
                 scratch_parent=self.parent,
             )
             outcome = sweep.run(0)

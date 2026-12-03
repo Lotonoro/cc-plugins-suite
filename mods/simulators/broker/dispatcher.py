@@ -44,7 +44,7 @@ from broker.simctl import Simctl
 from broker.starter import DetachedSweep, NoSweep, SweepStarter
 from broker.stateroot import Root, open_root
 from broker.status import status
-from broker.sweep import LeaseSource, NoLeases, Sweep
+from broker.sweep import Sweep
 from broker.tickets import Applicant
 from broker.waiter import Waiter
 
@@ -98,12 +98,11 @@ class Environment:
 @dataclass(frozen=True)
 class DeviceKit:
     """What the dispatcher is handed for the devices of a run: where its scratch directories are made,
-    the tools whose devices a sweep lists and deletes, where it reads the leases, and how a client
-    starts its sweep. A kit given only a scratch directory sweeps nothing and starts no sweep."""
+    the tools whose devices a sweep lists and deletes, and how a client starts its sweep. A kit given
+    only a scratch directory sweeps nothing and starts no sweep. The leases are the state root's own."""
 
     scratch: Scratch
     tools: Sequence[DeviceTool] = ()
-    leases: LeaseSource = NoLeases()
     starter: SweepStarter = NoSweep()
 
 
@@ -140,7 +139,7 @@ def main(
 
 def entry() -> int:
     """The process's entry: its own environment and streams, the real machine, clock and devices."""
-    kit = DeviceKit(Scratch(), (Emulators(), Simctl()), NoLeases(), DetachedSweep())
+    kit = DeviceKit(Scratch(), (Emulators(), Simctl()), DetachedSweep())
     return main(sys.argv[1:], os.environ, sys.stdout, sys.stderr, Machine(), SystemClock(), kit)
 
 
@@ -260,7 +259,9 @@ def _working_directory(environ: Mapping[str, str]) -> str:
 
 def _sweep(root: Root, wait: bool, err: TextIO, clock: Clock, kit: DeviceKit) -> int:
     """Sweeps the root once, waiting for a sweep that runs or not, and says on stderr what it left."""
-    outcome = Sweep(root, clock, kit.tools, kit.leases, kit.scratch.parent).run(protocol.SWEEP_WAIT_SECONDS if wait else 0)
+    outcome = Sweep(root, clock, kit.tools, root.leases(clock), kit.scratch.parent).run(
+        protocol.SWEEP_WAIT_SECONDS if wait else 0
+    )
     for note in outcome.notes:
         err.write(f"{protocol.MESSAGE_PREFIX}sweep: {note}\n")
     return outcome.code

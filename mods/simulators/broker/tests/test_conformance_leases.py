@@ -11,6 +11,9 @@ file is found.
 - `LeaseLifeCase`: when a lease is live, and that a lease that is not live is never made live again.
 - `LeaseLockCase`: what a change is made under: the lock, its wait, the time read with it held, a
   record replaced whole, a device given one lease, and a record no change touches.
+- `LeaseSweepCase`: the sentences of "The sweep" that name a lease, on the real lease store: what a
+  live lease keeps, what one that is not live gets deleted for and cleared by, what a lease that
+  changed or cannot be read keeps, and the order the sweep reads the records, the leases and the time in.
 """
 
 from __future__ import annotations
@@ -21,16 +24,22 @@ import os
 import re
 import subprocess
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 from broker import devices, protocol
+from broker.devicetools import Failure
 from broker.errors import StateError
 from broker.leases import Lease, LeaseReading
+from broker.policy import Device
 from broker.stateroot import open_root
+from broker.sweep import Outcome, Sweep
 from broker.tests.support import EPOCH, FakeClock, hold_in_another_process, scratch_dir, stop_process
 from broker.tests.test_conformance import Docs
+from broker.tests.test_conformance_sweep import reason_with
 from broker.tests.test_leases import WatchedClock
+from broker.tests.test_sweep import SweepCase
+from broker.tickets import TicketStore
 
 CORES = 12
 TICKET = "3f9a0c5d7e21"  # any ticket's identifier will do
@@ -220,6 +229,254 @@ class LeaseLockCase(LeaseCase):
         self.assertFalse(self.store.clear(self.lease()))
         self.assertFalse(self.store.unchanged(self.lease()))
         self.assertEqual(self.text(), "not json")
+
+
+def made_lease(device: str, ticket: str, deadline: int) -> Lease:
+    return Lease(
+        device=device,
+        ticket=ticket,
+        session="session-1",
+        cwd="/work/app",
+        command=("xcrun", "simctl", "create"),
+        deadline=deadline,
+        disposition=protocol.DISPOSITION_DELETE,
+    )
+
+
+class LeaseSweepCase(SweepCase):
+    """What the sweep does with a lease: the sentences of "The sweep" that name one, on the real store."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.store = self.root.leases(self.clock)
+
+    def sweep(self, wait: int = 0, ended: Optional[str] = None) -> Outcome:
+        return Sweep(
+            self.root, self.clock, [self.emulators, self.sims], self.store, scratch_parent=self.parent
+        ).run(wait, ended)
+
+    def leased(self, seconds: int) -> Tuple[str, Device, Lease]:
+        """A dead ticket, its simulator, and a lease on the simulator that runs `seconds` from now."""
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        made = made_lease(device.name, ticket, self.clock.now() + seconds)
+        self.store.write(made)
+        return ticket, device, made
+
+    def lease_path(self, device: str) -> str:
+        return os.path.join(self.store.directory, device + protocol.LEASE_SUFFIX)
+
+    # What a lease keeps and what it is deleted for ---------------------------------------------
+
+    def test_a_device_whose_ticket_is_dead_is_kept_with_its_record_and_its_scratch_directory_while_its_lease_is_live(self) -> None:
+        ticket, device, _ = self.leased(CAP)
+        scratch = self.scratch(ticket)
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.devices, self.records(), os.path.isdir(scratch)), ([device], [ticket], True))
+        self.assertEqual((self.deletions(), len(self.store.read().held)), ([], 1))
+
+    def test_a_ticket_that_a_lease_names_is_not_retired_though_its_device_is_gone(self) -> None:
+        ticket, _, _ = self.leased(CAP)
+        scratch = self.scratch(ticket)
+        self.sims.devices.clear()
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.records(), os.path.isdir(scratch)), ([ticket], True))
+
+    def test_the_device_of_a_lease_that_is_not_live_is_deleted_for_the_files_reason_and_its_lease_and_ticket_end(self) -> None:
+        ticket, device, _ = self.leased(60)
+        scratch = self.scratch(ticket)
+        self.clock.advance(60)  # the deadline itself: a lease is not live at it
+        self.assertEqual(self.sweep().code, 0)
+        (line,) = self.deletions()
+        self.assertEqual(
+            (line["device"], line["reason"], line["result"]), (device.name, reason_with("past its deadline"), "deleted")
+        )
+        self.assertEqual((self.sims.devices, self.store.read(), self.records()), ([], LeaseReading((), ()), []))
+        self.assertFalse(os.path.isdir(scratch))
+
+    def test_the_reason_of_a_lease_that_the_end_of_a_drive_made_due_is_the_files_for_the_end_of_a_drive(self) -> None:
+        _, device, _ = self.leased(CAP)
+        self.assertIsNotNone(self.store.mark_due(device.name))
+        self.assertEqual(self.sweep(ended=device.name).code, 0)
+        (line,) = self.deletions()
+        self.assertEqual(line["reason"], reason_with("drive end"))
+        self.assertEqual(self.store.read(), LeaseReading((), ()))
+
+    def test_a_lease_that_was_made_due_gives_the_reason_of_its_deadline_to_a_sweep_that_is_not_the_end_of_its_drive(self) -> None:
+        _, device, _ = self.leased(CAP)
+        self.store.mark_due(device.name)
+        self.sweep()
+        self.assertEqual([line["reason"] for line in self.deletions()], [reason_with("past its deadline")])
+
+    def test_a_renewal_before_the_deadline_keeps_the_device_past_the_deadline_it_had(self) -> None:
+        _, device, _ = self.leased(CAP)
+        self.clock.advance(CAP - 100)
+        renewed = self.store.renew(device.name, CAP)
+        assert renewed is not None
+        self.clock.advance(100)  # the first deadline
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.devices, self.deletions()), ([device], []))
+        self.clock.advance(CAP - 100)  # the renewed one
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual(self.sims.devices, [])
+
+    def test_a_lease_never_deletes_a_device_without_the_prefix_or_the_device_another_lease_names(self) -> None:
+        ticket, device, _ = self.leased(60)
+        _, kept, _ = self.leased(CAP)
+        user = Device(protocol.TOOL_SIMCTL, "phone-view-claude-ai", ("UDID-USER",))
+        self.sims.add(user)
+        self.store.write(made_lease(user.name, ticket, self.clock.now() + 60))
+        self.clock.advance(60)
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual(self.sims.deleted(), [device.name])
+        self.assertEqual(sorted(listed.name for listed in self.sims.devices), sorted([kept.name, user.name]))
+
+    # What a lease that changed or cannot be read keeps -------------------------------------------
+
+    def test_a_lease_that_changed_after_the_sweep_read_it_keeps_its_device_and_the_sweep_says_so(self) -> None:
+        ticket, device, _ = self.leased(60)
+        scratch = self.scratch(ticket)
+
+        def renewed_just_before_the_deadline_and_the_sweeps_time_comes_after() -> None:
+            self.clock.advance(59)
+            self.assertIsNotNone(self.store.renew(device.name, CAP))
+            self.clock.advance(2)
+
+        self.sims.during_list = renewed_just_before_the_deadline_and_the_sweeps_time_comes_after
+        outcome = self.sweep()
+        self.assertEqual(outcome.code, protocol.EXIT_SWEEP + protocol.STEP_DELETIONS)
+        self.assertEqual((self.sims.deleted(), self.sims.devices), ([], [device]))
+        (line,) = self.notes()
+        self.assertEqual(line["event"], Docs.event("was not the record the sweep read"))
+        self.assertIn(device.name, line["detail"])
+        self.assertEqual([lease.deadline for lease in self.store.read().held], [EPOCH + 59 + CAP])
+        self.assertEqual((self.records(), os.path.isdir(scratch)), ([ticket], True))
+
+    def test_a_renewal_that_comes_after_the_sweep_has_read_the_lease_again_finds_it_past_its_deadline(self) -> None:
+        _, device, _ = self.leased(60)
+        self.clock.advance(60)
+        renewals: List[Optional[Lease]] = []
+        self.sims.during_delete = lambda deleted: renewals.append(self.store.renew(deleted.name, CAP))
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((renewals, self.sims.deleted(), self.sims.devices), ([None], [device.name], []))
+        self.assertEqual(self.store.read(), LeaseReading((), ()))
+
+    def test_a_lease_is_read_again_with_the_lease_lock_held_so_a_lock_that_is_held_stops_the_sweep(self) -> None:
+        self.leased(60)
+        self.clock.advance(60)
+        os.makedirs(os.path.dirname(self.store.lock_path), exist_ok=True)
+        hold_in_another_process(self, self.store.lock_path)
+        outcome = self.sweep()
+        self.assertEqual(outcome.code, protocol.EXIT_SWEEP + sum(protocol.SWEEP_STEPS))
+        self.assertEqual(self.sims.deleted(), [])
+        (line,) = self.notes()
+        self.assertEqual(line["event"], Docs.event("could not go on"))
+        self.assertIn(self.store.lock_path, line["detail"])
+
+    def test_a_device_whose_lease_cannot_be_read_is_left_with_its_ticket_and_the_sweep_logs_it(self) -> None:
+        ticket = self.ticket()
+        device = self.sim(ticket)
+        scratch = self.scratch(ticket)
+        os.makedirs(self.store.directory)
+        with open(self.lease_path(device.name), "w", encoding="utf-8") as handle:
+            handle.write("not json")
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.devices, self.records(), os.path.isdir(scratch)), ([device], [ticket], True))
+        (line,) = self.notes()
+        self.assertEqual(line["event"], Docs.event("cannot be read"))
+        self.assertIn(device.name, line["detail"])
+        self.sims.devices.clear()  # the device goes, and the record that cannot be read is still neither cleared nor retired
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.records(), os.path.exists(self.lease_path(device.name))), ([ticket], True))
+
+    # What a lease that is not live is cleared by -------------------------------------------------
+
+    def test_a_lease_that_is_not_live_is_cleared_once_its_device_is_gone_and_before_its_ticket_is_retired(self) -> None:
+        self.leased(60)
+        self.clock.advance(60)
+        order: List[str] = []
+        real_clear, real_remove = self.store.clear, TicketStore.remove_dead
+
+        def clear(lease: Lease) -> bool:
+            order.append("lease")
+            return real_clear(lease)
+
+        def remove_dead(store: TicketStore, identifier: str) -> bool:
+            order.append("ticket")
+            return real_remove(store, identifier)
+
+        with mock.patch.object(self.store, "clear", clear), mock.patch.object(TicketStore, "remove_dead", remove_dead):
+            self.assertEqual(self.sweep().code, 0)
+        self.assertEqual(order, ["lease", "ticket"])
+        self.assertEqual((self.store.read(), self.records()), (LeaseReading((), ()), []))
+
+    def test_a_lease_whose_device_is_not_in_the_latest_listing_is_cleared_whether_or_not_the_sweep_deleted_it(self) -> None:
+        self.leased(60)
+        self.sims.devices.clear()
+        self.clock.advance(60)
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.deleted(), self.store.read(), self.records()), ([], LeaseReading((), ()), []))
+
+    def test_a_lease_that_is_live_is_not_cleared_though_its_device_is_not_listed(self) -> None:
+        self.leased(60)
+        self.sims.devices.clear()
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual(len(self.store.read().held), 1)
+
+    def test_a_lease_whose_device_is_still_listed_is_not_cleared_so_the_deletion_that_failed_is_tried_again(self) -> None:
+        _, device, _ = self.leased(60)
+        self.clock.advance(60)
+        self.sims.deletion_failures[device.name] = Failure("exit status 1", False)
+        self.assertEqual(self.sweep().code, protocol.EXIT_SWEEP + protocol.STEP_DELETIONS)
+        self.assertEqual(len(self.store.read().held), 1)
+        self.sims.deletion_failures.clear()
+        self.assertEqual(self.sweep().code, 0)
+        self.assertEqual((self.sims.devices, self.store.read()), ([], LeaseReading((), ())))
+
+    def test_a_lease_is_cleared_only_when_it_is_still_the_record_the_sweep_read(self) -> None:
+        _, device, _ = self.leased(60)
+        self.clock.advance(60)
+        real = self.store.clear
+
+        def changed_then_cleared(lease: Lease) -> bool:
+            with open(self.lease_path(device.name), "w", encoding="utf-8") as handle:
+                handle.write(json.dumps({**dataclasses.asdict(lease), "deadline": lease.deadline + 1}))
+            return real(lease)
+
+        with mock.patch.object(self.store, "clear", changed_then_cleared):
+            outcome = self.sweep()
+        self.assertEqual(outcome.code, protocol.EXIT_SWEEP + protocol.STEP_REMOVALS)
+        self.assertTrue(os.path.exists(self.lease_path(device.name)))
+        (line,) = self.notes()
+        self.assertEqual(line["event"], Docs.event("or a lease's"))
+        self.assertIn(device.name, line["detail"])
+
+    # The order of its reads -------------------------------------------------------------------
+
+    def test_the_records_are_read_then_the_leases_then_the_listing_and_then_the_time(self) -> None:
+        self.leased(CAP)
+        events: List[str] = []
+        real_scan, real_read, real_now = TicketStore.scan, self.store.read, self.clock.now
+
+        def scan(store: TicketStore) -> Any:
+            events.append("records")
+            return real_scan(store)
+
+        def read() -> LeaseReading:
+            events.append("leases")
+            return real_read()
+
+        def now() -> int:
+            events.append("time")
+            return real_now()
+
+        self.sims.during_list = lambda: events.append("listing")
+        with mock.patch.object(TicketStore, "scan", scan), mock.patch.object(self.store, "read", read), mock.patch.object(
+            self.clock, "now", now
+        ):
+            self.sweep()
+        start = events.index("records")
+        self.assertEqual(events[start : start + 4], ["records", "leases", "listing", "time"])
 
 
 if __name__ == "__main__":
