@@ -27,6 +27,7 @@ import os
 import pwd
 import sys
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable, Mapping, NoReturn, Optional, Sequence, TextIO, Tuple
 
 from broker import protocol
@@ -209,7 +210,7 @@ def _dispatch(
         return 0
     session = environment.session or str(os.getppid())
     handoff = Handoff(environ, kit.scratch)
-    sweep_started = lambda: kit.starter.start(root, environ)  # noqa: E731
+    sweep_started = partial(kit.starter.start, root, environ)
     return _run(root, request.command, _working_directory(environ), session, err, machine, clock, handoff, sweep_started)
 
 
