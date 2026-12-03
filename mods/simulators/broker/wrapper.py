@@ -43,8 +43,12 @@ def argv(
     kill_grace_seconds: int,
     command: Sequence[str],
     python: str = sys.executable,
+    limit_line: str = protocol.LINE_RUN_LIMIT,
 ) -> List[str]:
-    """The command line that starts the wrapper for `command`; a limit of 0 sets no limit."""
+    """The command line that starts the wrapper for `command`; a limit of 0 sets no limit.
+
+    `limit_line` is what the wrapper says on stderr when the command runs over the limit, with `{limit}` in it.
+    """
     return [
         python,
         "-I",
@@ -53,6 +57,7 @@ def argv(
         PACKAGE_PARENT,
         str(run_limit_seconds),
         str(kill_grace_seconds),
+        limit_line,
         *command,
     ]
 
@@ -78,9 +83,12 @@ def say(line: str) -> None:
 class Run:
     """One command under the wrapper: starts it, stops it at the limit, and says how it ended."""
 
-    def __init__(self, limit_seconds: int, grace_seconds: int, command: Sequence[str]) -> None:
+    def __init__(
+        self, limit_seconds: int, grace_seconds: int, command: Sequence[str], limit_line: str = protocol.LINE_RUN_LIMIT
+    ) -> None:
         self.limit_seconds = limit_seconds
         self.grace_seconds = grace_seconds
+        self.limit_line = limit_line
         self.command = list(command)
         self.proc: Optional["subprocess.Popen[bytes]"] = None
         self.pending: List[int] = []
@@ -135,7 +143,7 @@ class Run:
         while self.pending:
             self._kill_group(self.pending.pop(0))
         if not self._leader_exited(self.limit_seconds or None):
-            say(protocol.LINE_RUN_LIMIT.format(limit=self.limit_seconds))
+            say(self.limit_line.format(limit=self.limit_seconds))
             self._kill_group(signal.SIGTERM)
             self._leader_exited(self.grace_seconds)
             self._kill_group(signal.SIGKILL)
@@ -145,9 +153,9 @@ class Run:
 
 
 def main(arguments: Sequence[str]) -> None:
-    """Runs the command in `arguments`: the limit, the grace period, then the command's words."""
+    """Runs the command in `arguments`: the limit, the grace period, the line for the limit, then the command."""
     limit_seconds, grace_seconds = int(arguments[0]), int(arguments[1])
-    code = Run(limit_seconds, grace_seconds, arguments[2:]).run()
+    code = Run(limit_seconds, grace_seconds, arguments[3:], arguments[2]).run()
     # The command is gone, so a signal still on its way has nothing left to stop. Ignoring it keeps
     # it from killing this process during interpreter shutdown, which would replace the command's
     # status with 128+N.

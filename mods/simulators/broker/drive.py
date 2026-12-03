@@ -1,5 +1,8 @@
 """The drive verbs: the lease a startup makes, a renewal and an end.
 
+The lease of an attach, which leases a device that was there before, is made by the attach verb; a renewal and
+an end change a lease whichever made it, and what the sweep does at its end is its disposition's.
+
 A drive's device is made by the command of `drive start`, which the dispatcher runs as a metered run:
 it waits for a slot as an interactive run of kind `startup`, and the command makes the device under the
 name the ticket gives it. A command that succeeded leaves a device that must stay its session's while
@@ -79,14 +82,15 @@ class Drive:
     def end(self, name: str, sweep: Callable[[str], int]) -> None:
         """Makes the lease `name` due and runs `sweep` for its device, which returns its exit status.
 
-        The end is made when the lease's record is gone afterwards, whoever cleared it: a sweep that
-        ran another device's deletion and failed it has not failed this one. A lease that stays is
-        due, so no renewal can revive it and the next sweep carries out its end.
+        The end is made when no lease is left afterwards, whoever carried it out: the record is gone, or it
+        is a release record, into which the sweep turns the lease of an attach and which holds nothing of
+        the session. A sweep that ran another device's deletion and failed it has not failed this one. A
+        lease that stays is due, so no renewal can revive it and the next sweep carries out its end.
         """
         if self._leases.mark_due(name) is None:
             raise LeaseNotLive(name)
         code = sweep(name)
-        if self._leases.has(name):
+        if self._leases.holds(name):
             raise NotEnded(name, self._why_it_stays(code))
 
     @staticmethod

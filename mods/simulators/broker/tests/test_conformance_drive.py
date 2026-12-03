@@ -9,14 +9,15 @@ drives it, and `NegativeControlTest` shows that a change to the file is found. A
 
 - `DriveVerbsCase`: the rows of "Verbs": the run a `drive start` makes of its command and the status it
   exits with, the wait of `drive end`, and the slot that neither `drive renew` nor `drive end` waits for.
-- `RefusedStartCase`: what a `drive start` does on a state root whose configuration is missing or does not
-  name the lease cap, and what a `drive renew` and a `drive end` do there.
+- `RefusedStartCase`: what a `drive start` and a `drive attach` do on a state root whose configuration is missing
+  or does not name the lease cap, and what a `drive renew` and a `drive end` do there.
 - `LeaseMadeCase`: what a `drive start` leaves: the lease, when it is made and whose fields it has, who
   owns the device until it is, and what a command that failed leaves.
 - `RenewAndEndCase`: what `drive renew` and `drive end` do to a lease, and what each does with one that is
   not live, or none.
 - `LinesCase`: the lines the verbs print on stdout and on stderr, and the codes they exit with.
-- `SweepStartsCase`: which verbs start a sweep, and when.
+- `SweepStartsCase`: which verbs start a sweep, and when, a `drive attach` included. The rest of what the file says
+  of that verb is in `test_conformance_attach_verb`.
 - `OutputOrderCase`: the command's own output comes before the lines of a `drive start`, which takes a
   real client and so a process of its own.
 """
@@ -41,6 +42,7 @@ from broker.tests.support import stop_process, wait_for_the_sweeps_of
 from broker.tests.test_conformance import Docs
 from broker.tests.test_conformance_sweep import pattern_of, reason_with
 from broker.tests.test_dispatcher import ON_MACOS
+from broker.tests.test_dispatcher_attach import NAME, UDID
 from broker.tests.test_dispatcher_drive import CAP, ConfiguredCase, DriveVerbCase
 from broker.tests.test_drive_process import DriveProcessCase
 
@@ -156,6 +158,19 @@ class RefusedStartCase(DriveVerbCase):
                 status, mark = self.start_on(settings)
                 self.assertEqual(status, Docs.client_exit_code("does not name the lease cap"))
                 self.assertEqual((os.path.exists(mark), self.clock.sleeps, self.starter.starts), (False, [], []))
+                self.assertFalse(os.path.exists(self.tickets_directory()), "a ticket was made")
+
+    def test_a_drive_attach_is_refused_on_such_a_root_in_the_same_way_before_it_waits_for_anything(self) -> None:
+        self.sims.add(Device(protocol.TOOL_SIMCTL, NAME, (UDID,), protocol.STATE_SHUTDOWN))
+        self.hold_every_slot()  # an attach that waited for a slot would sleep until its timeout
+        for what, settings in self.refused_roots():
+            with self.subTest(what):
+                if settings is not None:
+                    self.write_configuration(settings)
+                self.forget_output()
+                self.assertEqual(self.main("drive", "attach", UDID), Docs.client_exit_code("does not name the lease cap"))
+                self.assertEqual((self.err_lines(), self.out.getvalue(), self.held()), ([self.line()], "", ()))
+                self.assertEqual((self.clock.sleeps, self.starter.starts, self.sims.calls), ([], [], []))
                 self.assertFalse(os.path.exists(self.tickets_directory()), "a ticket was made")
 
     def test_neither_a_drive_renew_nor_a_drive_end_is_refused_for_it(self) -> None:
@@ -299,7 +314,7 @@ class RenewAndEndCase(DriveCase):
         self.assertEqual(self.main("drive", "end", second.name), 0)  # the end's own sweep gets to this one first
         self.assertEqual(
             [(line["device"], line["reason"]) for line in self.deletion_log()],
-            [(first.name, reason_with("past its deadline")), (second.name, reason_with("drive end"))],
+            [(first.name, reason_with("lease past its deadline")), (second.name, reason_with("drive end"))],
         )
 
     def test_a_lease_that_an_end_left_stays_due_and_no_renewal_revives_it_and_the_next_sweep_carries_out_its_end(self) -> None:
@@ -421,6 +436,54 @@ class SweepStartsCase(DriveCase):
         self.kit = DeviceKit(scratch=Scratch(self.scratch_parent), tools=(self.sims,), starter=Marking(self.out, self.err))
         self.assertEqual(self.main("drive", "start", "--", *self.python(programs.LEAVE_A_MARK, "ran", mark)), 0)
         self.assertEqual((before_the_command, os.path.exists(mark)), ([False], True))
+
+    def a_simulator_that_is(self, state: str) -> None:
+        self.sims.add(Device(protocol.TOOL_SIMCTL, NAME, (UDID,), state))
+
+    def test_a_drive_attach_of_a_simulator_that_is_booted_starts_one_after_its_first_attempt_and_before_its_lines(self) -> None:
+        self.a_simulator_that_is(protocol.STATE_BOOTED)
+        self.assertEqual(self.main("drive", "attach", UDID), 0)
+        (start,) = self.starter.starts
+        self.assertEqual(start.out, "")
+        self.assertNotEqual(self.out.getvalue(), "")
+
+    @ON_MACOS
+    def test_a_drive_attach_of_one_that_is_not_booted_starts_one_too_whether_or_not_the_attempt_takes_a_slot(self) -> None:
+        self.a_simulator_that_is(protocol.STATE_SHUTDOWN)
+        self.assertEqual(self.main("drive", "attach", UDID), 0)
+        (start,) = self.starter.starts
+        self.assertEqual(start.out, "")
+
+    def holder_of_the_simulator(self, seconds: int) -> None:
+        """A lease of another session on the simulator, which runs `seconds` from now."""
+        held = Lease(UDID, "a" * 12, "holder", "/work", ("/usr/bin/true",), self.clock.now() + seconds, protocol.DISPOSITION_SHUTDOWN)
+        self.store().write(held)
+
+    def test_a_drive_attach_that_waits_for_a_lease_that_is_live_starts_no_other(self) -> None:
+        self.a_simulator_that_is(protocol.STATE_BOOTED)
+        self.holder_of_the_simulator(100)
+
+        def the_holder_ends_it_at_the_third_sleep(sleeps: int) -> None:
+            if sleeps == 3:
+                self.assertEqual(self.main("drive", "end", UDID), 0)
+
+        self.clock.on_sleep = the_holder_ends_it_at_the_third_sleep
+        self.assertEqual(self.main("drive", "attach", UDID), 0)
+        self.assertEqual(len(self.starter.starts), 1)
+
+    def test_a_drive_attach_starts_another_after_each_later_attempt_that_finds_the_lease_it_waits_for_past_its_deadline(
+        self,
+    ) -> None:
+        self.a_simulator_that_is(protocol.STATE_BOOTED)
+        self.holder_of_the_simulator(-5)
+
+        def sweep_at_the_fourth_sleep(sleeps: int) -> None:
+            if sleeps == 4:
+                self.assertEqual(self.main("sweep"), 0)  # a sweep carries out the end of the lease
+
+        self.clock.on_sleep = sweep_at_the_fourth_sleep
+        self.assertEqual(self.main("drive", "attach", UDID), 0)
+        self.assertEqual(len(self.starter.starts), 4)  # that of the first attempt, and one for each of the next three
 
     def test_a_drive_renew_starts_one_after_its_output(self) -> None:
         device = self.leased_run()

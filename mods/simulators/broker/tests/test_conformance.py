@@ -19,6 +19,8 @@ carries over from `sim-lock.sh`.
   the real client and wrapper on macOS and reads what the command was handed.
 - The sweep's cases are in `test_conformance_sweep`, which reads the same two files through `Docs`.
   The leases' cases are in `test_conformance_leases` and the drive verbs' in `test_conformance_drive`.
+  The lease of a shutdown, its release record and the move to version 3 have `test_conformance_attach` and
+  `test_conformance_shutdown`, and `drive attach` has `test_conformance_attach_verb`.
 
 The unmeasurable-idle fallback is decided and final (pango PR #546, 68e6e8af). Its case carries no
 provisional marker, and the file's own text is checked for none.
@@ -312,6 +314,16 @@ class Docs:
         return int(Docs.sweep_match(r"deletion after (\d+) seconds").group(1))
 
     @staticmethod
+    def shutdown_seconds() -> int:
+        """The seconds a shutdown is given."""
+        return int(Docs.sweep_match(r"a shutdown after (\d+) seconds").group(1))
+
+    @staticmethod
+    def shutdown_command() -> List[str]:
+        """The words of the command that shuts down a simulator."""
+        return Docs.sweep_match(r"shut down by `([^`]+)` with the identifier").group(1).split()
+
+    @staticmethod
     def sweep_commands() -> Tuple[List[str], List[str], List[str]]:
         """The words of the commands that list the simulators, list the processes and delete a simulator."""
         listing = Docs.sweep_match(r"`(xcrun simctl [^`]+)` lists the simulators, and `(ps [^`]+)` lists the processes")
@@ -376,12 +388,122 @@ class Docs:
         raise AssertionError("the state root's paths have none for the leases")
 
     @staticmethod
-    def lease_example() -> Dict[str, Any]:
-        """The record the file gives as an example of a lease."""
+    def lease_examples() -> List[Dict[str, Any]]:
+        """The records the file gives as examples of a lease, one to a line: a drive's, an attach's and the release
+        record that the attach's becomes."""
         found = re.search(r"```json\n(.*?)\n```", section(CLIENT_TEXT, Docs.LEASE), re.DOTALL)
         assert found is not None, "the lease has no example"
-        example: Dict[str, Any] = json.loads(found.group(1))
-        return example
+        return [json.loads(line) for line in found.group(1).splitlines()]
+
+    @staticmethod
+    def lease_example() -> Dict[str, Any]:
+        """The record the file gives as an example of a lease of a drive, the first of its examples."""
+        return Docs.lease_examples()[0]
+
+    @staticmethod
+    def lease_fields(disposition: str) -> List[str]:
+        """The fields the lease's table gives a lease of `disposition`, in its order: every field the table lists, but
+        those that it says are only for a lease of another disposition."""
+        found: List[str] = []
+        for row in tables(section(CLIENT_TEXT, Docs.LEASE))[0]:
+            only = re.match(r"only for a lease whose `disposition` is `(\w+)`", flat(row[1]))
+            if only is None or only.group(1) == disposition:
+                found.extend(spans(row[0]))
+        return found
+
+    @staticmethod
+    def added_lease_field() -> str:
+        """The field that the version section says a lease of the added disposition has, and version 2's has not."""
+        found = re.search(
+            r"has one field more than a lease of version 2 has, `(\w+)`", flat(section(CLIENT_TEXT, "Version"))
+        )
+        assert found is not None, "the version's section does not name the field a lease of version 3 has more"
+        return found.group(1)
+
+    @staticmethod
+    def version_event() -> str:
+        """The event of the sweep log that the version section says version 3 added."""
+        found = re.search(r"The sweep log also gets the event `([^`]+)`", flat(section(CLIENT_TEXT, "Version")))
+        assert found is not None, "the version's section does not name the event of the sweep log that version 3 added"
+        return found.group(1)
+
+    @staticmethod
+    def boot_time_keys() -> Tuple[str, str]:
+        """The fields of a simulator's listing entry that the sweep's section says its boot time is the text of: the
+        first, and the one that it is when the entry has no such text."""
+        found = Docs.sweep_match(
+            r"The boot time of a simulator is the text of `(\w+)` in its entry of the listing or, when the entry has "
+            r"no such text, of `(\w+)`, as the listing wrote it"
+        )
+        return found.group(1), found.group(2)
+
+    ATTACH = "Attaching a device"
+
+    @staticmethod
+    def attach_text() -> str:
+        """The prose of the attach's section, on one line."""
+        return flat(section(CLIENT_TEXT, Docs.ATTACH))
+
+    @staticmethod
+    def attach_match(pattern: str) -> "re.Match[str]":
+        """The match of `pattern` in the attach's section, on one line."""
+        found = re.search(pattern, Docs.attach_text())
+        assert found is not None, f"the attach's section has nothing like {pattern!r}"
+        return found
+
+    @staticmethod
+    def attach_refusal(phrase: str) -> str:
+        """The text of the row of the attach's refusals whose "When" cell holds `phrase`, with its `{name}`s left in."""
+        for row in first_table(section(CLIENT_TEXT, Docs.ATTACH), 5):
+            if phrase in row[0]:
+                return span_of(row[1])
+        raise AssertionError(f"the attach's refusals have none for {phrase!r}")
+
+    @staticmethod
+    def attach_run() -> Tuple[str, str]:
+        """The class and the kind of the run that an attach is, as the attach's section gives them."""
+        found = Docs.attach_match(r"An attach waits as an? (\w+) run of kind `(\w+)`")
+        return found.group(1), found.group(2)
+
+    @staticmethod
+    def attach_boot_command() -> str:
+        """The command of an attach's ticket, with `{identifier}` where the simulator's identifier goes."""
+        return Docs.attach_match(r"whose command is `([^`]+)`").group(1)
+
+    @staticmethod
+    def attach_boot_seconds() -> int:
+        """The seconds a boot may run under the wrapper."""
+        return int(Docs.attach_match(r"for no longer than (\d+) seconds").group(1))
+
+    @staticmethod
+    def attach_bound_seconds() -> int:
+        """The seconds after the deadline of the lease that holds the simulator that an attach waits."""
+        return int(Docs.attach_match(r"The bound is one sweep, (\d+) seconds, after").group(1))
+
+    @staticmethod
+    def attach_timeout_seconds() -> int:
+        """The seconds an attach waits for a simulator that a ticket is booting."""
+        return int(Docs.attach_match(r"until the timeout of (\d+) seconds").group(1))
+
+    @staticmethod
+    def attach_disposition() -> str:
+        """The disposition the attach's section says the lease of an attach has."""
+        return Docs.attach_match(r"its `disposition` is `(\w+)`, and its deadline").group(1)
+
+    @staticmethod
+    def attach_slot_rule() -> Tuple[str, bool, bool]:
+        """The state of a simulator that needs no slot, and what the ticket's `needs_slot` is for it and for any other."""
+        found = Docs.attach_match(
+            r"`needs_slot` is `(\w+)` when the listing shows the simulator `(\w+)`, and `(\w+)` when it shows it in "
+            r"any other state"
+        )
+        truth = {"true": True, "false": False}
+        return found.group(2), truth[found.group(1)], truth[found.group(3)]
+
+    @staticmethod
+    def release_seconds() -> int:
+        """The seconds a release record runs from the time the lease lock is held, as the leases' section gives them."""
+        return int(Docs.lease_match(r"its deadline is (\d+) seconds from the time the lock is held").group(1))
 
     @staticmethod
     def verb_row(verb: str) -> List[str]:
@@ -635,8 +757,14 @@ LOCK_CHANGES = (
 )
 
 CLIENT_CHANGES = (
-    ("the version", "The protocol's version is 2.", "The protocol's version is 3.", "the version"),
+    ("the version", "The protocol's version is 3.", "The protocol's version is 4.", "the version"),
     ("the setting version 2 added", "the configuration has the setting `lease_cap_seconds`", "the configuration has the setting `lease_cap`", "changed in version 2"),
+    ("the value version 3 added", "a lease's `disposition` may be `shutdown`, which version 2's may not,", "a lease's `disposition` may be `erase`, which version 2's may not,", "changed in version 3"),
+    ("whether a value added to a field of a lease is a breaking change", "So is a value added to a field of a lease", "So is no value added to a field of a lease", "a value added to a field of a lease is a breaking change"),
+    ("what a lease of the added disposition that no session holds is kept as", "is kept as a release record (see", "is kept as a lease record (see", "kept as a release record"),
+    ("why the change of version 3 is a breaking one", "breaking change, since a client of version 2 reads such a lease as a record that cannot be read as a", "addition, since a client of version 2 reads such a lease as a record that cannot be read as a", "that is a breaking change, since a client of version 2 reads such a lease"),
+    ("whether version 3 needs a migration", "a record of version 2 is a record of version 3", "a record of version 2 is no record of version 3", "so there is no migration"),
+    ("what the drain of version 3 is", "a client of version 2 lists the record among the unreadable records", "a client of version 2 lists the record among the leases", "lists the record among the unreadable records"),
     ("a path that joined version 1", "`state/tickets` and `state/history.json`, which the queue keeps", "`state/tickets` and `state/runs.json`, which the queue keeps", "joined in version 1"),
     ("a path lost from those that joined version 1", "`state/tickets` and `state/history.json`, which", "`state/tickets`, which", "joined in version 1"),
     ("an exit code", "| 64 |", "| 65 |", "EXIT_USAGE"),
@@ -691,7 +819,8 @@ CLIENT_CHANGES = (
     ("a holder", "or `sim-lock.sh` for any other slot that is held", "or `script` for any other slot that is held", "status holder"),
     ("a field of a queued ticket", "| `place` |", "| `rank` |", "status queued ticket"),
     ("the field that marks a late holder", "| `overdue` |", "| `late` |", "status queued ticket"),
-    ("the place of a ticket that is passed over", "or `null` for a ticket that is passed over |", "or `0` for a ticket that is passed over |", "status queued place"),
+    ("the place of a ticket in no place", "or `null` for a ticket that is in no place of it:", "or `0` for a ticket that is in no place of it:", "status queued place"),
+    ("the estimate of a ticket in no place", "or `null` for no estimate, as for a ticket that is in no place |", "or `0` for no estimate, as for a ticket that is in no place |", "status queued estimate"),
     ("a field of an unreadable record", "| `alive` |", "| `held` |", "status unreadable record"),
     ("what the history is called among the unreadable", "or `state/history.json` for the history", "or `history.json` for the history", "status unreadable id"),
     ("the fields of the load", "an object of `cpu_idle_percent` and `memory_free_percent`", "an object of `cpu_idle` and `memory_free_percent`", "status load"),
@@ -716,6 +845,24 @@ CLIENT_CHANGES = (
     ("the reason when the first waits", "and the first waits: {reason}`", "and the first waits {reason}`", "reason behind the first"),
     ("the reason of the first ticket", "`its next poll decides`", "`its next poll will decide`", "reason next poll"),
     ("the reason of a ticket that is passed over", "so it is passed over`", "so it is skipped`", "reason passed over"),
+    ("the reason of a ticket for a device a lease keeps", "`the device is held by session {session} until {deadline}`", "`the device is kept by session {session} until {deadline}`", "reason device held"),
+    ("the reason of a ticket for a device that is being started", "`the device is held by session {session}, which is booting it`", "`the device is held by session {session}, which starts it`", "reason device booting"),
+    ("the reason of a ticket for a device whose lease has ended", "`the lease on the device has ended, and a sweep has not carried out its end`", "`the lease on the device has ended`", "reason device ended"),
+    ("the line of a ticket in no place", "`sim-lock: waiting: {reason}`", "`sim-lock: waits: {reason}`", "line unplaced waiting"),
+    ("the line of the ticket in no place", "`sim-lock: ticket {id}: no place in the queue while the device is held`", "`sim-lock: ticket {id}: no place in the queue`", "line unplaced ticket"),
+    ("a ticket waits for the device it names", "waits for the device as well as for its place", "waits for the device but not for its place", "a ticket waits for the device it names"),
+    ("a ticket that needs no slot waits for none", "`needs_slot` is `false` waits for no slot", "`needs_slot` is `false` waits for a slot", "a ticket that needs no slot waits for none"),
+    ("what a lease holds its device until", "and until a sweep has carried out the end of the lease", "and no longer", "a lease holds its device until a sweep has carried out its end"),
+    ("what a ticket that starts a device holds", "while a ticket that has its slot and names the", "while a ticket that names the", "a ticket with its slot that names a device is starting it"),
+    ("when a release record holds its device", "and from its deadline, until a sweep has shut the device down, by a release record", "and by a release record until a sweep has shut the device down", "a release record holds its device from its deadline"),
+    ("what a release record that is live holds", "holds nothing, since the next attach takes it", "holds the device, since the next attach takes it", "a release record whose deadline has not come holds nothing"),
+    ("where a ticket for a held device is", "is in no place of the order, as one that is passed over", "is first in the order, as one that is passed over is not", "a ticket for a held device is in no place of the order"),
+    ("what a ticket for a held device waits for", "it waits for the holder alone, so no check of a slot, of the settle time or of the CPU is made for it,", "it waits for the holder and for a slot, so every check is made for it,", "it waits for the holder alone"),
+    ("how the other tickets are placed", "every other ticket is placed, estimated and admitted as if it were not there", "every other ticket is placed, estimated and admitted behind it", "every other ticket is placed as if it were not there"),
+    ("what a ticket for a held device keeps", "It keeps what its arrival gives it, so it is in the order again", "It loses what its arrival gives it, so it is in the order again", "it keeps what its arrival gives it"),
+    ("when a ticket that needs no slot is cleared", "and is cleared at its first poll with its device free, whatever the slots, the settle time and the", "and is cleared at its first poll with its device free and a slot free, the settle time and the", "a ticket that needs no slot is cleared"),
+    ("what a cleared ticket takes", "it takes no slot, and no grant, history, last start or owner record is written for it", "it takes no slot, and a grant is written for it", "a cleared ticket takes and writes nothing of a grant"),
+    ("where the tickets in no place are listed", "lists the tickets that are in no place after those that are, the oldest first", "lists the tickets that are in no place before those that are, the oldest first", "the status lists the tickets in no place after the others"),
     ("the ignored line", "`sim-lock: ignoring {names}:", "`sim-lock: ignoring {names} :", "line ignored"),
     ("the notice", "the broker's own defaults apply", "the broker's defaults apply", "line unconfigured"),
     ("the ticket line", "`sim-lock: ticket {id}: place {place}, {estimate}`", "`sim-lock: ticket {id}: at {place}, {estimate}`", "line ticket"),
@@ -761,12 +908,26 @@ CLIENT_CHANGES = (
     ("the option that names an emulator's device", "and has `-avd` and then the device's name", "and has `-name` and then the device's name", "emulator command"),
     ("the lines the deletion log keeps", "the latest 1000 lines", "the latest 500 lines", "deletion log kept"),
     ("a field of the deletion log", "| `action` |", "| `kind` |", "deletion log fields"),
-    ("a result of a deletion", "`deleted`, `failed` or `timed out`", "`deleted`, `failed` or `timeout`", "deletion log field 'result'"),
+    ("a result of a deletion", "`deleted`, `failed`, `timed out` or `shut down`", "`deleted`, `failed`, `timeout` or `shut down`", "deletion log field 'result'"),
+    ("the result of a shutdown", "`deleted`, `failed`, `timed out` or `shut down`", "`deleted`, `failed`, `timed out` or `shutdown`", "deletion log field 'result'"),
+    ("the actions of the deletion log", "| `action` | `delete` or `shutdown` |", "| `action` | `delete` |", "deletion log field 'action'"),
     ("a tool of a deletion", "`simctl` for a simulator, `emulator` for an emulator", "`simctl` for a simulator, `avd` for an emulator", "deletion log field 'tool'"),
     ("when a deletion's detail is null", "and `null` for one that did", "and empty for one that did", "detail does not say"),
+    ("the results of a line of the action delete", "has the result `deleted`, `failed` or `timed out`.", "has the result `deleted` or `failed`.", "a line of the action delete has the result deleted, failed or timed out"),
+    ("the results of a line of the action shutdown", "has the result `shut down`, `failed` or `timed out`, and the tool `simctl`.", "has the result `shut down` or `failed`, and the tool `simctl`.", "a line of the action shutdown has the result shut down, failed or timed out"),
+    ("the tool of a line of the action shutdown", "and the tool `simctl`.", "and the tool `emulator`.", "and the tool simctl"),
     ("a reason of a deletion", "| `dead ticket` |", "| `dead run` |", "deletion reasons"),
+    ("the reason of a shutdown", "| `release past its deadline` |", "| `release expired` |", "deletion reasons"),
+    ("when a shutdown is given the reason of a release record", "the device was listed `Booted`, and the release record that kept it", "the device was listed `Shutdown`, and the release record that kept it", "is not given when"),
     ("the reason of a retry", "| `retry` |", "| `again` |", "deletion reasons"),
+    ("when a deletion or a shutdown is a retry", "the latest line of the log of the same action for the device", "the latest line of the log for the device", "is not given when"),
+    ("which reasons are those of a deletion", "`delete`, and `release past its deadline` is that of a line of the action `shutdown`.", "`delete`, and `release past its deadline` is that of a line of the action `delete`.", "the reasons of a line of each action"),
+    ("the reason of a retry, whatever the action", "`retry` is the", "`retry` is no", "the reasons of a line of each action"),
     ("a line of the deletion log's example", "\"reason\": \"retry\"", "\"reason\": \"retried\"", "deletion log example"),
+    ("the result of a shutdown in the deletion log's example", "\"result\": \"shut down\", \"tool\": \"simctl\", \"device\": \"my-device\"", "\"result\": \"deleted\", \"tool\": \"simctl\", \"device\": \"my-device\"", "is not one of the action 'shutdown'"),
+    ("the tool of a shutdown in the deletion log's example", "\"result\": \"timed out\", \"tool\": \"simctl\", \"device\": \"my-other-device\"", "\"result\": \"timed out\", \"tool\": \"emulator\", \"device\": \"my-other-device\"", "a shutdown is of a simulator"),
+    ("the detail of a shutdown that ended well in the deletion log's example", "\"device\": \"my-other-device\", \"reason\": \"retry\", \"detail\": null", "\"device\": \"my-other-device\", \"reason\": \"retry\", \"detail\": \"\"", "its detail is null only for a deletion or a shutdown that ended well"),
+    ("the reason of a shutdown in the deletion log's example", "\"device\": \"my-device\", \"reason\": \"release past its deadline\"", "\"device\": \"my-device\", \"reason\": \"dead ticket\"", "is not one of the action 'shutdown'"),
     ("the lines the sweep log keeps", "the latest 200 lines", "the latest 100 lines", "sweep log kept"),
     ("a field of the sweep log", "| `event` |", "| `kind` |", "sweep log fields"),
     ("an event of the sweep log", "| `sweep started` |", "| `sweep begun` |", "sweep events"),
@@ -786,7 +947,26 @@ CLIENT_CHANGES = (
     ("how many leases a device is given", "A device is given one lease", "A device is given two leases", "a device has one lease"),
     ("a record that cannot be read as a lease", "and no change touches a record", "and a change may touch a record", "a record that cannot be read is changed by no client"),
     ("a field of a lease", "| `deadline` |", "| `expires` |", "lease fields"),
-    ("the disposition of a lease", "once the lease is not live: `delete` |", "once the lease is not live: `shutdown` |", "the lease field 'disposition'"),
+    ("the dispositions of a lease", "once the lease is not live: `delete` or `shutdown` |", "once the lease is not live: `delete` |", "the lease field 'disposition'"),
+    ("the second disposition of a lease", "is not live: `delete` or `shutdown` |", "is not live: `delete` or `erase` |", "the lease field 'disposition'"),
+    ("what names the device of a lease of the shutdown disposition", "and the identifier the simulator tool lists the device by for one whose disposition is `shutdown`", "and its name for one whose disposition is `shutdown`", "does not say what names a device"),
+    ("what names the device of a lease of the delete disposition", "the device's name for a lease whose disposition is `delete`", "the device's identifier for a lease whose disposition is `delete`", "does not say what names a device"),
+    ("a release record in the example", "\"ticket\": \"\", \"session\": \"\", \"cwd\": \"\", \"command\": []", "\"ticket\": \"b81c4e6a09d3\", \"session\": \"6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f\", \"cwd\": \"/work/app\", \"command\": [\"x\"]", "shows no release record"),
+    ("a release record that no session holds in the example", "\"ticket\": \"\", \"session\": \"\"", "\"ticket\": \"b81c4e6a09d3\", \"session\": \"\"", "not all empty or all given"),
+    ("the device of the lease of a shutdown in the example", "{\"device\": \"3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64\", \"ticket\": \"b81c4e6a09d3\"", "{\"device\": \"claude-sim-b81c4e6a09d3\", \"ticket\": \"b81c4e6a09d3\"", "its device bears the prefix"),
+    ("how long a release record runs", "and its deadline is 1800 seconds from the time the lock", "and its deadline is 3600 seconds from the time the lock", "release"),
+    ("what a lease of the shutdown disposition keeps", "keeps a device that is not the broker's to delete", "keeps a device that is the broker's to delete", "keeps a device that is not the broker's to delete"),
+    ("what a lease of the shutdown disposition is when it is not live", "it is not cleared but released", "it is cleared but not released", "is released, not cleared"),
+    ("when a lease is released", "it is still the record that was read, into a release record.", "it is still the record that was read, into a lease record.", "is released, not cleared"),
+    ("what a release record is", "A release record is a lease of the same", "A release record is a lease of another", "a release record is a lease of the same device that no session holds"),
+    ("the fields of a release record", "its `ticket`, `session` and `cwd` are empty strings", "its `ticket` and `session` are empty strings", "empty fields"),
+    ("the command of a release record", "its `command` is an", "its `command` is a", "an empty command"),
+    ("what a client does with a live release record", "takes the record over, with the lock held, replacing it whole", "takes the record over, replacing it in place", "takes it over whole"),
+    ("whether the device of a release record needs a start", "the device needs no", "the device needs a", "the device needs no start"),
+    ("whether a release record that is not live is taken over", "A release record that is not live is not taken over", "A release record that is not live is taken over", "a release record that is not live is not taken over"),
+    ("why a release record that is not live is not taken over", "so that a take-over and a shutdown never meet", "so that a take-over and a shutdown may meet", "a take-over and a shutdown never meet"),
+    ("whether a lease that a session holds is taken over", "A lease that a session holds is not taken over either, live or not", "A lease that a session holds is taken over, live or not", "a lease that a session holds is not taken over"),
+    ("whether a release record is a lease to renew", "A release record is no lease to renew or to end", "A release record is a lease to renew or to end", "a release record is no lease to renew or to end"),
     ("a key of the example of a lease", "\"cwd\": \"/work/app\", \"command\"", "\"dir\": \"/work/app\", \"command\"", "lease example"),
     ("the device of the example of a lease", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"9d41c7a2e0b5\"", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"b81c4e6a09d3\"", "lease example, line 1: its device"),
     ("what keeps a device from a sweep", ", and no lease that is live names it", "", "a lease that is live keeps a device"),
@@ -802,6 +982,32 @@ CLIENT_CHANGES = (
     ("what a lease is cleared by", "its record is removed with the lease lock held, if it is still", "its record is removed with the lease lock held, whether or not it is still", "a lease is cleared only when it is the record that was read"),
     ("what keeps a ticket from retirement", ", unless a lease that is live or one that cannot be read names it", "", "a ticket that a lease names is not retired"),
     ("which records are never cleared", "is never retired or cleared", "is never retired", "a record that cannot be read is never cleared"),
+    ("whether a lease of the shutdown disposition whose device is gone is cleared", "whose device is gone is cleared, as any lease", "whose device is gone is kept, as any lease", "whose device is gone is cleared, as any lease that is not live is"),
+    ("what a sweep does with the leases of attached devices", "and it deletes no such device.", "and it may delete such a device.", "deletes no such device"),
+    ("whether a sweep deletes the device of a lease of the shutdown disposition", "`shutdown` names, whatever it is called.", "`shutdown` names, if it is not called so.", "whatever it is called"),
+    ("what a listing that fails keeps the sweep from", "it deletes, shuts down or releases anything", "it deletes anything", "before it deletes, shuts down or releases anything"),
+    ("whether the end of a lease of the shutdown disposition is a deletion", "is no deletion.", "is a deletion.", "the end of a lease of the disposition shutdown is no deletion"),
+    ("what a lease of the shutdown disposition that is not live is released for", "its device is in the listing, whatever state the device is in", "its device is in the listing and is booted", "is released whatever state the device is in"),
+    ("what a release replaces a lease by", "replaces it by a release record, which keeps the device as it is", "clears it, which keeps the device as it is", "replaces it by a release record that keeps the device as it is"),
+    ("what a release that finds the lease changed counts as", "and counts the release among the records it did", "and counts the release among the deletions it did", "counted among the records not removed"),
+    ("when a release record has its device shut down", "has its device shut down when the listing shows the device", "has its device shut down whatever the listing shows of the device", "has its device shut down when the listing shows it booted"),
+    ("when the record of a shutdown is read again", "it reads the record again, with the lease lock held,", "it reads the record again, with no lock held,", "the record is read again, with the lock held, before the device is shut down"),
+    ("what a shutdown that finds the record changed counts as", "and counts the shutdown among the deletions that did not happen", "and counts the shutdown among the deletions that happened", "counts a shutdown that did not happen"),
+    ("what a shutdown that fails leaves", "leaves the device booted and the record in place, and the next sweep tries it again", "leaves the device booted and removes the record, and the next sweep ends it", "the next sweep tries it again"),
+    ("what a device in another state keeps", "is, is left with its record for the next sweep", "is, is cleared with its record", "keeps its record for the next sweep"),
+    ("which device a sweep shuts down", "A sweep shuts down no device but one that a release", "A sweep shuts down any device but one that a release", "shuts down no device but the one of a release record that is not live"),
+    ("which states of a simulator the sweep reads", "`Booted` and `Shutdown` only.", "`Booted` only.", "the sweep reads the states booted and shutdown only"),
+    ("the command that shuts down a simulator", "`xcrun simctl shutdown` with the identifier", "`xcrun simctl shut` with the identifier", "sweep shutdown"),
+    ("the target of a shutdown", "and no other target, though the tool", "and any other target, though the tool", "the shutdown names the device's identifier and no other target"),
+    ("whether an emulator is shut down", "an emulator is never shut down.", "an emulator is shut down by TERM.", "an emulator is never shut down"),
+    ("the time a shutdown is given", "and a shutdown after 60 seconds", "and a shutdown after 90 seconds", "sweep shutdown timeout"),
+    ("when a sweep lists again", "When a sweep has deleted a device or shut one down it lists again.", "When a sweep has deleted a device it lists again.", "a sweep that has deleted a device or shut one down lists again"),
+    ("when a release record is cleared", "is cleared in the same way when the latest listing shows its device", "is cleared in the same way when the latest listing shows no device", "is cleared when the latest listing shows its device shut down"),
+    ("what is logged in the deletion log", "or cleared. Each deletion and each", "or cleared. Each deletion and no", "each deletion and each shutdown is logged in the deletion log"),
+    ("what a deletion or a shutdown that did not happen is in the codes of a sweep", "when a deletion or a shutdown it meant to make", "when a deletion it meant to make", "a deletion or a shutdown that did not happen is the deletion step"),
+    ("what a lease that is not released is in the codes of a sweep", "or a lease it meant to release, is still there", "is still there", "a lease that is not released is a record that is still there"),
+    ("what a client of version 2 does with the device of a release record", "and never clears it.", "and clears it.", "leaves the device of such a record alone and never clears the record"),
+    ("what a client of version 2 does with the lines of the action shutdown", "reads the lines of the action it writes", "reads every line", "are an addition, which a client of version 2 passes over"),
     ("the reason of a lease", "| `lease past its deadline` |", "| `lease expired` |", "deletion reasons"),
     ("the reason of the end of a drive", "| `drive end` |", "| `drive ended` |", "deletion reasons"),
     ("the event of a lease that changed", "| `lease changed` |", "| `lease moved` |", "sweep events"),
@@ -813,8 +1019,8 @@ CLIENT_CHANGES = (
     ("the kind of the run a drive start makes", "interactive run of kind `startup`", "interactive run of kind `boot`", "the run of drive start"),
     ("the kind of the run the run verb makes", "as a batch run of kind `test`, runs the command", "as a batch run of kind `check`, runs the command", "the run of run"),
     ("how long a drive end waits for a sweep that is running", "waiting up to 60 seconds for a sweep that is running", "waiting up to 30 seconds for a sweep that is running", "drive end wait"),
-    ("the code of a lease that is not live", "| 89 |", "| 91 |", "EXIT_RECLAIMED"),
-    ("the code of a lease that a drive end left", "| 90 |", "| 91 |", "EXIT_NOT_ENDED"),
+    ("the code of a lease that is not live", "| 89 |", "| 95 |", "EXIT_RECLAIMED"),
+    ("the code of a lease that a drive end left", "| 90 |", "| 95 |", "EXIT_NOT_ENDED"),
     ("how long a drive end waited for the sweep lock, in its code", "no sweep took the sweep lock in 60 seconds", "no sweep took the sweep lock in 30 seconds", "drive end wait in its code"),
     ("a line of a drive start", "`device: {device}`, `scratch: {scratch}`", "`device: {device}`, `directory: {scratch}`", "stdout lines"),
     ("the order of the lines of a drive start", "`device: {device}`, `scratch: {scratch}`, `lease: {lease}`", "`scratch: {scratch}`, `device: {device}`, `lease: {lease}`", "stdout lines"),
@@ -852,7 +1058,7 @@ CLIENT_CHANGES = (
     ("whether a drive end starts a sweep after its own", "which starts none after it.", "which starts one after it.", "a drive end runs a sweep and starts none after it"),
     ("how the sweep of a drive end waits", "runs waits in the same way.", "runs does not wait.", "the sweep of a drive end waits for the lock as the sweep verb does"),
     ("the line of a drive start that finds the lease cap not named", "run configure first`", "run configurations first`", "line cap not named"),
-    ("the code of a drive start that finds the lease cap not named", "or a `drive start` found a state root whose configuration does not name the lease cap", "or a `drive start` found a state root whose configuration is odd", "a drive start that finds the lease cap not named"),
+    ("the code of a drive start that finds the lease cap not named", "or a `drive start` or a `drive attach` found a state root whose configuration does not name the lease cap", "or a `drive start` or a `drive attach` found a state root whose configuration is odd", "a drive start or a drive attach that finds the lease cap not named"),
     ("what the row of a drive start says of a root whose cap is not named", "it is refused first (see", "it is waited for (see", "is refused first when the cap is not named"),
     ("whether a drive start makes its lease on a root whose cap is not named", "and makes no lease there", "and makes its lease there", "a drive start is refused on a root whose configuration is missing or does not name the lease cap"),
     ("whether a drive renew and a drive end are refused for a cap that is not named", "Neither is refused for a configuration that does not name the lease cap", "Each is refused for a configuration that does not name the lease cap", "neither a drive renew nor a drive end is refused"),
@@ -877,6 +1083,102 @@ CLIENT_CHANGES = (
     ("when that sweep gets to the device", "once the end has made the lease due", "once the end has made the lease live", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
     ("what that sweep gives", "all the same. The sweep reads", "never. The sweep reads", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
     ("when the reason for the end of a drive is given", "and the sweep is the one that the end ran", "and the sweep is any sweep", "the deletion log's reason"),
+    ("the verb that attaches", "| `drive attach DEVICE` |", "| `drive adopt DEVICE` |", "verb"),
+    ("the run a drive attach makes", "as an interactive run of kind `startup`, takes a slot", "as a batch run of kind `startup`, takes a slot", "the run of drive attach"),
+    ("what the row of a drive attach says of a root whose cap is not named", "it is refused first (see \"Version\") |", "it is waited for (see \"Version\") |", "is refused first when the cap is not named"),
+    ("whether a drive attach is refused on a root whose cap is not named", "A `drive attach` is refused there in", "A `drive attach` is made there in", "a drive attach is refused on such a root in the same way"),
+    ("the code of an attach that was refused", "| 91 |", "| 95 |", "EXIT_ATTACH_REFUSED"),
+    ("the code of an attach that gave up", "| 92 |", "| 95 |", "EXIT_ATTACH_HELD"),
+    ("how long after a deadline the code of an attach that gave up says it waited", "one sweep (60 seconds) after the deadline", "one sweep (30 seconds) after the deadline", "attach wait in its code"),
+    ("whether a release record is a lease that a drive end left", "unless the record has become a release record", "even when the record has become a release record", "a release record is no lease that is left"),
+    ("what the row of the configuration code says of an attach", "or a `drive start` or a `drive attach` found a state root", "or a `drive start` found a state root", "a drive start or a drive attach that finds the lease cap not named"),
+    ("the line of the boot of an attach that ran over its limit", "the simulator is not leased, and is left as it is`", "the simulator is not leased, and is deleted`", "line boot limit"),
+    ("the lines of a drive attach", "`device: {device}`, `name: {name}`, `lease: {lease}` and `deadline: {deadline}`, in this order", "`device: {device}`, `lease: {lease}`, `name: {name}` and `deadline: {deadline}`, in this order", "stdout lines"),
+    ("what the device line of a drive attach is", "For a `drive attach`, `{device}` is the simulator's identifier, as", "For a `drive attach`, `{device}` is the simulator's name, as", "the device line is the simulator's identifier as the listing gives it"),
+    ("what the name line of a drive attach is", "simulator's name, and `{lease}` is its identifier too", "simulator's address, and `{lease}` is its identifier too", "the name line is the simulator's name"),
+    ("what the lease line of a drive attach is", "`{lease}` is its identifier too, which is the name that `drive renew` and", "`{lease}` is its name too, which is the name that `drive renew` and", "the lease line is its identifier too"),
+    ("where the output of a boot is", "What the boot command wrote comes before the lines.", "What the boot command wrote comes after the lines.", "what the boot command wrote comes before the lines"),
+    ("when a drive attach prints no line", "that gives up, or whose boot exits with another status prints no line.", "that gives up, or whose boot exits with another status prints its lines.", "a drive attach that is refused, gives up or whose boot failed prints no line"),
+    ("when a drive attach starts a sweep", "another after each later attempt that finds the lease it waits for past its deadline (see", "none after each later attempt that finds the lease it waits for past its deadline (see", "a drive attach starts one after its first attempt and after each later one"),
+    ("the disposition of the lease of an attach", "Its lease is one whose disposition is `shutdown` (see \"Leases\"), so", "Its lease is one whose disposition is `delete` (see \"Leases\"), so", "the lease of an attach is one of the shutdown disposition"),
+    ("whether the broker deletes an attached simulator", "the broker shuts the simulator down some time after the lease has ended, and never deletes it.", "the broker shuts the simulator down some time after the lease has ended, and then deletes it.", "the simulator is never deleted"),
+    ("what the device of an attach is", "`DEVICE` is the identifier of a simulator, in any letter case, or its name.", "`DEVICE` is the identifier of a simulator, in capitals, or its name.", "the device is an identifier in any letter case or a name"),
+    ("which simulator is taken first", "takes the simulator that has the identifier, or else", "takes the simulator that bears the name, or else", "the identifier is taken first"),
+    ("whether a simulator with the prefix is refused", "It refuses a simulator whose name has the prefix", "It takes a simulator whose name has the prefix", "a simulator with the prefix, a name two bear"),
+    ("what is done with a name that two simulators bear", "a name that two simulators bear, which it asks to be given as", "a name that two simulators bear, which it takes the first of as", "a simulator with the prefix, a name two bear"),
+    ("what is done with a device no simulator has", "a `DEVICE` that is neither the identifier nor the name of a simulator", "a `DEVICE` that is not the identifier of a simulator", "a simulator with the prefix, a name two bear"),
+    ("what a refusal does", "that does not come. A refusal leases nothing, exits with the code of \"Exit codes\" for an attach that is", "that does not come. A refusal leases a simulator, exits with the code of \"Exit codes\" for an attach that is", "a refusal leases nothing, exits with its code"),
+    ("when an attach looks the simulator up first", "The first look at the", "The second look at the", "the first look is made before a ticket or a sweep"),
+    ("how the identifiers of a refusal are joined", "name, in the order of the listing and joined by `, `, `{count}` is their number,", "name, in the order of the listing and joined by `; `, `{count}` is their number,", "the texts name a simulator as the listing gives it"),
+    ("what the argument of a refusal is", "`DEVICE` as it was given, and `{reason}` is what", "`DEVICE` as it was resolved, and `{reason}` is what", "the texts name a simulator as the listing gives it"),
+    ("what names the device of an attach's ticket", "in a ticket whose `device` is the simulator's", "in a ticket whose `device` is the simulator's name, not its", "the ticket names the device by its identifier"),
+    ("the command of an attach's ticket", "`xcrun simctl bootstatus {identifier} -b`", "`xcrun simctl boot {identifier}`", "attach command"),
+    ("the run of an attach", "An attach waits as an interactive run of kind `startup`,", "An attach waits as a batch run of kind `startup`,", "the run of an attach"),
+    ("when an attach's ticket needs a slot", "`false` when the listing shows the simulator `Booted`, and `true` when it shows it in any other state.", "`true` when the listing shows the simulator `Booted`, and `false` when it shows it in any other state.", "the ticket needs a slot unless the simulator is booted"),
+    ("what a simulator that is booted waits for", "its holder alone, taking no slot and no CPU sample.", "its holder and for a slot, taking no CPU sample.", "waits for its holder alone"),
+    ("what is done once the holder of a simulator that is booted is gone", "Once nobody holds it the attach lists the", "Once nobody holds it the attach leases the", "no longer booted once its holder is gone"),
+    ("what a simulator that is not booted waits for", "A simulator that is not booted is waited for as any interactive run is, for its holder and then for a", "A simulator that is not booted is waited for as a batch run is, for its holder and then for a", "a simulator that is not booted waits for its holder and then for a slot"),
+    ("where the boot runs", "Once the ticket is admitted its command runs under the slot and the wrapper, as a `drive", "Once the ticket is admitted its command runs outside the slot and the wrapper, as a `drive", "the boot runs under the slot and the wrapper"),
+    ("how long a boot may run", "for no longer than 120 seconds", "for no longer than 60 seconds", "attach boot limit"),
+    ("when an attach makes its lease", "When the command exits 0 the attach makes its lease with", "When the command exits 0 the attach makes its lease after", "the lease is made when the boot has exited 0"),
+    ("what a boot that failed leaves", "A boot that exits with another status leaves no lease, and its status is", "A boot that exits with another status leaves a lease, and its status is", "a boot that exits with another status leaves no lease"),
+    ("what the line for the boot of an attach says", "which does not tell its reader to delete the simulator", "which tells its reader to delete the simulator", "a boot over its limit is killed"),
+    ("what a client that is killed leaves", "killed while the boot runs leaves the slot and the ticket held until the boot has ended", "killed while the boot runs frees the slot and the ticket held until the boot has ended", "a client that is killed while the boot runs leaves the slot and the ticket held"),
+    ("how an attach makes its lease", "over, with the lease lock held.", "over, with no lock held.", "the lease is made by taking the simulator over"),
+    ("the disposition of a lease of an attach", "`session`, `cwd` and `command` are the ticket's, its `disposition` is `shutdown`, and its deadline is", "`session`, `cwd` and `command` are the ticket's, its `disposition` is `delete`, and its deadline is", "the lease is made by taking the simulator over"),
+    ("the deadline of a lease of an attach", "the lease cap from the time the attach makes it.", "the lease cap from the time the attach queued.", "the lease is made by taking the simulator over"),
+    ("what is done with a release record that is live", "A release record that is live is replaced whole, and", "A release record that is live is left whole, and", "a release record that is live is replaced whole"),
+    ("whether a take-over needs a boot", "the simulator needs no boot for it.", "the simulator needs a boot for it.", "the simulator needs no boot"),
+    ("what stands in the way of an attach", "A lease that a session holds, and a release record that has", "A lease that a session holds, and a release record that has not", "a record in the way sends the attach back to wait"),
+    ("whether the wait for a lease is bounded", "The wait for a lease is bounded, so that a holder that renews for ever cannot hold an attach for", "The wait for a lease is not bounded, so that a holder that renews for ever cannot hold an attach for", "the wait for a lease is bounded"),
+    ("how long the bound is", "The bound is one sweep, 60 seconds, after", "The bound is one sweep, 30 seconds, after", "attach sweep"),
+    ("what the bound counts from", "past its deadline, and the renewals", "past its deadline, and no renewals", "the bound is one sweep after the first deadline"),
+    ("whether a simulator that a ticket is booting has a deadline", "has no deadline: its attach", "has a deadline: its attach", "has no deadline and is waited for to the timeout"),
+    ("how long a simulator that a ticket is booting is waited for", "until the timeout of 3600 seconds", "until the timeout of 1800 seconds", "attach timeout"),
+    ("when an attach starts a sweep of its own", "starts a sweep at each of its attempts after the first", "starts a sweep at its first attempt after the first", "starts a sweep at each attempt after the first"),
+    ("what an attach that reaches its bound does", "held the attach leases nothing, and exits with the code of \"Exit codes\" for an attach that gave up,", "held the attach leases the simulator, and exits with the code of \"Exit codes\" for an attach that gave up,", "a bound that is reached leaves nothing leased"),
+    ("what the reason of an attach that gave up names", "for a lease that is live it names the session that holds the simulator and the", "for a lease that is live it names the session that holds the simulator and not the", "a bound that is reached leaves nothing leased"),
+    ("what a wait for a slot that reaches the timeout exits with", "A wait that reaches the timeout for a slot, with the simulator free,", "A wait that reaches the timeout for a slot, with the simulator held,", "a wait that reaches the timeout for a slot with the simulator free"),
+    ("what an attach does once its lease is made", "When the lease is made the attach prints the lines of \"Lines on stdout\" and exits 0.", "When the lease is made the attach prints the lines of \"Lines on stdout\" and exits 1.", "a lease that is made prints the lines and exits 0"),
+    ("what a renewal moves", "moves the deadline of its lease as it moves any lease's.", "moves the deadline of its lease to the cap from the start.", "a renewal moves the deadline of the lease as it moves any lease's"),
+    ("what the sweep of a drive end does with the lease of an attach", "that it runs releases the lease into a release record (see \"The sweep\"): the simulator stays booted and", "that it runs deletes the simulator (see \"The sweep\"): the simulator stays booted and", "an end makes the lease due and the sweep releases it"),
+    ("what an attach of a released simulator does", "listed for as long as the record is live, and an attach of it in that time takes the record over with", "listed for as long as the record is live, and an attach of it in that time boots it again with", "an end makes the lease due and the sweep releases it"),
+    ("what the next sweep does once the record is not live", "Once the record is not live the next sweep shuts the simulator down, clears the record and", "Once the record is not live the next sweep leaves the simulator booted, clears the record and", "once the record is not live the next sweep shuts the simulator down"),
+    ("what is released whichever carries out its end", "A lease that is not live is released in the same way", "A lease that is not live is cleared in the same way", "a lease that is not live is released whichever of an end and a sweep"),
+    ("what is left as it was found", "A simulator that no one has attached is left as it was found: no sweep shuts", "A simulator that no one has attached is shut down as it was found: no sweep shuts", "a simulator that no one has attached is left as it was found"),
+    ("what a lease of the added disposition has more than version 2's", "has one field more than a lease of", "has the same fields as a lease of", "has one field more than version 2's"),
+    ("the name of the field a lease of the added disposition has more", "version 2 has, `booted_at`, as a part of the form", "version 2 has, `kept_at`, as a part of the form", "has one field more than version 2's"),
+    ("what the field adds to what version 3 breaks", "it adds nothing to what", "it adds to what", "has one field more than version 2's"),
+    ("what a lease of the disposition that version 2 had is", "and a lease whose disposition is `delete` has no such field", "and a lease whose disposition is `delete` has such a field", "a lease of the disposition delete is the record version 2 made"),
+    ("whether the event version 3 added to the sweep log is an addition", "which is an addition too: no client reads a", "which is a breaking change too: no client reads a", "the event of the sweep log that version 3 added is an addition"),
+    ("what the event version 3 added to the sweep log is called", "also gets the event `device left booted`", "also gets the event `device left alone`", "the event of the sweep log that version 3 added is an addition"),
+    ("what a lease of the added disposition has that the other has not", "has a field that a lease of the other has not, `booted_at`", "has a field that a lease of the other has, `booted_at`", "has a field that the other has not"),
+    ("what the boot time of a lease is while a session holds it", "an empty string while a session holds the lease, and in a release record it is the time the listing", "an empty string while a session holds the lease, and in a release record it is the time the sweep", "which is empty while a session holds the lease"),
+    ("when a sweep shuts down the device of a release record", "passed, unless the device has been booted again since, and it deletes no such device.", "passed, whether or not the device has been booted again since, and it deletes no such device.", "unless it was booted again"),
+    ("what a release record keeps besides the device", "which keeps the device as it is, and the device's boot time (see", "which keeps the device as it is, and the device's name (see", "and its boot time"),
+    ("which device of a release record is shut down", "and gives the boot time that the record kept.", "and gives a boot time.", "shows it booted with the boot time the record kept"),
+    ("which field of a listing a boot time is the text of first", "The boot time of a simulator is the text of `lastBootedAt` in", "The boot time of a simulator is the text of `lastUsedAt` in", "the text of its entry's lastBootedAt or else its lastUsedAt"),
+    ("which field of a listing a boot time is the text of otherwise", "entry has no such text, of `lastUsedAt`, as the listing wrote it.", "entry has no such text, of `lastSeenAt`, as the listing wrote it.", "the text of its entry's lastBootedAt or else its lastUsedAt"),
+    ("when two boot times are the same", "their texts are the same, and a sweep reads none as a time.", "their instants are the same, and a sweep reads each as a time.", "two boot times are the same when their texts are"),
+    ("whether a missing boot time is the same as another", "no boot time is the same as another, a missing one included.", "a missing boot time is the same as another.", "which is the same as no other, a missing one included"),
+    ("what a device whose boot time is not the record's is", "is left booted when its", "is shut down when its", "left booted when its boot time is not the one the record kept"),
+    ("what a device with no boot time or a record with none is", "and when it has none or the record kept none", "and when it has none or the record kept one", "or either has none"),
+    ("what the sweep says and does when a device is left booted", "The sweep says so in the sweep log and clears the record, with the lease lock held", "The sweep says nothing in the sweep log and clears the record, with the lease lock held", "the sweep log says so"),
+    ("whether the boot time has limits", "and has limits.", "and has none.", "the boot time guards against shutting down a device that someone booted again"),
+    ("what a boot before the sweep that releases a lease is", "is the boot that the release record keeps: the device is shut down once the record is not live.", "is the boot that the release record keeps: the device is left booted once the record is not live.", "a boot after the deadline of an attach's lease and before the sweep that releases it"),
+    ("whether a boot between a listing and a shutdown is seen", "its call of the shutdown is not seen", "its call of the shutdown is seen", "a boot in the seconds between a sweep's listing and its call of the shutdown"),
+    ("what a boot time that moves by use is", "that the guard errs toward leaving a device booted.", "that the guard errs toward shutting a device down.", "a boot time that changes while the device stays booted"),
+    ("what the next sweep does when the simulator was booted again", "unless the simulator was booted again since (see \"The sweep\")", "whether or not the simulator was booted again since (see \"The sweep\")", "unless the simulator was booted again since"),
+    ("what a client killed in the boot makes", "run, and makes no lease: the simulator that the boot leaves booted has none, stays booted, and is", "run, and makes a lease: the simulator that the boot leaves booted has none, stays booted, and is", "makes no lease, and the simulator it booted stays booted"),
+    ("what shuts down a simulator that a client killed in the boot left booted", "shut down by no sweep, since a sweep shuts down only the device of a release record.", "shut down by a sweep, since a sweep shuts down only the device of a release record.", "makes no lease, and the simulator it booted stays booted"),
+    ("the boot time among the fields of a lease", "| `booted_at` |", "| `booted` |", "lease fields"),
+    ("what the boot time of a lease is for", "only for a lease whose `disposition` is `shutdown`: an empty string", "for every lease: an empty string", "'booted_at' does not say that it is"),
+    ("the boot time in the example of a lease that a session holds", "\"disposition\": \"shutdown\", \"booted_at\": \"\"}", "\"disposition\": \"shutdown\", \"booted_at\": \"2026-11-26T17:41:07Z\"}", "its 'booted_at' is not empty"),
+    ("the boot time in the example of a release record", "\"disposition\": \"shutdown\", \"booted_at\": \"2026-11-26T17:41:07Z\"}", "\"disposition\": \"shutdown\"}", "lease example, line 3: its keys are"),
+    ("the kind of boot time in the example of a release record", "\"booted_at\": \"2026-11-26T17:41:07Z\"", "\"booted_at\": 1795719600", "its 'booted_at' is not a string"),
+    ("the boot time in the example of a lease of a delete", "\"deadline\": 1795719600, \"disposition\": \"delete\"}", "\"deadline\": 1795719600, \"disposition\": \"delete\", \"booted_at\": \"\"}", "lease example, line 1: its keys are"),
+    ("the event of a simulator left booted", "| `device left booted` |", "| `device left on` |", "sweep events"),
+    ("the event of a simulator left booted in the sweep log's example", "\"event\": \"device left booted\"", "\"event\": \"device left on\"", "sweep log example"),
 )  # fmt: skip
 
 

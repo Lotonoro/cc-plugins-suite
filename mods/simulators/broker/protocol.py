@@ -16,8 +16,12 @@ from typing import Optional
 # raises it. A record, a file or a directory that no earlier client reads or writes is an addition,
 # which keeps it: JOINED_VERSION_1 below joined version 1 so. A field added to a record an earlier
 # client reads, the last decision and the configuration included, is a breaking change, since that
-# client refuses a field it does not list: version 2 added the configuration's KEY_LEASE_CAP.
-PROTOCOL_VERSION = 2
+# client refuses a field it does not list: version 2 added the configuration's KEY_LEASE_CAP. A new
+# value of a field of a record an earlier client reads is one too, since that client reads the record
+# as one that cannot be read: version 3 added the lease's DISPOSITION_SHUTDOWN. A field that only the
+# records of that new value have, as LEASE_BOOTED_AT, is a part of the form version 3 gave them and
+# adds nothing to it.
+PROTOCOL_VERSION = 3
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
 # LOCK-PROTOCOL.md section 5.5 binds them. 64 and 78 follow sysexits.h's EX_USAGE and EX_CONFIG,
@@ -180,7 +184,7 @@ HOLDER_BROKER = "broker"
 HOLDER_SCRIPT = "sim-lock.sh"
 HOLDERS = (HOLDER_FREE, HOLDER_BROKER, HOLDER_SCRIPT)
 # A queued ticket: its record's fields that name the run, then its standing in the order.
-QUEUE_PLACE = "place"  # counted from 1, or null for a ticket that is passed over
+QUEUE_PLACE = "place"  # counted from 1, or null for a ticket in no place of the order
 QUEUE_REASON = "reason"
 QUEUE_ESTIMATE = "estimate"  # seconds, or null while there is no estimate yet
 QUEUE_OVERDUE = "overdue"  # true when the estimate is 0 and no slot is free: the holder is late
@@ -245,30 +249,54 @@ LEASE_KEYS = (
     LEASE_DEADLINE,
     LEASE_DISPOSITION,
 )
+# The field that only a lease whose disposition is `shutdown` has: the time the listing gave as the device's
+# last boot when the lease was released, which the shutdown of the release record is held to. A lease of the
+# disposition `delete` has the fields of LEASE_KEYS and no other, as it did in version 2.
+LEASE_BOOTED_AT = "booted_at"
+LEASE_KEYS_SHUTDOWN = (*LEASE_KEYS, LEASE_BOOTED_AT)
+# The fields of a simulator's listing that give the time it was last booted, in the order they are read: the
+# first one a listing has is the boot time. The listing of Xcode 27.2 has `lastUsedAt`, which each boot sets, and
+# no `lastBootedAt`.
+LISTING_BOOT_TIME_KEYS = ("lastBootedAt", "lastUsedAt")
 DISPOSITION_DELETE = "delete"  # the disposition of a drive: the device is deleted
-DISPOSITIONS = (DISPOSITION_DELETE,)
+DISPOSITION_SHUTDOWN = "shutdown"  # the disposition of an attach: the device is shut down, and never deleted
+DISPOSITIONS = (DISPOSITION_DELETE, DISPOSITION_SHUTDOWN)
+# The disposition that version 3 added to a lease's, which is a breaking change: `PROTOCOL.md`'s "Version"
+# says so, with its migration and its drain.
+CHANGED_VERSION_3 = DISPOSITION_SHUTDOWN
+# How long a device that an attach lease kept stays booted once the lease has ended, in seconds: the
+# deadline of the release record that the end leaves, which an attach may take over until then.
+RELEASE_SECONDS = 1800
 # What a record in the leases directory that is no lease is called where `status --json` lists it among
 # the unreadable records: its path, which no ticket's identifier can be, as for the history.
 UNREADABLE_LEASE = f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}/{{name}}{LEASE_SUFFIX}"
 
-# The sweep deletes the devices of tickets that are dead. A device is of one of these tools, which a
-# line of the deletion log names, and is deleted for one of these reasons.
+# The sweep deletes the devices of tickets that are dead, and shuts down the device that a release record
+# kept until its deadline passed. A device is of one of these tools, which a line of the deletion log
+# names, and is deleted or shut down for one of these reasons. A simulator is listed in a state, of which
+# the sweep acts on these two only.
 TOOL_SIMCTL = "simctl"
 TOOL_EMULATOR = "emulator"
 TOOLS = (TOOL_SIMCTL, TOOL_EMULATOR)
+STATE_BOOTED = "Booted"
+STATE_SHUTDOWN = "Shutdown"
 DELETION_DEAD_TICKET = "dead ticket"
 DELETION_LEASE_EXPIRED = "lease past its deadline"  # a device that a lease kept until its deadline passed
 DELETION_DRIVE_END = "drive end"  # a device whose lease `drive end` made due
-DELETION_RETRY = "retry"  # a deletion that the sweep before had logged as failed
-DELETION_REASONS = (  # the reasons `PROTOCOL.md` lists
+SHUTDOWN_RELEASE_EXPIRED = "release past its deadline"  # a device a release record kept booted, past its deadline
+DELETION_RETRY = "retry"  # a deletion or a shutdown that the sweep before had logged as failed
+# The reasons `PROTOCOL.md` lists: the first three are a deletion's, the fourth a shutdown's, the last either's.
+DELETION_REASONS = (
     DELETION_DEAD_TICKET,
     DELETION_LEASE_EXPIRED,
     DELETION_DRIVE_END,
+    SHUTDOWN_RELEASE_EXPIRED,
     DELETION_RETRY,
 )
-# The seconds a call of a device tool may take before it is killed: a listing, and each deletion.
+# The seconds a call of a device tool may take before it is killed: a listing, each deletion and each shutdown.
 LISTING_TIMEOUT_SECONDS = 10
 DELETION_TIMEOUT_SECONDS = 60
+SHUTDOWN_TIMEOUT_SECONDS = 60
 # The sweep's files in the state directory: the lock a sweep holds, and two logs, each of which is
 # JSON objects, one to a line, and keeps its latest lines only.
 SWEEP_LOCK_FILE = "sweep.lock"
@@ -292,8 +320,8 @@ JOINED_VERSION_2 = (
     f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}",
     f"{STATE_DIRECTORY}/{LEASE_LOCK_FILE}",
 )
-# A line of the deletion log: when the broker started the deletion, what it did, how that ended, to
-# which device of which tool, why, and, for a deletion that did not end well, what the tool said.
+# A line of the deletion log: when the broker started the deletion or the shutdown, what it did, how that
+# ended, to which device of which tool, why, and, for one that did not end well, what the tool said.
 LOG_AT = "at"  # the epoch second
 LOG_ACTION = "action"
 LOG_RESULT = "result"
@@ -303,10 +331,19 @@ LOG_REASON = "reason"
 LOG_DETAIL = "detail"
 DELETION_KEYS = (LOG_AT, LOG_ACTION, LOG_RESULT, LOG_TOOL, LOG_DEVICE, LOG_REASON, LOG_DETAIL)
 ACTION_DELETE = "delete"
+ACTION_SHUTDOWN = "shutdown"
+ACTIONS = (ACTION_DELETE, ACTION_SHUTDOWN)
 RESULT_DELETED = "deleted"
+RESULT_SHUT_DOWN = "shut down"
 RESULT_FAILED = "failed"
 RESULT_TIMED_OUT = "timed out"
-DELETION_RESULTS = (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT)
+DELETION_RESULTS = (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT, RESULT_SHUT_DOWN)
+# What a line of each action may end in: a deletion in `deleted`, a shutdown in `shut down`, and either in
+# the two ways it fails.
+ACTION_RESULTS = {
+    ACTION_DELETE: (RESULT_DELETED, RESULT_FAILED, RESULT_TIMED_OUT),
+    ACTION_SHUTDOWN: (RESULT_SHUT_DOWN, RESULT_FAILED, RESULT_TIMED_OUT),
+}
 # A line of the sweep log: when, what happened, and what a reader needs of it. What happened is a
 # client starting a sweep, whose detail is the process id of the sweep it started and so is
 # DETAIL_PID followed by that number, or a sweep stopping or leaving something it meant to end,
@@ -318,6 +355,7 @@ EVENT_STARTED = "sweep started"
 EVENT_LISTING_FAILED = "listing failed"
 EVENT_RECORD_UNREADABLE = "record unreadable"
 EVENT_LEASE_CHANGED = "lease changed"  # a device left alone: its lease changed after the sweep read it
+EVENT_LEFT_BOOTED = "device left booted"  # a device left booted: its boot time is not the one its record kept
 EVENT_SCRATCH_KEPT = "scratch directory not removed"
 EVENT_RECORD_KEPT = "record not removed"
 EVENT_FAILED = "sweep failed"
@@ -326,6 +364,7 @@ SWEEP_EVENTS = (  # the events `PROTOCOL.md` lists
     EVENT_LISTING_FAILED,
     EVENT_RECORD_UNREADABLE,
     EVENT_LEASE_CHANGED,
+    EVENT_LEFT_BOOTED,
     EVENT_SCRATCH_KEPT,
     EVENT_RECORD_KEPT,
     EVENT_FAILED,
@@ -355,6 +394,11 @@ HOLDER_INDENT = "  "
 # The broker's own line after the holders, once, when a run first waits: its ticket, its place in the
 # order and what it can say of the wait. The script has no such line, so nothing binds its text.
 LINE_TICKET = MESSAGE_PREFIX + "ticket {id}: place {place}, {estimate}"
+# A ticket that is in no place of the order, since it waits for a device that is held, says these two when
+# it first waits, in place of the first and of the third: it waits for no slot, so no holders of slots
+# are listed. Its repeats and its giving up are the lines above.
+LINE_WAITING_UNPLACED = MESSAGE_PREFIX + "waiting: {reason}"
+LINE_TICKET_UNPLACED = MESSAGE_PREFIX + "ticket {id}: no place in the queue while the device is held"
 ESTIMATE_UNKNOWN = "no estimate yet"
 ESTIMATE_NOW = "a slot is free"  # a slot is free, and the checks and the turn are what the run waits for
 ESTIMATE_OVERDUE = "any moment now"  # every slot is held, and the run that frees first is late
@@ -379,6 +423,12 @@ LINE_RUN_LIMIT = (
     + "command ran over the run limit of {limit}s and was killed; "
     + "its simulator may still be booted, so delete it"
 )
+# The same limit, for the boot of `drive attach`: the simulator is the user's, and is never to be deleted.
+LINE_BOOT_LIMIT = (
+    MESSAGE_PREFIX
+    + "command ran over the run limit of {limit}s and was killed; "
+    + "the simulator is not leased, and is left as it is"
+)
 
 # The client's verbs. The first word of a command line is one of these, or a request for the usage.
 VERB_RUN = "run"
@@ -394,25 +444,44 @@ SWEEP_WAIT_SECONDS = 60
 SWEEP_NO_WAIT_OPTION = "--no-wait"
 EXIT_SWEEP = 80
 STEP_LISTING = 1  # a tool's listing failed or timed out, so the sweep knew nothing of its devices
-STEP_DELETIONS = 2  # a device the sweep meant to delete is still there
-STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove is still there
+STEP_DELETIONS = 2  # a device the sweep meant to delete, or to shut down, is still there
+STEP_REMOVALS = 4  # a record or a scratch directory the sweep meant to remove, or a lease to release, is still there
 SWEEP_STEPS = (STEP_LISTING, STEP_DELETIONS, STEP_REMOVALS)
 EXIT_SWEEP_NOT_RUN = 88
 
 # The drive verbs, which `PROTOCOL.md` states. `drive start` runs its command as the startup of a
-# device and, when the command succeeds, makes the device's lease; `drive renew` moves the lease's
-# deadline; `drive end` makes it due and runs a sweep. A lease is named by its device. The verbs print
-# these lines on stdout, one to a line, and `drive start` prints its four in this order.
+# device and, when the command succeeds, makes the device's lease; `drive attach` leases a device that
+# exists already, booting it first when it is not booted; `drive renew` moves the lease's deadline;
+# `drive end` makes it due and runs a sweep. A lease is named by its device. The verbs print these lines
+# on stdout, one to a line, and `drive start` and `drive attach` print theirs in this order.
 VERB_DRIVE = "drive"
 DRIVE_START = "start"
+DRIVE_ATTACH = "attach"
 DRIVE_RENEW = "renew"
 DRIVE_END = "end"
-DRIVE_ACTIONS = (DRIVE_START, DRIVE_RENEW, DRIVE_END)
+DRIVE_ACTIONS = (DRIVE_START, DRIVE_ATTACH, DRIVE_RENEW, DRIVE_END)
 LINE_DRIVE_DEVICE = "device: {device}"
+LINE_DRIVE_NAME = "name: {name}"
 LINE_DRIVE_SCRATCH = "scratch: {scratch}"
 LINE_DRIVE_LEASE = "lease: {lease}"
 LINE_DRIVE_DEADLINE = "deadline: {deadline}"
 DRIVE_START_LINES = (LINE_DRIVE_DEVICE, LINE_DRIVE_SCRATCH, LINE_DRIVE_LEASE, LINE_DRIVE_DEADLINE)
+DRIVE_ATTACH_LINES = (LINE_DRIVE_DEVICE, LINE_DRIVE_NAME, LINE_DRIVE_LEASE, LINE_DRIVE_DEADLINE)
+# What `drive attach` refuses with, before it makes a ticket, and what it exits with when it stops waiting for
+# the device's holder. Neither code is one of the sweep's, 80 to 88, or the other drive verbs', 89 and 90.
+EXIT_ATTACH_REFUSED = 91
+EXIT_ATTACH_HELD = 92
+TEXT_ATTACH_PREFIXED = (
+    "the simulator {name} ({identifier}) bears the prefix {prefix}: it is one the broker made, which a sweep "
+    "deletes, and is not attached"
+)
+TEXT_ATTACH_AMBIGUOUS = "{count} simulators are named {name}: attach one by its identifier, one of {identifiers}"
+TEXT_ATTACH_NONE = "no simulator has the identifier or the name {argument}"
+TEXT_ATTACH_UNLISTED = "the simulators cannot be listed: {reason}"
+TEXT_ATTACH_NO_TOOL = "no tool lists simulators"
+# How long the command that boots the device may run under the wrapper before it is killed, which is the run
+# limit of that run: a boot takes about 25 seconds.
+BOOT_TIMEOUT_SECONDS = 120
 # What a drive verb refuses with. Neither code is in the sweep's range, 80 to 88.
 EXIT_RECLAIMED = 89  # `drive renew` or `drive end` found no live lease of the name it was given
 EXIT_NOT_ENDED = 90  # `drive end` made its lease due, and the lease is still there
@@ -475,6 +544,14 @@ REASON_BEHIND_THE_FIRST = "{ahead} ahead in the queue, and the first waits: {rea
 REASON_NEXT_POLL = "its next poll decides"
 # The status's alone, for a ticket in no place of the order: its client has stopped polling.
 REASON_PASSED_OVER = "its client has not polled for {seconds}s, so it is passed over"
+# What a ticket that waits for a device that is held says, in the order the device can be held: by a
+# session whose lease runs to `{deadline}`, the epoch second; by a session that has no lease yet, since
+# it is starting the device; and by a lease that is past its deadline, which a sweep has yet to carry
+# out the end of. A ticket that waits for a held device is in no place of the order and waits for this
+# alone, before every check of a slot.
+REASON_DEVICE_HELD = "the device is held by session {session} until {deadline}"
+REASON_DEVICE_BOOTING = "the device is held by session {session}, which is booting it"
+REASON_DEVICE_ENDED = "the lease on the device has ended, and a sweep has not carried out its end"
 
 # The owner record's form: one line written to the taken slot's `.owner` file (LOCK-PROTOCOL.md
 # section 2.3). `started` is the local time of the admission, in the form below, with no zone.

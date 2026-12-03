@@ -68,7 +68,7 @@ class SweepCase(unittest.TestCase):
         family = self.root.family()
         self.sims = FakeTool(protocol.TOOL_SIMCTL, family=family)
         self.emulators = FakeTool(protocol.TOOL_EMULATOR, family=family)
-        self.leases = FakeLeases()
+        self.leases = FakeLeases(clock=self.clock)
         self.state_dirs = [self.root.state_dir]  # a test that sweeps another root adds its directory
         self.log_is_written = True  # the one test that makes the deletion log unwritable says it is not
         self.addCleanup(self.check_every_deletion_is_logged)  # a cleanup, so that it runs before the directory goes
