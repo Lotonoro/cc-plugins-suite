@@ -628,5 +628,73 @@ class PollTest(StoreCase):
         self.assertIn(ticket.path, str(caught.exception))
 
 
+class RemoveDeadTest(StoreCase):
+    def test_the_record_of_a_dead_ticket_is_removed(self) -> None:
+        ticket = self.made()
+        os.close(ticket.fd)
+        self.assertTrue(self.store.remove_dead(ticket.record.id))
+        self.assertFalse(os.path.lexists(ticket.path))
+        self.assertEqual(self.seen(), [])
+
+    def test_the_record_of_a_ticket_that_is_alive_is_never_removed(self) -> None:
+        ticket = self.made()
+        self.assertFalse(self.store.remove_dead(ticket.record.id))
+        self.assertTrue(os.path.exists(ticket.path))
+        self.assertTrue(self.seen()[0].alive)
+
+    def test_a_ticket_that_another_process_holds_is_alive_and_stays(self) -> None:
+        ticket = self.made()
+        os.close(ticket.fd)
+        child = hold_in_another_process(self, ticket.path)
+        self.assertFalse(self.store.remove_dead(ticket.record.id))
+        self.assertTrue(os.path.exists(ticket.path))
+        stop_process(child)
+        self.assertTrue(self.store.remove_dead(ticket.record.id))
+
+    def test_a_record_that_is_already_gone_is_as_good_as_removed(self) -> None:
+        ticket = self.made()
+        os.close(ticket.fd)
+        os.unlink(ticket.path)
+        self.assertTrue(self.store.remove_dead(ticket.record.id))
+
+    def test_a_directory_that_is_not_there_holds_no_record_either(self) -> None:
+        self.assertTrue(self.store.remove_dead("0123456789ab"))
+
+    def test_only_the_named_record_goes(self) -> None:
+        first, second = self.made(), self.made()
+        os.close(first.fd)
+        os.close(second.fd)
+        self.store.remove_dead(first.record.id)
+        self.assertEqual([seen.id for seen in self.seen()], [second.record.id])
+
+    def test_the_probe_keeps_no_flock_and_takes_none_from_a_live_ticket(self) -> None:
+        dead, alive = self.made(), self.made()
+        os.close(dead.fd)
+        self.store.remove_dead(dead.record.id)
+        self.assertFalse(self.store.remove_dead(alive.record.id))
+        self.assertFalse(can_lock_exclusively(alive.path))  # still held by its maker
+        os.close(alive.fd)
+        self.assertTrue(can_lock_exclusively(alive.path))  # and by nobody else
+
+    def test_a_record_that_cannot_be_removed_is_a_state_error_naming_it(self) -> None:
+        ticket = self.made()
+        os.close(ticket.fd)
+        with mock.patch("os.unlink", side_effect=PermissionError(errno.EACCES, "Permission denied")):
+            with self.assertRaises(StateError) as caught:
+                self.store.remove_dead(ticket.record.id)
+        self.assertIn(ticket.path, str(caught.exception))
+        self.assertTrue(os.path.exists(ticket.path))
+
+    def test_a_name_that_is_no_identifier_is_never_a_path_out_of_the_directory(self) -> None:
+        outside = os.path.join(self.dir, "outside.json")
+        with open(outside, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        self.made()
+        for name in ("../../outside", "../outside", "", "a/b", "ABCDEF123456", "0123456789a", "0123456789abc"):
+            with self.subTest(name=name):
+                self.assertFalse(self.store.remove_dead(name))
+        self.assertTrue(os.path.exists(outside))
+
+
 if __name__ == "__main__":
     unittest.main()
