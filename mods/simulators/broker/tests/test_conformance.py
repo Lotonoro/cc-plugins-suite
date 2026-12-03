@@ -376,12 +376,17 @@ class Docs:
         raise AssertionError("the state root's paths have none for the leases")
 
     @staticmethod
-    def lease_example() -> Dict[str, Any]:
-        """The record the file gives as an example of a lease."""
+    def lease_examples() -> List[Dict[str, Any]]:
+        """The records the file gives as examples of a lease, one to a line: a drive's, an attach's and the release
+        record that the attach's becomes."""
         found = re.search(r"```json\n(.*?)\n```", section(CLIENT_TEXT, Docs.LEASE), re.DOTALL)
         assert found is not None, "the lease has no example"
-        example: Dict[str, Any] = json.loads(found.group(1))
-        return example
+        return [json.loads(line) for line in found.group(1).splitlines()]
+
+    @staticmethod
+    def lease_example() -> Dict[str, Any]:
+        """The record the file gives as an example of a lease of a drive, the first of its examples."""
+        return Docs.lease_examples()[0]
 
     @staticmethod
     def verb_row(verb: str) -> List[str]:
@@ -635,8 +640,14 @@ LOCK_CHANGES = (
 )
 
 CLIENT_CHANGES = (
-    ("the version", "The protocol's version is 2.", "The protocol's version is 3.", "the version"),
+    ("the version", "The protocol's version is 3.", "The protocol's version is 4.", "the version"),
     ("the setting version 2 added", "the configuration has the setting `lease_cap_seconds`", "the configuration has the setting `lease_cap`", "changed in version 2"),
+    ("the value version 3 added", "a lease's `disposition` may be `shutdown`, which version 2's may not,", "a lease's `disposition` may be `erase`, which version 2's may not,", "changed in version 3"),
+    ("whether a value added to a field of a lease is a breaking change", "So is a value added to a field of a lease", "So is no value added to a field of a lease", "a value added to a field of a lease is a breaking change"),
+    ("what a lease of the added disposition that no session holds is kept as", "is kept as a release record (see", "is kept as a lease record (see", "kept as a release record"),
+    ("why the change of version 3 is a breaking one", "breaking change, since a client of version 2 reads such a lease as a record that cannot be read as a", "addition, since a client of version 2 reads such a lease as a record that cannot be read as a", "that is a breaking change, since a client of version 2 reads such a lease"),
+    ("whether version 3 needs a migration", "a record of version 2 is a record of version 3", "a record of version 2 is no record of version 3", "so there is no migration"),
+    ("what the drain of version 3 is", "a client of version 2 lists the record among the unreadable records", "a client of version 2 lists the record among the leases", "lists the record among the unreadable records"),
     ("a path that joined version 1", "`state/tickets` and `state/history.json`, which the queue keeps", "`state/tickets` and `state/runs.json`, which the queue keeps", "joined in version 1"),
     ("a path lost from those that joined version 1", "`state/tickets` and `state/history.json`, which", "`state/tickets`, which", "joined in version 1"),
     ("an exit code", "| 64 |", "| 65 |", "EXIT_USAGE"),
@@ -786,7 +797,24 @@ CLIENT_CHANGES = (
     ("how many leases a device is given", "A device is given one lease", "A device is given two leases", "a device has one lease"),
     ("a record that cannot be read as a lease", "and no change touches a record", "and a change may touch a record", "a record that cannot be read is changed by no client"),
     ("a field of a lease", "| `deadline` |", "| `expires` |", "lease fields"),
-    ("the disposition of a lease", "once the lease is not live: `delete` |", "once the lease is not live: `shutdown` |", "the lease field 'disposition'"),
+    ("the dispositions of a lease", "once the lease is not live: `delete` or `shutdown` |", "once the lease is not live: `delete` |", "the lease field 'disposition'"),
+    ("the second disposition of a lease", "`delete` or `shutdown` |", "`delete` or `erase` |", "the lease field 'disposition'"),
+    ("a release record in the example", "\"ticket\": \"\", \"session\": \"\", \"cwd\": \"\", \"command\": []", "\"ticket\": \"b81c4e6a09d3\", \"session\": \"6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f\", \"cwd\": \"/work/app\", \"command\": [\"x\"]", "shows no release record"),
+    ("a release record that no session holds in the example", "\"ticket\": \"\", \"session\": \"\"", "\"ticket\": \"b81c4e6a09d3\", \"session\": \"\"", "not all empty or all given"),
+    ("the device of the lease of a shutdown in the example", "{\"device\": \"3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64\", \"ticket\": \"b81c4e6a09d3\"", "{\"device\": \"claude-sim-b81c4e6a09d3\", \"ticket\": \"b81c4e6a09d3\"", "its device bears the prefix"),
+    ("how long a release record runs", "and its deadline is 1800 seconds from the time the lock", "and its deadline is 3600 seconds from the time the lock", "release"),
+    ("what a lease of the shutdown disposition keeps", "keeps a device that is not the broker's to delete", "keeps a device that is the broker's to delete", "keeps a device that is not the broker's to delete"),
+    ("what a lease of the shutdown disposition is when it is not live", "it is not cleared but released", "it is cleared but not released", "is released, not cleared"),
+    ("when a lease is released", "it is still the record that was read, into a release record.", "it is still the record that was read, into a lease record.", "is released, not cleared"),
+    ("what a release record is", "A release record is a lease of the same", "A release record is a lease of another", "a release record is a lease of the same device that no session holds"),
+    ("the fields of a release record", "its `ticket`, `session` and `cwd` are empty strings", "its `ticket` and `session` are empty strings", "empty fields"),
+    ("the command of a release record", "its `command` is an", "its `command` is a", "an empty command"),
+    ("what a client does with a live release record", "takes the record over, with the lock held, replacing it whole", "takes the record over, replacing it in place", "takes it over whole"),
+    ("whether the device of a release record needs a start", "the device needs no", "the device needs a", "the device needs no start"),
+    ("whether a release record that is not live is taken over", "A release record that is not live is not taken over", "A release record that is not live is taken over", "a release record that is not live is not taken over"),
+    ("why a release record that is not live is not taken over", "so that a take-over and a shutdown never meet", "so that a take-over and a shutdown may meet", "a take-over and a shutdown never meet"),
+    ("whether a lease that a session holds is taken over", "A lease that a session holds is not taken over either, live or not", "A lease that a session holds is taken over, live or not", "a lease that a session holds is not taken over"),
+    ("whether a release record is a lease to renew", "A release record is no lease to renew or to end", "A release record is a lease to renew or to end", "a release record is no lease to renew or to end"),
     ("a key of the example of a lease", "\"cwd\": \"/work/app\", \"command\"", "\"dir\": \"/work/app\", \"command\"", "lease example"),
     ("the device of the example of a lease", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"9d41c7a2e0b5\"", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"b81c4e6a09d3\"", "lease example, line 1: its device"),
     ("what keeps a device from a sweep", ", and no lease that is live names it", "", "a lease that is live keeps a device"),

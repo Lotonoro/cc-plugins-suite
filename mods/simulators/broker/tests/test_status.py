@@ -624,6 +624,50 @@ class LeasesTest(StatusCase):
         )
         self.assertEqual(data["now"], EPOCH)
 
+    def test_the_lease_of_an_attach_is_listed_by_its_session_and_its_disposition(self) -> None:
+        self.keep(
+            device="3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64",
+            ticket="b81c4e6a09d3",
+            disposition=protocol.DISPOSITION_SHUTDOWN,
+            command=("xcrun", "simctl", "bootstatus", "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "-b"),
+        )
+        lines = self.lines()
+        at = lines.index("leases: 1")
+        self.assertEqual(
+            lines[at : at + 4],
+            [
+                "leases: 1",
+                "  lease 3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64: ends in 1h00m, ticket b81c4e6a09d3, session session-1, "
+                "disposition shutdown",
+                "    cwd: /work/app",
+                "    command: xcrun simctl bootstatus 3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64 -b",
+            ],
+        )
+
+    def test_a_release_record_is_listed_as_held_by_no_session_with_the_time_it_has_left_and_no_run(self) -> None:
+        self.keep(
+            device="3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64",
+            ticket="",
+            session="",
+            cwd="",
+            command=(),
+            disposition=protocol.DISPOSITION_SHUTDOWN,
+            deadline=EPOCH + 1800,
+        )
+        lines = self.lines()
+        at = lines.index("leases: 1")
+        self.assertEqual(
+            lines[at:],
+            [
+                "leases: 1",
+                "  lease 3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64: ends in 30m00s, released, held by no session, "
+                "disposition shutdown",
+                "last decision: none recorded yet",
+            ],
+        )
+        (item,) = self.data()["leases"]
+        self.assertEqual((item["ticket"], item["session"], item["cwd"], item["command"]), ("", "", "", []))
+
     def test_a_root_with_no_lease_has_an_empty_list(self) -> None:
         self.assertEqual(self.data()["leases"], [])
 

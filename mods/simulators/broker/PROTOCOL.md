@@ -10,7 +10,7 @@ A text in a code span is exact. In such a text `{name}` stands for the value the
 
 ## Version
 
-The protocol's version is 2.
+The protocol's version is 3.
 
 An addition is a record, a file or a directory that no earlier client reads or writes, and that
 leaves every record an earlier client does read or write as it was, in form and in place.
@@ -19,7 +19,8 @@ treats it by the contract that added it, and a client that predates it ignores i
 to the layout of the state directory, or to the form of a record that a client reads or writes, is a
 breaking change, and its migration or drain is decided with that change. A field added to
 the last decision or to the configuration is one: an earlier client refuses either with a field it
-does not list.
+does not list. So is a value added to a field of a lease: an earlier client reads the lease as a
+record that cannot be read.
 
 Joined in version 1: `state/tickets` and `state/history.json`, which the queue keeps, and
 `state/sweep.lock`, `state/deletions.log` and `state/sweep.log`, which the sweep keeps.
@@ -39,6 +40,12 @@ whatever lease names it. A client of version 2 therefore makes a lease only on a
 configuration names the setting, which `configure` of version 2 writes: a `drive start` on any other
 root is refused, before it waits for a slot, runs its command or starts a sweep, and exits 78 with
 the line of "Lines on stderr" that says to run `configure` first.
+
+Changed in version 3: a lease's `disposition` may be `shutdown`, which version 2's may not, and a
+lease of that disposition that no session holds is kept as a release record (see "Leases"). That is a
+breaking change, since a client of version 2 reads such a lease as a record that cannot be read as a
+lease. It needs no migration: a record of version 2 is a record of version 3. The drain is that
+reading: a client of version 2 lists the record among the unreadable records.
 
 ## Verbs
 
@@ -248,6 +255,20 @@ so no renewal revives it and the next sweep carries out its end. Neither verb wa
 refuses a lease that is not live, whether or not a sweep has cleared its record, and a name that no
 lease was made for, in the same way: with a line on stderr and the code of "Exit codes" for a lease
 that is not live. Neither is refused for a configuration that does not name the lease cap.
+
+A lease whose `disposition` is `shutdown` keeps a device that is not the broker's to delete: one that
+existed before the lease did, which bears no prefix, and which is shut down and never deleted. When
+such a lease is not live it is not cleared but released, with the flock on `state/lease.lock` held, if
+it is still the record that was read, into a release record. A release record is a lease of the same
+device that no session holds: its `ticket`, `session` and `cwd` are empty strings, its `command` is an
+empty list, its `disposition` is `shutdown`, and its deadline is 1800 seconds from the time the lock
+is held. While a release record is live the device is left as it is, and a client that makes a lease
+of that device takes the record over, with the lock held, replacing it whole; the device needs no
+start. A release record that is not live is not taken over, however little time has passed since its
+deadline: from the deadline on only a sweep acts on it, so that a take-over and a shutdown never meet.
+A lease that a session holds is not taken over either, live or not: it stands in the way until it has
+been released. A release record is no lease to renew or to end: a `drive renew` or a `drive end` of its
+device finds no live lease.
 
 ### The sweep
 
@@ -501,20 +522,24 @@ One JSON object, in a file named by the device's name and `.json`, made and chan
 | Field | Value |
 |---|---|
 | `device` | the device's name, which is the file's name without its `.json` |
-| `ticket` | the identifier of the ticket of the run that made the device |
-| `session` | the session the lease belongs to |
-| `cwd` | the working directory of the client that made the lease |
-| `command` | the command line of the run that made the device, a list of strings |
+| `ticket` | the identifier of the ticket of the run that made the lease, and an empty string for a release record |
+| `session` | the session the lease belongs to, and an empty string for a release record |
+| `cwd` | the working directory of the client that made the lease, and an empty string for a release record |
+| `command` | the command line of the run that made the lease, a list of strings, and an empty list for a release record |
 | `deadline` | the epoch second the lease runs to: it is live until then, and not at it |
-| `disposition` | what the sweep does with the device once the lease is not live: `delete` |
+| `disposition` | what the sweep does with the device once the lease is not live: `delete` or `shutdown` |
 
 A record that cannot be read as a lease is not one the sweep acts on: it is not JSON, or it lacks a
-field or has one more, or a field is of the wrong form, or its `device` is not its file's name.
+field or has one more, or a field is of the wrong form, or its `disposition` is none of the two, or its
+`device` is not its file's name.
 
-For example, with a lease on the device of a run's ticket:
+For example, with a lease on the device of a run's ticket, the lease of a device that existed
+already, and the release record that lease becomes (the device's identifiers are illustrative):
 
 ```json
 {"device": "claude-sim-9d41c7a2e0b5", "ticket": "9d41c7a2e0b5", "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f", "cwd": "/work/app", "command": ["xcrun", "simctl", "create"], "deadline": 1795719600, "disposition": "delete"}
+{"device": "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "ticket": "b81c4e6a09d3", "session": "6f1d2c9e-0b7a-4c58-9e35-1a2b3c4d5e6f", "cwd": "/work/app", "command": ["xcrun", "simctl", "bootstatus", "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "-b"], "deadline": 1795719600, "disposition": "shutdown"}
+{"device": "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "ticket": "", "session": "", "cwd": "", "command": [], "deadline": 1795721400, "disposition": "shutdown"}
 ```
 
 ### The status object, `status --json`

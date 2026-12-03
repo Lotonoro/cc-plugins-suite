@@ -16,8 +16,10 @@ from typing import Optional
 # raises it. A record, a file or a directory that no earlier client reads or writes is an addition,
 # which keeps it: JOINED_VERSION_1 below joined version 1 so. A field added to a record an earlier
 # client reads, the last decision and the configuration included, is a breaking change, since that
-# client refuses a field it does not list: version 2 added the configuration's KEY_LEASE_CAP.
-PROTOCOL_VERSION = 2
+# client refuses a field it does not list: version 2 added the configuration's KEY_LEASE_CAP. A new
+# value of a field of a record an earlier client reads is one too, since that client reads the record
+# as one that cannot be read: version 3 added the lease's DISPOSITION_SHUTDOWN.
+PROTOCOL_VERSION = 3
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
 # LOCK-PROTOCOL.md section 5.5 binds them. 64 and 78 follow sysexits.h's EX_USAGE and EX_CONFIG,
@@ -246,7 +248,14 @@ LEASE_KEYS = (
     LEASE_DISPOSITION,
 )
 DISPOSITION_DELETE = "delete"  # the disposition of a drive: the device is deleted
-DISPOSITIONS = (DISPOSITION_DELETE,)
+DISPOSITION_SHUTDOWN = "shutdown"  # the disposition of an attach: the device is shut down, and never deleted
+DISPOSITIONS = (DISPOSITION_DELETE, DISPOSITION_SHUTDOWN)
+# The disposition that version 3 added to a lease's, which is a breaking change: `PROTOCOL.md`'s "Version"
+# says so, with its migration and its drain.
+CHANGED_VERSION_3 = DISPOSITION_SHUTDOWN
+# How long a device that an attach lease kept stays booted once the lease has ended, in seconds: the
+# deadline of the release record that the end leaves, which an attach may take over until then.
+RELEASE_SECONDS = 1800
 # What a record in the leases directory that is no lease is called where `status --json` lists it among
 # the unreadable records: its path, which no ticket's identifier can be, as for the history.
 UNREADABLE_LEASE = f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}/{{name}}{LEASE_SUFFIX}"

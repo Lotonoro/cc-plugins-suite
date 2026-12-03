@@ -483,6 +483,25 @@ VERSION_RULES = {
     "that refusal exits with the code of a configuration it cannot use and the line that says to run configure first": (
         f"and exits {protocol.EXIT_CONFIG} with the line of \"Lines on stderr\" that says to run `configure` first."
     ),
+    "a value added to a field of a lease is a breaking change, since an earlier client reads the lease as a record it cannot read": (
+        "So is a value added to a field of a lease: an earlier client reads the lease as a record that cannot be read."
+    ),
+    "the value version 3 added is one that version 2's disposition has not": (
+        f"a lease's `disposition` may be `{protocol.CHANGED_VERSION_3}`, which version 2's may not,"
+    ),
+    "a lease of that disposition that no session holds is kept as a release record": (
+        "and a lease of that disposition that no session holds is kept as a release record"
+    ),
+    "that is a breaking change, since a client of version 2 reads such a lease as a record it cannot read": (
+        "That is a breaking change, since a client of version 2 reads such a lease as a record that cannot be "
+        "read as a lease."
+    ),
+    "a record of version 2 is a record of version 3, so there is no migration": (
+        "It needs no migration: a record of version 2 is a record of version 3."
+    ),
+    "a client of version 2 lists the record among the unreadable records": (
+        "The drain is that reading: a client of version 2 lists the record among the unreadable records"
+    ),
 }
 
 
@@ -519,6 +538,15 @@ def check_client_version(text: str) -> List[str]:
         "changed in version 2",
         {"setting": changed.group(1)},
         {"setting": protocol.CHANGED_VERSION_2},
+    )
+    changed_three = re.search(r"Changed in version 3: a lease's `disposition` may be `(\w+)`", flat(block))
+    if changed_three is None:
+        raise Missing("the version's section does not say what version 3 changed in a lease")
+    compare(
+        found,
+        "changed in version 3",
+        {"disposition": changed_three.group(1)},
+        {"disposition": protocol.CHANGED_VERSION_3},
     )
     prose = flat(block)
     for rule, words in VERSION_RULES.items():
@@ -773,6 +801,41 @@ LEASE_RULES = {
     "a record that cannot be read is changed by no client": "no change touches a record that cannot be read as a lease",
 }
 
+# What the leases' section says of a lease whose disposition is `shutdown` and of the release record it
+# becomes, in the words it says it in: the rule, and the words. A case in `test_conformance_attach` drives each.
+SHUTDOWN_LEASE_RULES = {
+    "a lease of the disposition shutdown keeps a device that is not the broker's to delete": (
+        "keeps a device that is not the broker's to delete: one that existed before the lease did, which bears no "
+        "prefix, and which is shut down and never deleted"
+    ),
+    "such a lease that is not live is released, not cleared, with the lock held and only when it is the record that was read": (
+        "When such a lease is not live it is not cleared but released, with the flock on "
+        f"`{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}` held, if it is still the record that was read, into a "
+        "release record"
+    ),
+    "a release record is a lease of the same device that no session holds, with empty fields and an empty command": (
+        "A release record is a lease of the same device that no session holds: its `ticket`, `session` and `cwd` are "
+        "empty strings, its `command` is an empty list, its `disposition` is "
+        f"`{protocol.DISPOSITION_SHUTDOWN}`"
+    ),
+    "while a release record is live a client that makes a lease of the device takes it over whole, with the lock held, and the device needs no start": (
+        "While a release record is live the device is left as it is, and a client that makes a lease of that device "
+        "takes the record over, with the lock held, replacing it whole; the device needs no start"
+    ),
+    "a release record that is not live is not taken over, so that a take-over and a shutdown never meet": (
+        "A release record that is not live is not taken over, however little time has passed since its deadline: "
+        "from the deadline on only a sweep acts on it, so that a take-over and a shutdown never meet"
+    ),
+    "a lease that a session holds is not taken over, live or not": (
+        "A lease that a session holds is not taken over either, live or not: it stands in the way until it has been "
+        "released"
+    ),
+    "a release record is no lease to renew or to end": (
+        "A release record is no lease to renew or to end: a `drive renew` or a `drive end` of its device finds no "
+        "live lease"
+    ),
+}
+
 # What the leases' section says of the drive verbs and a lease, in the words it says it in: the rule, and
 # the words. A case in `test_conformance_drive` drives each.
 DRIVE_RULES = {
@@ -826,6 +889,7 @@ def check_client_leases(text: str) -> List[str]:
     stated: Dict[str, Tuple[str, object]] = {
         "lock": (r"with the flock on `([^`]+)` held", f"{protocol.STATE_DIRECTORY}/{protocol.LEASE_LOCK_FILE}"),
         "wait": (r"waits for the lock for up to (\d+) seconds", protocol.LEASE_LOCK_WAIT_SECONDS),
+        "release": (r"its deadline is (\d+) seconds from the time the lock is held", protocol.RELEASE_SECONDS),
     }
     doc: Dict[str, object] = {}
     for name, (pattern, wanted) in stated.items():
@@ -834,7 +898,7 @@ def check_client_leases(text: str) -> List[str]:
             raise Missing(f"the leases' section says nothing like {pattern!r}")
         doc[name] = int(number.group(1)) if isinstance(wanted, int) else number.group(1)
     compare(found, "leases", doc, {name: wanted for name, (_, wanted) in stated.items()})
-    for rule, words in {**LEASE_RULES, **DRIVE_RULES}.items():
+    for rule, words in {**LEASE_RULES, **DRIVE_RULES, **SHUTDOWN_LEASE_RULES}.items():
         if words not in prose:
             found.append(f"the leases' section does not say that {rule}: {words!r}")
     return found
@@ -1231,10 +1295,41 @@ def check_client_lease(text: str) -> List[str]:
         raise Missing("the example of a lease shows none")
     _log_lines(found, "lease", lines, protocol.LEASE_KEYS, {protocol.LEASE_DISPOSITION: protocol.DISPOSITIONS})
     for number, line in enumerate(lines, 1):
-        if isinstance(line, dict) and line.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
-            line.get(protocol.LEASE_TICKET)
-        ):
-            found.append(f"lease example, line {number}: its device is not the prefix and its ticket's identifier")
+        found.extend(f"lease example, line {number}: {problem}" for problem in lease_form_problems(line))
+    shown = {line.get(protocol.LEASE_DISPOSITION) for line in lines if isinstance(line, dict)}
+    for disposition in protocol.DISPOSITIONS:
+        if disposition not in shown:
+            found.append(f"the lease example shows no lease of the disposition {disposition!r}")
+    if not any(isinstance(line, dict) and is_release_record(line) for line in lines):
+        found.append("the lease example shows no release record")
+    return found
+
+
+def is_release_record(lease: Mapping[str, object]) -> bool:
+    """Whether a lease as the file gives it is a release record: a lease of a shutdown that no session holds."""
+    return lease.get(protocol.LEASE_DISPOSITION) == protocol.DISPOSITION_SHUTDOWN and lease.get(protocol.LEASE_SESSION) == ""
+
+
+def lease_form_problems(lease: object) -> List[str]:
+    """Where a lease the file gives, in its example or in the status's, is not of the form the file describes.
+
+    A lease of a drive is of a device that bears the prefix and the identifier of its ticket. A lease of a shutdown
+    is of a device that bears none, and is a release record exactly when no session holds it, which is when
+    its ticket, working directory and command are empty too.
+    """
+    if not isinstance(lease, dict):
+        return []
+    found: List[str] = []
+    device = str(lease.get(protocol.LEASE_DEVICE))
+    disposition = lease.get(protocol.LEASE_DISPOSITION)
+    if disposition == protocol.DISPOSITION_DELETE and device != protocol.DEVICE_PREFIX + str(lease.get(protocol.LEASE_TICKET)):
+        found.append("its device is not the prefix and its ticket's identifier")
+    if disposition == protocol.DISPOSITION_SHUTDOWN:
+        if device.startswith(protocol.DEVICE_PREFIX):
+            found.append(f"its disposition is {disposition!r} and its device bears the prefix")
+        empty = [lease.get(key) in ("", []) for key in (protocol.LEASE_SESSION, protocol.LEASE_TICKET, protocol.LEASE_CWD, protocol.LEASE_COMMAND)]
+        if any(empty) != all(empty):
+            found.append("its session, ticket, cwd and command are not all empty or all given")
     return found
 
 
@@ -1337,10 +1432,7 @@ def check_client_status(text: str) -> List[str]:
         if isinstance(slot, dict) and slot.get(protocol.SLOT_HOLDER) not in protocol.HOLDERS:
             found.append(f"status example holder: {slot.get(protocol.SLOT_HOLDER)!r} is none of {list(protocol.HOLDERS)}")
     for lease in members.get(protocol.STATUS_LEASES) or []:
-        if isinstance(lease, dict) and lease.get(protocol.LEASE_DEVICE) != protocol.DEVICE_PREFIX + str(
-            lease.get(protocol.LEASE_TICKET)
-        ):
-            found.append("status example lease: its device is not the prefix and its ticket's identifier")
+        found.extend(f"status example lease: {problem}" for problem in lease_form_problems(lease))
         if isinstance(lease, dict) and lease.get(protocol.LEASE_DISPOSITION) not in protocol.DISPOSITIONS:
             found.append(
                 f"status example lease: its disposition {lease.get(protocol.LEASE_DISPOSITION)!r} is none of {list(protocol.DISPOSITIONS)}"
