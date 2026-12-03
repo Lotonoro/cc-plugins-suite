@@ -6,7 +6,9 @@ and deletes only the simulators of the stand-in's world, which are the ones a te
 makes in it, and lists no process but a row for `launchd`: no real simulator, emulator or device of
 this machine is reachable, and nothing here signals a process it did not start. A test that ends a run
 kills the client it started with its own handle, and the processes it learned of from the run: the
-command, which wrote its own id, and the wrapper, which is that command's parent.
+command, which wrote its own id, and the wrapper, which is that command's parent. It sends KILL to
+each only after seeing that its command line holds the test's own directory, which a process of
+another test or of another session has not.
 
 A sweep that a client starts outlives the client, so a test waits for the sweeps its root's clients
 started, by the process ids they noted in the sweep log, before its directories go. The wait asks
@@ -63,6 +65,8 @@ echo $$ > "$MARKS/pid"
 : > "$MARKS/started"
 while [ ! -e "$MARKS/release" ]; do sleep 0.1; done
 """
+# The line a run that has to wait prints for its ticket, whatever its place is.
+TICKET_LINE = rf"sim-lock: ticket [0-9a-f]{{{protocol.TICKET_ID_DIGITS}}}: place [0-9]+, "
 # One whose trap does not finish: it ignores TERM, so it is the group's KILL that ends it.
 MAKES_A_DEVICE_AND_IGNORES_TERM = 'trap "" TERM\n' + MAKES_A_DEVICE.replace(
     'while [ ! -e "$MARKS/release" ]; do sleep 0.1; done', "while :; do sleep 1; done"
@@ -361,11 +365,36 @@ class HungListingCase(SweepProcessCase):
         self.assertEqual(note["event"], protocol.EVENT_LISTING_FAILED)
         self.assertEqual(note["detail"], f"simctl: timed out after {protocol.LISTING_TIMEOUT_SECONDS}s; nothing is deleted")
 
+    def seconds_until_the_command_runs(self, tag: str) -> float:
+        """Seconds from starting a run, which has a free slot, to the first thing its command does; the run is then ended."""
+        marks = self.path("marks-" + tag)
+        os.makedirs(marks)
+        started = time.monotonic()
+        client = self.spawn("run", "--", "/bin/sh", "-c", WAITS, marks, env={"MARKS": marks})
+        self.assertTrue(wait_until(lambda: os.path.exists(os.path.join(marks, "started")), within=60.0), "the command never ran")
+        took = time.monotonic() - started
+        with open(os.path.join(marks, "release"), "w", encoding="utf-8"):
+            pass
+        self.assertEqual(self.finish(client)[0], 0)
+        return took
+
+    def seconds_until_the_ticket_line(self) -> float:
+        """Seconds from starting a run, whose slots are all held, to its ticket line; the run is then ended."""
+        started = time.monotonic()
+        client = self.spawn("run", "--", "/bin/sh", "-c", "exit 0")
+        self.read_until(client, TICKET_LINE, within=30.0)
+        took = time.monotonic() - started
+        stop_process(client)  # it waits for a slot that nothing frees
+        return took
+
     def test_a_run_takes_a_free_slot_on_its_first_attempt_and_its_command_runs_while_the_sweeps_listing_hangs(self) -> None:
+        healthy = self.seconds_until_the_command_runs("healthy")  # the same run with a listing that does not hang
+        wait_for_the_sweeps_of(self, self.root, within=30.0)
         self.xcrun.make("list.hang")
         started = time.monotonic()
         client = self.start_run(WAITS, wait="started")
-        self.assertLess(time.monotonic() - started, protocol.LISTING_TIMEOUT_SECONDS - 1, "the command waited for the sweep")
+        took = time.monotonic() - started
+        self.assertLess(took, healthy + 1.0, f"the command ran after {took:.2f}s, and after {healthy:.2f}s with a healthy listing")
         direct, _ = self.xcrun.wait_for_pids("list")
         seen = time.monotonic()
         self.assertTrue(process_exists(direct), "the listing was over before the command ran")
@@ -375,15 +404,17 @@ class HungListingCase(SweepProcessCase):
         self.the_listing_is_killed_at_its_time(seen)
 
     def test_a_waiting_run_prints_its_ticket_while_the_sweeps_listing_hangs_and_the_listing_is_killed_at_10_seconds(self) -> None:
-        self.xcrun.make("list.hang")
         os.makedirs(os.path.dirname(self.lock), exist_ok=True)
         for slot in range(3):
             hold_in_another_process(self, self.lock if slot == 0 else f"{self.lock}.{slot}")
+        healthy = self.seconds_until_the_ticket_line()  # the same run with a listing that does not hang
+        wait_for_the_sweeps_of(self, self.root, within=30.0)
+        self.xcrun.make("list.hang")
         started = time.monotonic()
         client = self.spawn("run", "--", "/bin/sh", "-c", "exit 0")
-        self.read_until(client, rf"sim-lock: ticket [0-9a-f]{{{protocol.TICKET_ID_DIGITS}}}: place 1, ", within=protocol.LISTING_TIMEOUT_SECONDS - 2)
+        self.read_until(client, TICKET_LINE, within=protocol.LISTING_TIMEOUT_SECONDS - 2)
         printed_after = time.monotonic() - started
-        self.assertLess(printed_after, protocol.LISTING_TIMEOUT_SECONDS - 2)
+        self.assertLess(printed_after, healthy + 1.0, f"the ticket line came after {printed_after:.2f}s, and after {healthy:.2f}s with a healthy listing")
         direct, _ = self.xcrun.wait_for_pids("list")
         seen = time.monotonic()
         self.assertTrue(process_exists(direct))
