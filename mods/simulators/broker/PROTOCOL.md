@@ -237,13 +237,22 @@ client starts tries the lock once, and ends at once when another sweep holds it.
 waits for the lock for up to 60 seconds.
 
 A sweep deletes a device only when its name is the prefix and the identifier of a ticket whose record
-is in this state root and whose flock nobody holds. It never deletes a device whose name lacks the
-prefix. It leaves the device of a ticket that is alive; a device whose name has the prefix and
-anything but an identifier after it; the device of a ticket with no record in this state root, which
-is another root's; and the device of a ticket whose record cannot be read, which counts as alive and
-is logged. It reads the records, under the gate, before it lists the devices, and it calls no tool
-while it holds the gate, so a ticket that was alive when the records were read keeps its record, its
-devices and its scratch directory whatever has happened since.
+is in this state root and whose flock nobody holds, and no lease that is live names it. It never
+deletes a device whose name lacks the prefix. It leaves the device of a ticket that is alive; the
+device of a lease that is live; a device whose name has the prefix and anything but an identifier
+after it; the device of a ticket with no record in this state root, which is another root's; and the
+device of a ticket whose record cannot be read, which counts as alive and is logged. A device whose
+lease's record cannot be read is left and logged in the same way. It reads the records, under the
+gate, and then the leases, before it lists the devices, and it calls no tool while it holds the gate,
+so a ticket that was alive when the records were read keeps its record, its devices and its scratch
+directory whatever has happened since.
+
+A device whose lease is not live is deleted once its ticket is dead, as the device of a dead ticket
+is, and the deletion log gives the reason `lease past its deadline`, or `drive end` for the lease
+that the end of its drive made due. The sweep reads the time after it has read the leases, and before
+it deletes the device of a lease it reads the lease's record again, with the lease lock held: when
+that is not the record it read, it leaves the device and the lease, says so in the sweep log, and
+counts the deletion among those that did not happen.
 
 The devices come from two tools, which the sweep finds by name on the client's `PATH`.
 `xcrun simctl list devices --json` lists the simulators, and `ps -axww -o pid=,lstart=,command=`
@@ -261,15 +270,18 @@ reaped: a listing after 10 seconds and a deletion after 60 seconds.
 
 A tool that is not there, a listing that fails and a listing that times out each end the sweep before
 it deletes anything, and the sweep log says why: a listing that failed is never read as no devices. A
-deletion that fails or times out leaves the device listed and the record of its ticket in place, and
-the next sweep tries it again.
+deletion that fails or times out leaves the device listed and the records of its ticket and of its
+lease in place, and the next sweep tries it again.
 
-When a sweep has deleted a device it lists again. A dead ticket none of whose devices is in the
-latest listing is retired: its scratch directory is removed, and then its record, under the gate, if
-its flock is still free. A scratch directory that is not under `/tmp` is never removed. A directory
-under `/tmp` that cannot be removed keeps its ticket's record. A record that cannot be read is never
-retired. Each deletion is logged in `state/deletions.log`, and what else a sweep or the start of one
-has to say in `state/sweep.log` (see "Records").
+When a sweep has deleted a device it lists again. A lease that is not live and whose device is not in
+the latest listing is cleared first: its record is removed with the lease lock held, if it is still
+the record the sweep read. A dead ticket none of whose devices is in the latest listing is then
+retired, unless a lease that is live or one that cannot be read names it: its scratch directory is
+removed, and then its record, under the gate, if its flock is still free. A scratch directory that
+is not under `/tmp` is never removed. A directory under `/tmp` that cannot be removed keeps its
+ticket's record. A record that cannot be read is never retired or cleared. Each deletion is logged
+in `state/deletions.log`, and what else a sweep or the start of one has to say in `state/sweep.log`
+(see "Records").
 
 The `sweep` verb exits 0 when every step finished. "Exit codes" gives its codes for the steps that
 did not finish, and for a sweep that did not run.
@@ -401,16 +413,20 @@ are kept. A sweep adds a line for each deletion it starts, whether the deletion 
 
 | Reason | When |
 |---|---|
-| `dead ticket` | the device's ticket was dead when the sweep read the records |
+| `dead ticket` | the device's ticket was dead when the sweep read the records, and no lease named the device |
+| `lease past its deadline` | the device's ticket was dead, and its lease was not live when the sweep read the time |
+| `drive end` | as the last, and the lease is the one that the end of its drive made due |
 | `retry` | the latest line of the log for the device says `failed` or `timed out`, whatever reason it gives; a retry gives this reason in place of the one the device had |
 
-For example, with a simulator deleted at once, and an emulator whose first deletion timed out and
-whose second one ended well:
+For example, with a simulator deleted at once, an emulator whose first deletion timed out and whose
+second one ended well, a simulator whose lease passed its deadline, and an emulator whose drive ended:
 
 ```json
 {"at": 1795716004, "action": "delete", "result": "deleted", "tool": "simctl", "device": "claude-sim-3f9a0c5d7e21", "reason": "dead ticket", "detail": null}
 {"at": 1795716004, "action": "delete", "result": "timed out", "tool": "emulator", "device": "claude-sim-b81c4e6a09d3", "reason": "dead ticket", "detail": "timed out after 60s"}
 {"at": 1795716131, "action": "delete", "result": "deleted", "tool": "emulator", "device": "claude-sim-b81c4e6a09d3", "reason": "retry", "detail": null}
+{"at": 1795719601, "action": "delete", "result": "deleted", "tool": "simctl", "device": "claude-sim-9d41c7a2e0b5", "reason": "lease past its deadline", "detail": null}
+{"at": 1795719700, "action": "delete", "result": "deleted", "tool": "emulator", "device": "claude-sim-0a1b2c3d4e5f", "reason": "drive end", "detail": null}
 ```
 
 ### The sweep log, `state/sweep.log`
@@ -429,16 +445,19 @@ say.
 |---|---|
 | `sweep started` | a client started a sweep, in a process of its own |
 | `listing failed` | a tool was not there, or its listing failed or timed out, so the sweep went no further; or the listing after the deletions did, so no record was removed |
-| `record unreadable` | a device was left alone because the record of its ticket cannot be read |
+| `record unreadable` | a device was left alone because the record of its ticket, or of its lease, cannot be read |
+| `lease changed` | a device was left alone because its lease was not the record the sweep read when it came to delete the device |
 | `scratch directory not removed` | a scratch directory under `/tmp` could not be removed, so its record stays |
-| `record not removed` | a record could not be removed, or its ticket turned out to be alive |
+| `record not removed` | a record, a ticket's or a lease's, could not be removed, or its ticket turned out to be alive |
 | `sweep failed` | the sweep could not go on: its lock or the records could not be used |
 
-For example, with a sweep that a client started, and one that found no listing:
+For example, with a sweep that a client started, one that found no listing, and one that left a
+device whose lease had changed:
 
 ```json
 {"at": 1795716002, "event": "sweep started", "detail": "pid=41377"}
 {"at": 1795716003, "event": "listing failed", "detail": "simctl: timed out after 10s; nothing is deleted"}
+{"at": 1795719601, "event": "lease changed", "detail": "claude-sim-9d41c7a2e0b5 is left alone: its lease changed after the sweep read it"}
 ```
 
 ### A lease, `state/leases/<device>.json`

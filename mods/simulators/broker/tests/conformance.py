@@ -688,9 +688,31 @@ def check_client_leases(text: str) -> List[str]:
     return found
 
 
+# What the sweep's section says of a lease, in the words it says it in: the rule, and the words. A case
+# in `test_conformance_leases` drives each.
+SWEEP_LEASE_RULES = {
+    "a lease that is live keeps a device": "and no lease that is live names it",
+    "the device of a lease that is live is left": "the device of a lease that is live;",
+    "a device whose lease cannot be read is left and logged": "A device whose lease's record cannot be read is left and logged in the same way",
+    "the leases are read after the records and before the listing": "and then the leases, before it lists the devices",
+    "the device of a lease that is not live is deleted once its ticket is dead": "A device whose lease is not live is deleted once its ticket is dead",
+    "the time is read after the leases": "reads the time after it has read the leases",
+    "a lease is read again before its device is deleted": "it reads the lease's record again, with the lease lock held",
+    "a lease that changed keeps its device and its record": "it leaves the device and the lease, says so in the sweep log",
+    "a lease that changed is a deletion that did not happen": "counts the deletion among those that did not happen",
+    "a lease that is not live is cleared once its device is gone": "A lease that is not live and whose device is not in the latest listing is cleared first",
+    "a lease is cleared only when it is the record that was read": "if it is still the record the sweep read",
+    "a ticket that a lease names is not retired": "unless a lease that is live or one that cannot be read names it",
+    "a record that cannot be read is never cleared": "is never retired or cleared",
+}
+
+
 def check_client_sweep(text: str) -> List[str]:
     found: List[str] = []
     prose = flat(section(text, "The sweep"))
+    for rule, words in SWEEP_LEASE_RULES.items():
+        if words not in prose:
+            found.append(f"the sweep does not say that {rule}: {words!r}")
     stated: Dict[str, Tuple[str, object]] = {
         "lock": (r"holds the flock on `([^`]+)`", f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOCK_FILE}"),
         "wait": (r"waits for the lock for up to (\d+) seconds", protocol.SWEEP_WAIT_SECONDS),

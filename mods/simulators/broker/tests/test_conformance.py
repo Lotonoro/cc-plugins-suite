@@ -55,7 +55,7 @@ from broker.scratch import Scratch
 from broker.settings import Config, load_config
 from broker.stateroot import open_root
 from broker.status import status
-from broker.sweep import NoLeases, Sweep
+from broker.sweep import Sweep
 from broker.tests import programs
 from broker.tests.conformance import (
     CLIENT_CHECKS,
@@ -718,6 +718,24 @@ CLIENT_CHANGES = (
     ("the disposition of a lease", "once the lease is not live: `delete` |", "once the lease is not live: `shutdown` |", "the lease field 'disposition'"),
     ("a key of the example of a lease", "\"cwd\": \"/work/app\", \"command\"", "\"dir\": \"/work/app\", \"command\"", "lease example"),
     ("the device of the example of a lease", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"9d41c7a2e0b5\"", "{\"device\": \"claude-sim-9d41c7a2e0b5\", \"ticket\": \"b81c4e6a09d3\"", "lease example, line 1: its device"),
+    ("what keeps a device from a sweep", ", and no lease that is live names it", "", "a lease that is live keeps a device"),
+    ("what a sweep leaves of a lease that is live", "device of a lease that is live;", "device of a lease that is held;", "the device of a lease that is live is left"),
+    ("what a sweep does with a lease it cannot read", "is left and logged in the same way", "is deleted and logged in the same way", "a device whose lease cannot be read is left and logged"),
+    ("when the leases are read", "and then the leases, before it lists the devices", "and then the leases, after it lists the devices", "the leases are read after the records and before the listing"),
+    ("what a lease that is not live does", "is deleted once its ticket is dead", "is deleted at once", "the device of a lease that is not live is deleted once its ticket is dead"),
+    ("when the time is read", "reads the time after it has read the leases", "reads the time before it has read the leases", "the time is read after the leases"),
+    ("when a lease is read again", "with the lease lock held: when", "with no lock held: when", "a lease is read again before its device is deleted"),
+    ("what a lease that changed keeps", "it leaves the device and the lease", "it deletes the device and the lease", "a lease that changed keeps its device and its record"),
+    ("what a lease that changed counts as", "counts the deletion among those that did not happen", "counts the deletion among those that happened", "a lease that changed is a deletion that did not happen"),
+    ("when a lease is cleared", "A lease that is not live and whose device is not in", "A lease that is live and whose device is not in", "a lease that is not live is cleared once its device is gone"),
+    ("what a lease is cleared by", "its record is removed with the lease lock held, if it is still", "its record is removed with the lease lock held, whether or not it is still", "a lease is cleared only when it is the record that was read"),
+    ("what keeps a ticket from retirement", ", unless a lease that is live or one that cannot be read names it", "", "a ticket that a lease names is not retired"),
+    ("which records are never cleared", "is never retired or cleared", "is never retired", "a record that cannot be read is never cleared"),
+    ("the reason of a lease", "| `lease past its deadline` |", "| `lease expired` |", "deletion reasons"),
+    ("the reason of the end of a drive", "| `drive end` |", "| `drive ended` |", "deletion reasons"),
+    ("the event of a lease that changed", "| `lease changed` |", "| `lease moved` |", "sweep events"),
+    ("a lease's line of the deletion log's example", "\"reason\": \"lease past its deadline\"", "\"reason\": \"lease expired\"", "deletion log example"),
+    ("a lease's line of the sweep log's example", "\"event\": \"lease changed\"", "\"event\": \"lease moved\"", "sweep log example"),
 )  # fmt: skip
 
 
@@ -1755,7 +1773,7 @@ class RecordsCase(ConformanceCase):
         (seen,) = root.tickets().scan()
         self.assertFalse(seen.alive)
         parent = os.path.join("/tmp", os.path.basename(self.dir), "scratch")  # where the ticket's directory would be
-        self.assertEqual(Sweep(root, self.clock, (), NoLeases(), scratch_parent=parent).run(0).code, 0)
+        self.assertEqual(Sweep(root, self.clock, (), root.leases(self.clock), scratch_parent=parent).run(0).code, 0)
         self.assertFalse(os.path.exists(ticket.path))
 
     def test_the_history_has_the_files_fields_and_keeps_the_files_numbers(self) -> None:

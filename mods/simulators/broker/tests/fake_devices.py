@@ -21,7 +21,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 from broker import protocol
 from broker.devicetools import Deleted, Failure, Listing, refusal
 from broker.family import Family
-from broker.policy import Device, Lease
+from broker.leases import Lease, LeaseReading, UnreadableLease
+from broker.policy import Device
 from broker.stateroot import Root
 from broker.tests.support import gate_is_held
 
@@ -85,27 +86,42 @@ class FakeTool:
 
 
 class FakeLeases:
-    """The lease records of a test: `leases` is what is kept now, `read` counts how often it was read.
+    """The lease records of a test: `leases` is what is kept now, `unreadable` the records that are none,
+    and `reads` counts how often they were read.
 
     `unchanged` is whether the record a decision rested on is still the record, as the lease lock's
-    reader says; it notes each lease it was asked about in `checked`.
+    reader says; it notes each lease it was asked about in `checked`. `clear` removes the record when
+    it is as it was read, says so when none is there, and says no when another is; it notes each
+    lease it was asked to clear in `cleared`, and `clear_failing` makes it raise.
     """
 
-    def __init__(self, leases: Sequence[Lease] = ()) -> None:
+    def __init__(self, leases: Sequence[Lease] = (), unreadable: Sequence[UnreadableLease] = ()) -> None:
         self.leases: List[Lease] = list(leases)
+        self.unreadable: List[UnreadableLease] = list(unreadable)
         self.reads = 0
         self.checked: List[Lease] = []
+        self.cleared: List[Lease] = []
         self.failing: Optional[Exception] = None
+        self.clear_failing: Optional[Exception] = None
 
-    def read(self) -> Sequence[Lease]:
+    def read(self) -> LeaseReading:
         self.reads += 1
         if self.failing is not None:
             raise self.failing
-        return tuple(self.leases)
+        return LeaseReading(tuple(self.leases), tuple(self.unreadable))
 
     def unchanged(self, lease: Lease) -> bool:
         self.checked.append(lease)
         return lease in self.leases
+
+    def clear(self, lease: Lease) -> bool:
+        self.cleared.append(lease)
+        if self.clear_failing is not None:
+            raise self.clear_failing
+        if lease in self.leases:
+            self.leases.remove(lease)
+            return True
+        return all(kept.device != lease.device for kept in self.leases)
 
 
 @dataclass(frozen=True)
@@ -145,10 +161,9 @@ def names(devices: Sequence[Device]) -> Set[str]:
 def every_deletion_is_logged(case: unittest.TestCase, tools: Sequence[FakeTool], state_dirs: Sequence[str]) -> None:
     """Fails the test unless each deletion a tool was asked for is a line of the deletion log of a state directory.
 
-    A line names the tool and the device, and has a time and one of the reasons the protocol lists, or
-    the reason of a lease, which the fake leases give and the protocol does not list yet. A device that
-    was asked for twice has two lines, and a log that was never written has none. The directories are
-    those of every state root the test swept.
+    A line names the tool and the device, and has a time and one of the reasons the protocol lists. A
+    device that was asked for twice has two lines, and a log that was never written has none. The
+    directories are those of every state root the test swept.
     """
     lines: List[Dict[str, Any]] = []
     for state_dir in state_dirs:
@@ -162,4 +177,4 @@ def every_deletion_is_logged(case: unittest.TestCase, tools: Sequence[FakeTool],
         case.assertEqual(Counter(tool.deleted()) - logged, Counter(), f"{tool.tool} deletions with no line in the log")
     for line in lines:
         case.assertIsInstance(line[protocol.LOG_AT], int)
-        case.assertIn(line[protocol.LOG_REASON], (*protocol.DELETION_REASONS, protocol.DELETION_LEASE_EXPIRED))
+        case.assertIn(line[protocol.LOG_REASON], protocol.DELETION_REASONS)
