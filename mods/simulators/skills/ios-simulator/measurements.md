@@ -87,7 +87,7 @@ Recorded facts:
 - Load, sampled every 60 s (41 samples): 1-minute load average 1.52 to 180.84 on 12 cores; CPU idle 8 % to 94 %.
 - Simulators created 1; left after cleanup: []; commands naming another device: 0.
 
-- First sample's device set: meets the plan (failed: none); launchd_sim pid 81303, 252 descendants, brokers [81629], app pid 81624.
+- First sample's device set: meets the expected set (failed: none); launchd_sim pid 81303, 252 descendants, brokers [81629], app pid 81624.
 - Median spaced round trip, early window 1:30 to 9:00 (6 trips): 3.52 s; late window 31:00 to 40:00 (7 trips): 3.39 s; ratio 0.96; within 2x: yes.
 - Every command exited 0 with a capture: yes. Every window trip started more than 60 s after input with no broker: yes. At most one hid-broker at any sample: yes (maximum 1).
 - First round trip after the gap (25:00): 3.50 s.
@@ -239,7 +239,7 @@ Three investigations of the gaps sessions reported in this skill, all on 2026-11
   iPad Pro 13-inch (M5) on `com.apple.CoreSimulator.SimRuntime.iOS-27-2` (build 24B8117), Windowed
   Apps, an iPad mini (5th generation) on `com.apple.CoreSimulator.SimRuntime.iOS-26-5` (Q1 only),
   and iPhone 17s on `com.apple.CoreSimulator.SimRuntime.iOS-27-2` (Q4's XCUITest, Q7). The probe app
-  was the investigator's own `com.pangoscale.gapprobe`. The 1-minute load averages recorded ran
+  was the investigation's own `com.pangoscale.gapprobe`. The 1-minute load averages recorded ran
   from 3.05 to 350.46 on 12 cores, attributed to nothing.
 - **The second**, 18:47 to 19:04, raw notes, logs and tools in
   `2026-11-26-ios-skill-gaps-2/` (its folder is dated a day late). iPhone 17s
@@ -250,7 +250,7 @@ Three investigations of the gaps sessions reported in this skill, all on 2026-11
   `2026-11-26-ios-skill-gaps-3/` (`00-environment.md`, `q32-…` to `q34-…`;
   its folder is dated a day late too). An iPhone 17, iPhone 17e, iPhone SE (3rd generation) and
   iPad (A16), all on `com.apple.CoreSimulator.SimRuntime.iOS-27-2`
-  (24B8117), each created and deleted by the run (`logs/udids.txt`), with the investigator's probe
+  (24B8117), each created and deleted by the run (`logs/udids.txt`), with the investigation's probe
   apps `com.example.iosgaps3.q32`, `com.example.iosgaps3.q32c` and `com.example.iosgaps3.shot`.
   The 1-minute load average was 16.63 at Q32's start and 177.91 to 322.81 at the starts of Q33's
   runs, on 12 cores, from other sessions' work.
@@ -327,7 +327,7 @@ strings. Whether AXe or the accessibility translation under it makes the `nan` w
 
 ### Q5: a pressed state by screenshot diff (`q5-pressed-state-while-held.md`)
 
-iPad Pro 13-inch (M5), 2 px per pt, diffed with the investigator's `tools/pngdiff`. Two resting
+iPad Pro 13-inch (M5), 2 px per pt, diffed with the investigation's `tools/pngdiff`. Two resting
 screenshots were identical. Held, the probe's `UIButton` changed every pixel of a text-free strip by
 at most 18 levels (none by 64 or more), and its SwiftUI `Button` by at most 45. A Settings row's
 highlight changed 97 % of its rectangle by up to 46 levels; the rest of the page differed by at most
@@ -337,7 +337,7 @@ again. A whole-image diff also caught the status-bar clock.
 
 ### Q6: the lock's wait (`q6-sim-lock.md`)
 
-Read in `<home>/pango/scripts/sim-lock.sh`: a run starts only with a free slot (at most
+Read in the lock script, `scripts/sim-lock.sh`: a run starts only with a free slot (at most
 3 runs, and beside another run 90 s after the last start) and at least 50 % idle CPU over one second, "even when no other
 run holds a slot". A waiter writes to stderr `sim-lock: waiting for a simulator run slot: <reason>;
 running now:` and each holder's full command, then `sim-lock: still waiting after <N>s: <reason>`
@@ -348,7 +348,7 @@ with the threshold at 101 %, the lock waited for the CPU alone and exited 75. Th
 background mode began `the CPU is 25% idle`, `a run started less than 90s ago` and `the CPU is 0%
 idle`; two of them went on past 300 s. In background mode the wait lines open the task's output
 file, the holders' commands take 15 to 30 lines, and the `UDID` line follows them; the first reason
-can differ from a later one. Outside the investigations, a score session reported a wait of 9 min
+can differ from a later one. Outside the investigations, another session reported a wait of 9 min
 4 s with no run holding a slot; no log of it is in any of their evidence folders.
 
 ### Q7: Safari's web content (`q7-safari-web-content.md`)
@@ -501,7 +501,7 @@ entitlements, `simctl erase`, extensions, any other device or runtime.
 
 A white, static UIKit probe, launched with `-hide none`, `uikit` (`prefersHomeIndicatorAutoHidden`),
 `swiftui` (`persistentSystemOverlays(.hidden)`) or `both`, captured with
-`xcrun simctl io <udid> screenshot --type=png`. Pixel rows from the investigator's
+`xcrun simctl io <udid> screenshot --type=png`. Pixel rows from the investigation's
 `tools/rowscan.swift`. Two series:
 
 - **Bursts**, on an iPhone 17 and an iPad (A16): 12 captures after each of five launches, 120 in
@@ -524,12 +524,12 @@ A white, static UIKit probe, launched with `-hide none`, `uikit` (`prefersHomeIn
 | iPad (A16) portrait, 1640x2360 at 2x | 2334..2344, x 547..1092 | a mark, 2306..2351, x 1586..1631 |
 | iPad (A16) landscape, 2360x1640 | inside rows 1586..1631, from x 865 (merged with the mark) | a mark, 1586..1631, x 2306..2351 |
 
-The iPad's other mark, which the investigator read as the window's resize grip (nothing in the logs
+The iPad's other mark, which the investigation read as the window's resize grip (nothing in the logs
 identifies it), was in every clean `none` and `swiftui` capture and in no clean `uikit` or `both`
 one; early `uikit` and `both` captures with the indicator had it too
 (`uikit-1795669719.88-01`, `-02`, `both-1795669763.33-02`).
 `xcrun simctl status_bar <udid> list` showed the override's fields (time, data network, Wi-Fi,
-cellular, operator, battery), none for the indicator. The investigator's note says to stop when two
+cellular, operator, battery), none for the indicator. The investigation's note says to stop when two
 consecutive captures are identical; consecutive burst captures held the indicator together, so this
 revision does not use that test. The note's burst times and the "+6 s" of its c02 were wrong and
 are corrected in its own `Correction` section. Not covered: a return from the background, a
@@ -566,9 +566,9 @@ status bar (their frame y is 0), and a tiled or floating iPad window, where `des
 is relative to the window while a screenshot crop is relative to the screen; the app filled the
 screen in every run.
 
-### Reported by score's second use (2026-11-25)
+### Reported by another session's drive (2026-11-25)
 
-A pangoscale score session reported these from its own drive; no log of them is in any of the three
+A session driving another app reported these from its own drive; no log of them is in any of the three
 evidence folders, and no investigation measured them.
 
 - `screenHash` changed on a screen that was not moving, so the session compared labels instead.
@@ -720,7 +720,7 @@ From the gap investigations of 2026-11-25 (§ Gap investigations of 2026-11-25 h
 conditions, numbers and evidence):
 
 - **The lock waits for idle CPU with no slot held** (Q6), and under outside load for minutes: a
-  score session reported 9 min 4 s with no holder.
+  another session reported 9 min 4 s with no holder.
 - **No iPad window is narrower than 375 pt, and Display Zoom stops AXe's input** (Q1, on two iPad
   types for the floor, the Pro 13-inch M5 on iOS 27.2 and the mini 5th generation on iOS 26.5, and
   on the Pro only for Display Zoom).
@@ -737,13 +737,13 @@ conditions, numbers and evidence):
   one iPhone 17.
 - **Accessibility frames differ from drawn frames, and agent rows carry none** (Q12).
 - **An unchanged screen hash, two equal screenshots and a fixed sleep each misjudged a staged draw**
-  (Q16, two trials per mode), and score saw the hash change on a still screen.
+  (Q16, two trials per mode), and another session saw the hash change on a still screen.
 - **Agent `--distance 1` moves about two thirds of the area; the until options are legacy only** (Q23).
 - **`xcrun simctl list devices` heads both iOS 27.2 groups alike** (Q26).
 - **Installing over an app keeps its data, keychain and app group, ends it if running, and moves its
   data container; an uninstall leaves its keychain items** (Q32, one iPhone 17).
 - **The home indicator is in simctl screenshots begun within about 1.5 s of a launch and no app
-  setting keeps it out; on the iPad (A16), a mark the investigator read as a window resize grip is
+  setting keeps it out; on the iPad (A16), a mark the investigation read as a window resize grip is
   in every later one unless the app sets `prefersHomeIndicatorAutoHidden`** (Q33, an iPhone 17,
   iPhone 17e and iPad (A16), on a static screen).
 - **The status bar strip is the safe area's top inset, 8 pt taller than `statusBarFrame` on an
