@@ -309,15 +309,6 @@ def _takes_a_turn(ticket: Queued, queue: Queue) -> bool:
     return ticket.needs_slot and holding_of(ticket, queue) is None
 
 
-def passed_over(queue: Queue, now: int) -> List[Queued]:
-    """The waiting tickets that are in no place of the order because their clients have stopped polling,
-    the oldest first."""
-    return sorted(
-        (ticket for ticket in queue.waiting if is_passed_over(ticket, now)),
-        key=lambda ticket: (ticket.arrived, ticket.id),
-    )
-
-
 def unplaced(queue: Queue, now: int) -> List[Queued]:
     """The waiting tickets that are in no place of the order, the oldest first: a ticket whose client has
     stopped polling, one that waits for a device that is held, and one that needs no slot."""

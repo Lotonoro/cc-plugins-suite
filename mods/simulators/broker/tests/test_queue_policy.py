@@ -14,6 +14,7 @@ from broker import policy
 from broker.policy import (
     Grant,
     Holder,
+    Holding,
     Measured,
     Queue,
     Queued,
@@ -38,9 +39,12 @@ def waiting(
     age: int = 100,
     kind: str = "test",
     polled_ago: int = 0,
+    device: Optional[str] = None,
+    needs_slot: bool = True,
 ) -> Queued:
     """A ticket called `name` that arrived `age` seconds ago and was last polled `polled_ago` seconds
-    ago; its session is its name unless given."""
+    ago; its session is its name unless given. It names `device` when one is given, and needs no slot
+    when `needs_slot` is false."""
     return Queued(
         id=name,
         klass=klass,
@@ -49,6 +53,8 @@ def waiting(
         project=project,
         arrived=NOW - age,
         polled=NOW - polled_ago,
+        device=device,
+        needs_slot=needs_slot,
     )
 
 
@@ -69,12 +75,14 @@ def queue(
     grants: Sequence[Grant] = (),
     holders: Optional[Holders] = None,
     runs: Optional[Runs] = None,
+    held_devices: Optional[Mapping[str, Holding]] = None,
 ) -> Queue:
     return Queue(
         waiting=tuple(tickets),
         grants=tuple(grants),
         holders=holders or {},
         runs={kind: tuple(lengths) for kind, lengths in (runs or {}).items()},
+        held_devices=held_devices or {},
     )
 
 
@@ -274,8 +282,8 @@ class PassedOverTest(unittest.TestCase):
             with self.subTest(polled_ago=polled_ago):
                 self.assertEqual(order_of(waiting("a", polled_ago=polled_ago)), ["a"])
 
-    def test_a_ticket_polled_in_the_future_of_the_clock_is_not_listed_as_passed_over(self) -> None:
-        self.assertEqual(policy.passed_over(queue(waiting("a", polled_ago=-100_000)), NOW), [])
+    def test_a_ticket_polled_in_the_future_of_the_clock_is_not_listed_as_unplaced(self) -> None:
+        self.assertEqual(policy.unplaced(queue(waiting("a", polled_ago=-100_000)), NOW), [])
 
     def test_the_tickets_behind_a_passed_over_first_move_up(self) -> None:
         silent = waiting("silent", age=500, polled_ago=90)
@@ -310,7 +318,7 @@ class PassedOverTest(unittest.TestCase):
         given = queue(silent, next_up, holders=runs_held(100, 200, 300), runs=THREE_RUNS)
         self.assertEqual(policy.standing(RULES, FULL, given, "next", NOW).estimate, 300)
 
-    def test_the_passed_over_tickets_are_listed_by_arrival_and_identifier(self) -> None:
+    def test_the_tickets_whose_clients_stopped_polling_are_listed_as_unplaced_by_arrival_and_identifier(self) -> None:
         # The identifiers do not sort as the tickets arrived, so that a listing by identifier alone, or by
         # arrival alone, is not this one: "b" and "c" arrived in the same second, and "a" later than both.
         tickets = [
@@ -319,7 +327,21 @@ class PassedOverTest(unittest.TestCase):
             waiting("b", age=300, polled_ago=100),
             waiting("fresh", age=50),
         ]
-        self.assertEqual([t.id for t in policy.passed_over(queue(*tickets), NOW)], ["b", "c", "a"])
+        self.assertEqual([t.id for t in policy.unplaced(queue(*tickets), NOW)], ["b", "c", "a"])
+
+    def test_the_unplaced_tickets_are_listed_by_arrival_and_identifier_whichever_of_the_three_reasons_puts_them_there(
+        self,
+    ) -> None:
+        held = {"held-device": Holding(session="holder", until=NOW + 600)}
+        tickets = [
+            waiting("stopped", age=200, polled_ago=70),  # its client has stopped polling
+            waiting("held", age=300, device="held-device"),  # it waits for a device that is held
+            waiting("no-slot", age=300, needs_slot=False),  # it needs no slot
+            waiting("placed", age=400),  # it has a place in the order, and is not listed
+            waiting("also-placed", age=50, device="free-device"),  # its device is free: a place, and not listed
+        ]
+        got = [ticket.id for ticket in policy.unplaced(queue(*tickets, held_devices=held), NOW)]
+        self.assertEqual(got, ["held", "no-slot", "stopped"])
 
 
 class MedianTest(unittest.TestCase):
