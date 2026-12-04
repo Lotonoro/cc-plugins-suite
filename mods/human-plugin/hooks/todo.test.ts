@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
-import { ETA_MAX, GLYPH, HEADING, HEADING_TAIL, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL, bandCountsText, countsText, etaTail, headingOf, inDisplayOrder, normalizeTodo, parseTodo, todoLine, todoReply } from './todo'
+import { ETA_MAX, GLYPH, HEADING, HEADING_TAIL, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL, bandCountsText, countsText, etaTail, headingOf, inDisplayOrder, normalizeTodo, parseTodo, stepHead, stepParts, todoLine, todoReply } from './todo'
+import { displayColumns } from './columns'
+import { HEAD_MIN, TITLE_MIN } from './layout'
 import type { TodoItem } from '../types'
 
 const write = (entries: unknown): TodoItem[] | null => {
@@ -277,6 +279,26 @@ test('a stored entry with no ETA, or one that is not text, reads back as no ETA;
 
 test('an entry\'s ETA tail, what follows its title where a person reads the list, is a middle dot between spaces and then its stored ETA, no ETA included', () => {
   expect(LIST.map(it => etaTail(it))).toEqual([' · after tests', ' · ~10 min', ' · no ETA'])
+})
+
+test('a step\'s row is made of three parts in the order it is drawn, its glyph, its title part (a space and the title) and its ETA tail, and its head is the glyph and the title part', () => {
+  for (const item of LIST) {
+    expect(stepParts(item), item.title).toEqual({ glyph: GLYPH[item.state], title: ` ${item.title}`, tail: etaTail(item) })
+    expect(stepHead(item), item.title).toBe(`${GLYPH[item.state]} ${item.title}`)
+  }
+  // The title part is the title with a space before it, whatever the title is, and the tail is the ETA stored.
+  expect(stepParts({ title: 'Wait', state: 'queued', eta: '~10 min' })).toEqual({ glyph: '○', title: ' Wait', tail: ' · ~10 min' })
+  expect(stepParts({ title: '漢字', state: 'in_flight', eta: NO_ETA })).toEqual({ glyph: '◐', title: ' 漢字', tail: ' · no ETA' })
+})
+
+test('the head of a step with no title is its glyph and the space before the title, two columns in either state, which is the head width the backlog tail\'s minimum is made from', () => {
+  for (const state of ['in_flight', 'queued'] as const) {
+    const head = stepHead({ title: '', state, eta: NO_ETA })
+    expect(head, state).toBe(`${GLYPH[state]} `)
+    expect(displayColumns(head), state).toBe(displayColumns(GLYPH[state]) + displayColumns(' '))
+    expect(displayColumns(head), state).toBe(2)
+    expect(HEAD_MIN, state).toBe(displayColumns(head) + TITLE_MIN)
+  }
 })
 
 const call = (input: unknown, output: unknown, isRunning = false, isErrored = false) => todoLine({ input, output, isRunning, isErrored })
