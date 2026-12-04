@@ -33,7 +33,15 @@ from broker.simctl import Simctl
 from broker.stateroot import open_root
 from broker.sweep import Outcome, Sweep, remove_directory
 from broker.tests.fake_devices import FakeLeases, FakeTool, every_deletion_is_logged
-from broker.tests.support import EPOCH, FakeClock, gate_is_held, hold_in_another_process, scratch_dir, stop_process
+from broker.tests.support import (
+    EPOCH,
+    FakeClock,
+    gate_is_held,
+    hold_in_another_process,
+    outside_tmp_dir,
+    scratch_dir,
+    stop_process,
+)
 from broker.tickets import Applicant, TicketStore
 
 NOW = EPOCH
@@ -375,8 +383,7 @@ class RecordsAndDirectoriesTest(SweepCase):
 
     def test_a_scratch_directory_outside_tmp_is_never_removed_and_its_ticket_is_retired_all_the_same(self) -> None:
         ticket = self.ticket()
-        elsewhere = os.path.join(self.dir, "elsewhere")  # the real path, which does not start with /tmp
-        os.makedirs(elsewhere)
+        elsewhere = outside_tmp_dir(self)
         scratch = devices.scratch_path(ticket, elsewhere)
         os.makedirs(scratch)
         self.assertEqual(self.sweep(scratch_parent=elsewhere).code, 0)
@@ -385,13 +392,15 @@ class RecordsAndDirectoriesTest(SweepCase):
 
     def test_a_scratch_directory_whose_path_climbs_out_of_tmp_is_never_removed(self) -> None:
         ticket = self.ticket()
-        outside = os.path.join(self.dir, "outside")
-        os.makedirs(outside)
+        outside = outside_tmp_dir(self)
         scratch = devices.scratch_path(ticket, outside)
         os.makedirs(scratch)
         climbing = os.path.join(self.parent, "..", "..", "..", os.path.relpath(outside, "/"))
+        self.assertTrue(climbing.startswith("/tmp/"), climbing)  # it starts inside /tmp
+        self.assertEqual(os.path.normpath(climbing), outside)  # and ends in the directory outside it
         self.sweep(scratch_parent=climbing)
         self.assertTrue(os.path.isdir(scratch))
+        self.assertEqual(self.records(), [])  # the sweep judged the ticket's directory, and retired the ticket
 
     def test_a_link_where_the_directory_should_be_is_removed_and_what_it_leads_to_is_left(self) -> None:
         ticket = self.ticket()
