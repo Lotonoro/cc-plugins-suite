@@ -738,6 +738,40 @@ class WaitLimitTest(DeviceWaitCase):
         self.assertEqual(self.lines()[-1], f"sim-lock: gave up after 50s: {HELD}")
         self.assertEqual(self.clock.sleeps, [10] * 5)  # three in the first wait and two in the second
 
+    def test_the_time_between_two_waits_counts_and_a_wait_that_begins_past_the_limit_gives_up_at_its_first_failed_attempt(
+        self,
+    ) -> None:
+        waiter = self.waiter(leases=self.leases, wait_limit=50)
+        self.clear_at_sleep(self.hold_device(), 1)
+        self.assertIsInstance(self.wait(waiter, BOOTED), Cleared)  # the first wait ends at 10 seconds
+        self.clock.on_sleep = None
+        self.clock.advance(100)  # the call does something else for 100 seconds, as an attach does that boots a simulator
+        self.hold_device()
+        got = self.wait(waiter, BOOTED)
+        self.assertEqual(got, GaveUp(110, HELD))
+        self.assertEqual(self.lines()[-1], f"sim-lock: gave up after 110s: {HELD}")
+        self.assertEqual(self.clock.sleeps, [10])  # the second wait never slept: its first attempt was past the limit
+
+    def test_a_repeat_in_a_later_wait_says_the_seconds_of_the_call_as_the_line_of_giving_up_does(self) -> None:
+        waiter = self.waiter(leases=self.leases, wait_limit=700)
+        self.clear_at_sleep(self.hold_device(), 4)
+        self.assertIsInstance(self.wait(waiter, BOOTED), Cleared)  # the first wait ends at 40 seconds
+        self.clock.on_sleep = None
+        self.hold_device(deadline=EPOCH + 5000)  # the call waits again, for a lease that outlasts the limit
+        got = self.wait(waiter, BOOTED)
+        reason = f"the device is held by session holder until {EPOCH + 5000}"
+        self.assertEqual(got, GaveUp(700, reason))
+        # The marks of the repeats are the second wait's own, at 300 and 600 seconds from its first attempt, which
+        # is 40 seconds into the call.
+        self.assertEqual(
+            [line for line in self.lines() if "still waiting" in line or "gave up" in line],
+            [
+                f"sim-lock: still waiting after 340s: {reason}",
+                f"sim-lock: still waiting after 640s: {reason}",
+                f"sim-lock: gave up after 700s: {reason}",
+            ],
+        )
+
     def test_the_limit_ends_the_wait_whatever_the_hook_of_the_client_says(self) -> None:
         self.hold_device()
         asked: List[int] = []

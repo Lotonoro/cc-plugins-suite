@@ -673,6 +673,11 @@ WAIT_LIMIT_RULES = {
         f"a `{WAIT_LIMIT_OPTION}` after a `--`, or after the first word of a command, is a word of the command,"
     ),
     "the option after the device of an attach is refused": "and one after the device of an attach is refused.",
+    "a first word that begins with the option and an equals sign is never the command, and is a usage error that names the form to write": (
+        f"A first word that begins with `{WAIT_LIMIT_OPTION}=`, as `{WAIT_LIMIT_OPTION}=5` does, is never the command: "
+        f"it is a usage error that names the form to write, `{WAIT_LIMIT_OPTION} SECONDS`, with the number as a word "
+        "of its own."
+    ),
     "the value is written with the digits 0 to 9 and nothing else": (
         "written with the digits 0 to 9 and nothing else, and"
     ),
@@ -697,6 +702,18 @@ WAIT_LIMIT_RULES = {
     "a call that waits again waits for what is left of its limit": (
         "so a call that waits again, as a `drive attach` does when a lease takes the simulator between two waits, waits "
         "for what is left of its limit."
+    ),
+    "the limit counts the call's time from its first attempt, including any time spent between waits, so that a wait that begins with the limit used up gives up at its first failed attempt": (
+        "The limit counts the call's time from its first attempt, including any time spent between waits, such as the "
+        "boot of an attach that finds its simulator held again: a wait that begins with the limit used up gives up at "
+        "its first failed attempt."
+    ),
+    "the line of a repeat says the seconds counted at its attempt, from the first attempt of the call, in a second wait as in the first": (
+        f"The line of a repeat, `{protocol.LINE_STILL_WAITING}`, says the seconds counted at its attempt, from the "
+        "first attempt of the call, in a second wait as in the first;"
+    ),
+    "the marks of the repeats are those of the lock protocol, taken from the first attempt of each wait": (
+        "its marks are those of `LOCK-PROTOCOL.md` section 5.1, taken from the first attempt of each wait."
     ),
     "the wait gives up after the first failed attempt at which the seconds counted have reached the limit": (
         "The wait gives up after the first failed attempt at which the seconds counted have reached the limit,"
@@ -764,6 +781,11 @@ WAIT_LIMIT_CONFIGURATION_WORDS = (
     "a call takes its own limit on its wait, in place of the timeout, from its command line alone (see \"Verbs\")."
 )
 
+# What the stderr lines' section says of the waiting lines of a call that has a wait limit.
+WAIT_LIMIT_LINES_WORDS = (
+    "with the seconds of the last two counted as \"Verbs\" says for a call that has a wait limit."
+)
+
 
 def check_client_wait_limit(text: str) -> List[str]:
     """The wait limit's option, range, default and line against the code, and what the file says of it in words."""
@@ -781,6 +803,11 @@ def check_client_wait_limit(text: str) -> List[str]:
         found.append(
             f"the configuration's section does not say that a call may give its own wait limit: "
             f"{WAIT_LIMIT_CONFIGURATION_WORDS!r}"
+        )
+    if WAIT_LIMIT_LINES_WORDS not in flat(section(text, "Lines on stderr")):
+        found.append(
+            f"the stderr lines' section does not say how a wait limit counts the seconds of the waiting lines: "
+            f"{WAIT_LIMIT_LINES_WORDS!r}"
         )
     exits = first_table(section(text, "Exit codes"), 15)
     for code, (rule, words) in WAIT_LIMIT_EXIT_RULES.items():

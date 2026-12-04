@@ -8,18 +8,20 @@ a real client is in `test_wait_limit_process`, and what `PROTOCOL.md` says of it
 
 - `CommandLineTest`: what the option takes, and the usage error that a wrong one is refused with.
 - `GiveUpTest`: a `run` and a `drive start` whose slot stays held, at their limit.
-- `AttachTest`: a `drive attach` that waits for a holder or for a slot, and how its limit and its bound combine.
+- `AttachTest`: a `drive attach` that waits for a holder or for a slot, how its limit and its bound combine, and how
+  its limit counts over its waits and the time between them.
 - `OnlyTheWaitTest`: that the limit is the wait's, and not the run limit of a command nor the limit of a boot.
 """
 
 from __future__ import annotations
 
+import builtins
 import fcntl
 import os
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple, Union
 from unittest import mock
 
-from broker import protocol, runner
+from broker import dispatcher, protocol, runner
 from broker.dispatcher import USAGE
 from broker.runner import RunLimits
 from broker.stateroot import open_root
@@ -32,6 +34,11 @@ from broker.tests.test_dispatcher_drive import DriveVerbCase
 # value is.
 REFUSED = "sim-lock: --wait-limit takes a whole number of seconds from 1 to 3600, not {value}"
 NO_VALUE = "sim-lock: --wait-limit needs a number of seconds"
+# What a first word that begins with the option and an equals sign, as `--wait-limit=5` does, is refused with: it is
+# neither the option nor the command, and the line names the form to write.
+EQUALS_REFUSED = (
+    "sim-lock: {word} is not the form of the option: write --wait-limit SECONDS, with the number as a word of its own"
+)
 # The three verbs that take the option, as the words that name each, and the refusal each makes of a command line that
 # has the option and nothing else: the one that a command line meets once the option itself is taken.
 VERBS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
@@ -40,6 +47,15 @@ VERBS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
     (("drive", "attach"), "sim-lock: drive attach takes the identifier or the name of one simulator"),
 )
 ALL_HELD = "all 3 run slots are held"
+
+
+def an_int_that_refuses_more_than_4300_digits(text: Union[str, int], *base: int) -> int:
+    """`int` as CPython 3.11 reads a string, and the later releases of 3.9 and 3.10: more than 4300 digits are a
+    ValueError, which no dispatcher catches. The Python that the check runs on a Mac is 3.9.6, which has no such limit,
+    so a test that is to bite there gives the dispatcher this one."""
+    if isinstance(text, str) and len(text) > 4300:
+        raise ValueError("Exceeds the limit (4300 digits) for integer string conversion")
+    return builtins.int(text, *base)
 
 
 class WrapperSpy:
@@ -99,20 +115,21 @@ class WaitLimitCase(AttachCase):
             env[protocol.SESSION_VARIABLE] = session
         return self.main("drive", "attach", "--wait-limit", str(limit), UDID, env=env)
 
-    def attach_that_waits_twice(self, limit: int) -> int:
+    def attach_that_waits_twice(self, limit: int, seconds: int = 100) -> int:
         """An attach of the simulator that waits twice, and its exit status.
 
         The device is held by a session's lease, which lets go of it at 20 seconds. At the look-up that follows,
-        another session's lease is made on it, which runs 100 seconds from then and so is in the way of the attach:
-        its second wait begins at 20 seconds, and it has the limit's seconds that are left.
+        another session's lease is made on it, which runs `seconds` from then and so is in the way of the attach:
+        its second wait begins at 20 seconds, and it has the limit's seconds that are left. The first session's lease
+        runs `seconds` from the start.
         """
-        first = self.hold_the_device(seconds=100)
+        first = self.hold_the_device(seconds=seconds)
         lists: List[int] = []
 
         def another_session_leases_it() -> None:
             lists.append(1)
             if len(lists) == 2:  # the look-up after the first wait, which the take-over follows
-                self.hold_the_device(seconds=100)
+                self.hold_the_device(seconds=seconds)
 
         def first_session_lets_go(sleeps: int) -> None:
             if sleeps == 2:  # at 20 seconds
@@ -121,6 +138,51 @@ class WaitLimitCase(AttachCase):
         self.sims.during_list = another_session_leases_it
         self.clock.on_sleep = first_session_lets_go
         return self.attach_within(limit, session="second")
+
+    def attach_whose_second_round_waits_for_a_slot(self, limit: int) -> int:
+        """An attach of the simulator whose first round waits for a holder and whose second waits for a slot, and its
+        exit status.
+
+        The device is held by a session's lease, which lets go of it at 20 seconds, and the device is shut down by
+        then, as a sweep that ended the lease would have left it: the attach needs a slot to boot it, and every slot is
+        held, so its second round begins at 20 seconds and waits for one.
+        """
+        first = self.hold_the_device(seconds=100)
+        self.hold_every_slot_here()
+
+        def first_session_lets_go_and_a_sweep_shuts_the_device_down(sleeps: int) -> None:
+            if sleeps == 2:  # at 20 seconds
+                self.assertTrue(self.store().clear(first))
+                self.sims.set_state(UDID, protocol.STATE_SHUTDOWN)
+
+        self.clock.on_sleep = first_session_lets_go_and_a_sweep_shuts_the_device_down
+        return self.attach_within(limit)
+
+    def attach_whose_boot_finds_the_device_held(self, limit: int, boot_seconds: int) -> int:
+        """An attach of the simulator that is shut down, whose boot takes `boot_seconds`, and its exit status.
+
+        The device is leased by another session while it boots, which leaves it booted: the attach's lease is in the
+        way, and its second round waits for the other session's. The boot takes the seconds of the clock and a sample
+        of the CPU takes none, so the attach has used `boot_seconds` of its limit when the second round begins, with
+        no wait having gone on in the meantime.
+        """
+        self.sims.set_state(UDID, protocol.STATE_SHUTDOWN)
+        self.machine.sample_seconds = 0
+
+        def boot(
+            held: Sequence[int],
+            command: Sequence[str],
+            limits: RunLimits,
+            python: str = "",
+            environment: Optional[Mapping[str, str]] = None,
+        ) -> int:
+            self.clock.advance(boot_seconds)
+            self.hold_the_device(seconds=1000)
+            self.sims.set_state(UDID, protocol.STATE_BOOTED)
+            return 0
+
+        with mock.patch.object(runner, "run_in_wrapper", boot):
+            return self.attach_within(limit, session="second")
 
 
 class CommandLineTest(DriveVerbCase):
@@ -150,10 +212,33 @@ class CommandLineTest(DriveVerbCase):
                 with self.subTest(verb=words, value=value):
                     self.assert_refused_with([*words, "--wait-limit", value], REFUSED.format(value=repr(value)))
 
+    def test_a_value_of_more_digits_than_int_reads_is_refused_as_any_number_out_of_range_is(self) -> None:
+        value = "9" * 5000
+        with mock.patch.object(dispatcher, "int", an_int_that_refuses_more_than_4300_digits, create=True):
+            for words, _ in VERBS:
+                with self.subTest(verb=words):
+                    self.assert_refused_with([*words, "--wait-limit", value], REFUSED.format(value=repr(value)))
+
+    def test_a_value_padded_with_more_zeros_than_int_reads_is_the_number_it_writes(self) -> None:
+        with mock.patch.object(dispatcher, "int", an_int_that_refuses_more_than_4300_digits, create=True):
+            for words, missing in VERBS:
+                with self.subTest(verb=words):
+                    self.assert_refused_with([*words, "--wait-limit", "0" * 5000 + "5"], missing)  # taken as 5
+
     def test_a_limit_with_no_value_is_refused(self) -> None:
         for words, _ in VERBS:
             with self.subTest(verb=words):
                 self.assert_refused_with([*words, "--wait-limit"], NO_VALUE)
+
+    def test_a_first_word_that_begins_with_the_option_and_an_equals_sign_is_refused_with_the_form_to_write(self) -> None:
+        for words, _ in VERBS:
+            needs = (UDID,) if words[-1] == protocol.DRIVE_ATTACH else ("/bin/true",)
+            for word in ("--wait-limit=5", "--wait-limit=", "--wait-limit=3601", "--wait-limit=--"):
+                for rest in ((), needs):
+                    with self.subTest(verb=words, word=word, rest=rest):
+                        self.assert_refused_with([*words, word, *rest], EQUALS_REFUSED.format(word=repr(word)))
+        self.assertFalse(os.path.exists(self.root))
+        self.assertEqual((self.starter.starts, self.sims.calls, self.out.getvalue(), self.clock.sleeps), ([], [], "", []))
 
     def test_a_refused_limit_is_refused_before_the_environment_is_read_and_makes_nothing(self) -> None:
         env = {protocol.STATE_ROOT_SETTING: self.root, "SIM_LOCK_POLL": "1"}
@@ -194,6 +279,7 @@ class CommandLineTest(DriveVerbCase):
         text = " ".join(USAGE.split())
         self.assertIn("--wait-limit SECONDS", text.split("The state root is")[0].split("broker help")[1])
         self.assertIn("from 1 to 3600", text)
+        self.assertIn("its number is the next word, as in --wait-limit 30 and not --wait-limit=30.", text)
 
 
 class GiveUpTest(WaitLimitCase):
@@ -289,6 +375,31 @@ class AttachTest(WaitLimitCase):
         held = f"the device is held by session {HOLDER} until {EPOCH + 120}"
         self.assertEqual(self.err_lines()[-1], f"sim-lock: gave up after 60s: {held}")
 
+    def test_the_second_round_of_an_attach_that_waits_for_a_slot_gives_up_at_the_limit_of_the_call_and_exits_75(
+        self,
+    ) -> None:
+        self.assertEqual(self.attach_whose_second_round_waits_for_a_slot(45), 75)
+        self.assertEqual(self.err_lines()[-1], f"sim-lock: gave up after 50s: {ALL_HELD}")
+        self.assertEqual(self.clock.now() - EPOCH, 50)  # the second round had 25 seconds of the limit to run, not 45
+        self.assertEqual(self.clock.sleeps, [10] * 5)  # two in the first round and three in the second
+        self.assertEqual((self.held(), self.out.getvalue(), self.live()), ((), "", [False, False]))
+
+    def test_the_time_a_boot_takes_before_the_attach_waits_again_counts_against_the_limit(self) -> None:
+        self.assertEqual(self.attach_whose_boot_finds_the_device_held(limit=60, boot_seconds=120), 92)
+        held = f"the device is held by session {HOLDER} until {EPOCH + 120 + 1000}"
+        self.assertEqual(self.err_lines()[-1], f"sim-lock: gave up after 120s: {held}")
+        self.assertEqual((self.clock.now() - EPOCH, self.clock.sleeps), (120, []))  # at the second round's first attempt
+
+    def test_a_repeat_in_the_second_wait_of_an_attach_says_the_seconds_of_the_call_as_the_line_of_giving_up_does(
+        self,
+    ) -> None:
+        self.assertEqual(self.attach_that_waits_twice(400, seconds=1000), 92)
+        held = f"the device is held by session {HOLDER} until {EPOCH + 1020}"
+        self.assertEqual(
+            [line for line in self.err_lines() if "still waiting" in line or "gave up" in line],
+            [f"sim-lock: still waiting after 320s: {held}", f"sim-lock: gave up after 400s: {held}"],
+        )
+
 
 class OnlyTheWaitTest(WaitLimitCase):
     """The limit ends the wait for a grant, and nothing after it: a command runs to its run limit, and a boot to its own."""
@@ -329,4 +440,18 @@ class OnlyTheWaitTest(WaitLimitCase):
         self.assertEqual(
             [command for command, _ in spy.runs],
             [("/bin/echo", "--wait-limit", "5"), ("--wait-limit", "5"), ("--wait-limit", "5")],
+        )
+
+    def test_a_word_that_begins_with_the_option_and_an_equals_sign_is_the_command_after_the_dashes_and_after_its_first_word(
+        self,
+    ) -> None:
+        spy = WrapperSpy()
+        with mock.patch.object(runner, "run_in_wrapper", spy):
+            self.assertEqual(self.main("run", "/bin/echo", "--wait-limit=5"), 0)
+            self.assertEqual(self.main("run", "--", "--wait-limit=5"), 0)
+            self.assertEqual(self.main("run", "--wait-limit", "9", "--", "--wait-limit=5"), 0)
+            self.assertEqual(self.main("drive", "start", "--", "--wait-limit=5"), 0)
+        self.assertEqual(
+            [command for command, _ in spy.runs],
+            [("/bin/echo", "--wait-limit=5"), ("--wait-limit=5",), ("--wait-limit=5",), ("--wait-limit=5",)],
         )

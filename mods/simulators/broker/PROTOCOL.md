@@ -79,7 +79,10 @@ else, so a command line that is wrong is refused whatever the environment holds.
 `run`, `drive start` and `drive attach` take one option, `--wait-limit SECONDS`, which is the most seconds
 the call waits for its grant. It is the first word after the verb, after `start` or `attach` for `drive`:
 a `--wait-limit` after a `--`, or after the first word of a command, is a word of the command, and one
-after the device of an attach is refused. `SECONDS` is a whole number from 1 to 3600, written with the
+after the device of an attach is refused. A first word that begins with `--wait-limit=`, as
+`--wait-limit=5` does, is never the command: it is a usage error that names the form to write,
+`--wait-limit SECONDS`, with the number as a word of its own.
+`SECONDS` is a whole number from 1 to 3600, written with the
 digits 0 to 9 and nothing else, and a `--wait-limit` with no value, with any other text, or with a number
 out of that range is a usage error, which exits 64 before the environment is read. Without the option the
 limit is the timeout, 3600 seconds, which is the most the option allows. The option is a word of the
@@ -87,7 +90,12 @@ command line alone: no environment variable and no setting of the configuration 
 
 The wait limit takes the timeout's place. The seconds count from the first attempt of the call, and are
 read after each attempt that failed, so a call that waits again, as a `drive attach` does when a lease
-takes the simulator between two waits, waits for what is left of its limit. The wait gives up after the
+takes the simulator between two waits, waits for what is left of its limit. The limit counts the call's
+time from its first attempt, including any time spent between waits, such as the boot of an attach that
+finds its simulator held again: a wait that begins with the limit used up gives up at its first failed
+attempt. The line of a repeat, `sim-lock: still waiting after {waited}s: {reason}`, says the seconds
+counted at its attempt, from the first attempt of the call, in a second wait as in the first; its marks
+are those of `LOCK-PROTOCOL.md` section 5.1, taken from the first attempt of each wait. The wait gives up after the
 first failed attempt at which the seconds counted have reached the limit, so a limit that is not a
 multiple of the poll period ends the wait at the next poll after it. A call that gives up prints the line
 of giving up, `sim-lock: gave up after {waited}s: {reason}`, where `{waited}` is the seconds counted at that
@@ -965,7 +973,8 @@ that gives up, or whose boot exits with another status prints no line.
 
 ## Lines on stderr
 
-The three waiting lines and the holders under the first are `LOCK-PROTOCOL.md` section 5.1's. A
+The three waiting lines and the holders under the first are `LOCK-PROTOCOL.md` section 5.1's, with the
+seconds of the last two counted as "Verbs" says for a call that has a wait limit. A
 refusal prints one line, `sim-lock: ` and its reason, and exits with its code from the table above;
 a usage error then prints the usage. The broker's own lines are these.
 
