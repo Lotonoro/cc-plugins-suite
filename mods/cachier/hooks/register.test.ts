@@ -10661,11 +10661,13 @@ const SCENARIOS: Scenario[] = [
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
-    const advancing = clock.advance(241000)
+    // The tick that tries the stop's write blocks its advance until the release, so this one is started and not awaited. The pane is then read after
+    // exactly 2 s more, a step of its own: a second advance begun inside a long one that is blocked moves the clock by however far the first got.
+    const advancing = clock.advance(500)
     await clock.settle()
     try {
       expect(held.holding).toBe(true)
-      await clock.advance(1000)
+      await clock.advance(2000)
       return await paneRows($)
     } finally {
       release()
