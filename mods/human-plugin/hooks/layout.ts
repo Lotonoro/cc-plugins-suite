@@ -1,7 +1,7 @@
 import type { Item, TodoItem } from '../types'
 import { displayColumns, isCutPoint, unitsOf } from './columns'
 import { DONE_MAX, rankOrder } from './items'
-import { etaTail, inDisplayOrder } from './todo'
+import { GLYPH, etaTail, inDisplayOrder, stepHead, stepParts } from './todo'
 
 export type BandRow = { kind: 'item'; item: Item } | { kind: 'more'; blocking: number; more: number; first: Item }
 
@@ -65,15 +65,22 @@ const whole = (box: number): ListWidth => ({ box, layout: box })
 // Whether the band draws anything: the human list when it has items, the Claude column alone when the agent's list has a step, queued or in flight.
 export const bandDraws = (humanCount: number, todo: readonly TodoItem[]): boolean => humanCount > 0 || todo.length > 0
 
+// The columns the widest step row of `todo` takes drawn whole, whether or not the height shows it: each part of a row (stepParts) measured the way the column's cuts measure it.
+const widestRow = (todo: readonly TodoItem[]): number =>
+  todo.reduce((widest, item) => Math.max(widest, Object.values(stepParts(item)).reduce((row, part) => row + displayColumns(part), 0)), 0)
+
 // The widths of the band's lists at `columns`. Beside a human list the Claude column draws when it has any item and the band is wide enough
-// for both, 96 columns or 52 beside this plugin's pane docked (`isDocked`, pane.ts); alone it draws when it has any item, queued or in flight, at any width. It is half the band,
-// rounded down, but no wider than the band less the human list's SQUEEZE_UNDER; never under 32 columns, which outranks that cap (beside the docked pane the column is 32 under a band
-// of 96, and the human list is squeezed), and never wider than the band. The human list takes the rest, or all of the band when the column does not draw.
-// Both lists keep their boxes' empty column (`layout` one less than `box`) only while both draw.
+// for both, 96 columns or 52 beside this plugin's pane docked (`isDocked`, pane.ts); alone it draws when it has any item, queued or in flight, at any width. The column is as wide as its
+// widest step row, and beside the human list the empty column its box keeps; never under 32 columns, which outranks the ceiling below (beside the docked pane the column is 32 under a band of
+// 96, and the human list is squeezed), and never wider than the band. The ceiling is the width it had before it followed its rows: half the band, rounded down, but no wider than the band less
+// the human list's SQUEEZE_UNDER. So a row wider than the ceiling is cut as it always was, and the human list is never narrower than it was. The human list takes the rest, or all of the band
+// when the column does not draw. Both lists keep their boxes' empty column (`layout` one less than `box`) only while both draw.
 export const bandWidths = (columns: number, humanCount: number, todo: readonly TodoItem[], isDocked = false): BandWidths => {
-  const column = Math.min(columns, Math.max(CLAUDE_MIN_WIDTH, Math.min(Math.floor(columns / 2), columns - SQUEEZE_UNDER)))
-  if (humanCount === 0) return { human: null, claude: todo.length > 0 ? whole(column) : null }
+  const ceiling = Math.min(columns, Math.max(CLAUDE_MIN_WIDTH, Math.min(Math.floor(columns / 2), columns - SQUEEZE_UNDER)))
+  const fit = (margin: number): number => Math.min(ceiling, Math.max(CLAUDE_MIN_WIDTH, widestRow(todo) + margin))
+  if (humanCount === 0) return { human: null, claude: todo.length > 0 ? whole(fit(0)) : null }
   if (todo.length > 0 && columns >= (isDocked ? DOCKED_TWO_LIST_WIDTH : TWO_LIST_WIDTH)) {
+    const column = fit(MARGIN)
     const human = columns - column
     return { human: { box: human, layout: human - MARGIN }, claude: { box: column, layout: column - MARGIN } }
   }
@@ -228,10 +235,11 @@ export type RowLayout = {
 }
 
 // The columns the title keeps before the control is given less.
-const TITLE_MIN = 10
+export const TITLE_MIN = 10
 
-// The columns a backlog row's head keeps before its ETA tail is cut: the glyph, its space and the title floor. A head shorter than this keeps only its own width.
-const HEAD_MIN = 2 + TITLE_MIN
+// The columns a backlog row's head keeps before its ETA tail is cut: the head of a step with no title, its glyph and the space before the title (stepHead), the wider of the two states', and the
+// title floor. A head shorter than this keeps only its own width.
+export const HEAD_MIN = Math.max(...(Object.keys(GLYPH) as (keyof typeof GLYPH)[]).map(state => displayColumns(stepHead({ title: '', state, eta: '' })))) + TITLE_MIN
 
 // The columns of the tail's separator, read from the tail's own format.
 const SEPARATOR_COLUMNS = displayColumns(etaTail({ title: '', state: 'queued', eta: '' }))

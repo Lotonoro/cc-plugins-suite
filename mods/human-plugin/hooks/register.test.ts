@@ -3735,18 +3735,22 @@ const sameTree = flat
 // What a drawn subtree shows: its strings in drawing order. A step's glyph and its title are two texts, so a step reads through this and not through `flat`.
 const textOf = (node: unknown): string => (typeof node === 'string' ? node : ((node as Tree).children ?? []).map(textOf).join(''))
 
-test('with two human items and no Claude items the band is the one drawn today at 120 columns and at 90; one queued item brings the column at 120', async () => {
+test('with two human items and no Claude items the band is the one drawn today at 120 columns and at 90; one queued item brings the column at 120, as wide as its row needs and no less than 32', async () => {
   reset()
   const { hooks } = wire()
   const { env, values } = memEnv([made(1), made(2)], [], null)
   const today = await bandAt(hooks, env, 80)
   expect(sameTree(await bandAt(hooks, env, 120))).toBe(sameTree(today))
   expect(sameTree(await bandAt(hooks, env, 90))).toBe(sameTree(today))
+  // The row `○ Write the tests · no ETA` is 26 columns, under the column's floor of 32.
   values.todo = [entry('Write the tests', 'queued')]
   const wide = await bandAt(hooks, env, 120)
   expect(wide.width).toBe(120)
-  expect(wide.children?.map(c => c.width)).toEqual([64, 56])
+  expect(wide.children?.map(c => c.width)).toEqual([88, 32])
   expect(textOf(wide.children?.[1])).toContain('○ Write the tests')
+  // A row of 45 columns gives the column 46: the row and the empty column beside the human list.
+  values.todo = [entry('Write the tests of the band column', 'queued')]
+  expect((await bandAt(hooks, env, 120)).children?.map(c => c.width)).toEqual([74, 46])
   expect(sameTree(await bandAt(hooks, env, 90))).toBe(sameTree(today))
 })
 
@@ -4106,20 +4110,23 @@ test('switching the pane to another item, and an item the agent removes from und
   expect(asked).toEqual([])
 })
 
-test('with no human items a step in the agent\'s list, queued or in flight, draws the column alone, 56 wide, and an empty list hands on', async () => {
+test('with no human items a step in the agent\'s list, queued or in flight, draws the column alone, as wide as its widest row needs and no less than 32, and an empty list hands on', async () => {
   reset()
   const { hooks } = wire()
   const { env, values } = memEnv([], [], null)
   const e = { props: { hasSurvey: false, maxRows: 20, bodyColumns: 120 } }
   values.todo = [entry('Only queued', 'queued')]
   const queuedOnly = await bandAt(hooks, env, 120)
-  expect(queuedOnly.children?.map(c => c.width)).toEqual([56])
+  expect(queuedOnly.children?.map(c => c.width)).toEqual([32])
   expect(textOf(queuedOnly)).toContain('○ Only queued')
   values.todo = [entry('Running', 'in_flight'), entry('Later', 'queued')]
   const tree = await bandAt(hooks, env, 120)
-  expect(tree.children?.map(c => c.width)).toEqual([56])
+  expect(tree.children?.map(c => c.width)).toEqual([32])
   expect(textOf(tree)).toContain('◐ Running')
   expect(textOf(tree)).toContain('○ Later')
+  // Alone the column has no empty column of its own: a row of 45 columns is a column of 45.
+  values.todo = [entry('Write the tests of the band column', 'queued')]
+  expect((await bandAt(hooks, env, 120)).children?.map(c => c.width)).toEqual([45])
   values.todo = []
   expect(await (hooks['ui.render {"component":"AbovePrompt"}'] as Handler)(env as never, e as never, next(false) as never)).toEqual({ passed: e })
 })
@@ -4871,7 +4878,8 @@ const STATED_HEADINGS = [[undefined, 'Agent TODO'], ['', 'Agent TODO'], ['Ada', 
 test('the column\'s header and the pane\'s header line read the name the agent stated as it is stored when they are drawn, and Agent TODO where none is stated or it was cleared', async () => {
   reset()
   const { hooks } = wire()
-  const { $, values } = backlogEnv([made(1), made(2)], [], 'claude-todo', [RUNNING, entry('Later', 'queued'), entry('Latest', 'queued')])
+  // The widest row, `◐ Build the pane and its tests · no ETA`, is 39 columns, so the column is 40 and lays out the 36 columns of the longest heading whole.
+  const { $, values } = backlogEnv([made(1), made(2)], [], 'claude-todo', [entry('Build the pane and its tests', 'in_flight'), entry('Later', 'queued'), entry('Latest', 'queued')])
   await endSession(hooks, $)
   for (const [stated, heading] of STATED_HEADINGS) {
     values.todoName = stated

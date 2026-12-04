@@ -27,7 +27,7 @@ import {
   type RowTexts,
 } from './layout'
 import { tablesAsLists } from './tables'
-import { GLYPH, HEADING, HEADING_TAIL, bandCountsText, countsText, etaTail, inDisplayOrder } from './todo'
+import { HEADING, HEADING_TAIL, bandCountsText, countsText, inDisplayOrder, stepHead, stepParts } from './todo'
 
 // The elements the band and the pane are built from, as the surface's table hands them out. The constructors take the
 // props with `children`, as JSX would pass them; the mod has no JSX factory in an imported module.
@@ -328,26 +328,26 @@ const STEP_STYLE: Record<TodoItem['state'], { glyph: TextProps; title: TextProps
 }
 
 // A step's glyph as a Text in its state's colour.
-const stepGlyph = (t: Table, state: TodoItem['state']): RenderElement => t.Text({ ...STEP_STYLE[state].glyph, children: [GLYPH[state]] })
+const stepGlyph = (t: Table, item: TodoItem): RenderElement => t.Text({ ...STEP_STYLE[item.state].glyph, children: [stepParts(item).glyph] })
 
-// A step's title as its row draws it, a space and the title, and its ETA tail cut (backlogTail) to the room `width` leaves beside the head, which is the glyph and that title. The column's
-// row (stepRow) and the pane's (backlogItem) both take the two from here, so the head's format is set once. The tail is empty where that room keeps none of the ETA, and the cut is the
-// same for every ETA, `no ETA` included.
+// A step's title part, as its row draws it, and its ETA tail cut (backlogTail) to the room `width` leaves beside the head (stepHead). Both come from the step's parts (stepParts), which the band's
+// width rule measures from too, so the column's row (stepRow) and the pane's (backlogItem) draw what the rule fitted the column to. The tail is empty where that room keeps none of the ETA, and the
+// cut is the same for every ETA, `no ETA` included.
 const stepTexts = (item: TodoItem, width: number): { title: string; tail: string } => {
-  const title = ` ${item.title}`
-  return { title, tail: backlogTail(`${GLYPH[item.state]}${title}`, etaTail(item), width) }
+  const { title, tail } = stepParts(item)
+  return { title, tail: backlogTail(stepHead(item), tail, width) }
 }
 
-// A step's row in the column: its glyph, its title and its ETA tail side by side, each a Text in its state's style (STEP_STYLE). The tail is cut by the pane's rule (stepTexts) at the
+// A step's row in the column: its glyph, its title part and its ETA tail (stepParts) side by side, each a Text in its state's style (STEP_STYLE). The tail is cut by the pane's rule (stepTexts) at the
 // layout width `room`, and it is drawn for every step where the room keeps a character of it. The title
 // Text holds the space and the title, handed cut at `room` less the glyph's columns and the tail's, so the glyph is never cut and an ellipsis is the title's or, once the title is down to
 // 11 columns, the tail's. Where the room leaves the title no column, the row is the glyph alone.
 const stepRow = (t: Table, item: TodoItem, room: number): RenderElement => {
   const { title, tail } = stepTexts(item, room)
-  const fitted = cutToColumns(title, room - displayColumns(GLYPH[item.state]) - displayColumns(tail))
+  const fitted = cutToColumns(title, room - displayColumns(stepParts(item).glyph) - displayColumns(tail))
   return t.Box({
     children: [
-      stepGlyph(t, item.state),
+      stepGlyph(t, item),
       ...(fitted === '' ? [] : [t.Text({ ...STEP_STYLE[item.state].title, children: [fitted] })]),
       ...(tail === '' ? [] : [t.Text({ ...STEP_STYLE[item.state].tail, children: [tail] })]),
     ],
@@ -436,7 +436,7 @@ export const band = (t: Table, h: Handlers, store: Store, view: View): RenderEle
   const header = stacked ? squeezedHeader(t, chip, count, fill, top) : plainHeader(t, chip, count, fill)
   const body = rows.map(row => (row.kind === 'item' ? itemRow(t, h, row.item, view, fit, squeezed) : summaryRow(t, h, row, fit)))
   if (view.claude === undefined || widths.claude === null) return t.Box({ flexDirection: 'column', children: [header, ...body] })
-  // Two boxes at the band's width, the Claude column last: alone it keeps its width and stays at the right edge, with nothing drawn to its left.
+  // Two boxes at the band's width, the Claude column last: alone it is as wide as its rows need and stays at the band's right edge, with nothing drawn to its left.
   const humanList =
     widths.human === null
       ? []
@@ -516,7 +516,7 @@ const backlogItem = (t: Table, item: TodoItem, body: number): RenderElement => {
   const { title, tail } = stepTexts(item, body)
   return t.Box({
     children: [
-      t.Box({ flexShrink: 0, children: [stepGlyph(t, item.state)] }),
+      t.Box({ flexShrink: 0, children: [stepGlyph(t, item)] }),
       t.Box({ flexShrink: 1, children: [t.Text({ ...STEP_STYLE[item.state].title, wrap: 'truncate-end', children: [title] })] }),
       ...(tail === '' ? [] : [t.Box({ flexShrink: 0, children: [t.Text({ ...STEP_STYLE[item.state].tail, children: [tail] })] })]),
     ],
