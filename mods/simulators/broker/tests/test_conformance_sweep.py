@@ -46,7 +46,7 @@ from broker.tests import programs, stand_ins
 from broker.tests.conformance import first_table, section
 from broker.tests.fake_devices import FakeTool, SpyStarter
 from broker.tests.process_case import ONLY_ON_MACOS, wait_until
-from broker.tests.support import gate_is_held, hold_in_another_process, process_exists, stop_process
+from broker.tests.support import gate_is_held, hold_in_another_process, outside_tmp_dir, process_exists, stop_process
 from broker.tests.test_conformance import CLIENT_TEXT, Docs
 from broker.tests.test_dispatcher import DispatcherCase
 from broker.tests.test_emulators import RealProcess
@@ -468,8 +468,7 @@ class RetireCase(SweepCase):
 
     def test_a_scratch_directory_that_is_not_under_tmp_is_never_removed(self) -> None:
         ticket = self.ticket()
-        elsewhere = os.path.join(self.dir, "elsewhere")  # the real path, which does not start with /tmp
-        os.makedirs(elsewhere)
+        elsewhere = outside_tmp_dir(self)
         scratch = devices.scratch_path(ticket, elsewhere)
         os.makedirs(scratch)
         self.assertEqual(self.sweep(scratch_parent=elsewhere).code, 0)
