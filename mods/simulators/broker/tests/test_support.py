@@ -4,6 +4,9 @@ A sweep outlives the client that started it, and a test that ends while one stil
 writing into a directory that is gone. The client notes each sweep it starts in the sweep log with the
 sweep's process id, and these helpers read the ids from there and wait for each by asking the system
 whether the process is still there: they send no signal to anything.
+
+`outside_tmp_dir` is tried here too: it makes the directory that a test of what the sweep leaves alone
+outside /tmp needs, and fails the test that asked for it when the directory is not outside.
 """
 
 from __future__ import annotations
@@ -14,9 +17,11 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
-from broker import protocol
+from broker import devices, protocol
 from broker.tests.support import (
+    outside_tmp_dir,
     process_exists,
     scratch_dir,
     stop_process,
@@ -118,6 +123,30 @@ class WaitForTheSweepsOfTest(RootCase):
         self.assertIn(str(child.pid), str(raised.exception))
         self.assertIsNone(child.poll(), "the wait must not signal the process")
         self.assertTrue(process_exists(child.pid))
+
+
+class OutsideTmpDirTest(unittest.TestCase):
+    def test_it_is_a_real_path_in_var_tmp_that_the_sweep_reads_as_outside_tmp(self) -> None:
+        outside = outside_tmp_dir(self)
+        self.assertTrue(os.path.isdir(outside))
+        self.assertEqual(outside, os.path.realpath(outside))
+        self.assertTrue(outside.startswith(os.path.realpath("/var/tmp") + "/"), outside)
+        self.assertFalse(devices.is_under(protocol.SCRATCH_PARENT, outside))
+
+    def test_it_is_removed_when_the_test_ends(self) -> None:
+        ended = unittest.TestCase()
+        outside = outside_tmp_dir(ended)
+        ended.doCleanups()
+        self.assertFalse(os.path.lexists(outside))
+
+    def test_it_fails_the_test_that_asked_for_it_when_the_directory_made_is_under_tmp(self) -> None:
+        def into_tmp(path: str) -> str:  # a system on which /var/tmp leads into /tmp
+            return os.path.join(protocol.SCRATCH_PARENT, os.path.basename(path))
+
+        with mock.patch.object(os.path, "realpath", into_tmp):
+            with self.assertRaises(AssertionError) as raised:
+                outside_tmp_dir(self)
+        self.assertIn(f"is under {protocol.SCRATCH_PARENT}", str(raised.exception))
 
 
 if __name__ == "__main__":
