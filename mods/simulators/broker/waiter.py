@@ -10,9 +10,11 @@ attempt takes counts: a second of `iostat`, or a wait for the gate.
 
 A call may have a wait limit, which takes the timeout's place: the most seconds the call waits, counted from the
 first attempt of its first wait and not from that of each, so that a call that waits again, as an attach does when
-a lease takes its device between two waits, waits for what is left of it. The wait gives up at the first reading
-that is at or past the limit, and the line of giving up says the seconds that reading counted. The limit ends a
-wait that has not been granted and no more: it never takes back a grant, nor reaches what the grant is for.
+a lease takes its device between two waits, waits for what is left of it. What is counted is the call's time, so
+the time between two waits, such as an attach's boot, counts too. The wait gives up at the first reading that is at
+or past the limit, and the lines of giving up and of a repeat say the seconds that reading counted: a repeat in a
+later wait says those of the call, while its marks are the wait's own. The limit ends a wait that has not been
+granted and no more: it never takes back a grant, nor reaches what the grant is for.
 
 The waiter holds neither the gate nor a slot while it sleeps, so a script waiter can take any
 free slot, and its own process is the one that takes when its check passes. It holds its ticket,
@@ -141,18 +143,19 @@ class Waiter:
                 self._after_the_first(first_attempt)
                 return attempt
             waited = self.clock.now() - started
+            if self.wait_limit is None:
+                counted, bound = waited, self.timing.timeout_seconds
+            else:
+                counted, bound = earlier + waited, self.wait_limit  # the call's own seconds, against its own limit
             if first_attempt:
                 self._say_first(ticket, attempt)
                 self._after_the_first(first_attempt)
                 first_attempt = False
             elif self.timing.status_seconds > 0 and waited >= repeat_at:
-                self._say(protocol.LINE_STILL_WAITING.format(waited=waited, reason=attempt.reason))
+                # The marks are the wait's own, from its first attempt; the seconds the line says are the call's.
+                self._say(protocol.LINE_STILL_WAITING.format(waited=counted, reason=attempt.reason))
                 repeat_at = waited + self.timing.status_seconds
             go_on = self.keep_waiting is None or self.keep_waiting(attempt)
-            if self.wait_limit is None:
-                counted, bound = waited, self.timing.timeout_seconds
-            else:
-                counted, bound = earlier + waited, self.wait_limit  # the call's own seconds, against its own limit
             if counted >= bound or not go_on:
                 self._say(protocol.LINE_GAVE_UP.format(waited=counted, reason=attempt.reason))
                 return GaveUp(counted, attempt.reason)

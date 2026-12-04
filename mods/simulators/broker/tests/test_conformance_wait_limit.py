@@ -11,7 +11,8 @@ real time, and a run that is granted is not started: the wrapper is a spy, as in
 - `OptionCase`: where the option goes, what it takes, what a wrong one is refused with, and what does not give it.
 - `GivingUpCase`: when a wait gives up at its limit, the line it prints and what it leaves, and what a grant is.
 - `WhatItBoundsCase`: that the limit bounds the wait and nothing after it.
-- `AttachCase`: the wait limit of a `drive attach`: its count over all its waits, its code and its bound.
+- `AttachCase`: the wait limit of a `drive attach`: its count over all its waits and the time between them, the
+  seconds its lines say, its code and its bound.
 - `VersionCase`: that a call with the option adds nothing to the state root.
 """
 
@@ -97,6 +98,20 @@ class OptionCase(ConformanceWaitLimitCase):
             with self.subTest(verb=words):
                 self.forget_output()
                 self.assertEqual(self.main(*words, self.option()), code)
+
+    def test_a_first_word_that_begins_with_the_option_and_an_equals_sign_is_a_usage_error_that_names_the_form(
+        self,
+    ) -> None:
+        prefix, form, code = Docs.wait_limit_equals_prefix(), Docs.wait_limit_form(), Docs.wait_limit_usage_code()
+        self.assertEqual(prefix, self.option() + "=")
+        spy = WrapperSpy()
+        with mock.patch.object(runner, "run_in_wrapper", spy):
+            for words in WAITING_VERBS:
+                with self.subTest(verb=words):
+                    self.assertEqual(self.call(words, prefix + "5"), code)  # and the call is not the command's
+                    self.assertIn(form, self.err_lines()[0])
+                    self.assertEqual((self.out.getvalue(), self.records(), self.held()), ("", [], ()))
+        self.assertEqual((spy.runs, self.starter.starts, self.clock.sleeps), ([], [], []))
 
     def test_a_usage_error_is_made_before_the_environment_is_read(self) -> None:
         other_family = os.path.join(self.dir, "another", "lock")
@@ -222,6 +237,39 @@ class AttachCase(ConformanceWaitLimitCase):
         self.assertEqual(self.clock.now() - EPOCH, limit)  # and not the whole limit again, after the first wait
         held = Docs.client_reason("a lease keeps").format(session=HOLDER, deadline=EPOCH + 2 * poll + 100)
         self.assertEqual(self.err_lines()[-1], self.gave_up(limit, held))
+
+    def test_an_attach_whose_second_round_waits_for_a_slot_gives_up_at_the_limit_of_the_call_with_the_code_of_the_timeout(
+        self,
+    ) -> None:
+        poll = Docs.poll_seconds()
+        limit = 4 * poll + poll // 2  # the first round ends at two poll periods, and the second reads at every poll
+        ends = -(-limit // poll) * poll  # the first multiple of the poll period that is at or past the limit
+        self.assertEqual(self.attach_whose_second_round_waits_for_a_slot(limit), self.timeout_code())
+        self.assertEqual(self.err_lines()[-1], self.gave_up(ends))
+        self.assertEqual(self.clock.now() - EPOCH, ends)  # and not the whole limit again, after the first round
+        self.assertEqual((self.held(), self.out.getvalue(), self.live()), ((), "", [False, False]))
+
+    def test_the_time_between_two_waits_counts_against_the_limit_and_the_next_wait_gives_up_at_its_first_failed_attempt(
+        self,
+    ) -> None:
+        boot = Docs.attach_boot_seconds()  # the most a boot takes, which is the time between the two waits here
+        self.assertEqual(self.attach_whose_boot_finds_the_device_held(boot // 2, boot), self.held_code())
+        held = Docs.client_reason("a lease keeps").format(session=HOLDER, deadline=EPOCH + boot + 1000)
+        self.assertEqual(self.err_lines()[-1], self.gave_up(boot, held))
+        self.assertEqual((self.clock.now() - EPOCH, self.clock.sleeps), (boot, []))  # no wait went on
+
+    def test_the_line_of_a_repeat_in_a_second_wait_says_the_seconds_counted_from_the_first_attempt_of_the_call(
+        self,
+    ) -> None:
+        poll, repeat = Docs.poll_seconds(), Docs.default("STATUS_SECONDS")
+        earlier = 2 * poll  # the first wait ends at the third attempt, which began at two poll periods
+        limit = earlier + repeat + 2 * poll  # the second wait reads at every poll, and its first mark is at `repeat`
+        self.assertEqual(self.attach_that_waits_twice(limit, seconds=10 * repeat), self.held_code())
+        held = Docs.client_reason("a lease keeps").format(session=HOLDER, deadline=EPOCH + earlier + 10 * repeat)
+        self.assertEqual(
+            self.err_lines()[-2:],
+            [Docs.repeat_line().format(waited=earlier + repeat, reason=held), self.gave_up(limit, held)],
+        )
 
     def test_an_attach_ends_its_wait_at_the_first_of_the_limit_and_the_bound_that_it_has(self) -> None:
         bound = Docs.attach_bound_seconds()

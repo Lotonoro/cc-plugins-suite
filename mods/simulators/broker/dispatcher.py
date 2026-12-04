@@ -95,7 +95,8 @@ usage: broker run [{protocol.WAIT_LIMIT_OPTION} SECONDS] [--] COMMAND [ARGUMENT.
              A wait that runs out ends as the one of {protocol.TIMEOUT_SECONDS} does, exiting {protocol.EXIT_TIMEOUT}
              ({protocol.EXIT_ATTACH_HELD} for an attach whose device is held), with no ticket held and nothing run.
              It bounds the wait and nothing after it: a command that is granted its slot runs to its own limit. It
-             comes first, before --, the command or the device.
+             comes first, before --, the command or the device, and its number is the next word, as in
+             {protocol.WAIT_LIMIT_OPTION} 30 and not {protocol.WAIT_LIMIT_OPTION}=30.
 
 The state root is the directory that {protocol.STATE_ROOT_SETTING} names, and by default
 ~/{os.path.join(*protocol.DEFAULT_ROOT_PARTS)}. A run and a status start a sweep of their own
@@ -255,21 +256,31 @@ def _wait_limit(arguments: List[str]) -> Tuple[Optional[int], List[str]]:
     """The wait limit that opens a command line, and the rest of the line; None for a line that does not open with one.
 
     The option is the line's first word, which is the one place it can be told from the command it comes before: a
-    word after `--`, or after the first word of the command, is the command's. Its value is a whole number of seconds
-    written with the digits 0 to 9, from `MIN_WAIT_LIMIT_SECONDS` to `MAX_WAIT_LIMIT_SECONDS`: a sign, a space, a
-    separator, an exponent or digits of another script make a different number of it or none, and are refused.
+    word after `--`, or after the first word of the command, is the command's. Its number is a word of its own, so a
+    first word that gives it after an equals sign is neither the option nor the command, and is refused with the form
+    to write. The number is a whole number of seconds written with the digits 0 to 9, from `MIN_WAIT_LIMIT_SECONDS` to
+    `MAX_WAIT_LIMIT_SECONDS`: a sign, a space, a separator, an exponent or digits of another script make a different
+    number of it or none, and are refused.
     """
-    if arguments[:1] != [protocol.WAIT_LIMIT_OPTION]:
+    option = protocol.WAIT_LIMIT_OPTION
+    first = arguments[0] if arguments else ""
+    if first.startswith(option + "="):
+        raise UsageError(
+            f"{first!r} is not the form of the option: write {option} SECONDS, with the number as a word of its own"
+        )
+    if first != option:
         return None, arguments
     if len(arguments) == 1:
-        raise UsageError(f"{protocol.WAIT_LIMIT_OPTION} needs a number of seconds")
+        raise UsageError(f"{option} needs a number of seconds")
     value = arguments[1]
     low, high = protocol.MIN_WAIT_LIMIT_SECONDS, protocol.MAX_WAIT_LIMIT_SECONDS
-    if not re.fullmatch("[0-9]+", value) or not low <= int(value) <= high:
-        raise UsageError(
-            f"{protocol.WAIT_LIMIT_OPTION} takes a whole number of seconds from {low} to {high}, not {value!r}"
-        )
-    return int(value), arguments[2:]
+    # The digits are counted before they are read: `int` refuses more than 4300 of them with a ValueError, which is no
+    # usage error, and a number of more digits than the most has is out of range whatever they are.
+    digits = value.lstrip("0")
+    seconds = int(digits or "0") if re.fullmatch("[0-9]+", value) and len(digits) <= len(str(high)) else None
+    if seconds is None or not low <= seconds <= high:
+        raise UsageError(f"{option} takes a whole number of seconds from {low} to {high}, not {value!r}")
+    return seconds, arguments[2:]
 
 
 def _settings(arguments: Sequence[str]) -> Settings:

@@ -563,6 +563,21 @@ class Docs:
         return Docs.wait_limit_match(r"the line of giving up, `([^`]+)`").group(1)
 
     @staticmethod
+    def repeat_line() -> str:
+        """The line of a repeat as the verbs' section gives it for a wait limit, `{waited}` and `{reason}` left in."""
+        return Docs.wait_limit_match(r"The line of a repeat, `([^`]+)`").group(1)
+
+    @staticmethod
+    def wait_limit_equals_prefix() -> str:
+        """What a first word that is neither the option nor the command begins with, the option and its equals sign."""
+        return Docs.wait_limit_match(r"A first word that begins with `(--[a-z-]+=)`").group(1)
+
+    @staticmethod
+    def wait_limit_form() -> str:
+        """The form of the option that the usage error for a first word with an equals sign names."""
+        return Docs.wait_limit_match(r"names the form to write, `([^`]+)`").group(1)
+
+    @staticmethod
     def drive_disposition() -> str:
         """The disposition the leases' section says a `drive start` gives its lease."""
         return Docs.lease_match(r"its `disposition` is `(\w+)`").group(1)
@@ -1263,6 +1278,18 @@ CLIENT_CHANGES = (
     ("what ends a wait with the code of the timeout", "the wait reached the timeout, or the wait limit of the call, and the command did not run", "the wait reached the timeout, and the command did not run", "the wait limit ends a wait with the code of the timeout"),
     ("what ends the wait of an attach with the code of a held simulator", ", or at the wait limit of the call when that came first, and leased nothing", ", and leased nothing", "the wait limit ends an attach's wait for a held simulator"),
     ("where a call takes its own limit on its wait from", "in place of the timeout, from its command", "in place of the timeout, from its environment", "a call may give its own wait limit"),
+    ("what a first word that begins with the option and an equals sign is", "`--wait-limit=5` does, is never the command: it is a usage error", "`--wait-limit=5` does, is the command: it is a usage error", "a first word that begins with the option and an equals sign is never the command"),
+    ("what a first word that begins with the option and an equals sign is refused with", "it is a usage error that names the form to write,", "it is a usage error that names no form to write,", "a first word that begins with the option and an equals sign is never the command"),
+    ("the form that a first word that begins with the option and an equals sign is refused with", "`--wait-limit SECONDS`, with the number as a word of its own.", "`--wait-limit=SECONDS`, with the number as a word of its own.", "a first word that begins with the option and an equals sign is never the command"),
+    ("what a first word that is never the command begins with", "A first word that begins with `--wait-limit=`, as", "A first word that begins with `--wait=`, as", "a first word that begins with the option and an equals sign is never the command"),
+    ("what the limit counts the time of", "The limit counts the call's", "The limit counts each wait's", "the limit counts the call's time from its first attempt, including any time spent between waits"),
+    ("whether the time between two waits counts", "including any time spent between waits,", "excluding any time spent between waits,", "the limit counts the call's time from its first attempt, including any time spent between waits"),
+    ("what a wait that begins with the limit used up does", "gives up at its first failed", "gives up at its last failed", "the limit counts the call's time from its first attempt, including any time spent between waits"),
+    ("the line of a repeat of the wait limit", "`sim-lock: still waiting after {waited}s: {reason}`", "`sim-lock: still waiting after {waited}s, {reason}`", "the line of a repeat says the seconds counted at its attempt"),
+    ("where the seconds of the line of a repeat count from", "counted at its attempt, from the first attempt of the call, in a second wait as in the first;", "counted at its attempt, from the first attempt of its wait, in a second wait as in the first;", "the line of a repeat says the seconds counted at its attempt"),
+    ("where the marks of the repeats are taken from", "taken from the first attempt of each wait.", "taken from the first attempt of the call.", "the marks of the repeats are those of the lock protocol, taken from the first attempt of each wait"),
+    ("whose marks the repeats have", "are those of `LOCK-PROTOCOL.md` section 5.1,", "are those of `PROTOCOL.md` section 5.1,", "the marks of the repeats are those of the lock protocol, taken from the first attempt of each wait"),
+    ("what the stderr lines say of the waiting lines of a call that has a wait limit", "seconds of the last two counted as \"Verbs\" says for a call that has a wait limit.", "seconds of the last two counted as \"Verbs\" says for a call that has no wait limit.", "how a wait limit counts the seconds of the waiting lines"),
 )  # fmt: skip
 
 
