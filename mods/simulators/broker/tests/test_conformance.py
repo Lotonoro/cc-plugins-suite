@@ -20,7 +20,8 @@ carries over from `sim-lock.sh`.
 - The sweep's cases are in `test_conformance_sweep`, which reads the same two files through `Docs`.
   The leases' cases are in `test_conformance_leases` and the drive verbs' in `test_conformance_drive`.
   The lease of a shutdown, its release record and the move to version 3 have `test_conformance_attach` and
-  `test_conformance_shutdown`, and `drive attach` has `test_conformance_attach_verb`.
+  `test_conformance_shutdown`, and `drive attach` has `test_conformance_attach_verb`. The wait limit of
+  `run`, `drive start` and `drive attach` has `test_conformance_wait_limit`.
 
 The unmeasurable-idle fallback is decided and final (pango PR #546, 68e6e8af). Its case carries no
 provisional marker, and the file's own text is checked for none.
@@ -529,6 +530,54 @@ class Docs:
         return int(found.group(1))
 
     @staticmethod
+    def wait_limit_match(pattern: str) -> "re.Match[str]":
+        """The match of `pattern` in the verbs' section, on one line, where the wait limit is described."""
+        found = re.search(pattern, flat(section(CLIENT_TEXT, "Verbs")))
+        assert found is not None, f"the verbs' section has nothing like {pattern!r}"
+        return found
+
+    @staticmethod
+    def wait_limit_option() -> str:
+        """The option that gives a call its wait limit, as the verbs' section names it."""
+        return Docs.wait_limit_match(r"take one option, `(--[a-z-]+) SECONDS`").group(1)
+
+    @staticmethod
+    def wait_limit_range() -> Tuple[int, int]:
+        """The least and the most seconds a wait limit may be."""
+        found = Docs.wait_limit_match(r"`SECONDS` is a whole number from (\d+) to (\d+)")
+        return int(found.group(1)), int(found.group(2))
+
+    @staticmethod
+    def wait_limit_default() -> int:
+        """The seconds a call waits at most when it gives no wait limit."""
+        return int(Docs.wait_limit_match(r"Without the option the limit is the timeout, (\d+) seconds").group(1))
+
+    @staticmethod
+    def wait_limit_usage_code() -> int:
+        """The exit code of a wait limit that is refused."""
+        return int(Docs.wait_limit_match(r"is a usage error, which exits (\d+)").group(1))
+
+    @staticmethod
+    def gave_up_line() -> str:
+        """The line of giving up as the verbs' section gives it for a wait limit, `{waited}` and `{reason}` left in."""
+        return Docs.wait_limit_match(r"the line of giving up, `([^`]+)`").group(1)
+
+    @staticmethod
+    def repeat_line() -> str:
+        """The line of a repeat as the verbs' section gives it for a wait limit, `{waited}` and `{reason}` left in."""
+        return Docs.wait_limit_match(r"The line of a repeat, `([^`]+)`").group(1)
+
+    @staticmethod
+    def wait_limit_equals_prefix() -> str:
+        """What a first word that is neither the option nor the command begins with, the option and its equals sign."""
+        return Docs.wait_limit_match(r"A first word that begins with `(--[a-z-]+=)`").group(1)
+
+    @staticmethod
+    def wait_limit_form() -> str:
+        """The form of the option that the usage error for a first word with an equals sign names."""
+        return Docs.wait_limit_match(r"names the form to write, `([^`]+)`").group(1)
+
+    @staticmethod
     def drive_disposition() -> str:
         """The disposition the leases' section says a `drive start` gives its lease."""
         return Docs.lease_match(r"its `disposition` is `(\w+)`").group(1)
@@ -1014,7 +1063,7 @@ CLIENT_CHANGES = (
     ("a lease's line of the deletion log's example", "\"reason\": \"lease past its deadline\"", "\"reason\": \"lease expired\"", "deletion log example"),
     ("a lease's line of the sweep log's example", "\"event\": \"lease changed\"", "\"event\": \"lease moved\"", "sweep log example"),
     ("a drive verb", "| `drive renew LEASE` |", "| `drive prolong LEASE` |", "verb"),
-    ("the verb that starts a drive", "| `drive start [--] COMMAND [ARGUMENT...]` |", "| `drive begin [--] COMMAND [ARGUMENT...]` |", "verb"),
+    ("the verb that starts a drive", "| `drive start [--wait-limit SECONDS] [--] COMMAND [ARGUMENT...]` |", "| `drive begin [--wait-limit SECONDS] [--] COMMAND [ARGUMENT...]` |", "verb"),
     ("the class of the run a drive start makes", "as an interactive run of kind `startup`", "as a batch run of kind `startup`", "the run of drive start"),
     ("the kind of the run a drive start makes", "interactive run of kind `startup`", "interactive run of kind `boot`", "the run of drive start"),
     ("the kind of the run the run verb makes", "as a batch run of kind `test`, runs the command", "as a batch run of kind `check`, runs the command", "the run of run"),
@@ -1083,7 +1132,7 @@ CLIENT_CHANGES = (
     ("when that sweep gets to the device", "once the end has made the lease due", "once the end has made the lease live", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
     ("what that sweep gives", "all the same. The sweep reads", "never. The sweep reads", "a sweep that gets to the device before the end's own gives the reason of the deadline"),
     ("when the reason for the end of a drive is given", "and the sweep is the one that the end ran", "and the sweep is any sweep", "the deletion log's reason"),
-    ("the verb that attaches", "| `drive attach DEVICE` |", "| `drive adopt DEVICE` |", "verb"),
+    ("the verb that attaches", "| `drive attach [--wait-limit SECONDS] DEVICE` |", "| `drive adopt [--wait-limit SECONDS] DEVICE` |", "verb"),
     ("the run a drive attach makes", "as an interactive run of kind `startup`, takes a slot", "as a batch run of kind `startup`, takes a slot", "the run of drive attach"),
     ("what the row of a drive attach says of a root whose cap is not named", "it is refused first (see \"Version\") |", "it is waited for (see \"Version\") |", "is refused first when the cap is not named"),
     ("whether a drive attach is refused on a root whose cap is not named", "A `drive attach` is refused there in", "A `drive attach` is made there in", "a drive attach is refused on such a root in the same way"),
@@ -1179,6 +1228,68 @@ CLIENT_CHANGES = (
     ("the boot time in the example of a lease of a delete", "\"deadline\": 1795719600, \"disposition\": \"delete\"}", "\"deadline\": 1795719600, \"disposition\": \"delete\", \"booted_at\": \"\"}", "lease example, line 1: its keys are"),
     ("the event of a simulator left booted", "| `device left booted` |", "| `device left on` |", "sweep events"),
     ("the event of a simulator left booted in the sweep log's example", "\"event\": \"device left booted\"", "\"event\": \"device left on\"", "sweep log example"),
+    ("whether the wait limit keeps the version", "option of \"Verbs\" keeps the version, and is neither", "option of \"Verbs\" raises the version, and is neither", "the wait limit keeps the version and is neither an addition nor a breaking change"),
+    ("whether the wait limit is an addition", "is neither an addition nor a breaking", "is an addition, not a breaking", "the wait limit keeps the version and is neither an addition nor a breaking change"),
+    ("whether the wait limit is a breaking change", "nor a breaking", "but a breaking", "the wait limit keeps the version and is neither an addition nor a breaking change"),
+    ("whether a record carries the wait limit", "that no record carries, and it adds no record, file or", "that a record carries, and it adds a record, file or", "the wait limit keeps the version and is neither an addition nor a breaking change"),
+    ("whether the wait limit changes the state root", "directory to the state root and changes none", "directory to the state root and changes some", "the wait limit keeps the version and is neither an addition nor a breaking change"),
+    ("whether a client with the wait limit and one without it share a root", "so a client that has it and one that has not share a", "so a client that has it and one that has not share no", "the wait limit keeps the version and is neither an addition nor a breaking change"),
+    ("the option that the version's section names", "The `--wait-limit` option of \"Verbs\" keeps", "The `--wait` option of \"Verbs\" keeps", "the wait limit keeps the version and is neither an addition nor a breaking change"),
+    ("the wait limit of the run verb", "| `run [--wait-limit SECONDS] [--] COMMAND [ARGUMENT...]` |", "| `run [--] COMMAND [ARGUMENT...]` |", "wait limit option of a verb"),
+    ("the wait limit of the verb that starts a drive", "| `drive start [--wait-limit SECONDS] [--] COMMAND", "| `drive start [--] COMMAND", "wait limit option of a verb"),
+    ("the wait limit of the verb that attaches", "| `drive attach [--wait-limit SECONDS] DEVICE` |", "| `drive attach DEVICE` |", "wait limit option of a verb"),
+    ("a wait limit of the verb that renews", "| `drive renew LEASE` |", "| `drive renew [--wait-limit SECONDS] LEASE` |", "wait limit option of a verb"),
+    ("a wait limit of the verb that ends", "| `drive end LEASE` |", "| `drive end [--wait-limit SECONDS] LEASE` |", "wait limit option of a verb"),
+    ("the name of the wait limit in the row of the run verb", "| `run [--wait-limit SECONDS]", "| `run [--wait SECONDS]", "wait limit option of a verb"),
+    ("the verbs that take the wait limit", "`run`, `drive start` and `drive attach` take one option,", "`run` and `drive start` take one option,", "the three verbs that wait for a grant take the option"),
+    ("what the wait limit counts", "which is the most seconds", "which is the most minutes", "the three verbs that wait for a grant take the option"),
+    ("the name of the wait limit", "take one option, `--wait-limit SECONDS`,", "take one option, `--wait SECONDS`,", "wait limit option"),
+    ("where the wait limit goes", "It is the first word after the verb, after `start` or `attach` for `drive`:", "It is the last word of the line:", "the option is the first word after the verb"),
+    ("what a wait limit after the dashes is", "or after the first word of a command, is a word of the command,", "or after the first word of a command, is a limit as well,", "the option after a `--`"),
+    ("what a wait limit after the device is", "after the device of an attach is refused.", "after the device of an attach is taken.", "the option after the device of an attach is refused"),
+    ("how the wait limit is written", "digits 0 to 9 and nothing else, and", "digits 0 to 9 and anything else, and", "the value is written with the digits 0 to 9"),
+    ("what a wait limit of another text is", "with any other text, or with a number", "with any other text, but with a number", "an option with no value"),
+    ("the code of a wait limit that is refused", "which exits 64 before the environment is read.", "which exits 65 before the environment is read.", "wait limit usage code"),
+    ("when a wait limit is refused", "before the environment is read. Without the option the", "after the environment is read. Without the option the", "the usage error is made before the environment is read"),
+    ("the least wait limit", "`SECONDS` is a whole number from 1 to 3600, written with the", "`SECONDS` is a whole number from 2 to 3600, written with the", "wait limit least"),
+    ("the most wait limit", "`SECONDS` is a whole number from 1 to 3600, written with the", "`SECONDS` is a whole number from 1 to 7200, written with the", "wait limit most"),
+    ("the limit of a call that gives none", "limit is the timeout, 3600 seconds, which is the most", "limit is the timeout, 1800 seconds, which is the most", "wait limit default"),
+    ("what the timeout is to the wait limit", "which is the most the option allows.", "which is the least the option allows.", "which is the most the option allows"),
+    ("what gives the wait limit", "no environment variable and no setting of the configuration gives it.", "an environment variable or a setting of the configuration gives it.", "the option is of the command line alone"),
+    ("what the wait limit takes the place of", "The wait limit takes the timeout's place.", "The wait limit takes the run limit's place.", "the wait limit takes the timeout's place"),
+    ("where the seconds of the wait limit count from", "The seconds count from the first attempt of the call, and are", "The seconds count from the first attempt of each wait, and are", "the seconds count from the first attempt of the call"),
+    ("what a call that waits again waits for", "waits for what is left of its limit.", "waits for the whole of its limit again.", "a call that waits again waits for what is left of its limit"),
+    ("when a wait gives up at its limit", "have reached the limit, so a limit that is not a", "have passed the limit, so a limit that is not a", "the wait gives up after the first failed attempt"),
+    ("where a limit that is not a multiple of the poll period ends the wait", "ends the wait at the next poll after it.", "ends the wait at the poll before it.", "a limit that is not a multiple of the poll period"),
+    ("the line of giving up of the wait limit", "`sim-lock: gave up after {waited}s: {reason}`", "`sim-lock: gave up after {waited}s, {reason}`", "wait limit line"),
+    ("what the seconds of the line of giving up count", "where `{waited}` is the seconds counted at that", "where `{waited}` is the limit of that", "a call that gives up prints the line of giving up"),
+    ("what a call that gives up does with its ticket", "Its ticket is let go and so is dead", "Its ticket is kept and so is live", "the ticket of a call that gives up is let go"),
+    ("what a call that gives up runs", "it runs nothing,", "it runs its command,", "a call that gives up runs nothing"),
+    ("the code of a call that gives up", "for a wait that reached the timeout, or for an attach", "for a wait that reached the run limit, or for an attach", "a call that gives up exits with the code"),
+    ("what an attempt that is granted at the limit is", "is a grant whatever the seconds", "is a giving up whatever the seconds", "an attempt that takes a slot or clears a ticket that needs none is a grant"),
+    ("what the wait limit bounds", "The wait limit bounds the wait and nothing after it:", "The wait limit bounds the wait and the command after it:", "the wait limit bounds the wait and nothing after it"),
+    ("what limit a command that is granted its slot runs to", "been granted its slot runs to the run limit,", "been granted its slot runs to the wait limit,", "a command that has been granted its slot runs to the run limit"),
+    ("what limit the boot of an attach runs to", "and the boot of an attach to its own limit.", "and the boot of an attach to the wait limit.", "the boot of an attach runs to its own limit"),
+    ("where an attach counts its wait limit from", "counts it from its first attempt over all its waits, and", "counts it from the first attempt of each wait, and", "an attach counts its wait limit from its first attempt"),
+    ("what ends the wait of an attach that has a wait limit", "its wait ends at the first of the limit and the bound, when it has one.", "its wait ends at the bound, when it has one.", "its wait ends at the first of the limit and the bound"),
+    ("what an attach that gives up at its limit leases", "attach leases nothing and prints the line of giving up,", "attach leases the simulator and prints the line of giving up,", "when the limit ends the wait the attach leases nothing"),
+    ("when an attach that gives up at its limit exits with the code of a held simulator", "attach that gave up when the simulator was held at its last attempt,", "attach that gave up when the simulator was held at its first attempt,", "the attach exits with the code of an attach that gave up when the simulator was held at its last attempt"),
+    ("what limit the boot of a simulator that is not booted runs under", "runs under its own limit, whatever the wait", "runs under the wait limit, whatever the wait", "the boot of a simulator that is not booted runs under its own limit"),
+    ("what ends a wait with the code of the timeout", "the wait reached the timeout, or the wait limit of the call, and the command did not run", "the wait reached the timeout, and the command did not run", "the wait limit ends a wait with the code of the timeout"),
+    ("what ends the wait of an attach with the code of a held simulator", ", or at the wait limit of the call when that came first, and leased nothing", ", and leased nothing", "the wait limit ends an attach's wait for a held simulator"),
+    ("where a call takes its own limit on its wait from", "in place of the timeout, from its command", "in place of the timeout, from its environment", "a call may give its own wait limit"),
+    ("what a first word that begins with the option and an equals sign is", "`--wait-limit=5` does, is never the command: it is a usage error", "`--wait-limit=5` does, is the command: it is a usage error", "a first word that begins with the option and an equals sign is never the command"),
+    ("what a first word that begins with the option and an equals sign is refused with", "it is a usage error that names the form to write,", "it is a usage error that names no form to write,", "a first word that begins with the option and an equals sign is never the command"),
+    ("the form that a first word that begins with the option and an equals sign is refused with", "`--wait-limit SECONDS`, with the number as a word of its own.", "`--wait-limit=SECONDS`, with the number as a word of its own.", "a first word that begins with the option and an equals sign is never the command"),
+    ("what a first word that is never the command begins with", "A first word that begins with `--wait-limit=`, as", "A first word that begins with `--wait=`, as", "a first word that begins with the option and an equals sign is never the command"),
+    ("what the limit counts the time of", "The limit counts the call's", "The limit counts each wait's", "the limit counts the call's time from its first attempt, including any time spent between waits"),
+    ("whether the time between two waits counts", "including any time spent between waits,", "excluding any time spent between waits,", "the limit counts the call's time from its first attempt, including any time spent between waits"),
+    ("what a wait that begins with the limit used up does", "gives up at its first failed", "gives up at its last failed", "the limit counts the call's time from its first attempt, including any time spent between waits"),
+    ("the line of a repeat of the wait limit", "`sim-lock: still waiting after {waited}s: {reason}`", "`sim-lock: still waiting after {waited}s, {reason}`", "the line of a repeat says the seconds counted at its attempt"),
+    ("where the seconds of the line of a repeat count from", "counted at its attempt, from the first attempt of the call, in a second wait as in the first;", "counted at its attempt, from the first attempt of its wait, in a second wait as in the first;", "the line of a repeat says the seconds counted at its attempt"),
+    ("where the marks of the repeats are taken from", "taken from the first attempt of each wait.", "taken from the first attempt of the call.", "the marks of the repeats are those of the lock protocol, taken from the first attempt of each wait"),
+    ("whose marks the repeats have", "are those of `LOCK-PROTOCOL.md` section 5.1,", "are those of `PROTOCOL.md` section 5.1,", "the marks of the repeats are those of the lock protocol, taken from the first attempt of each wait"),
+    ("what the stderr lines say of the waiting lines of a call that has a wait limit", "seconds of the last two counted as \"Verbs\" says for a call that has a wait limit.", "seconds of the last two counted as \"Verbs\" says for a call that has no wait limit.", "how a wait limit counts the seconds of the waiting lines"),
 )  # fmt: skip
 
 
