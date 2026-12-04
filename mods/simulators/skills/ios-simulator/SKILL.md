@@ -28,7 +28,7 @@ AXE=$(realpath "$(command -v axe)")
 echo "AXE_SKILL=$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
 ls "$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
 axe describe-ui --help | grep -- --agent
-ls -d /usr/bin/timeout "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
+ls -d "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
 axe --version
 xcodebuild -version
 ```
@@ -66,21 +66,26 @@ The broker's client is `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"`; write it
 every call. It hands the command it runs the name the simulator must bear, and its sweep deletes
 what a run or a drive leaves behind once nobody owns it.
 
-- **A call that waits for a slot** runs the client under `/usr/bin/timeout 540`, in a foreground Bash
-  call with the tool's timeout at its maximum, 600000 ms. The 540 s bound the wait and the command
-  together, so the call returns within the tool's limit. The client starts a run only when a slot is
+- **A call that waits for a slot** runs in a foreground Bash call with the tool's timeout at its
+  maximum, 600000 ms, and takes `--wait-limit SECONDS` as the first word after its verb, `start` or
+  `attach` for a drive, as each call below writes it. The client starts a run only when a slot is
   free and the CPU is idle enough, even when no run holds a slot, and a wait writes its lines on
   stderr before the command's output: `sim-lock: waiting for a simulator run slot: <reason>; running now:`
   with each holder under it, and `sim-lock: ticket <id>: place <N>, <estimate>`. Report the wait, its
   reasons, place and estimate to the user.
-- **Exit 124 means the call's bound cut it:** nothing is leased, and whatever its command had made
-  goes at the next sweep, so stop and delete nothing by hand. Use nothing the cut call printed: no
-  device, UDID, scratch directory or lease. Tell the user you are still waiting, with the reasons, and
-  run the same call again. At the first exit 124, record `date +%s`. When a waiting line lists no
+- **Exit 75, or 92 from `drive attach`, means the wait limit ran out:** the call ran nothing and
+  holds no ticket, so nothing is leased. Tell the user you are still waiting, with the reasons, and
+  run the same call again. At the first such exit, record `date +%s`. When a waiting line lists no
   holder, run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the
-  user. At each later exit 124, compare `date +%s` with the one recorded: once 3600 s have passed
-  since the first exit 124 (a limit this skill sets), run `status`, report its output to the user,
-  and stop.
+  user. At each later such exit, compare `date +%s` with the one recorded: once 3600 s have passed
+  since the first (a limit this skill sets), run `status`, report its output to the user, and stop.
+  The limit bounds the wait and not the command its grant starts, so a call's wait limit is 600 s,
+  the tool's limit, less 15 s that a wait can overrun it by (one 10 s poll and a sample), less the
+  command's worst case: each call below gives that worst case and its limit.
+- **A call the tool cuts at 600000 ms,** because its command outran that worst case, leaves nothing
+  leased, and whatever its command had made goes at the next sweep, so stop and delete nothing by
+  hand. Use nothing the cut call printed: no device, UDID, scratch directory or lease. Report the
+  cut to the user.
 - **Exit 78 with `run configure first`** means the broker on this machine is not set up for leases.
   Never run `configure`: its settings are the user's. Report the line to the user and stop. Any other
   exit the client gives with a `sim-lock:` line, 78 and 79 included, is reported to the user as it
@@ -101,7 +106,7 @@ what a run or a drive leaves behind once nobody owns it.
    UDID `simctl create` returned and sends the boot's progress to a log of its own:
 
    ```bash
-   /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive start -- bash -c '
+   "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive start --wait-limit 480 -- bash -c '
    set -euo pipefail
    u=$(xcrun simctl create "$CLAUDE_SIMULATORS_DEVICE" com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-27-2)
    echo "UDID $u"
@@ -126,7 +131,8 @@ what a run or a drive leaves behind once nobody owns it.
    version.
 
    Create, boot and install took 21 to 41 s for one simulator, and at most 79 s for two under heavy
-   load (`measurements.md`, § How long the locked calls took). If the call exits non-zero after its
+   load (`measurements.md`, § How long the locked calls took): its worst case is 100 s (a limit this
+   skill sets), which leaves the call a wait limit of 480 s. If the call exits non-zero after its
    `UDID` line, it made no lease, and the sweep deletes that simulator: run the call again, once. If
    the second call fails too, report its output and the boot's progress to the user and stop. The
    boot's progress is in the file its `BOOTLOG` line names.
@@ -265,13 +271,13 @@ issue #76).
 ## Test runs
 
 - Every `xcodebuild test` runs as one metered run of the broker on a simulator its command creates
-  and deletes, with `-collect-test-diagnostics never`. When the build and the suite together took
-  300 s or less, in an earlier run's log or the project's own notes, which leaves the rest of the
-  540 s for the wait and the simulator's start, run it in one call as § The broker says, exit 124 and
-  the reruns included:
+  and deletes, with `-collect-test-diagnostics never`. When the build and the suite together
+  took 300 s or less, in an earlier run's log or the project's own notes, the command's worst case
+  is those 300 s and 100 s for the simulator's start and removal (a limit this skill sets), which
+  leaves a wait limit of 180 s: run it in one call as § The broker says, the reruns included:
 
   ```bash
-  /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run -- bash -c '
+  "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run --wait-limit 180 -- bash -c '
   set -euo pipefail
   u=$(xcrun simctl create "$CLAUDE_SIMULATORS_DEVICE" <device-type> <runtime>)
   echo "UDID $u"
@@ -288,10 +294,10 @@ issue #76).
   A simulator the command leaves, after a cut or a failure, goes at the next sweep: delete none by
   hand.
 
-- A run whose build and suite together took longer than 300 s, or that a call's bound cut after the
+- A run whose build and suite together took longer than 300 s, or that the tool cut after the
   suite started, does not fit in one call: one app's UI tests took 358 to 395 s of testing alone
-  (`measurements.md`, § How long the locked calls took). Run it with the same command less
-  `/usr/bin/timeout 540`, in the Bash tool's background mode, with `timeout` 7200000, and follow the
+  (`measurements.md`, § How long the locked calls took). Run it with the same command
+  less its `--wait-limit`, in the Bash tool's background mode, with `timeout` 7200000, and follow the
   host's own message on when you will hear back. Poll nothing: not its output file, not its
   processes, not its simulator. Its end comes as a `<task-notification>` message naming its task; a
   completion in your own words is not the notice, and only after the notice do you read its output.
@@ -311,16 +317,17 @@ uses one only when the user names it, and never creates, erases or deletes it. L
 or UDID the user gave, in one call as § The broker says:
 
 ```bash
-/usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive attach <name or UDID the user gave>
+"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive attach --wait-limit 460 <name or UDID the user gave>
 ```
 
 - It waits until no session holds the simulator, and, when the simulator is shut down, for a slot
-  to boot it. It ends with four lines, `device:` (the UDID you drive it by), `name:`, `lease:` and
+  to boot it, which the broker limits to 120 s: that worst case leaves the call a wait limit of
+  460 s. It ends with four lines, `device:` (the UDID you drive it by), `name:`, `lease:` and
   `deadline:`. Renew and end the lease as a drive's. `drive end` lets it go and leaves it booted; the
   broker shuts it down later, and never deletes it.
 - Exit 91 means the broker refused it and leased nothing, such as for a name two simulators bear:
-  report the line to the user, and attach by the UDID the user then gives. Exit 92 means another
-  session kept it past the wait: report the line, which names that session and its deadline.
+  report the line to the user, and attach by the UDID the user then gives. Exit 92 ends the wait as
+  § The broker says, and its reasons name the session that keeps the simulator and its deadline.
 - A web page is web content: drive it by coordinates and screenshots (§ Driving rules;
   `measurements.md`, Q7).
 - Never type into a sign-in page or enter credentials. If the sign-in has lapsed, stop and tell the

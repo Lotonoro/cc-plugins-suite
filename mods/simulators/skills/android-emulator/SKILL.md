@@ -26,7 +26,7 @@ SDK=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
 JDK=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 echo "SDK=$SDK"
 echo "JDK=$JDK"
-ls -d "$SDK/platform-tools/adb" "$SDK/emulator/emulator" "$SDK/cmdline-tools/latest/bin/avdmanager" "$JDK/bin/java" /usr/bin/timeout "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
+ls -d "$SDK/platform-tools/adb" "$SDK/emulator/emulator" "$SDK/cmdline-tools/latest/bin/avdmanager" "$JDK/bin/java" "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
 ls -d "$SDK"/system-images/android-*/google_apis/arm64-v8a
 grep -H Pkg.Revision "$SDK"/system-images/android-*/google_apis/arm64-v8a/source.properties
 "$SDK/emulator/emulator" -version | head -1
@@ -60,21 +60,26 @@ every call. It hands the command it runs the name the emulator's AVD must bear a
 directory of the run's own, and its sweep stops and deletes what a run or a drive leaves behind once
 nobody owns it.
 
-- **A call that waits for a slot** runs the client under `/usr/bin/timeout 540`, in a foreground Bash
-  call with the tool's timeout at its maximum, 600000 ms. The 540 s bound the wait and the command
-  together, so the call returns within the tool's limit. The client starts a run only when a slot is
-  free and the CPU has room, and a wait writes its lines on stderr before the command's output:
+- **A call that waits for a slot** runs in a foreground Bash call with the tool's timeout at its
+  maximum, 600000 ms, and takes `--wait-limit SECONDS` as the first word after its verb, `start` for
+  a drive, as each call below writes it. The client starts a run only when a slot is free and the
+  CPU has room, and a wait writes its lines on stderr before the command's output:
   `sim-lock: waiting for a simulator run slot: <reason>; running now:` with each holder under it, and
   `sim-lock: ticket <id>: place <N>, <estimate>`. Report the wait, its reasons, place and estimate to
   the user.
-- **Exit 124 means the call's bound cut it:** nothing is leased, and whatever its command had made
-  goes at the next sweep, so stop and delete nothing by hand. Use nothing the cut call printed: no
-  device, UDID, scratch directory or lease. Tell the user you are still waiting, with the reasons, and
-  run the same call again. At the first exit 124, record `date +%s`. When a waiting line lists no
-  holder, run `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the
-  user. At each later exit 124, compare `date +%s` with the one recorded: once 3600 s have passed
-  since the first exit 124 (a limit this skill sets), run `status`, report its output to the user,
-  and stop.
+- **Exit 75 means the wait limit ran out:** the call ran nothing and holds no ticket, so nothing is
+  leased. Tell the user you are still waiting, with the reasons, and run the same call again. At the
+  first such exit, record `date +%s`. When a waiting line lists no holder, run
+  `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the user. At each
+  later such exit, compare `date +%s` with the one recorded: once 3600 s have passed since the first
+  (a limit this skill sets), run `status`, report its output to the user, and stop. The limit bounds
+  the wait and not the command its grant starts, so a call's wait limit is 600 s, the tool's limit,
+  less 15 s that a wait can overrun it by (one 10 s poll and a sample), less the command's worst
+  case: each call below gives that worst case and its limit.
+- **A call the tool cuts at 600000 ms,** because its command outran that worst case, leaves nothing
+  leased, and whatever its command had made goes at the next sweep, so stop and delete nothing by hand.
+  Use nothing the cut call printed: no device, UDID, scratch directory or lease. Report the cut to
+  the user.
 - **Exit 78 with `run configure first`** means the broker on this machine is not set up for leases.
   Never run `configure`: its settings are the user's. Report the line to the user and stop. Any other
   exit the client gives with a `sim-lock:` line, 78 and 79 included, is reported to the user as it
@@ -136,13 +141,15 @@ answers, and `getprop` then reads empty: the boot is still under way, not failed
 2. **Start** the emulator through the broker, in one call as § The broker says:
 
    ```bash
-   /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive start -- bash "${CLAUDE_SKILL_DIR}/scripts/startup.sh" '<image>' <path/to/app-debug.apk>
+   "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" drive start --wait-limit 480 -- bash "${CLAUDE_SKILL_DIR}/scripts/startup.sh" '<image>' <path/to/app-debug.apk>
    ```
 
-   On success it ends with four lines: `device:`, `scratch:`, `lease:` and `deadline:`. Your state
-   file is `state` in the printed scratch directory; every later call names it by that full path.
-   Record the lease and the deadline. Exit 3 with `MANAGED_DEVICE_RUNNING` started nothing: § A
-   project's managed-device tests. Any other non-zero exit leaves no lease, and the sweep stops what it started: § Recovery.
+   The startup took 25 to 44 s (`measurements.md`, M1's slot holds): its worst case is 100 s (a limit
+   this skill sets), which leaves the call a wait limit of 480 s. On success it ends with four lines:
+   `device:`, `scratch:`, `lease:` and `deadline:`. Your state file is `state` in the printed scratch
+   directory; every later call names it by that full path. Record the lease and the deadline. Exit 3
+   with `MANAGED_DEVICE_RUNNING` started nothing: § A project's managed-device tests. Any other
+   non-zero exit leaves no lease, and the sweep stops what it started: § Recovery.
 
    The broker holds a slot for the startup only, and you drive outside it: M2 measured an idle
    emulator at 0.07 cores on average, on a loaded Mac: the run's load average ranged from 4.3 to 296.
@@ -264,16 +271,17 @@ Audio is validated through files. The emulator's microphone and speaker are not 
   app and test APKs (`assembleDebug assembleDebugAndroidTest`), then run `test-run.sh`, which starts
   the emulator as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options
   you give after the component, asks the emulator to end by its console, stops its adb server on
-  every exit, a failed step's included, and exits with the instrumentation's status. Run it as loop step 2 runs the startup, the bound, exit 124 and the reruns included, when
-  the suite took 300 s or less in an earlier run's log or the project's own notes, which leaves the
-  rest of the 540 s for the wait and the startup:
+  every exit, a failed step's included, and exits with the instrumentation's status. Run it as loop
+  step 2 runs the startup, the reruns included, when the suite took 300 s or less in an earlier
+  run's log or the project's own notes: the command's worst case is those 300 s and 100 s for the
+  startup and the rest of the command (a limit this skill sets), which leaves a wait limit of 180 s:
 
   ```bash
-  /usr/bin/timeout 540 "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run -- bash "${CLAUDE_SKILL_DIR}/scripts/test-run.sh" '<image>' <path/to/app-debug.apk> <path/to/app-debug-androidTest.apk> <test-package>/<runner>
+  "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run --wait-limit 180 -- bash "${CLAUDE_SKILL_DIR}/scripts/test-run.sh" '<image>' <path/to/app-debug.apk> <path/to/app-debug-androidTest.apk> <test-package>/<runner>
   ```
 
-  A suite that took longer, or that a call's bound cut after the suite started, runs by the same
-  command less `/usr/bin/timeout 540`, in the Bash tool's background mode, with `timeout` 7200000;
+  A suite that took longer, or that the tool cut after the suite started, runs by the same
+  command less its `--wait-limit`, in the Bash tool's background mode, with `timeout` 7200000;
   follow the host's own message on when you will hear back. Poll nothing: not its output file, not
   its processes. Its end comes as a `<task-notification>` message naming its task; a completion in
   your own words is not the notice, and only after the notice do you read its output. There, exit 75

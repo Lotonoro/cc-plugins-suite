@@ -30,7 +30,7 @@ To try a local clone for one session, run `claude --plugin-dir mods/simulators` 
 
 The mod installs nothing, and its skills never install or upgrade anything. It needs:
 
-- macOS on Apple silicon, with `/usr/bin/python3` and `iostat`, which the broker runs on, and `/usr/bin/timeout`;
+- macOS on Apple silicon, with `/usr/bin/python3` and `iostat`, which the broker runs on;
 - for iOS: Xcode, with `simctl` and `devicectl`, and AXe;
 - for Android: the Android SDK command-line tools with `emulator`, `platform-tools` and an arm64-v8a Google APIs
   system image, and a JDK 17.

@@ -7,10 +7,12 @@ client reached by any path but the plugin's root, the broker's prefix spelled ou
 `drive attach` (or, in a skill that does not attach, `drive attach` named at all), a heading that
 names a machine, a script the text runs that is not there, a file name in the scratch directory
 too long for the room the broker leaves, an exit code that neither the broker's exit table in
-`PROTOCOL.md` nor the skill's own scripts have, a call that waits for a slot without the one wait
-bound, and a rule of the broker's contract missing from the text: the configure prohibition, the
-no-hand-deletion rule, the cut-call rule, the countable cap and the renew rule. `SkillTextTest`
-shows that each skill as it stands has none.
+`PROTOCOL.md` nor the skill's own scripts have, a call that waits for a slot inside another command or
+without its wait limit as the first word after its verb, a wait limit outside the range the broker takes
+or too large for the wait, its overrun and the command to fit in the Bash tool's limit, and a rule of
+the broker's contract missing from the text: the configure prohibition, the no-hand-deletion rule, the
+cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's budget and the renew
+rule. `SkillTextTest` shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
 that no check passes whatever the text says.
 """
@@ -22,7 +24,7 @@ import re
 import subprocess
 import tempfile
 import unittest
-from typing import Dict, List, Set, Tuple
+from typing import Callable, Dict, List, Set, Tuple
 
 from broker import protocol
 
@@ -37,10 +39,35 @@ SCRATCH_NAME_ROOM = protocol.SOCKET_PATH_LIMIT - protocol.SCRATCH_PATH_LIMIT
 MEASUREMENTS = "measurements.md"
 CLIENT = "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
 PROTOCOL_FILE = os.path.join(MOD, "broker", "PROTOCOL.md")
-# The one bound on a call that waits for a slot: under the Bash tool's 600 s, with room for the call to return.
-WAIT_BOUND = "/usr/bin/timeout 540"
-WAITING_CALL = re.compile(re.escape(CLIENT) + r"\"? (?:run|drive start|drive attach)\b")
-ANY_BOUND = re.compile(r"/usr/bin/timeout \d+")
+# The Bash tool's limit on a foreground call, under which a call that waits for a slot keeps its wait and its command.
+TOOL_TIMEOUT_MS = 600000
+TOOL_LIMIT_SECONDS = TOOL_TIMEOUT_MS // 1000
+# A wait ends at its first attempt at or after its limit, so it can overrun the limit by a poll period and the
+# attempt's own time, a CPU sample, which takes about a second and is allowed five.
+OVERRUN_SECONDS = protocol.POLL_SECONDS + 5
+# The seconds of waiting after which a skill stops, a limit the skills set.
+GIVE_UP_AFTER_SECONDS = 3600
+# What the command of each call that waits takes at its worst, in seconds, which the call's wait limit has to leave
+# room for. They are the check's own and no skill's text sets them: a start (create, boot and install, or an
+# emulator's startup) took 79 s at most, of two simulators under heavy load, and 100 s leaves room for an app's
+# install; a run fits one foreground call when its suite took SUITE_SECONDS or less; the boot of an attach runs under
+# the broker's own limit.
+START_SECONDS = 100
+SUITE_SECONDS = 300
+COMMAND_WORST_CASE = {
+    ("ios-simulator", "drive start"): START_SECONDS,
+    ("ios-simulator", "run"): SUITE_SECONDS + START_SECONDS,
+    ("ios-simulator", "drive attach"): protocol.BOOT_TIMEOUT_SECONDS,
+    ("android-emulator", "drive start"): START_SECONDS,
+    ("android-emulator", "run"): SUITE_SECONDS + START_SECONDS,
+}
+# A call that waits for a slot: the client, its verb, and the rest of its line, where its wait limit goes.
+WAITING_CALL = re.compile(re.escape(CLIENT) + r"\"? (run|drive start|drive attach)\b([^\n]*)")
+# The wait limit as the broker takes it: the first word after the verb, with its number as a word of its own.
+WAIT_LIMIT_FIRST = re.compile(" " + re.escape(protocol.WAIT_LIMIT_OPTION) + r" ([0-9]+)(?: |$)")
+# A timeout wrapped around a call, named by its path or by its name and a number of seconds: the wait limit bounds the
+# wait alone, and the wrapper would cut the command the grant starts as well.
+WRAPPER = re.compile(r"/usr/bin/timeout|\btimeout [0-9]+")
 EXIT_NAMED = re.compile(r"\b(?:[Ee]xit(?:s|ing)?|code) (\d+)\b")
 SCRIPT_EXIT = re.compile(r"\bexit (\d+)\b")
 # Codes a skill names that are another tool's, neither the broker's nor a script's, and what each is.
@@ -48,20 +75,43 @@ OTHER_TOOLS_CODES = {
     0: "a tool's success, such as a dump that got no tree or a legacy tap that hit the wrong place",
     255: "`adb shell input text` refusing a character that is not ASCII (M3)",
 }
-# The rules of the broker's contract each skill states, word for word, with its lines joined.
-CONTRACT_RULES = (
-    ("the configure prohibition", "Never run `configure`: its settings are the user's."),
-    ("the no-hand-deletion rule", "goes at the next sweep, so stop and delete nothing by hand."),
-    ("the cut-call rule", "Use nothing the cut call printed: no device, UDID, scratch directory or lease."),
-    (
-        "the countable cap",
-        "once 3600 s have passed since the first exit 124 (a limit this skill sets), run `status`, report its output to"
-        " the user, and stop.",
-    ),
-    ("the renew rule", f"within 600 s of it, run `\"{CLIENT}\" drive renew <lease>`"),
-)
 
 Files = Dict[str, str]
+
+
+def contract_rules(name: str) -> Tuple[Tuple[str, str], ...]:
+    """The rules of the broker's contract that skill `name` states, each word for word with its lines joined.
+
+    A wait that runs out exits with the code of a timeout, and with the code of an attach that gave up when the skill
+    attaches; the numbers are the broker's and the Bash tool's, never read from the text.
+    """
+    codes = (
+        f"{protocol.EXIT_TIMEOUT}, or {protocol.EXIT_ATTACH_HELD} from `drive attach`,"
+        if name in ATTACHING_SKILLS
+        else str(protocol.EXIT_TIMEOUT)
+    )
+    return (
+        ("the configure prohibition", "Never run `configure`: its settings are the user's."),
+        ("the tool's timeout on a call that waits", f"timeout at its maximum, {TOOL_TIMEOUT_MS} ms"),
+        ("the exit codes of a wait that ran out", f"Exit {codes} means the wait limit ran out"),
+        ("the rerun", "Tell the user you are still waiting, with the reasons, and run the same call again."),
+        ("the record of the first give-up", "At the first such exit, record `date +%s`."),
+        (
+            "the countable cap",
+            f"once {GIVE_UP_AFTER_SECONDS} s have passed since the first (a limit this skill sets), run `status`,"
+            " report its output to the user, and stop.",
+        ),
+        (
+            "the budget of a wait limit",
+            f"a call's wait limit is {TOOL_LIMIT_SECONDS} s, the tool's limit, less {OVERRUN_SECONDS} s that a wait can"
+            f" overrun it by (one {protocol.POLL_SECONDS} s poll and a sample)",
+        ),
+        ("the no-hand-deletion rule", "goes at the next sweep, so stop and delete nothing by hand."),
+        ("the cut-call rule", "Use nothing the cut call printed: no device, UDID, scratch directory or lease."),
+        ("the suite a call can hold", f"took {SUITE_SECONDS} s or less"),
+        ("the wait of a run in the background", "the same command less its `--wait-limit`"),
+        ("the renew rule", f"within 600 s of it, run `\"{CLIENT}\" drive renew <lease>`"),
+    )
 
 
 def read_skill(name: str) -> Files:
@@ -120,7 +170,10 @@ CLIENT_NAMED = re.compile(r"simulators-broker")
 CLIENT_BY_OTHER_FORM = re.compile(
     r"broker\.dispatcher|-m broker\b|(?<!simulators-)\bbroker (?:run|drive|status|sweep|configure)\b"
 )
-ATTACH_ARGUMENT = re.compile(r"drive attach[ \t]+(\S+)")
+# The word after `drive attach`, which is the device unless it is the wait limit and its number.
+ATTACH_ARGUMENT = re.compile(
+    r"drive attach[ \t]+(?:" + re.escape(protocol.WAIT_LIMIT_OPTION) + r"[ \t]+[0-9]+[ \t]+)?(\S+)"
+)
 UDID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b")
 MACHINE = re.compile(r"\bMac\b|\bmachine\b|\bcomputer\b", re.IGNORECASE)
 SCRIPT_RUN = re.compile(r"\$\{CLAUDE_SKILL_DIR\}/(scripts/[A-Za-z0-9._-]+)")
@@ -204,25 +257,60 @@ def problems(name: str, files: Files) -> List[str]:
                 )
 
     # An exit code the text names is the broker's, one of the skill's own scripts', or another tool's listed above.
-    scripts_codes = {int(code) for path, text in texts.items() if path.endswith(".sh") for code in SCRIPT_EXIT.findall(text)}
+    scripts_codes = {
+        int(code) for path, text in texts.items() if path.endswith(".sh") for code in SCRIPT_EXIT.findall(text)
+    }
     known = protocol_exit_codes() | scripts_codes | set(OTHER_TOOLS_CODES)
     for code in EXIT_NAMED.findall(skill):
         if int(code) not in known:
             found.append(f"{name} names exit code {code}, which neither PROTOCOL.md's exit table nor its scripts have")
 
-    # Every call that waits for a slot carries the one wait bound, and no other bound appears.
-    for match in WAITING_CALL.finditer(skill):
-        if not skill[: match.start()].rstrip('"').endswith(WAIT_BOUND + " "):
-            line = skill[skill.rfind("\n", 0, match.start()) + 1 : skill.find("\n", match.end())]
-            found.append(f"{name} makes a call that waits for a slot without the wait bound {WAIT_BOUND!r}: {line.strip()!r}")
-    for bound in ANY_BOUND.findall(skill):
-        if bound != WAIT_BOUND:
-            found.append(f"{name} bounds a call with {bound!r}, not the one wait bound {WAIT_BOUND!r}")
+    # Every call that waits for a slot, in the text or in a script, is bounded by its wait limit and by nothing else.
+    for path, text in texts.items():
+        for match in WRAPPER.finditer(text):
+            found.append(f"{name}'s {path} names the wrapper {match.group(0)!r}, which no call is given")
+        for match in WAITING_CALL.finditer(text):
+            found.extend(waiting_call_problems(name, path, text, match))
 
     joined = " ".join(prose.split())
-    for what, rule in CONTRACT_RULES:
+    for what, rule in contract_rules(name):
         if rule not in joined:
             found.append(f"{name} lacks {what}: {rule!r}")
+    return found
+
+
+def waiting_call_problems(name: str, path: str, text: str, call: "re.Match[str]") -> List[str]:
+    """What is wrong with one call that waits for a slot, found in `text` as `call`.
+
+    It is run inside another command, or it has no wait limit as the first word after its verb, or the limit is out of
+    the range the broker takes, or the limit with the overrun of a wait and the worst case of the call's command is not
+    under the Bash tool's limit, so that the tool would cut the call.
+    """
+    verb, rest = call.group(1), call.group(2)
+    start = text.rfind("\n", 0, call.start()) + 1
+    line = text[start : call.end()].strip()
+    where = f"{name}'s {path} makes a call that waits for a slot"
+    found: List[str] = []
+    if text[start : call.start()].strip().strip('"'):
+        found.append(f"{where} inside another command: {line!r}")
+    limit = WAIT_LIMIT_FIRST.match(rest)
+    if limit is None:
+        found.append(f"{where} without {protocol.WAIT_LIMIT_OPTION} SECONDS as the first word after its verb: {line!r}")
+        return found
+    seconds = int(limit.group(1))
+    low, high = protocol.MIN_WAIT_LIMIT_SECONDS, protocol.MAX_WAIT_LIMIT_SECONDS
+    if not low <= seconds <= high:
+        found.append(
+            f"{where} with a wait limit of {seconds}, which is not a whole number from {low} to {high}: {line!r}"
+        )
+    worst = COMMAND_WORST_CASE.get((name, verb))
+    if worst is None:
+        found.append(f"{where}, `{verb}`, whose command's worst case the check does not know: {line!r}")
+    elif seconds + OVERRUN_SECONDS + worst >= TOOL_LIMIT_SECONDS:
+        found.append(
+            f"{where} with a wait limit of {seconds}, which with the {OVERRUN_SECONDS} s a wait can overrun it by and"
+            f" the {worst} s its command can take is not under the tool's {TOOL_LIMIT_SECONDS} s: {line!r}"
+        )
     return found
 
 
@@ -258,6 +346,12 @@ class SkillTextTest(unittest.TestCase):
     def test_the_android_skill_has_scripts_for_bash_to_read(self) -> None:
         self.assertTrue(any(path.endswith(".sh") for path in read_skill(SCRATCH_SKILL)))
 
+    def test_the_worst_cases_are_those_of_the_calls_each_skill_makes(self) -> None:
+        for name in SKILL_NAMES:
+            with self.subTest(name):
+                made = {call.group(1) for call in WAITING_CALL.finditer(read_skill(name)["SKILL.md"])}
+                self.assertEqual(made, {verb for skill, verb in COMMAND_WORST_CASE if skill == name})
+
     def test_the_exit_table_read_holds_every_code_the_protocol_names(self) -> None:
         named = {value for key, value in vars(protocol).items() if key.startswith("EXIT_") and isinstance(value, int)}
         named.discard(protocol.EXIT_SWEEP)  # the base a sweep's codes add to, which no client exits with
@@ -273,18 +367,17 @@ CHANGES = (
      "simctl launch booted"),
     ("ios-simulator", "SKILL.md", "Use only the UDID of the simulator you created, or of the one",
      "Use `all`, or the UDID of the simulator you created, or of the one", "'`all`' other than as a prohibition"),
-    ("ios-simulator", "SKILL.md", "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive start",
-     "/usr/bin/timeout 540 \"/opt/plugins/simulators/bin/simulators-broker\" drive start", "by another path"),
-    ("android-emulator", "SKILL.md", "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive start",
-     "/usr/bin/timeout 540 simulators-broker drive start", "by another path"),
-    ("android-emulator", "SKILL.md", "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive start",
-     "/usr/bin/timeout 540 python3 -m broker.dispatcher drive start", "runs the client as"),
+    ("ios-simulator", "SKILL.md", "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive start --wait-limit",
+     "\"/opt/plugins/simulators/bin/simulators-broker\" drive start --wait-limit", "by another path"),
+    ("android-emulator", "SKILL.md", "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive start --wait-limit",
+     "simulators-broker drive start --wait-limit", "by another path"),
+    ("android-emulator", "SKILL.md", "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive start --wait-limit",
+     "python3 -m broker.dispatcher drive start --wait-limit", "runs the client as"),
     ("ios-simulator", "SKILL.md", "u=$(xcrun simctl create \"$CLAUDE_SIMULATORS_DEVICE\" com.apple",
      "u=$(xcrun simctl create \"claude-sim-$CLAUDE_SIMULATORS_TICKET\" com.apple", "spells the broker's prefix"),
-    ("ios-simulator", "SKILL.md", "drive attach <name or UDID the user gave>", "drive attach my-device",
-     "names the device 'my-device'"),
-    ("ios-simulator", "SKILL.md", "drive attach <name or UDID the user gave>",
-     "drive attach 3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64", "names the device"),
+    ("ios-simulator", "SKILL.md", "<name or UDID the user gave>", "my-device", "names the device 'my-device'"),
+    ("ios-simulator", "SKILL.md", "<name or UDID the user gave>", "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64",
+     "names the device"),
     ("ios-simulator", "SKILL.md", "## Driving rules", "## Driving rules this Mac adds", "names a machine"),
     ("android-emulator", "SKILL.md", "# Android emulator", "# Android emulator on this Mac", "names a machine"),
     ("android-emulator", "SKILL.md", "## The scripts", "## The scripts\n\nLease a kept emulator with `drive attach`.",
@@ -294,19 +387,57 @@ CHANGES = (
     ("android-emulator", "SKILL.md", "scripts/stop-adb.sh\" <scratch>/state", "scripts/stop-adb2.sh\" <scratch>/state",
      "does not have"),
     ("android-emulator", "SKILL.md", "A renew that exits 89", "A renew that exits 93", "names exit code 93"),
-    ("ios-simulator", "SKILL.md", "Exit 92 means", "Exit 94 means", "names exit code 94"),
-    ("ios-simulator", "SKILL.md", "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach",
-     "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach", "without the wait bound"),
-    ("android-emulator", "SKILL.md", "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run",
-     "/usr/bin/timeout 600 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run", "not the one wait bound"),
+    ("ios-simulator", "SKILL.md", "Exit 91 means", "Exit 94 means", "names exit code 94"),
+    ("ios-simulator", "SKILL.md", "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach --wait-limit",
+     "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach --wait-limit",
+     "inside another command"),
+    ("ios-simulator", "SKILL.md", "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach --wait-limit",
+     "/usr/bin/timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach --wait-limit",
+     "names the wrapper '/usr/bin/timeout'"),
+    ("android-emulator", "SKILL.md", "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run --wait-limit",
+     "timeout 540 \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run --wait-limit", "names the wrapper 'timeout 540'"),
+    ("ios-simulator", "SKILL.md", "ls -d \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\"",
+     "ls -d /usr/bin/timeout \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\"", "names the wrapper '/usr/bin/timeout'"),
+    ("android-emulator", "SKILL.md", "\"$JDK/bin/java\" \"${CLAUDE_PLUGIN_ROOT}",
+     "\"$JDK/bin/java\" /usr/bin/timeout \"${CLAUDE_PLUGIN_ROOT}", "names the wrapper '/usr/bin/timeout'"),
+    ("android-emulator", "SKILL.md", "## The scripts",
+     "## The scripts\n\n\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" drive attach --wait-limit 60 <emulator>",
+     "whose command's worst case the check does not know"),
+    ("ios-simulator", "SKILL.md", "Exit 75, or 92 from `drive attach`, means the wait limit ran out",
+     "Exit 124 means the wait limit ran out", "lacks the exit codes of a wait that ran out"),
+    ("android-emulator", "SKILL.md", "Exit 75 means the wait limit ran out", "Exit 124 means the wait limit ran out",
+     "lacks the exit codes of a wait that ran out"),
+    ("ios-simulator", "SKILL.md", "Exit 75, or 92 from `drive attach`, means", "Exit 75 means",
+     "lacks the exit codes of a wait that ran out"),
+    ("ios-simulator", "SKILL.md", "Exit 75, or 92 from `drive attach`, means", "Exit 92 means",
+     "lacks the exit codes of a wait that ran out"),
+    ("android-emulator", "SKILL.md", "run the same call again", "stop", "lacks the rerun"),
+    ("ios-simulator", "SKILL.md", "At the first such exit, record `date +%s`.", "",
+     "lacks the record of the first give-up"),
+    ("android-emulator", "SKILL.md", "once 3600 s have passed", "once 60 minutes have passed",
+     "lacks the countable cap"),
+    ("ios-simulator", "SKILL.md", "once 3600 s have passed", "once 7200 s have passed", "lacks the countable cap"),
+    ("ios-simulator", "SKILL.md", "less 15 s that a wait", "less 5 s that a wait", "lacks the budget of a wait limit"),
+    ("android-emulator", "SKILL.md", "a call's wait limit is 600 s", "a call's wait limit is 540 s",
+     "lacks the budget of a wait limit"),
+    ("ios-simulator", "SKILL.md", "maximum, 600000 ms", "maximum, 120000 ms",
+     "lacks the tool's timeout on a call that waits"),
+    ("android-emulator", "SKILL.md", "maximum, 600000 ms", "maximum, 120000 ms",
+     "lacks the tool's timeout on a call that waits"),
+    ("ios-simulator", "SKILL.md", "took 300 s or less", "took 400 s or less", "lacks the suite a call can hold"),
+    ("android-emulator", "SKILL.md", "took 300 s or less", "took 400 s or less", "lacks the suite a call can hold"),
+    ("ios-simulator", "SKILL.md", "less its `--wait-limit`", "less nothing",
+     "lacks the wait of a run in the background"),
+    ("android-emulator", "SKILL.md", "less its `--wait-limit`", "less nothing",
+     "lacks the wait of a run in the background"),
     ("ios-simulator", "SKILL.md", "Never run `configure`: its settings are the user's.",
      "Run `configure` if the user agrees.", "lacks the configure prohibition"),
     ("android-emulator", "SKILL.md", "so stop and delete nothing by hand.", "so delete what it made.",
      "lacks the no-hand-deletion rule"),
-    ("ios-simulator", "SKILL.md", "Use nothing the cut call printed: no\n  device, UDID, scratch directory or lease.",
-     "Use the UDID the cut call printed.", "lacks the cut-call rule"),
-    ("android-emulator", "SKILL.md", "once 3600 s have passed", "once 60 minutes have passed", "lacks the countable cap"),
-    ("ios-simulator", "SKILL.md", "deadline; within 600 s of it", "deadline; within 60 s of it", "lacks the renew rule"),
+    ("ios-simulator", "SKILL.md", "Use nothing the cut call printed:", "Use the UDID the cut call printed:",
+     "lacks the cut-call rule"),
+    ("ios-simulator", "SKILL.md", "deadline; within 600 s of it", "deadline; within 60 s of it",
+     "lacks the renew rule"),
 )  # fmt: skip
 
 
@@ -322,6 +453,61 @@ class NegativeControlTest(unittest.TestCase):
                     files[path] = files[path].replace(old, new)
                 found = problems(name, files)
                 self.assertTrue(any(word in line for line in found), f"{word!r} not in {found}")
+
+    def with_call_rewritten(self, name: str, verb: str, rewrite: Callable[[str, int], str]) -> Files:
+        """The skill with what follows the verb of its one call of `verb`, rewritten from it and the call's limit."""
+        files = read_skill(name)
+        text = files["SKILL.md"]
+        calls = [call for call in WAITING_CALL.finditer(text) if call.group(1) == verb]
+        self.assertEqual(len(calls), 1, f"{name} has not one call of {verb}")
+        rest = calls[0].group(2)
+        limit = WAIT_LIMIT_FIRST.match(rest)
+        self.assertIsNotNone(limit, f"the call of {verb} has no wait limit to rewrite")
+        files["SKILL.md"] = text[: calls[0].start(2)] + rewrite(rest, int(limit.group(1))) + text[calls[0].end(2) :]
+        return files
+
+    def test_a_wait_limit_that_is_not_the_first_word_after_the_verb_is_found(self) -> None:
+        option = protocol.WAIT_LIMIT_OPTION
+
+        def dropped(rest: str, limit: int) -> str:
+            return rest.replace(f" {option} {limit}", "", 1)
+
+        def joined_to_its_number_by_an_equals_sign(rest: str, limit: int) -> str:
+            return rest.replace(f"{option} {limit}", f"{option}={limit}", 1)
+
+        def after_the_command_or_the_device(rest: str, limit: int) -> str:
+            return dropped(rest, limit) + f" {option} {limit}"
+
+        for name, verb in COMMAND_WORST_CASE:
+            for rewrite in (dropped, joined_to_its_number_by_an_equals_sign, after_the_command_or_the_device):
+                with self.subTest(f"{name} {verb} {rewrite.__name__}"):
+                    found = problems(name, self.with_call_rewritten(name, verb, rewrite))
+                    self.assertTrue(any("as the first word after its verb" in line for line in found), found)
+
+    def with_limit(self, name: str, verb: str, seconds: int) -> Files:
+        """The skill with the wait limit of its one call of `verb` changed to `seconds`."""
+        option = protocol.WAIT_LIMIT_OPTION
+        return self.with_call_rewritten(
+            name, verb, lambda rest, limit: rest.replace(f" {option} {limit}", f" {option} {seconds}", 1)
+        )
+
+    def test_a_wait_limit_outside_the_range_the_broker_takes_is_found(self) -> None:
+        low, high = protocol.MIN_WAIT_LIMIT_SECONDS, protocol.MAX_WAIT_LIMIT_SECONDS
+        for name, verb in COMMAND_WORST_CASE:
+            for seconds in (low - 1, high + 1):
+                with self.subTest(f"{name} {verb} {seconds}"):
+                    found = problems(name, self.with_limit(name, verb, seconds))
+                    self.assertTrue(any(f"not a whole number from {low} to {high}" in line for line in found), found)
+
+    def test_a_wait_limit_is_held_to_the_second_under_the_tool_limit(self) -> None:
+        for (name, verb), worst in COMMAND_WORST_CASE.items():
+            fits = TOOL_LIMIT_SECONDS - OVERRUN_SECONDS - worst - 1
+            with self.subTest(f"{name} {verb} {fits}, the most that fits"):
+                found = problems(name, self.with_limit(name, verb, fits))
+                self.assertFalse(any("is not under the tool's" in line for line in found), found)
+            with self.subTest(f"{name} {verb} {fits + 1}, one more"):
+                found = problems(name, self.with_limit(name, verb, fits + 1))
+                self.assertTrue(any("is not under the tool's" in line for line in found), found)
 
     def test_a_script_bash_cannot_parse_is_found(self) -> None:
         files = read_skill(SCRATCH_SKILL)
