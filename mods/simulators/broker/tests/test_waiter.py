@@ -78,6 +78,7 @@ class WaiterCase(unittest.TestCase):
         after_first_attempt: Optional[Callable[[], None]] = None,
         leases: Optional[LeaseStore] = None,
         keep_waiting: Optional[Callable[[Waiting], bool]] = None,
+        wait_limit: Optional[int] = None,
     ) -> Waiter:
         if cpu is not None:
             self.machine.cpu = tuple(cpu)
@@ -85,7 +86,7 @@ class WaiterCase(unittest.TestCase):
         leaf = TakeTimeLeaf(
             family, 90, 50, self.machine, self.clock, self.decisions, self.tickets, self.history, leases
         )
-        return Waiter(leaf, self.clock, self.err, timing, notice, after_first_attempt, keep_waiting)
+        return Waiter(leaf, self.clock, self.err, timing, notice, after_first_attempt, keep_waiting, wait_limit)
 
     def hold_all_slots(self) -> Children:
         """Three other runs, each holding a slot and with an owner record, as the script's runs do."""
@@ -689,6 +690,71 @@ class KeepWaitingTest(DeviceWaitCase):
         self.hold_device()
         got = self.wait(self.waiter(timing=Timing(10, 25, 0), leases=self.leases), BOOTED)
         self.assertEqual(got, GaveUp(30, HELD))
+
+
+class WaitLimitTest(DeviceWaitCase):
+    """The limit a call gives its own wait: it ends the wait in place of the timeout, as a reading that is at or
+    past it, and counts from the first attempt of the call, whatever number of waits the call makes.
+
+    The device is held by a lease that outlasts every wait here, so a wait makes no sample, the poll is ten
+    seconds and the readings are 0, 10, 20, and so on.
+    """
+
+    def test_a_wait_gives_up_at_the_first_reading_at_or_past_its_limit_with_the_line_of_giving_up(self) -> None:
+        self.hold_device()
+        got = self.wait(self.waiter(leases=self.leases, wait_limit=25), BOOTED)
+        self.assertEqual(got, GaveUp(30, HELD))
+        self.assertEqual(self.lines()[-1], f"sim-lock: gave up after 30s: {HELD}")
+        self.assertEqual(self.clock.sleeps, [10, 10, 10])
+
+    def test_a_limit_reached_by_a_reading_ends_the_wait_there_and_one_past_it_at_the_next(self) -> None:
+        self.hold_device()
+        for limit, reading in ((1, 10), (10, 10), (11, 20), (19, 20), (20, 20), (21, 30)):
+            with self.subTest(limit=limit):
+                got = self.wait(self.waiter(leases=self.leases, wait_limit=limit), BOOTED)
+                self.assertEqual(got, GaveUp(reading, HELD))
+
+    def test_a_grant_at_the_reading_that_reaches_the_limit_is_a_grant_and_no_giving_up(self) -> None:
+        self.clear_at_sleep(self.hold_device(), 2)  # the device is free at the reading of 20 seconds
+        got = self.wait(self.waiter(leases=self.leases, wait_limit=20), BOOTED)
+        self.assertIsInstance(got, Cleared)
+        self.assertNotIn("gave up", self.err.getvalue())
+
+    def test_a_wait_that_gave_up_at_its_limit_lets_its_ticket_go_and_the_record_stays(self) -> None:
+        self.hold_device()
+        self.wait(self.waiter(leases=self.leases, wait_limit=25), BOOTED)
+        self.assertEqual(self.alive(), [False])
+        (seen,) = self.tickets.scan()
+        self.assertTrue(os.path.exists(os.path.join(self.state, "tickets", seen.id + ".json")))
+
+    def test_the_limit_counts_from_the_first_attempt_of_the_call_over_all_its_waits(self) -> None:
+        waiter = self.waiter(leases=self.leases, wait_limit=50)
+        self.clear_at_sleep(self.hold_device(), 3)
+        self.assertIsInstance(self.wait(waiter, BOOTED), Cleared)  # the first wait ends at 30 seconds
+        self.clock.on_sleep = None
+        self.hold_device()  # another session holds the device again, and the call waits again
+        got = self.wait(waiter, BOOTED)
+        self.assertEqual(got, GaveUp(50, HELD))
+        self.assertEqual(self.lines()[-1], f"sim-lock: gave up after 50s: {HELD}")
+        self.assertEqual(self.clock.sleeps, [10] * 5)  # three in the first wait and two in the second
+
+    def test_the_limit_ends_the_wait_whatever_the_hook_of_the_client_says(self) -> None:
+        self.hold_device()
+        asked: List[int] = []
+
+        def keep(waiting: Waiting) -> bool:
+            asked.append(self.clock.now() - EPOCH)
+            return True
+
+        got = self.wait(self.waiter(leases=self.leases, keep_waiting=keep, wait_limit=25), BOOTED)
+        self.assertEqual(got, GaveUp(30, HELD))
+        self.assertEqual(asked, [0, 10, 20, 30])
+
+    def test_a_wait_for_a_slot_is_read_against_the_limit_with_the_time_its_attempts_take(self) -> None:
+        # With the CPU busy a failed attempt takes a second of sampling and the poll is ten: 1, 12, 23, 34.
+        got = self.wait(self.waiter(cpu=[Measured(10)], wait_limit=25))
+        self.assertEqual(got, GaveUp(34, BUSY))
+        self.assertEqual(self.lines()[-1], f"sim-lock: gave up after 34s: {BUSY}")
 
 
 if __name__ == "__main__":

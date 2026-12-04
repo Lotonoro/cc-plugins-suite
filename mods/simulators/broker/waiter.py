@@ -8,6 +8,12 @@ lists the holders and says its ticket, once. After a later failed attempt it pri
 is read after each failed attempt, in whole seconds since the first attempt began, so the time an
 attempt takes counts: a second of `iostat`, or a wait for the gate.
 
+A call may have a wait limit, which takes the timeout's place: the most seconds the call waits, counted from the
+first attempt of its first wait and not from that of each, so that a call that waits again, as an attach does when
+a lease takes its device between two waits, waits for what is left of it. The wait gives up at the first reading
+that is at or past the limit, and the line of giving up says the seconds that reading counted. The limit ends a
+wait that has not been granted and no more: it never takes back a grant, nor reaches what the grant is for.
+
 The waiter holds neither the gate nor a slot while it sleeps, so a script waiter can take any
 free slot, and its own process is the one that takes when its check passes. It holds its ticket,
 which is how the queue knows it is there, and each attempt stamps the ticket with the time of the
@@ -49,7 +55,8 @@ class Timing:
 
 @dataclass(frozen=True)
 class GaveUp:
-    """The wait reached the timeout: the seconds waited at the last reading, and the last reason."""
+    """The wait reached the timeout, or the call's wait limit: the seconds counted at the last reading, and the last
+    reason."""
 
     waited: int
     reason: str
@@ -64,7 +71,9 @@ class Waiter:
     the gate not held; the slot the attempt took, if it took one, is: how the client starts its
     sweep, which must neither delay the ticket's line nor the slot. `keep_waiting`, when given, is called
     after each failed attempt, after the first attempt's lines and its hook, with what the attempt said it
-    waits for: the wait ends, as at the timeout, when it answers false.
+    waits for: the wait ends, as at the timeout, when it answers false. `wait_limit`, when given, is the call's
+    limit in seconds, which takes the timeout's place: a waiter serves one call, whatever the number of waits it
+    makes.
     """
 
     def __init__(
@@ -76,6 +85,7 @@ class Waiter:
         notice: Optional[str] = None,
         after_first_attempt: Optional[Callable[[], None]] = None,
         keep_waiting: Optional[Callable[[Waiting], bool]] = None,
+        wait_limit: Optional[int] = None,
     ) -> None:
         self.leaf = leaf
         self.clock = clock
@@ -84,6 +94,8 @@ class Waiter:
         self.notice = notice
         self.after_first_attempt = after_first_attempt
         self.keep_waiting = keep_waiting
+        self.wait_limit = wait_limit
+        self._call_began: Optional[int] = None  # the second of the call's first attempt, once it has been made
 
     def wait(self, applicant: Applicant) -> Union[Admitted, Cleared, GaveUp]:
         """Waits in the queue as `applicant`, and returns the slot taken, the clearing or the giving up.
@@ -118,6 +130,9 @@ class Waiter:
 
     def _attempts(self, ticket: Ticket) -> Union[Admitted, Cleared, GaveUp]:
         started = self.clock.now()
+        if self._call_began is None:
+            self._call_began = started
+        earlier = started - self._call_began  # the seconds of the call before this wait, which are none in its first
         repeat_at = self.timing.status_seconds
         first_attempt = True
         while True:
@@ -134,9 +149,13 @@ class Waiter:
                 self._say(protocol.LINE_STILL_WAITING.format(waited=waited, reason=attempt.reason))
                 repeat_at = waited + self.timing.status_seconds
             go_on = self.keep_waiting is None or self.keep_waiting(attempt)
-            if waited >= self.timing.timeout_seconds or not go_on:
-                self._say(protocol.LINE_GAVE_UP.format(waited=waited, reason=attempt.reason))
-                return GaveUp(waited, attempt.reason)
+            if self.wait_limit is None:
+                counted, bound = waited, self.timing.timeout_seconds
+            else:
+                counted, bound = earlier + waited, self.wait_limit  # the call's own seconds, against its own limit
+            if counted >= bound or not go_on:
+                self._say(protocol.LINE_GAVE_UP.format(waited=counted, reason=attempt.reason))
+                return GaveUp(counted, attempt.reason)
             self.clock.sleep(self.timing.poll_seconds)
 
     def _after_the_first(self, first_attempt: bool) -> None:
