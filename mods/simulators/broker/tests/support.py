@@ -1,11 +1,12 @@
 """What the broker's test modules share: scratch directories, fakes and process helpers.
 
-Every scratch directory is made under `/tmp` and removed when its test ends, so a lock family
-a test builds is its own and never the default `/tmp/pango-sim-test.flock`. No test here starts a
-simulator or an emulator: the machine is `FakeMachine`, and the processes a test starts are
-`sleep`, `sh` and Python stand-ins that this module's helpers kill by the id they were started with.
-The sweeps that a client of a test's root starts are found by the ids the client noted in the sweep
-log, and are waited for, never signalled.
+Every scratch directory is made under `/tmp`, except the one a test asks `outside_tmp_dir` for, which
+is under `/var/tmp`, and each is removed when its test ends, so a lock family a test builds is its
+own and never the default `/tmp/pango-sim-test.flock`. No test here starts a simulator or an
+emulator: the machine is `FakeMachine`, and the processes a test starts are `sleep`, `sh` and Python
+stand-ins that this module's helpers kill by the id they were started with. The sweeps that a client
+of a test's root starts are found by the ids the client noted in the sweep log, and are waited for,
+never signalled.
 """
 
 from __future__ import annotations
@@ -43,6 +44,21 @@ def scratch_dir(case: unittest.TestCase) -> str:
     path = tempfile.mkdtemp(prefix="broker-test-", dir="/tmp")
     case.addCleanup(shutil.rmtree, path, ignore_errors=True)
     return os.path.realpath(path)
+
+
+def outside_tmp_dir(case: unittest.TestCase) -> str:
+    """A new directory under /var/tmp, which is not under /tmp, removed when the test ends; returns its real path.
+
+    The real path of a directory `scratch_dir` makes is outside /tmp only where /tmp is a link, as on macOS,
+    where it is under /private/tmp; where /tmp is a directory, as on Linux, it is under /tmp. /var/tmp is a
+    directory of its own on both. The test fails here when the directory made is under /tmp all the same, so
+    that a test of what the sweep leaves alone outside /tmp never runs against a directory it may remove.
+    """
+    path = tempfile.mkdtemp(prefix="broker-test-", dir="/var/tmp")
+    case.addCleanup(shutil.rmtree, path, ignore_errors=True)
+    real = os.path.realpath(path)
+    case.assertFalse(real.startswith(protocol.SCRATCH_PARENT + "/"), f"{real} is under {protocol.SCRATCH_PARENT}")
+    return real
 
 
 def in_other_letters(lock: str) -> List[str]:
