@@ -137,20 +137,70 @@ test('a band over its rows folds the human list to the rows the engine\'s window
   expect(humanFoldRows(10, 31)).toBe(9)
 })
 
-const todoItem = (title: string, state: TodoItem['state']): TodoItem => ({ title, state, eta: 'no ETA' })
+const todoItem = (title: string, state: TodoItem['state'], eta = 'no ETA'): TodoItem => ({ title, state, eta })
 const flying = (n: number): TodoItem[] => Array.from({ length: n }, (_, k) => todoItem(`f${k + 1}`, 'in_flight'))
 const waiting = (n: number): TodoItem[] => Array.from({ length: n }, (_, k) => todoItem(`q${k + 1}`, 'queued'))
 const titles = (rows: ClaudeRow[]): string[] => rows.map(r => (r.kind === 'item' ? r.item.title : `+${r.count} queued`))
 
-test('the width rule gives the column half the band, rounded down, but no wider than the band less 64 and never under 32, and the human list the rest; each list\'s layout width is one column short of its box while both draw', () => {
-  expect(bandWidths(96, 2, waiting(1))).toEqual({ human: { box: 64, layout: 63 }, claude: { box: 32, layout: 31 } })
-  expect(bandWidths(100, 2, waiting(1))).toEqual({ human: { box: 64, layout: 63 }, claude: { box: 36, layout: 35 } })
-  expect(bandWidths(120, 2, waiting(1))).toEqual({ human: { box: 64, layout: 63 }, claude: { box: 56, layout: 55 } })
-  expect(bandWidths(128, 2, waiting(1))).toEqual({ human: { box: 64, layout: 63 }, claude: { box: 64, layout: 63 } })
-  expect(bandWidths(139, 2, waiting(1))).toEqual({ human: { box: 70, layout: 69 }, claude: { box: 69, layout: 68 } })
-  expect(bandWidths(155, 2, waiting(1))).toEqual({ human: { box: 78, layout: 77 }, claude: { box: 77, layout: 76 } })
-  expect(bandWidths(200, 2, waiting(1))).toEqual({ human: { box: 100, layout: 99 }, claude: { box: 100, layout: 99 } })
-  expect(bandWidths(300, 2, waiting(1))).toEqual({ human: { box: 150, layout: 149 }, claude: { box: 150, layout: 149 } })
+// A record of the width rule from before the column's box followed its text, kept to hold the live rule against: it is not the live rule. The column was half the band, rounded
+// down, but no wider than the band less 64, never under 32 and never wider than the band, whatever its steps said. The live rule is never wider than this, so the human list
+// is never narrower than it left it.
+const COLUMN_BEFORE_IT_FIT_ITS_TEXT = (columns: number): number => Math.min(columns, Math.max(32, Math.min(Math.floor(columns / 2), columns - 64)))
+
+// The lists the width rule is tried on. Each states its widest step row as the column draws it whole, a glyph, a space and the title, then ` · ` and the ETA, and the columns that row
+// takes. The row is written out and counted here, so the rule's measure is held against a row as drawn and not against itself. A list's name is no part of it: the heading is not measured.
+type NamedList = { name: string; todo: TodoItem[]; row: string; widest: number }
+const SHORT: NamedList = { name: 'the short list', todo: [todoItem('M16 run 1 and 2 with tuner', 'in_flight', '~1 h'), ...waiting(3)], row: '◐ M16 run 1 and 2 with tuner · ~1 h', widest: 35 }
+const LONG_QUEUED: NamedList = { name: 'the short list with a long queued step', todo: [...SHORT.todo, todoItem('y'.repeat(80), 'queued')], row: `○ ${'y'.repeat(80)} · no ETA`, widest: 91 }
+const LONG: NamedList = { name: 'the long list', todo: [todoItem('x'.repeat(80), 'in_flight', '~1 h')], row: `◐ ${'x'.repeat(80)} · ~1 h`, widest: 89 }
+const WIDE: NamedList = { name: 'the wide list', todo: [todoItem('漢'.repeat(20), 'in_flight', '~1 h')], row: `◐ ${'漢'.repeat(20)} · ~1 h`, widest: 49 }
+const TINY: NamedList = { name: 'the tiny list', todo: waiting(1), row: '○ q1 · no ETA', widest: 13 }
+const EMPTY: NamedList = { name: 'the empty list', todo: [], row: '', widest: 0 }
+const NON_EMPTY = [SHORT, LONG_QUEUED, LONG, WIDE, TINY]
+const LISTS = [...NON_EMPTY, EMPTY]
+
+test('each list the width rule is tried on has the widest step row it states: the row written out takes that many columns, a wide character two', () => {
+  for (const { name, row, widest } of LISTS) expect(displayColumns(row), name).toBe(widest)
+})
+
+test('the record of the width rule from before the column fit its text gives the widths that rule gave: half the band, no wider than the band less 64, never under 32 and never wider than the band', () => {
+  expect([96, 100, 120, 128, 139, 155, 200, 300].map(COLUMN_BEFORE_IT_FIT_ITS_TEXT)).toEqual([32, 36, 56, 64, 69, 77, 100, 150])
+  expect([1, 20, 31, 32, 40, 63].map(COLUMN_BEFORE_IT_FIT_ITS_TEXT)).toEqual([1, 20, 31, 32, 32, 32])
+})
+
+test('beside the human list the column is as wide as its widest step row and the empty column its box keeps, never wider than the rule before it fit its text and never under 32, and the human list takes the rest', () => {
+  // [list, band, the human list's box, the column's box]: each list's layout width is one column short of its box while both draw. The last three bands are where the short list's fit of 36 meets
+  // the width the column had before it fit its text: that width caps it to 35 at 99, is 36 at 100, and is over it at 101, where the fit decides.
+  const cases: [NamedList, number, number, number][] = [
+    [SHORT, 250, 214, 36],
+    [LONG_QUEUED, 250, 158, 92],
+    [LONG, 250, 160, 90],
+    [WIDE, 250, 200, 50],
+    [TINY, 250, 218, 32],
+    [SHORT, 120, 84, 36],
+    [LONG, 120, 64, 56],
+    [TINY, 120, 88, 32],
+    [SHORT, 99, 64, 35],
+    [SHORT, 100, 64, 36],
+    [SHORT, 101, 65, 36],
+  ]
+  for (const [{ name, todo }, columns, human, claude] of cases) {
+    expect(bandWidths(columns, 2, todo), `${name} at ${columns}`).toEqual({ human: { box: human, layout: human - 1 }, claude: { box: claude, layout: claude - 1 } })
+  }
+  // The empty list has no column, and the human list is the whole band.
+  expect(bandWidths(250, 2, EMPTY.todo)).toEqual({ human: { box: 250, layout: 250 }, claude: null })
+})
+
+test('the column holds every step row of its list, the queued steps that do not draw included, and the number of human items matters only as none or some', () => {
+  // The list with the long queued step gives the column 92 at 250: its 91-column row is measured where, beside two human items, only `+4 queued` draws, and beside ten it draws.
+  for (const humans of [1, 2, 10, 40]) expect(bandWidths(250, humans, LONG_QUEUED.todo), `${humans} human`).toEqual({ human: { box: 158, layout: 157 }, claude: { box: 92, layout: 91 } })
+})
+
+test('at 96 columns, the least band for both lists, the column is its floor of 32 whatever its list, and at 95 the human list is alone', () => {
+  for (const { name, todo } of NON_EMPTY) {
+    expect(bandWidths(96, 2, todo), `${name} at 96`).toEqual({ human: { box: 64, layout: 63 }, claude: { box: 32, layout: 31 } })
+    expect(bandWidths(95, 2, todo), `${name} at 95`).toEqual({ human: { box: 95, layout: 95 }, claude: null })
+  }
 })
 
 test('under 96 columns the column hides and the human list keeps the full width, laid out in all of it', () => {
@@ -164,46 +214,66 @@ test('human items and no Claude items: the human list alone at full width, at an
   expect(bandWidths(300, 2, [])).toEqual({ human: { box: 300, layout: 300 }, claude: null })
 })
 
-test('no human items: a step in the agent\'s list, in flight or queued, draws the column alone at its width, however narrow the band, laid out in all of it, and an empty list draws nothing', () => {
-  expect(bandWidths(40, 0, flying(1))).toEqual({ human: null, claude: { box: 32, layout: 32 } })
-  expect(bandWidths(120, 0, [...waiting(2), ...flying(1)])).toEqual({ human: null, claude: { box: 56, layout: 56 } })
-  expect(bandWidths(20, 0, flying(1))).toEqual({ human: null, claude: { box: 20, layout: 20 } })
-  expect(bandWidths(120, 0, waiting(2))).toEqual({ human: null, claude: { box: 56, layout: 56 } })
-  expect(bandWidths(40, 0, waiting(1))).toEqual({ human: null, claude: { box: 32, layout: 32 } })
-  expect(bandWidths(12, 0, waiting(1))).toEqual({ human: null, claude: { box: 12, layout: 12 } })
-  expect(bandWidths(120, 0, [])).toEqual({ human: null, claude: null })
+test('no human items: a step in the agent\'s list, in flight or queued, draws the column alone, as wide as its widest step row and no more, however narrow the band, laid out in all of it, and an empty list draws nothing', () => {
+  // [list, band, the column's box]: the box is also the width it is laid out in. The long list keeps the width the rule before it fit its text gave it, 56 at 120.
+  const cases: [NamedList, number, number][] = [
+    [SHORT, 250, 35],
+    [SHORT, 120, 35],
+    [LONG, 250, 89],
+    [LONG, 120, 56],
+    [WIDE, 250, 49],
+    [TINY, 250, 32],
+    [TINY, 120, 32],
+  ]
+  for (const [{ name, todo }, columns, box] of cases) expect(bandWidths(columns, 0, todo), `${name} at ${columns}`).toEqual({ human: null, claude: { box, layout: box } })
+  // However narrow the band: the floor of 32 where the band has it, and the whole band under it.
+  for (const { name, todo } of NON_EMPTY) {
+    expect(bandWidths(40, 0, todo), `${name} at 40`).toEqual({ human: null, claude: { box: 32, layout: 32 } })
+    expect(bandWidths(20, 0, todo), `${name} at 20`).toEqual({ human: null, claude: { box: 20, layout: 20 } })
+  }
+  expect(bandWidths(12, 0, TINY.todo)).toEqual({ human: null, claude: { box: 12, layout: 12 } })
+  expect(bandWidths(120, 0, EMPTY.todo)).toEqual({ human: null, claude: null })
 })
 
-test('the margin is one column off each box while both lists draw and none otherwise; the box widths sum to the band, the column is half of it capped to leave the human list 64 and at least 32, and both lists draw from 96', () => {
-  const todos: [string, TodoItem[]][] = [['none', []], ['queued', waiting(2)], ['in flight', flying(2)], ['both', [...flying(1), ...waiting(1)]]]
-  for (const [name, todo] of todos) {
-    for (const humans of [0, 2]) {
-      for (let columns = 1; columns <= 300; columns++) {
-        const { human, claude } = bandWidths(columns, humans, todo)
-        const where = `${name}, ${humans} human, ${columns} columns`
-        if (human !== null && claude !== null) {
-          // Both lists: the box widths sum to the band, the column is half the band rounded down but no wider than the band less 64, and at least 32, and the human list keeps at least 64.
-          expect(human.box + claude.box, where).toBe(columns)
-          expect(claude.box, where).toBe(Math.max(32, Math.min(Math.floor(columns / 2), columns - 64)))
-          expect(human.box, where).toBeGreaterThanOrEqual(64)
-          expect(columns, where).toBeGreaterThanOrEqual(96)
-          expect([human.layout, claude.layout], where).toEqual([human.box - 1, claude.box - 1])
-        } else {
-          // One list or none: laid out in its whole box.
-          for (const list of [human, claude]) expect(list === null || list.layout === list.box, where).toBe(true)
+test('for every band from 1 to 300 columns, docked and not, with no human item or two, and every list: the boxes sum to the band while both draw, the column is its widest step row and its margin within 32 and the width it had before it fit its text, and the human list is never narrower than it was', { timeoutMs: 60000 }, () => {
+  for (const { name, todo, widest } of LISTS) {
+    for (const isDocked of [false, true]) {
+      for (const humans of [0, 2]) {
+        for (let columns = 1; columns <= 300; columns++) {
+          const { human, claude } = bandWidths(columns, humans, todo, isDocked)
+          const where = `${name}, ${humans} human, ${isDocked ? 'docked' : 'not docked'}, ${columns} columns`
+          const before = COLUMN_BEFORE_IT_FIT_ITS_TEXT(columns)
+          // The human list draws when it has items. The column draws when it has steps and stands alone, or both fit: from 96 columns, or from 52 beside the docked pane.
+          expect(human !== null, where).toBe(humans > 0)
+          expect(claude !== null, where).toBe(todo.length > 0 && (humans === 0 || columns >= (isDocked ? 52 : 96)))
+          if (claude !== null) {
+            // Its box keeps one column empty beside the human list and none alone. It is its widest step row and that margin, no narrower than 32 or the band and no wider than before.
+            const margin = human === null ? 0 : 1
+            expect(claude.layout, where).toBe(claude.box - margin)
+            expect(claude.box, where).toBe(Math.min(before, Math.max(32, widest + margin)))
+            expect(claude.box, where).toBeGreaterThanOrEqual(Math.min(32, columns))
+            expect(claude.box, where).toBeLessThanOrEqual(before)
+            // Where it is narrower than it was, every step row fits it whole.
+            if (claude.box < before) expect(claude.layout, where).toBeGreaterThanOrEqual(widest)
+          }
+          if (human !== null) {
+            // The human list takes the rest of the band, and is laid out one column short of its box beside the column; it is never narrower than it was.
+            expect(human.box, where).toBe(claude === null ? columns : columns - claude.box)
+            expect(human.layout, where).toBe(claude === null ? human.box : human.box - 1)
+            expect(human.box, where).toBeGreaterThanOrEqual(columns - before)
+          }
         }
       }
     }
   }
-  // Both lists draw from 96 and not from 95.
-  expect(bandWidths(96, 2, waiting(1)).claude).not.toBeNull()
-  expect(bandWidths(95, 2, waiting(1)).claude).toBeNull()
 })
 
-test('beside this plugin\'s docked pane both lists draw from 52 columns: the column\'s 32 and a human list of 20, each laid out one column short of its box', () => {
-  expect(bandWidths(52, 2, waiting(1), true)).toEqual({ human: { box: 20, layout: 19 }, claude: { box: 32, layout: 31 } })
-  expect(bandWidths(56, 2, flying(1), true)).toEqual({ human: { box: 24, layout: 23 }, claude: { box: 32, layout: 31 } })
-  expect(bandWidths(51, 2, waiting(1), true)).toEqual({ human: { box: 51, layout: 51 }, claude: null })
+test('beside this plugin\'s docked pane both lists draw from 52 columns: the column\'s 32, whatever its list, and a human list of 20, each laid out one column short of its box', () => {
+  for (const { name, todo } of NON_EMPTY) {
+    expect(bandWidths(52, 2, todo, true), `${name} at 52`).toEqual({ human: { box: 20, layout: 19 }, claude: { box: 32, layout: 31 } })
+    expect(bandWidths(56, 2, todo, true), `${name} at 56`).toEqual({ human: { box: 24, layout: 23 }, claude: { box: 32, layout: 31 } })
+    expect(bandWidths(51, 2, todo, true), `${name} at 51`).toEqual({ human: { box: 51, layout: 51 }, claude: null })
+  }
   // With the pane not docked the 96 rule holds.
   expect(bandWidths(60, 2, waiting(1))).toEqual({ human: { box: 60, layout: 60 }, claude: null })
   expect(bandWidths(60, 2, waiting(1), false)).toEqual({ human: { box: 60, layout: 60 }, claude: null })
@@ -218,38 +288,17 @@ test('beside the docked pane the other rows of the width rule hold: no Claude it
   expect(bandWidths(52, 0, [], true)).toEqual({ human: null, claude: null })
 })
 
-test('beside the docked pane, at every width from 1 to 300, both lists draw from 52 with the box widths summing to the band, the column half the band rounded down but no wider than the band less 64 and at least 32, the human list at least 20, and each list laid out one column short of its box', () => {
-  const todos: [string, TodoItem[]][] = [['none', []], ['queued', waiting(2)], ['in flight', flying(2)], ['both', [...flying(1), ...waiting(1)]]]
-  for (const [name, todo] of todos) {
-    for (const humans of [0, 2]) {
-      for (let columns = 1; columns <= 300; columns++) {
-        const { human, claude } = bandWidths(columns, humans, todo, true)
-        const where = `${name}, ${humans} human, ${columns} columns`
-        if (human !== null && claude !== null) {
-          expect(columns, where).toBeGreaterThanOrEqual(52)
-          expect(human.box + claude.box, where).toBe(columns)
-          expect(claude.box, where).toBe(Math.max(32, Math.min(Math.floor(columns / 2), columns - 64)))
-          expect(human.box, where).toBeGreaterThanOrEqual(20)
-          expect([human.layout, claude.layout], where).toEqual([human.box - 1, claude.box - 1])
-        } else {
-          for (const list of [human, claude]) expect(list === null || list.layout === list.box, where).toBe(true)
-          // Two lists wanted and the band wide enough: both draw.
-          expect(humans > 0 && todo.length > 0 && columns >= 52, where).toBe(false)
-        }
-      }
-    }
+test('from 96 columns the docked width rule is the undocked one, for every list with no human item or two', () => {
+  for (const { name, todo } of LISTS) {
+    for (const humans of [0, 2]) for (let columns = 96; columns <= 300; columns++) expect(bandWidths(columns, humans, todo, true), `${name}, ${humans} human, ${columns}`).toEqual(bandWidths(columns, humans, todo))
   }
-  expect(bandWidths(52, 2, waiting(1), true).claude).not.toBeNull()
-  expect(bandWidths(51, 2, waiting(1), true).claude).toBeNull()
 })
 
-test('from 96 columns the docked width rule is the undocked one', () => {
-  for (let columns = 96; columns <= 300; columns++) for (const todo of [[], waiting(1), flying(2)]) expect(bandWidths(columns, 2, todo, true), `${columns}`).toEqual(bandWidths(columns, 2, todo))
-})
-
-test('a human list is squeezed when it is drawn beside the Claude column under 64 columns wide, and never alone', () => {
-  for (let columns = 52; columns <= 95; columns++) expect(isSqueezed(bandWidths(columns, 2, waiting(1), true)), `${columns}`).toBe(true)
-  for (let columns = 96; columns <= 200; columns++) expect(isSqueezed(bandWidths(columns, 2, waiting(1), true)), `${columns}`).toBe(false)
+test('a human list is squeezed when it is drawn beside the Claude column under 64 columns wide, whatever the column\'s list, and never alone', () => {
+  for (const { name, todo } of NON_EMPTY) {
+    for (let columns = 52; columns <= 95; columns++) expect(isSqueezed(bandWidths(columns, 2, todo, true)), `${name}, ${columns}`).toBe(true)
+    for (let columns = 96; columns <= 300; columns++) expect(isSqueezed(bandWidths(columns, 2, todo, true)), `${name}, ${columns}`).toBe(false)
+  }
   for (let columns = 1; columns <= 200; columns++) {
     expect(isSqueezed(bandWidths(columns, 2, [])), `${columns}, no column`).toBe(false)
     expect(isSqueezed(bandWidths(columns, 2, [], true)), `${columns}, no column, docked`).toBe(false)
