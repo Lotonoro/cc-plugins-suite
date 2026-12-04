@@ -153,6 +153,21 @@ export type AnswerOutcome =
   | { kind: 'undoing'; item: Item }
   | { kind: 'takes'; item: Item }
 
+// What a number finds on the list, for the two callers that need an open item: an answer form (answerOf) and the walk's ask about one item. The item is open, or the
+// refusal is the answer outcome that says why it is not, which commands.ts words: no item has the number (missing), the item is sent (sent), or its undo window is
+// running (undoing).
+export type NotOpen = Extract<AnswerOutcome, { kind: 'missing' | 'sent' | 'undoing' }>
+export type Found = { kind: 'open'; item: Item } | { kind: 'not open'; outcome: NotOpen }
+
+// The item the number names, if it is open, else why it is not. The checks run in this order: missing; sent; undoing.
+export const findOpen = (store: Store, digits: string): Found => {
+  const target = store.items.find(it => isNumbered(it, digits))
+  if (target === undefined) return { kind: 'not open', outcome: { kind: 'missing' } }
+  if (target.state === 'done-pending') return { kind: 'not open', outcome: { kind: 'sent', item: target } }
+  if (target.state === 'done-waiting') return { kind: 'not open', outcome: { kind: 'undoing', item: target } }
+  return { kind: 'open', item: target }
+}
+
 // What a walk's guarded answer did to the item it showed: the applied answer, the item gone from the list, or the item not as the walk showed it (nothing is
 // written then).
 export type ShownOutcome = Extract<AnswerOutcome, { kind: 'applied' | 'missing' }> | { kind: 'changed' }
@@ -175,14 +190,13 @@ const pressOf = (item: Item, form: Exclude<Form, { kind: 'reply' }>): string | n
 }
 
 // The resolver: one answer form on the list, decided at `token`, the time its window counts from. The number names the item, and the checks run in
-// this order: missing; state (anything not open is refused: sent, or in its undo window); kind (formsOf); option range. An applied form is the press's
+// this order: the item is open (findOpen: missing, sent, or in its undo window); kind (formsOf); option range. An applied form is the press's
 // own transition, or the reply's, so its notice is the press's. It clears the item's unread mark in the same write, since answering reads the item.
 // A refused form changes nothing.
 export const answerOf = (store: Store, digits: string, form: Form, token: number): { store: Store; outcome: AnswerOutcome } => {
-  const target = store.items.find(it => isNumbered(it, digits))
-  if (target === undefined) return { store, outcome: { kind: 'missing' } }
-  if (target.state === 'done-pending') return { store, outcome: { kind: 'sent', item: target } }
-  if (target.state === 'done-waiting') return { store, outcome: { kind: 'undoing', item: target } }
+  const found = findOpen(store, digits)
+  if (found.kind === 'not open') return { store, outcome: found.outcome }
+  const target = found.item
   const taken = formsOf(target).includes(form.kind) && (form.kind !== 'option' || (form.n >= 1 && form.n <= target.options.length))
   if (!taken) return { store, outcome: { kind: 'takes', item: target } }
   const readItem = (s: Store): Store => mapItem(s, target.id, it => ({ ...it, unread: false }))
