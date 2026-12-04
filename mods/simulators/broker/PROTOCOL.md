@@ -54,6 +54,11 @@ client of version 2 reads the lines of the action it writes, and passes over the
 also gets the event `device left booted`, which is an addition too: no client reads a line of the
 sweep log by its event.
 
+The `--wait-limit` option of "Verbs" keeps the version, and is neither an addition nor a breaking
+change: it is a word of the command line that no record carries, and it adds no record, file or
+directory to the state root and changes none, so a client that has it and one that has not share a
+root as they did before.
+
 ## Verbs
 
 Every verb enters through one dispatcher, which reads the command line before it reads anything
@@ -61,15 +66,36 @@ else, so a command line that is wrong is refused whatever the environment holds.
 
 | Verb | What it does |
 |---|---|
-| `run [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as a batch run of kind `test`, runs the command under it, and exits with the command's status; everything after `run`, or after a `--` that follows it, is the command |
-| `drive start [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as an interactive run of kind `startup`, runs the command under it, and exits with the command's status; when the command exits 0 it makes the lease of the run's device (see "Leases") and prints the lines of "Lines on stdout"; on a state root whose configuration does not name `lease_cap_seconds` it is refused first (see "Version"); everything after `start`, or after a `--` that follows it, is the command |
-| `drive attach DEVICE` | leases DEVICE, a simulator that exists already, once nobody holds it: DEVICE is the simulator's identifier or its name (see "Attaching a device"); it waits in the queue as an interactive run of kind `startup`, takes a slot and boots the simulator only when the simulator is not booted, makes the lease of the simulator (see "Leases") and prints the lines of "Lines on stdout"; on a state root whose configuration does not name `lease_cap_seconds` it is refused first (see "Version") |
+| `run [--wait-limit SECONDS] [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as a batch run of kind `test`, runs the command under it, and exits with the command's status; everything that follows `run`, its wait limit if it has one, and a `--` if it has one, is the command |
+| `drive start [--wait-limit SECONDS] [--] COMMAND [ARGUMENT...]` | waits in the queue for a simulator run slot as an interactive run of kind `startup`, runs the command under it, and exits with the command's status; when the command exits 0 it makes the lease of the run's device (see "Leases") and prints the lines of "Lines on stdout"; on a state root whose configuration does not name `lease_cap_seconds` it is refused first (see "Version"); everything that follows `start`, its wait limit if it has one, and a `--` if it has one, is the command |
+| `drive attach [--wait-limit SECONDS] DEVICE` | leases DEVICE, a simulator that exists already, once nobody holds it: DEVICE is the simulator's identifier or its name (see "Attaching a device"); it waits in the queue as an interactive run of kind `startup`, takes a slot and boots the simulator only when the simulator is not booted, makes the lease of the simulator (see "Leases") and prints the lines of "Lines on stdout"; on a state root whose configuration does not name `lease_cap_seconds` it is refused first (see "Version") |
 | `drive renew LEASE` | moves the deadline of the live lease named LEASE to the lease cap from now and prints it; it waits for no slot, and exits with the code of "Exit codes" for a lease that is not live when no live lease has that name |
 | `drive end LEASE` | makes the live lease named LEASE due and runs a sweep, which deletes the lease's device and clears the lease, or releases the lease of an attach and leaves its device (see "Leases"), waiting up to 60 seconds for a sweep that is running; it waits for no slot, exits 0 when no lease is left afterwards, which is when the lease's record is gone or has become a release record, and otherwise exits with the code of "Exit codes" for a lease that is not live or for one that is still there |
 | `configure [--family PATH] [--shared] [--max-runs N] [--slots N] [--settle-seconds N] [--min-idle-percent N] [--lease-cap-seconds N]` | writes the state root's whole configuration from its options and the defaults, reading no existing file, then reads the new one back and tries the family's lock files without blocking |
 | `status [--json]` | prints the state root and its family, the load, the slots and who holds them, the queue with each waiting run's place, reason and estimate, the leases, and the last admission decision; with `--json` it prints the one JSON object that "The status object" describes |
 | `sweep [--no-wait]` | deletes the devices of runs that are over and retires their tickets (see "The sweep"), and returns once a sweep has run; it waits up to 60 seconds for a sweep that is running, and with `--no-wait` it does not wait; it exits with the code of "Exit codes" that names the steps it did not finish |
 | `help` | prints the usage; `-h` and `--help` do the same |
+
+`run`, `drive start` and `drive attach` take one option, `--wait-limit SECONDS`, which is the most seconds
+the call waits for its grant. It is the first word after the verb, after `start` or `attach` for `drive`:
+a `--wait-limit` after a `--`, or after the first word of a command, is a word of the command, and one
+after the device of an attach is refused. `SECONDS` is a whole number from 1 to 3600, written with the
+digits 0 to 9 and nothing else, and a `--wait-limit` with no value, with any other text, or with a number
+out of that range is a usage error, which exits 64 before the environment is read. Without the option the
+limit is the timeout, 3600 seconds, which is the most the option allows. The option is a word of the
+command line alone: no environment variable and no setting of the configuration gives it.
+
+The wait limit takes the timeout's place. The seconds count from the first attempt of the call, and are
+read after each attempt that failed, so a call that waits again, as a `drive attach` does when a lease
+takes the simulator between two waits, waits for what is left of its limit. The wait gives up after the
+first failed attempt at which the seconds counted have reached the limit, so a limit that is not a
+multiple of the poll period ends the wait at the next poll after it. A call that gives up prints the line
+of giving up, `sim-lock: gave up after {waited}s: {reason}`, where `{waited}` is the seconds counted at that
+attempt. Its ticket is let go and so is dead (see "The queue"), it runs nothing, and it exits with the code
+of "Exit codes" for a wait that reached the timeout, or for an attach that gave up (see "Attaching a
+device"). An attempt that takes a slot, or clears a ticket that needs none, is a grant whatever the seconds
+counted are, and the call goes on. The wait limit bounds the wait and nothing after it: a command that has
+been granted its slot runs to the run limit, and the boot of an attach to its own limit.
 
 The options of `configure` are the configuration's settings, each written with `--` and with `-` for
 `_`. The text `configure` prints, the text `status` prints without `--json`, and the lines that
@@ -366,6 +392,13 @@ with (see "Reasons"): for a lease that is live it names the session that holds t
 deadline its lease runs to. A wait that reaches the timeout for a slot, with the simulator free,
 exits with the code of the timeout, as a run's does.
 
+An attach that has a wait limit (see "Verbs") counts it from its first attempt over all its waits, and
+its wait ends at the first of the limit and the bound, when it has one. When the limit ends the wait the
+attach leases nothing and prints the line of giving up, and it exits with the code of "Exit codes" for an
+attach that gave up when the simulator was held at its last attempt, and with the code of the timeout
+when it was not. The boot of a simulator that is not booted runs under its own limit, whatever the wait
+limit is.
+
 When the lease is made the attach prints the lines of "Lines on stdout" and exits 0. `drive renew`
 moves the deadline of its lease as it moves any lease's. `drive end` makes the lease due, and the sweep
 that it runs releases the lease into a release record (see "The sweep"): the simulator stays booted and
@@ -503,7 +536,7 @@ broker's own line on stderr does.
 | Exit | When |
 |---|---|
 | 64 | the command line is not one the client takes |
-| 75 | the wait reached the timeout, and the command did not run |
+| 75 | the wait reached the timeout, or the wait limit of the call, and the command did not run |
 | 78 | a configuration, a lock file or a record cannot be read, written or used, or a ticket's scratch directory cannot be made; or a `drive start` or a `drive attach` found a state root whose configuration does not name the lease cap, and nothing was run |
 | 79 | the family the client was given is not the state root's family, and nothing was run |
 | 81 to 87 | the `sweep` verb ran a sweep, and some of its steps did not finish: 80 plus 1 when a listing failed or timed out, plus 2 when a deletion or a shutdown it meant to make did not happen, and plus 4 when a record or a scratch directory it meant to remove, or a lease it meant to release, is still there; a sweep that stopped at its first listing, or could not go on at all, finished none of them and exits 87 |
@@ -511,7 +544,7 @@ broker's own line on stderr does.
 | 89 | `drive renew` or `drive end` found no live lease of the name it was given: the lease's deadline has passed, whether or not a sweep has cleared its record, or no lease was made for the name |
 | 90 | `drive end` made its lease due and the lease's record is still there after its sweep, unless the record has become a release record: no sweep took the sweep lock in 60 seconds, or one ran and did not end the device |
 | 91 | `drive attach` refused its simulator and leased nothing: the simulator bears the prefix, two simulators bear its name, no simulator has its identifier or its name, or the simulators cannot be listed |
-| 92 | `drive attach` gave up waiting for a simulator that stayed held, one sweep (60 seconds) after the deadline of the lease that held it when the attach first found it held, or at the timeout of the wait for a simulator that a ticket was booting, and leased nothing |
+| 92 | `drive attach` gave up waiting for a simulator that stayed held, one sweep (60 seconds) after the deadline of the lease that held it when the attach first found it held, or at the timeout of the wait for a simulator that a ticket was booting, or at the wait limit of the call when that came first, and leased nothing |
 | 124 | the command ran over the run limit and was killed |
 | 126 | starting the command failed with an operating-system error other than a missing file, such as permission denied |
 | 127 | starting the command failed because a file is missing: the command is not found, or the interpreter named on its first line is not |
@@ -543,7 +576,8 @@ client that meets such a file exits 78 naming it.
 | `lease_cap_seconds` | how long a lease lasts from its start or its latest renewal | 3600 | a whole number from 60 to 86400 |
 
 The timeout, the run limit, the repeat, the poll and the kill grace are constants, `LOCK-PROTOCOL.md`'s
-defaults, and no setting.
+defaults, and no setting; a call takes its own limit on its wait, in place of the timeout, from its command
+line alone (see "Verbs").
 
 ### The last decision, `state/last-decision.json`
 
