@@ -215,8 +215,8 @@ class CommandLineTest(DriveVerbCase):
 
     def test_the_usage_names_the_four_actions_and_the_four_codes(self) -> None:
         for text in (
-            "broker drive start [--] COMMAND [ARGUMENT...]",
-            "broker drive attach DEVICE",
+            "broker drive start [--wait-limit SECONDS] [--] COMMAND [ARGUMENT...]",
+            "broker drive attach [--wait-limit SECONDS] DEVICE",
             "broker drive renew LEASE",
             "broker drive end LEASE",
             f"{protocol.EXIT_RECLAIMED}",

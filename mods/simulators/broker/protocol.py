@@ -20,7 +20,8 @@ from typing import Optional
 # value of a field of a record an earlier client reads is one too, since that client reads the record
 # as one that cannot be read: version 3 added the lease's DISPOSITION_SHUTDOWN. A field that only the
 # records of that new value have, as LEASE_BOOTED_AT, is a part of the form version 3 gave them and
-# adds nothing to it.
+# adds nothing to it. An option of a command line that no record carries, WAIT_LIMIT_OPTION, changes none
+# of this state, and keeps the version.
 PROTOCOL_VERSION = 3
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
@@ -383,6 +384,12 @@ TIMEOUT_SECONDS = 3600
 RUN_LIMIT_SECONDS = 3600
 STATUS_SECONDS = 300
 KILL_GRACE_SECONDS = 10
+# The option that gives a call of `run`, `drive start` or `drive attach` its own limit on the wait for its grant, in
+# whole seconds, in place of the timeout: it can end a wait sooner than the timeout does and never later, so the
+# timeout is the most it takes. It is an option of the command line alone, and no record carries it.
+WAIT_LIMIT_OPTION = "--wait-limit"
+MIN_WAIT_LIMIT_SECONDS = 1
+MAX_WAIT_LIMIT_SECONDS = TIMEOUT_SECONDS
 
 # What a waiting run prints on stderr. LOCK-PROTOCOL.md section 5.1 binds these three lines with
 # their prefix, which clients quote, and the holders listed under the first, each indented.

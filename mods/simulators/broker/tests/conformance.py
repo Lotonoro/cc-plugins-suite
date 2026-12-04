@@ -444,7 +444,8 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
 # words it says it in: the rule, and the words. The setting and the exit code are the code's. A case in
 # `test_conformance_version` drives each. No client of version 1 is in this tree, so what a statement says
 # of one is driven with the broker's own loader, writer and sweep, given what version 1 had: the settings
-# it listed and wrote, and a store that holds no lease.
+# it listed and wrote, and a store that holds no lease. The last rule, of the wait limit, is driven by a case
+# in `test_conformance_wait_limit`.
 VERSION_RULES = {
     "the setting is one that version 1's configuration has not, and its addition is a breaking change": (
         f"`{protocol.CHANGED_VERSION_2}`, which version 1's has not, and that is a breaking change."
@@ -518,6 +519,12 @@ VERSION_RULES = {
     "the event of the sweep log that version 3 added is an addition, since no client reads a line of the log by its event": (
         f"The sweep log also gets the event `{protocol.EVENT_LEFT_BOOTED}`, which is an addition too: no client reads a "
         "line of the sweep log by its event."
+    ),
+    "the wait limit keeps the version and is neither an addition nor a breaking change, a word of the command line that no record carries and that adds no record, file or directory to the state root and changes none": (
+        f"The `{protocol.WAIT_LIMIT_OPTION}` option of \"Verbs\" keeps the version, and is neither an addition nor a "
+        "breaking change: it is a word of the command line that no record carries, and it adds no record, file or "
+        "directory to the state root and changes none, so a client that has it and one that has not share a root as "
+        "they did before."
     ),
 }
 
@@ -647,6 +654,174 @@ def check_client_verbs(text: str) -> List[str]:
             {"flags": tuple(spans(usage[protocol.VERB_HELP][1]))},
             {"flags": protocol.HELP_FLAGS},
         )
+    return found
+
+
+# What the verbs' section says of the wait limit, in the words it says it in: the rule, and the words. The option,
+# the range, the default, the exit code and the line are the code's, which `check_client_wait_limit` compares. A case
+# in `test_conformance_wait_limit` drives each.
+WAIT_LIMIT_OPTION = protocol.WAIT_LIMIT_OPTION
+WAIT_LIMIT_RULES = {
+    "the three verbs that wait for a grant take the option, which is the most seconds the call waits for its grant": (
+        f"`run`, `drive start` and `drive attach` take one option, `{WAIT_LIMIT_OPTION} SECONDS`, which is the most "
+        "seconds the call waits for its grant."
+    ),
+    "the option is the first word after the verb, and after start or attach for drive": (
+        "It is the first word after the verb, after `start` or `attach` for `drive`:"
+    ),
+    "the option after a `--`, or after the first word of a command, is a word of the command": (
+        f"a `{WAIT_LIMIT_OPTION}` after a `--`, or after the first word of a command, is a word of the command,"
+    ),
+    "the option after the device of an attach is refused": "and one after the device of an attach is refused.",
+    "the value is written with the digits 0 to 9 and nothing else": (
+        "written with the digits 0 to 9 and nothing else, and"
+    ),
+    "an option with no value, another text or a number out of range is a usage error": (
+        f"a `{WAIT_LIMIT_OPTION}` with no value, with any other text, or with a number out of that range is a usage "
+        "error, which exits"
+    ),
+    "the usage error is made before the environment is read": (
+        " before the environment is read. Without the option the limit is the timeout,"
+    ),
+    "without the option the limit is the timeout, which is the most the option allows": (
+        " seconds, which is the most the option allows."
+    ),
+    "the option is of the command line alone: no variable and no setting gives it": (
+        "The option is a word of the command line alone: no environment variable and no setting of the configuration "
+        "gives it."
+    ),
+    "the wait limit takes the timeout's place": "The wait limit takes the timeout's place.",
+    "the seconds count from the first attempt of the call, and are read after each attempt that failed": (
+        "The seconds count from the first attempt of the call, and are read after each attempt that failed,"
+    ),
+    "a call that waits again waits for what is left of its limit": (
+        "so a call that waits again, as a `drive attach` does when a lease takes the simulator between two waits, waits "
+        "for what is left of its limit."
+    ),
+    "the wait gives up after the first failed attempt at which the seconds counted have reached the limit": (
+        "The wait gives up after the first failed attempt at which the seconds counted have reached the limit,"
+    ),
+    "a limit that is not a multiple of the poll period ends the wait at the next poll after it": (
+        "so a limit that is not a multiple of the poll period ends the wait at the next poll after it."
+    ),
+    "a call that gives up prints the line of giving up, with the seconds counted at that attempt": (
+        f"A call that gives up prints the line of giving up, `{protocol.LINE_GAVE_UP}`, where `{{waited}}` is the "
+        "seconds counted at that attempt."
+    ),
+    "the ticket of a call that gives up is let go and so is dead": (
+        "Its ticket is let go and so is dead (see \"The queue\"),"
+    ),
+    "a call that gives up runs nothing": "it runs nothing,",
+    "a call that gives up exits with the code of a wait that reached the timeout, or of an attach that gave up": (
+        "and it exits with the code of \"Exit codes\" for a wait that reached the timeout, or for an attach that gave up "
+        "(see \"Attaching a device\")."
+    ),
+    "an attempt that takes a slot or clears a ticket that needs none is a grant, whatever the seconds counted are": (
+        "An attempt that takes a slot, or clears a ticket that needs none, is a grant whatever the seconds counted are, "
+        "and the call goes on."
+    ),
+    "the wait limit bounds the wait and nothing after it": "The wait limit bounds the wait and nothing after it:",
+    "a command that has been granted its slot runs to the run limit": (
+        "a command that has been granted its slot runs to the run limit,"
+    ),
+    "the boot of an attach runs to its own limit": "and the boot of an attach to its own limit.",
+}
+
+# What the attach's section says of the wait limit, in the words it says it in: the rule, and the words.
+WAIT_LIMIT_ATTACH_RULES = {
+    "an attach counts its wait limit from its first attempt over all its waits": (
+        "An attach that has a wait limit (see \"Verbs\") counts it from its first attempt over all its waits,"
+    ),
+    "its wait ends at the first of the limit and the bound, when it has one": (
+        "and its wait ends at the first of the limit and the bound, when it has one."
+    ),
+    "when the limit ends the wait the attach leases nothing and prints the line of giving up": (
+        "When the limit ends the wait the attach leases nothing and prints the line of giving up,"
+    ),
+    "the attach exits with the code of an attach that gave up when the simulator was held at its last attempt, and with the code of the timeout when it was not": (
+        "and it exits with the code of \"Exit codes\" for an attach that gave up when the simulator was held at its last "
+        "attempt, and with the code of the timeout when it was not."
+    ),
+    "the boot of a simulator that is not booted runs under its own limit, whatever the wait limit is": (
+        "The boot of a simulator that is not booted runs under its own limit, whatever the wait limit is."
+    ),
+}
+
+# What the rows of the two exit codes that the wait limit can end a wait with say of it, in the words they say it in:
+# the code, the rule and the words.
+WAIT_LIMIT_EXIT_RULES = {
+    protocol.EXIT_TIMEOUT: (
+        "the wait limit ends a wait with the code of the timeout",
+        "the wait reached the timeout, or the wait limit of the call, and the command did not run",
+    ),
+    protocol.EXIT_ATTACH_HELD: (
+        "the wait limit ends an attach's wait for a held simulator with the code of an attach that gave up",
+        ", or at the wait limit of the call when that came first, and leased nothing",
+    ),
+}
+
+WAIT_LIMIT_CONFIGURATION_WORDS = (
+    "a call takes its own limit on its wait, in place of the timeout, from its command line alone (see \"Verbs\")."
+)
+
+
+def check_client_wait_limit(text: str) -> List[str]:
+    """The wait limit's option, range, default and line against the code, and what the file says of it in words."""
+    found: List[str] = []
+    verbs = section(text, "Verbs")
+    prose = flat(verbs)
+    for rule, words in WAIT_LIMIT_RULES.items():
+        if words not in prose:
+            found.append(f"the verbs' section does not say of the wait limit that {rule}: {words!r}")
+    attach = flat(section(text, "Attaching a device"))
+    for rule, words in WAIT_LIMIT_ATTACH_RULES.items():
+        if words not in attach:
+            found.append(f"the attach's section does not say of the wait limit that {rule}: {words!r}")
+    if WAIT_LIMIT_CONFIGURATION_WORDS not in flat(section(text, "The configuration")):
+        found.append(
+            f"the configuration's section does not say that a call may give its own wait limit: "
+            f"{WAIT_LIMIT_CONFIGURATION_WORDS!r}"
+        )
+    exits = first_table(section(text, "Exit codes"), 15)
+    for code, (rule, words) in WAIT_LIMIT_EXIT_RULES.items():
+        rows = [row for row in exits if row[0] == str(code)]
+        if len(rows) != 1:
+            found.append(f"exit {code}: one row was expected, and {len(rows)} found")
+        elif words not in rows[0][1]:
+            found.append(f"exit {code}: the row does not say that {rule}: {words!r}")
+    stated: Dict[str, Tuple[str, object]] = {
+        "option": (r"take one option, `(--[a-z-]+) SECONDS`", WAIT_LIMIT_OPTION),
+        "least": (r"`SECONDS` is a whole number from (\d+) to \d+", protocol.MIN_WAIT_LIMIT_SECONDS),
+        "most": (r"`SECONDS` is a whole number from \d+ to (\d+)", protocol.MAX_WAIT_LIMIT_SECONDS),
+        "default": (r"Without the option the limit is the timeout, (\d+) seconds", protocol.TIMEOUT_SECONDS),
+        "usage code": (r"is a usage error, which exits (\d+)", protocol.EXIT_USAGE),
+        "line": (r"the line of giving up, `([^`]+)`", protocol.LINE_GAVE_UP),
+    }
+    shown: Dict[str, object] = {}
+    for name, (pattern, wanted) in stated.items():
+        match = re.search(pattern, prose)
+        if match is None:
+            found.append(f"wait limit {name}: the verbs' section says nothing like {pattern!r}")
+        else:
+            shown[name] = int(match.group(1)) if isinstance(wanted, int) else match.group(1)
+    compare(found, "wait limit", shown, {name: wanted for name, (_, wanted) in stated.items() if name in shown})
+    takes = {
+        protocol.VERB_RUN: True,
+        DRIVE_START_VERB: True,
+        DRIVE_ATTACH_VERB: True,
+        f"{protocol.VERB_DRIVE} {protocol.DRIVE_RENEW}": False,
+        DRIVE_END_VERB: False,
+    }
+    usage = {_verb_of(span_of(row[0])): span_of(row[0]) for row in first_table(verbs, 9)}
+    options = {
+        verb: set(re.findall(r"--[a-z-]+", usage[verb])) for verb in takes if verb in usage
+    }
+    compare(
+        found,
+        "wait limit option of a verb",
+        {verb: sorted(shown_options) for verb, shown_options in options.items()},
+        {verb: [WAIT_LIMIT_OPTION] if wanted else [] for verb, wanted in takes.items() if verb in usage},
+    )
     return found
 
 
@@ -2134,6 +2309,7 @@ def check_client_lines(text: str) -> List[str]:
 CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_version,
     check_client_verbs,
+    check_client_wait_limit,
     check_client_environment,
     check_client_root,
     check_client_queue,
