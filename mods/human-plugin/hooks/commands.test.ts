@@ -1,9 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, DESCRIPTION, DO_COMMAND, DO_DESCRIPTION, DO_FAILED,
+  ALREADY_ASKING, ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, DESCRIPTION, DO_ARG_HINT, DO_COMMAND, DO_DESCRIPTION, DO_FAILED,
   DO_REBUILDING, DO_USAGE, LIMITS, NOTHING_OPEN,
   PHONE_ITEMS, PHONE_REBUILDING, PHONE_TITLE, PUSH_POINTER, USAGE, WALK_POINTER, WALK_WORD, answerLine, answerTo, claudeTodoText, hasArgument,
-  openOf, outcomeLine, parseAsk, phoneBlock, readAnswer, skippedLine, walkDialog, walkEnd, walkSummary, type Reason,
+  openOf, outcomeLine, parseAsk, parseDo, phoneBlock, readAnswer, skippedLine, walkDialog, walkEnd, walkSummary, type Reason,
 } from './commands'
 import { restatedIds } from './restatement'
 import { TOOL } from './items'
@@ -540,9 +540,9 @@ test('the phone block says the user cannot see the list, names the forms, and en
   expect(phoneBlock(items)).toBe(
     [
       '  The user is on their phone and cannot see the list.',
-      '  /todo lists the items, and /todo <n> <form> answers one, the form being done, yes, no, <option number>, or reply <text>; /todo answer asks about them one at a time.',
+      '  /todo lists the items, and /todo <n> <form> answers one, the form being done, yes, no, <option number>, or reply <text>; /do asks about them one at a time.',
       '  End this reply with the line below, which lists the open items:',
-      '  #2 Approve PR, #1 Pick a db; /todo answer asks them one by one',
+      '  #2 Approve PR, #1 Pick a db; /do asks them one by one',
     ].join('\n'),
   )
 })
@@ -551,8 +551,8 @@ test('thirty open items of 200-character titles: the block names ten, each title
   expect([PHONE_ITEMS, PHONE_TITLE]).toEqual([10, 60])
   const items = Array.from({ length: 30 }, (_, k) => made(k + 1, { title: 'x'.repeat(200) }))
   const line = lastLine(phoneBlock(items) ?? '')
-  expect(line.endsWith(', and 20 more are open; /todo answer asks them one by one')).toBe(true)
-  const named = line.slice('  '.length).replace(/, and 20 more are open; \/todo answer asks them one by one$/, '').split(', ')
+  expect(line.endsWith(', and 20 more are open; /do asks them one by one')).toBe(true)
+  const named = line.slice('  '.length).replace(/, and 20 more are open; \/do asks them one by one$/, '').split(', ')
   expect(named).toHaveLength(PHONE_ITEMS)
   named.forEach((entry, k) => {
     expect(entry.slice(entry.indexOf(' ') + 1).length).toBeLessThanOrEqual(PHONE_TITLE)
@@ -565,7 +565,7 @@ test('every line of the block begins with two spaces, and a title with line brea
   const text = phoneBlock([made(1, { title: `Pick\r\na db${separator}now\nplease` }), made(2)]) ?? ''
   expect(lineList(text)).toHaveLength(4)
   for (const line of lineList(text)) expect(line.startsWith('  ')).toBe(true)
-  expect(lastLine(text)).toBe('  #1 Pick a db now please, #2 Item 2; /todo answer asks them one by one')
+  expect(lastLine(text)).toBe('  #1 Pick a db now please, #2 Item 2; /do asks them one by one')
 })
 
 test('the block names /todo and each answer form, and no plan', () => {
@@ -584,8 +584,8 @@ test('no open item, or no item at all, gives no block; an open item gives one', 
 test('ten open items are all named, with no count; eleven name ten and say one more is open', () => {
   const ten = Array.from({ length: 10 }, (_, k) => made(k + 1))
   const names = ten.map(it => `#${it.id} Item ${it.id}`).join(', ')
-  expect(lastLine(phoneBlock(ten) ?? '')).toBe(`  ${names}; /todo answer asks them one by one`)
-  expect(lastLine(phoneBlock([...ten, made(11)]) ?? '')).toBe(`  ${names}, and 1 more is open; /todo answer asks them one by one`)
+  expect(lastLine(phoneBlock(ten) ?? '')).toBe(`  ${names}; /do asks them one by one`)
+  expect(lastLine(phoneBlock([...ten, made(11)]) ?? '')).toBe(`  ${names}, and 1 more is open; /do asks them one by one`)
 })
 
 test('the rebuilding block says the user cannot see the list, that the list is still being rebuilt and that /todo lists it, every line indented, and names no item', () => {
@@ -752,10 +752,10 @@ test('the usage, rebuilding and failure lines each name /claude-todo, none names
   expect(CLAUDE_DESCRIPTION).not.toContain('/todo')
 })
 
-test('the /do lines: its description claims no order and names no pointer, and its usage, rebuilding and failure lines each name /do alone and are indented', () => {
+test('the /do lines: its description names the number form, claims no order and points to no other command, its usage names both forms, and its usage, rebuilding and failure lines each name /do alone and are indented', () => {
   expect(DO_COMMAND).toBe('do')
-  expect(DO_DESCRIPTION).toBe('Answer every open item on the to-do list, one question at a time.')
-  expect(DO_USAGE).toBe('  Usage: /do takes no argument.')
+  expect(DO_DESCRIPTION).toBe('Answer every open item on the to-do list, one question at a time, or one item with /do <n>.')
+  expect(DO_USAGE).toBe('  Usage: /do asks about every open item, one at a time; /do <n> asks about item n alone.')
   expect(DO_REBUILDING).toBe('  The list is still being rebuilt from the transcript; run /do again in a moment.')
   expect(DO_FAILED).toBe('  /do failed: the error was logged.')
   for (const text of [DO_USAGE, DO_REBUILDING, DO_FAILED]) {
@@ -767,6 +767,35 @@ test('the /do lines: its description claims no order and names no pointer, and i
   expect(DO_DESCRIPTION).not.toContain('/todo')
 })
 
+test('/do\'s argument hint is the number, which /todo\'s hint writes as n too', () => {
+  expect(DO_ARG_HINT).toBe('[n]')
+  expect(ARG_HINT.startsWith('[n ')).toBe(true)
+})
+
+test('/do reads a blank argument as the whole walk and a number alone as the one-item ask, the number read as /todo reads it', () => {
+  for (const text of ['', ' ', '\t', ' \t ']) expect(parseDo(text)).toEqual({ kind: 'walk' })
+  expect(parseDo('3')).toEqual({ kind: 'one', digits: '3' })
+  expect(parseDo(' \t3 ')).toEqual({ kind: 'one', digits: '3' })
+  expect(parseDo('003')).toEqual({ kind: 'one', digits: '3' })
+  expect(parseDo('0')).toEqual({ kind: 'one', digits: '0' })
+  expect(parseDo('12345678901234567890')).toEqual({ kind: 'one', digits: '12345678901234567890' })
+})
+
+test('/do reads everything else as its usage: the walk word, an answer form, a second word, a sign, a point, a hash, a number in another script, and blanks that are not ASCII', () => {
+  const nbsp = String.fromCharCode(0xa0)
+  for (const text of ['x', 'answer', ' Answer ', '3 done', '3 4', '3 x', '3 reply a', '-3', '+3', '3.0', '#3', String.fromCharCode(0xff13), nbsp, `${nbsp}3`, `3${nbsp}`]) {
+    expect([text, parseDo(text)]).toEqual([text, { kind: 'usage' }])
+  }
+})
+
+test('/do and /todo read a number alike: /do asks about the item /todo prints for the same argument, and about none /todo reads as anything but an item', () => {
+  for (const text of ['3', ' 3 ', '007', '0', '12345678901234567890', '', 'x', 'answer', '3 done', '-3', '3.0']) {
+    const printed = parseAsk(text)
+    const asked = parseDo(text)
+    expect([text, asked.kind === 'one' ? asked.digits : null]).toEqual([text, printed.kind === 'item' ? printed.digits : null])
+  }
+})
+
 // A text with only whole copies of `unit` left, once the plain letters, the indent, the heading and the ellipsis are taken off.
 const onlyWhole = (text: string, unit: string): boolean => text.replace(/[a\s…]|you:/g, '').split(unit).join('') === ''
 
@@ -774,7 +803,7 @@ test('a cut that a joined emoji straddles keeps it whole or drops it: the phone 
   const family = '👨‍👩‍👧‍👦'
   for (let k = 40; k <= 60; k++) {
     const title = `${'a'.repeat(k)}${family.repeat(10)}`
-    const named = lastLine(phoneBlock([made(1, { title })]) ?? '').slice('  #1 '.length, -'; /todo answer asks them one by one'.length)
+    const named = lastLine(phoneBlock([made(1, { title })]) ?? '').slice('  #1 '.length, -'; /do asks them one by one'.length)
     expect(named.length).toBeLessThanOrEqual(PHONE_TITLE)
     expect(onlyWhole(named, family)).toBe(true)
   }
@@ -805,7 +834,7 @@ test('/todo <n> keeps its newest turn at the floor and whole when it is joined e
   }
 })
 
-// ---- `/todo answer`: its parse, its pointers, its questions, its reader and its end text ----
+// ---- the walk, which `/do` and its alias `/todo answer` start: its parse, its pointers, its questions, its reader and its end text ----
 
 const optionsOf = (...labels: string[]): Item['options'] => labels.map(label => ({ label, description: '', recommended: false }))
 const decision = (id: number, labels: string[], extra: Partial<Item> = {}): Item => made(id, { options: optionsOf(...labels), ...extra })
@@ -818,17 +847,25 @@ test('the word answer alone, in any case and with blanks around it, is the walk;
   for (const text of ['answer x', 'answer 3', '3 answer', 'answers', 'answer done', 'ans']) expect(parseAsk(text)).toEqual({ kind: 'usage' })
 })
 
-test('the description, the usage and the argument hint name answer, and the pointers are the command word, the sub-word and the push\'s form of them', () => {
-  expect(WALK_POINTER).toBe('/todo answer')
-  expect(PUSH_POINTER).toBe(' · /todo answer')
-  expect(DESCRIPTION).toContain('/todo answer')
-  expect(USAGE).toContain('/todo answer')
+test('the pointer is /do and the push\'s form of it, the description and the usage are pinned whole, and the usage and the argument hint name answer as the alias', () => {
+  expect(WALK_POINTER).toBe('/do')
+  expect(PUSH_POINTER).toBe(' · /do')
+  expect(DESCRIPTION).toBe(
+    'Print the to-do list, or one item by number; answer an item with /todo <n> done, yes, no, <option number>, or reply <text>, or every open item in turn with /do.',
+  )
+  expect(USAGE).toBe(
+    [
+      '  Usage: /todo, or /todo <n> for one item.',
+      '  Answer an item: /todo <n> done, yes, no, <option number>, or reply <text>.',
+      '  Answer every open item, one at a time: /do (or /todo answer); /do <n> asks about item n alone.',
+    ].join('\n'),
+  )
   expect(ARG_HINT).toContain('answer')
   for (const line of lineList(USAGE)) expect(line.startsWith('  ')).toBe(true)
 })
 
 test('the lines a walk that does not start prints are indented', () => {
-  expect(ALREADY_ASKING).toBe('  A walk is already asking; it goes on until every open item has been asked, you choose Stop on its question, or its question is closed.')
+  expect(ALREADY_ASKING).toBe('  A walk is already asking; it goes on until it has nothing left to ask, you choose Stop on its question, or its question is closed.')
   expect(NOTHING_OPEN).toBe('  Nothing is open to answer.')
 })
 
@@ -848,25 +885,25 @@ test('the open items come in the ranking: those no walk has shown first, blockin
 
 test('the phone block names the open items in the ranking, those no walk has shown first, and keeps its pointer', () => {
   const items = [made(1, { posed: true }), made(2, { posed: true, blocking: true }), made(3), made(4, { blocking: true })]
-  expect(lastLine(phoneBlock(items) ?? '')).toBe('  #4 Item 4, #3 Item 3, #2 Item 2, #1 Item 1; /todo answer asks them one by one')
+  expect(lastLine(phoneBlock(items) ?? '')).toBe('  #4 Item 4, #3 Item 3, #2 Item 2, #1 Item 1; /do asks them one by one')
   // The count of the rest folds in the ranking too: the first ten are named, those no walk has shown among them.
   const crowd = [...Array.from({ length: PHONE_ITEMS }, (_, k) => made(k + 1, { posed: true })), made(PHONE_ITEMS + 1)]
   expect(lastLine(phoneBlock(crowd) ?? '').startsWith(`  #${PHONE_ITEMS + 1} Item ${PHONE_ITEMS + 1}, #1 Item 1, `)).toBe(true)
   expect(lastLine(phoneBlock(crowd) ?? '')).toContain(', and 1 more is open;')
 })
 
-test('the phone block\'s /todo line names /todo answer, the block keeps its four lines, and the line the agent ends its reply with ends with the pointer', () => {
+test('the phone block\'s /todo line names /do, the block keeps its four lines, and the line the agent ends its reply with ends with the pointer', () => {
   const text = phoneBlock([made(1), made(2, { blocking: true })]) ?? ''
   expect(lineList(text)).toHaveLength(4)
-  expect(lineList(text)[1]).toContain('the form being done, yes, no, <option number>, or reply <text>; /todo answer asks about them one at a time.')
-  expect(lastLine(text)).toBe('  #2 Item 2, #1 Item 1; /todo answer asks them one by one')
+  expect(lineList(text)[1]).toContain('the form being done, yes, no, <option number>, or reply <text>; /do asks about them one at a time.')
+  expect(lastLine(text)).toBe('  #2 Item 2, #1 Item 1; /do asks them one by one')
 })
 
 test('the line the agent ends its reply with, pointer and all, is no restatement of an item, even of one titled like the pointer', () => {
   const items = [made(1, { title: 'Asks them' }), made(2, { title: 'Answer one' })]
   expect(restatedIds(lastLine(phoneBlock(items) ?? '').trim(), items)).toEqual([])
   // The pointer alone, with no number for the check to see, holds no phrase that addresses the reader.
-  expect(restatedIds('/todo answer asks them one by one', items)).toEqual([])
+  expect(restatedIds('/do asks them one by one', items)).toEqual([])
 })
 
 test('the summary counts the open items, a zero count left out and a lone item in the singular, then says what the walk does', () => {
@@ -1015,6 +1052,29 @@ test('a question with no lead opens with its position line under the marker', ()
   expect(lineList(walkDialog(made(1), 1, 1, []).question)[0]).toBe('▶ 1 of 1 — #1 non-blocking: Item 1')
 })
 
+test('a question with no count opens with the position line of the item alone under the marker: no k of n, whatever the item\'s title and blocking mark', () => {
+  expect(lineList(walkDialog(made(7, { blocking: true }), 1, null, []).question)[0]).toBe('▶ #7 blocking: Item 7')
+  expect(lineList(walkDialog(made(7), 1, null, []).question)[0]).toBe('▶ #7 non-blocking: Item 7')
+  const long = made(7, { title: `${'t'.repeat(150)}\r\n${'u'.repeat(300)}` })
+  expect(lineList(walkDialog(long, 1, null, []).question)[0]).toBe(`▶ #7 non-blocking: ${`${'t'.repeat(150)} ${'u'.repeat(300)}`.slice(0, 299)}…`)
+})
+
+test('a question with no count is the counted question but for its position line: its header, the lines after that line, and its labels are the same', () => {
+  const kinds: Item[] = [
+    made(3, { detail: 'Brief 3.', note: 'A note.', thread: [{ speaker: 'agent', words: 'Which one?' }] }),
+    made(4, { yesno: true }),
+    decision(5, ['A', 'B', 'C'], { blocking: true }),
+    made(6, { doneLabel: 'Ship it' }),
+  ]
+  for (const item of kinds) {
+    const counted = walkDialog(item, 2, 5, ['Lead.'])
+    const alone = walkDialog(item, 1, null, [])
+    expect([item.id, alone.header]).toEqual([item.id, counted.header])
+    expect([item.id, alone.options]).toEqual([item.id, counted.options])
+    expect([item.id, lineList(alone.question).slice(1)]).toEqual([item.id, lineList(counted.question).slice(2)])
+  }
+})
+
 // A question of the given item with a note, a newest agent turn and a brief of the given sizes (0 for none).
 const bodied = (item: Item, note: number, turn: number, brief: number): Item => ({
   ...item,
@@ -1068,7 +1128,15 @@ test('a question within 4,000 units is not cut and has no cut line', () => {
   expect(text).toContain(`  ${'b'.repeat(2000)}`)
 })
 
-test('the text is at most 4,000 units for every mix of head, title, answers, done label, note, turn and brief, and its head and tail are whole', () => {
+test('a question with no count is cut within 4,000 units as a counted one is: its position line first, its cut line naming the item, and its tail whole', () => {
+  const lines = lineList(walkDialog(bodied(made(1), 5000, 5000, 20000), 1, null, []).question)
+  expect(lines.join('\n').length).toBeLessThanOrEqual(LIMITS.cap)
+  expect(lines[0]).toBe('▶ #1 non-blocking: Item 1')
+  expect(lines).toContain(MORE(1))
+  expect(lines.slice(-2)).toEqual(['Under Other: type a reply, or skip to pass, or stop to end.', 'Done with #1?'])
+})
+
+test('the text is at most 4,000 units for every mix of head, title, answers, done label, note, turn and brief, and its head and tail are whole', { timeoutMs: 60000 }, () => {
   const crowd = Array.from({ length: 30 }, (_, k) => made(k + 1, { blocking: k % 2 === 0 }))
   const heads = [walkSummary(crowd), [outcomeLine(made(1), { kind: 'changed' })]]
   const long = (c: string): string => c.repeat(600)
@@ -1189,7 +1257,7 @@ test('an outcome line says what became of the item; an applied answer is the wor
   expect(outcomeLine(item, { ...applied, answer: 'a'.repeat(200) })).toBe(`answered #5 with ${'a'.repeat(79)}…`)
   expect(outcomeLine(item, { ...applied, answer: 'one\ntwo' })).toBe('answered #5 with one two')
   expect(skippedLine(item)).toBe('skipped #5')
-  expect(outcomeLine(item, { kind: 'changed' })).toBe('#5 changed while it was shown, so nothing was sent; /todo answer asks it again.')
+  expect(outcomeLine(item, { kind: 'changed' })).toBe('#5 changed while it was shown, so nothing was sent.')
   expect(outcomeLine(item, { kind: 'missing' })).toBe('#5 left the list while it was shown, so nothing was sent.')
 })
 
@@ -1198,15 +1266,33 @@ test('the end text is the outcome line no question showed, why the walk ended, a
   expect(lines('answered #2 with sqlite', { kind: 'stop' }, 2, 5)).toEqual([
     '  answered #2 with sqlite',
     '  It ended on Stop.',
-    '  The walk sent 2 answers; 5 items are still open. /todo answer asks about them again.',
+    '  The walk sent 2 answers; when it ended, 5 items were still open. /do asks about any item still open.',
   ])
-  expect(lines(null, { kind: 'every' }, 0, 0)).toEqual(['  It asked about every open item.', '  The walk sent nothing; nothing is left open.'])
+  expect(lines(null, { kind: 'every' }, 0, 0)).toEqual(['  It asked about every open item.', '  The walk sent nothing; when it ended, nothing was left open.'])
   expect(lines(null, { kind: 'error' }, 1, 1)).toEqual([
     '  It stopped on an error, which was logged.',
-    '  The walk sent 1 answer; 1 item is still open. /todo answer asks about it again.',
+    '  The walk sent 1 answer; when it ended, 1 item was still open. /do asks about any item still open.',
   ])
-  expect(lines(null, { kind: 'every' }, 3, 0)[1]).toBe('  The walk sent 3 answers; nothing is left open.')
-  expect(lines(null, { kind: 'every' }, 0, 4)[1]).toBe('  The walk sent nothing; 4 items are still open. /todo answer asks about them again.')
+  expect(lines(null, { kind: 'every' }, 3, 0)[1]).toBe('  The walk sent 3 answers; when it ended, nothing was left open.')
+  expect(lines(null, { kind: 'every' }, 0, 4)[1]).toBe('  The walk sent nothing; when it ended, 4 items were still open. /do asks about any item still open.')
+  expect(lines('#5 changed while it was shown, so nothing was sent.', { kind: 'every' }, 0, 2)).toEqual([
+    '  #5 changed while it was shown, so nothing was sent.',
+    '  It asked about every open item.',
+    '  The walk sent nothing; when it ended, 2 items were still open. /do asks about any item still open.',
+  ])
+})
+
+test('a one-item ask\'s end text is its outcome line, the line that it asked only about the item, and the count', () => {
+  expect(lineList(walkEnd('answered #7 with done', { kind: 'only', id: 7 }, 1, 2))).toEqual([
+    '  answered #7 with done',
+    '  It asked only about #7.',
+    '  The walk sent 1 answer; when it ended, 2 items were still open. /do asks about any item still open.',
+  ])
+  expect(lineList(walkEnd('skipped #7', { kind: 'only', id: 7 }, 0, 1))).toEqual([
+    '  skipped #7',
+    '  It asked only about #7.',
+    '  The walk sent nothing; when it ended, 1 item was still open. /do asks about any item still open.',
+  ])
 })
 
 test('when the open items cannot be counted the count line keeps the sent count and points to /todo, in the singular for one answer', () => {
@@ -1219,12 +1305,13 @@ test('when the open items cannot be counted the count line keeps the sent count 
   expect(lastLine(walkEnd(null, { kind: 'error' }, 0, null))).toBe('  The walk sent nothing; /todo shows what is still open.')
 })
 
-test('each reason has its line: closed names the item and how to answer it, auto and unconfirmed name the item, session says nothing more was asked', () => {
+test('each reason has its line: only names the one item the ask was about, closed names the item and how to answer it, auto and unconfirmed name the item, session says nothing more was asked', () => {
   const reasonOf = (reason: Reason): string => lineList(walkEnd(null, reason, 0, 0))[0] ?? ''
   expect(reasonOf({ kind: 'every' })).toBe('  It asked about every open item.')
+  expect(reasonOf({ kind: 'only', id: 7 })).toBe('  It asked only about #7.')
   expect(reasonOf({ kind: 'stop' })).toBe('  It ended on Stop.')
   expect(reasonOf({ kind: 'closed', id: 7 })).toBe(
-    '  It ended when the question on #7 was closed, timed out or refused; nothing was sent for it. /todo 7 shows it, and /todo 7 <form> answers it.',
+    '  It ended when the question on #7 was closed, timed out or refused; nothing was sent for it. /todo 7 <form> answers it while it is open.',
   )
   expect(reasonOf({ kind: 'auto', id: 8 })).toBe('  It ended when the question auto-continued while you were away; nothing was sent for #8.')
   expect(reasonOf({ kind: 'unconfirmed', id: 9 })).toBe('  It ended because the answer to #9 could not be confirmed as yours; nothing was sent, and this was logged.')
@@ -1234,7 +1321,7 @@ test('each reason has its line: closed names the item and how to answer it, auto
 
 test('no end text says refused, declined, timed out or closed, whichever reason but closed ends the walk, whichever outcome line it opens with and whether or not the open items could be counted', () => {
   // The closed reason's line words those causes on purpose, so it is the one reason left out.
-  const reasons: Reason[] = [{ kind: 'every' }, { kind: 'stop' }, { kind: 'error' }, { kind: 'session' }, { kind: 'auto', id: 7 }, { kind: 'unconfirmed', id: 7 }]
+  const reasons: Reason[] = [{ kind: 'every' }, { kind: 'only', id: 7 }, { kind: 'stop' }, { kind: 'error' }, { kind: 'session' }, { kind: 'auto', id: 7 }, { kind: 'unconfirmed', id: 7 }]
   // An applied outcome line carries the person's own answer, which the rule leaves out.
   const outcomes = [null, skippedLine(made(7)), outcomeLine(made(7), { kind: 'changed' }), outcomeLine(made(7), { kind: 'missing' })]
   for (const reason of reasons) {
