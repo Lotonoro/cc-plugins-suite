@@ -587,10 +587,10 @@ Investigations of gaps sessions reported in this skill, with Xcode 27.2 (27B52),
   Q37 rest on it, and on Q1.
 - **The xctrace run's**, 2026-12-05, raw logs, traces, scripts and the scratch app in
   `2026-12-05-ios-xctrace-recipe/` (`README.md`). Three iPhone 17s, two created
-  under `sim-lock.sh` and one by the simulators plugin's broker (`drive start`), and an iPad mini (A20
-  Pro) by the broker, each deleted by the run; the scratch app `com.pangoscale.scratchapp`. The
-  1-minute load average read 130 to 432 on 12 cores at the nine readings taken; its source was not
-  measured.
+  under `sim-lock.sh` and one by the simulators plugin's broker (`drive start`), an iPad mini (A20
+  Pro) and an iPhone Duo by the broker, each deleted by the run; the scratch app
+  `com.pangoscale.scratchapp`. The 1-minute load average read 130 to 432 on 12 cores at the nine
+  readings taken; its source was not measured.
 
 ### Q35: Instruments traces on a simulator (`README.md` of the xctrace run's folder)
 
@@ -712,6 +712,36 @@ radius under about 13 pt, such as a light fingertip; the release and a drag off 
 radius; `contentShape` and padding on custom controls; a UIKit control that overrides
 `point(inside:with:)`. AXe sets no radius, so a smaller one needs a test-only hook in the app that
 overwrites the UITouch's radius, as `-forceRadius` did.
+
+### Q38: screenshots of the iPhone Duo (`README.md` of the xctrace run's folder, `140-` to `145-`)
+
+A Duo, device type `com.apple.CoreSimulator.SimDeviceType.iPhone-Duo`, created by the simulators
+plugin's broker (`drive start`) on `com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4` (build
+24B91016s), booted to the home screen, with AXe 2.0.4. The rows ran in order in `duo-check.sh`
+(`142-P-duo-check.log`); each size is the PNG's pixel size from `sips`:
+
+| After | Command | Exit | What it gave |
+|---|---|---|---|
+| Boot; `axe hinge read`: `Hinge 0°, closed` | `xcrun simctl io <udid> screenshot --type=png <file>` | 22 | `Cannot choose between 2 displays. Specify one with --display:`, then `--display=3  LCD-1 (primary-1) 2007x2853` and `--display=1  LCD (primary) 1398x2034`, then `Invalid argument` |
+| Closed | `--display=1` | 0 | 1398x2034, the home screen |
+| Closed | `--display=3` | 0 | 2007x2853, all black |
+| `axe hinge set open`: `Hinge 180°, open (was 0°)` | | | `Active  inner  951×669 pt @3x  landscape`, `id 3` |
+| Open | no `--display` | 22 | the same listing |
+| Open | `--display=3` | 0 | 2853x2007, the home screen |
+| Open | `--display=1` | 0 | 2034x1398, all black |
+| `axe rotate left` | | | `Active  inner  669×951 pt @3x  portrait`, `id 3` |
+| Open, rotated left | no `--display`; `--display=3` | 22; 0 | the same listing; 2007x2853 |
+| `axe rotate right` | `--display=3` | 0 | 2853x2007 |
+
+So the larger display, 3, was the inner screen and the smaller, 1, the cover screen, each live in its
+own pose; the other one screenshots black with exit 0: `pixelprobe.swift dominant` over each whole PNG
+found one colour, #000000, in the two black ones and over 100,000 colours in each of the other four
+(`145-duo-png-dominant-colours.txt`). A tuner session reported the same exit, message, listing and
+sizes on its own Duo, and M6's `hinge set open` on its Duo named the active inner screen
+`id 3`. `xcrun simctl list runtimes -j` (`144-duo-runtimes.txt`) lists the Duo device type for
+`iOS-27-1` (24A94425) and `iOS-27-2-iPhone19-4` (24B91016s), not for `iOS-26-5` (23F77) or `iOS-27-2`
+(24B8117); F3 has the Duo on `iOS-27-1` taking no input. Not covered: whether the numbers hold after
+the Duo reboots or on another build, `axe screenshot` on the Duo, and the cover screen in landscape.
 
 ## Limits
 
@@ -898,3 +928,5 @@ conditions, numbers and evidence):
 - **Every AXe touch carries a radius of 20 pt, which SwiftUI hit-tests as a cloud capped near 12 to
   16 pt: a `Button` fires outside its frame, by a distance that differs by control, and UIKit's does
   not** (Q37, an iPad mini (A20 Pro) and an iPhone 17 for the radius; the reach on the iPad only).
+- **On the iPhone Duo `simctl io screenshot` exits 22 and needs `--display`; the larger display, 3 on
+  the two Duos seen, is the inner screen, and the other screenshots all black with exit 0** (Q38).

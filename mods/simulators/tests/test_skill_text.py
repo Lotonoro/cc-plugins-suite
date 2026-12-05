@@ -81,6 +81,7 @@ OTHER_TOOLS_CODES = {
     2: "`xctrace record` failing to record on a simulator, as Activity Monitor and Power Profiler do (Q35)",
     10: "`xctrace export` refusing the trace of a record that failed (Q35)",
     21: "`xctrace record` finding no process of the pid it was given, on a fresh simulator (Q35)",
+    22: "`simctl io screenshot` finding two displays and no `--display` option, on an iPhone Duo (Q38)",
     33: "`xctrace record` finding no template of the name it was given (Q35)",
     255: "`adb shell input text` refusing a character that is not ASCII (M3)",
 }
@@ -128,8 +129,9 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
 
     Each is a fact that a session cannot work out for itself, and the gap it closed: the path of a Release build for a
     simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
-    simulator and what it answers, the slot of a record, the narrowest iPad window and what a thumb-sized press
-    fires. The numbers and messages are those measured (Q35 to Q37).
+    simulator and what it answers, the slot of a record, the narrowest iPad window, what a thumb-sized press fires
+    and the option that a screenshot of the iPhone Duo needs. The numbers and messages are those measured (Q35 to
+    Q38).
     """
     if name != "ios-simulator":
         return ()
@@ -204,6 +206,26 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         (
             "the contact patch among the limits",
             "every touch has a major radius of 20 pt and no force, and at most two contacts.",
+        ),
+        (
+            "the display option of a Duo screenshot",
+            "On the iPhone Duo, `simctl io screenshot` needs `--display=<n>` before the file",
+        ),
+        (
+            "the exit of a Duo screenshot without a display",
+            "and exits 22 with a listing of the displays without it",
+        ),
+        (
+            "the larger display as the inner screen",
+            "the larger is the inner screen, live while the hinge is open (`axe hinge set open`)",
+        ),
+        (
+            "the other display of a Duo screenshot",
+            "the other one screenshots all black with exit 0",
+        ),
+        (
+            "the inner screen's number taken from the listing",
+            "Take the inner number from that listing",
         ),
     )
 
@@ -647,6 +669,16 @@ CHANGES = (
      "a smaller radius is set with an `axe touch` option", "lacks the hook that sets a smaller radius"),
     ("ios-simulator", "SKILL.md", "every touch has a major radius of 20 pt and no force,", "a touch has no radius or force,",
      "lacks the contact patch among the limits"),
+    ("ios-simulator", "SKILL.md", "needs `--display=<n>` before the file**,", "takes no further option**,",
+     "lacks the display option of a Duo screenshot"),
+    ("ios-simulator", "SKILL.md", "before the file**, and exits 22", "before the file**, and exits 0",
+     "lacks the exit of a Duo screenshot without a display"),
+    ("ios-simulator", "SKILL.md", "the inner screen, live while the hinge is open",
+     "the cover screen, live while the hinge is open", "lacks the larger display as the inner screen"),
+    ("ios-simulator", "SKILL.md", "the other one screenshots all black with exit 0.", "the other one fails with exit 22.",
+     "lacks the other display of a Duo screenshot"),
+    ("ios-simulator", "SKILL.md", "the inner number from that listing", "the inner number, which is always 3",
+     "lacks the inner screen's number taken from the listing"),
 )  # fmt: skip
 
 
