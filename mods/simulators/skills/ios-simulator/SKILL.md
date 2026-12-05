@@ -24,19 +24,24 @@ this skill adds. Every other fact has one home, read in place:
 ## Presence check, first
 
 ```bash
-ls -d "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
-xcodebuild -version
+rc=0
+ls -d "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" || rc=1
+xcodebuild -version || rc=1
+exit "$rc"
 ```
 
 If either fails, stop: report each check's output to the user. Only a step that runs `axe` needs AXe,
 so a session that will run one also runs these, before loop step 2 creates a simulator:
 
 ```bash
-AXE=$(realpath "$(command -v axe)")
+set -o pipefail
+rc=0
+AXE=$(realpath "$(command -v axe)") || rc=1
 echo "AXE_SKILL=$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
-ls "$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
-axe describe-ui --help | grep -- --agent
-axe --version
+ls "$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md" || rc=1
+axe describe-ui --help | grep -- --agent || rc=1
+axe --version || rc=1
+exit "$rc"
 ```
 
 If one fails, run no `axe` command: report each check's output, with `axe --version`'s, to the user.
