@@ -22,9 +22,10 @@ const item = (id: number, title: string, state: ItemState = 'open', options: Ite
   thread: [],
   windowTurns: [],
   windowChanged: false,
+  reasks: 0,
 })
 
-const option = (label: string): ItemOption => ({ label, description: '', recommended: false })
+const option =(label: string): ItemOption => ({ label, description: '', recommended: false })
 
 // The final step's text of three live replies, copied from their terminal captures: the first two filed the retry-limit ask and
 // then restated it (the first without naming its id, the second naming it in the same paragraph), and the third explained a

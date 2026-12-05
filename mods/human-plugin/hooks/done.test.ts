@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { answerOf, answerShown, doneNotice, expire, findOpen, formsOf, isNumbered, optionText, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
-import { TOOL, act, parseInput } from './items'
+import { REASK, answerOf, answerShown, doneNotice, expire, findOpen, formsOf, isNumbered, optionText, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
+import { TOOL, act, mergeRestored, normalizeStore, parseInput } from './items'
 import { replay, rowsOf, type Source } from './replay'
 import type { Item, Store, Turn } from '../types'
 
@@ -16,7 +16,7 @@ const item: Item = {
   agent: null,
   unread: false,
   posed: false,
-  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false,
+  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false, reasks: 0,
 }
 const store: Store = { items: [item], next: 4, term: null }
 const stateOf = (s: Store) => s.items[0]?.state
@@ -126,7 +126,7 @@ test('a press that cancels a reply clears its text and its replied flag', () => 
 test('the notice of a reply quotes it on its own line after the title, and names the reply', () => {
   const text = doneNotice({ ...item, answer: 'Use sqlite, not postgres', replied: true, state: 'done-pending' })
   expect(text).toBe(
-    '#3 is done: Pick a db\nThe human replied on #3: Use sqlite, not postgres\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #3. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
+    '#3 is done: Pick a db\nThe human replied on #3: Use sqlite, not postgres\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #3. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item\'s earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
   )
 })
 
@@ -155,7 +155,7 @@ test('a reply on a labelled to-do is still a reply: its text is sent, and the la
   const sent = expire(reply(labelled, 3, 1000, 'Use postgres instead'), 3, 1000).sent
   expect(sent).toMatchObject({ state: 'done-pending', answer: 'Use postgres instead', replied: true })
   expect(doneNotice(sent as Item)).toBe(
-    '#3 is done: Pick a db\nThe human replied on #3: Use postgres instead\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #3. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
+    '#3 is done: Pick a db\nThe human replied on #3: Use postgres instead\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #3. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item\'s earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
   )
 })
 
@@ -527,6 +527,7 @@ test('an item changed since it was shown takes no answer: the list is left as it
     ['a turn added to its thread', item, { ...item, thread }],
     ['a thread that grew while the item is open again', { ...item, thread }, { ...item, thread: [...thread, { speaker: 'agent', words: 'Which one?' }] }],
     ['a thread turn reworded', { ...item, thread }, { ...item, thread: [{ speaker: 'human', words: 'Use postgres' }] }],
+    ['a re-ask count raised, the title, the options and the thread as shown', item, { ...item, reasks: 1 }],
   ]
   for (const [name, shown, now] of changes) {
     const out = answeredAs(now, shown, shown.options.length > 0 ? { kind: 'option', n: 1 } : { kind: 'done' })
@@ -560,5 +561,92 @@ test('a walk that no longer owns its session takes no answer, whatever the item 
     const out = answerShown(list, item, { kind: 'done' }, TOKEN, () => false)
     expect([name, out.outcome]).toEqual([name, { kind: 'session' }])
     expect([name, out.store]).toEqual([name, list])
+  }
+})
+
+test('the re-ask sentence says how to re-ask, that a re-ask clears the item\'s earlier exchange, and to write the new detail as a standalone question; it holds no line break and no opening parenthesis', () => {
+  expect(REASK).toBe(
+    "If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item's earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange.",
+  )
+  expect(REASK).not.toContain('\n')
+  expect(REASK).not.toContain(' (')
+})
+
+// A walk that showed an item, then the agent's calls on it. The items are set up by the human's and the agent's calls applied in order, so the re-ask counts the shown item
+// and the item answered carry are the ones the calls made (a re-ask raises it); a test that wrote the same count on both would test nothing. The list is taken as the calls leave it,
+// and as every read and write of the live list leaves it, through normalizeStore (shared.ts), where a field the normalizer does not keep is lost.
+const PATHS: [string, (s: Store) => Store][] = [
+  ['as the calls leave it', s => s],
+  ['through normalizeStore after every write', normalizeStore],
+]
+const REASKED = { action: 'update', id: 3, title: 'Pick a store', detail: 'Which store?' }
+
+test('a walk\'s answer is refused when, after it showed the item, the human\'s reply was sent elsewhere, the agent re-asked it and set the title back to the one shown: only the re-ask count tells it from the item shown', () => {
+  for (const [path, pass] of PATHS) {
+    const shown = pass(store).items[0] as Item
+    const sent = pass(expire(reply(pass(store), 3, 1000, 'Use sqlite'), 3, 1000).store)
+    const reasked = pass(applied(sent, REASKED))
+    const back = pass(applied(reasked, { action: 'update', id: 3, title: shown.title }))
+    expect(back.items[0], path).toMatchObject({ state: 'open', title: shown.title, doneLabel: shown.doneLabel, thread: shown.thread, reasks: 1 })
+    expect([path, shown.reasks]).toEqual([path, 0])
+    const out = answerShown(back, shown, { kind: 'done' }, TOKEN, owned)
+    expect([path, out.outcome]).toEqual([path, { kind: 'changed' }])
+    expect([path, out.store]).toEqual([path, back])
+  }
+})
+
+test('a walk\'s answer is refused when the item was never answered, the agent re-asked it and set the title back to the one shown', () => {
+  for (const [path, pass] of PATHS) {
+    const shown = pass(store).items[0] as Item
+    const reasked = pass(applied(pass(store), REASKED))
+    const back = pass(applied(reasked, { action: 'update', id: 3, title: shown.title }))
+    expect(back.items[0], path).toMatchObject({ state: 'open', title: shown.title, thread: [], reasks: 1 })
+    expect([path, shown.reasks]).toEqual([path, 0])
+    const out = answerShown(back, shown, { kind: 'done' }, TOKEN, owned)
+    expect([path, out.outcome]).toEqual([path, { kind: 'changed' }])
+    expect([path, out.store]).toEqual([path, back])
+  }
+})
+
+test('a walk\'s answer is refused after a re-ask in the other cases too: the new title kept, and a shown thread the re-ask emptied', () => {
+  const shown = store.items[0] as Item
+  const kept = applied(store, REASKED)
+  expect(answerShown(kept, shown, { kind: 'done' }, TOKEN, owned)).toEqual({ store: kept, outcome: { kind: 'changed' } })
+  const earlier = applied(expire(reply(store, 3, 1000, 'Use postgres'), 3, 1000).store, { action: 'append', id: 3, text: 'It needs a server.' })
+  const shownThread = earlier.items[0] as Item
+  expect(shownThread).toMatchObject({ state: 'open', thread: [{ speaker: 'human', words: 'Use postgres' }, { speaker: 'agent', words: 'It needs a server.' }] })
+  const back = applied(applied(earlier, REASKED), { action: 'update', id: 3, title: shownThread.title })
+  expect(back.items[0]?.thread).toEqual([])
+  expect(answerShown(back, shownThread, { kind: 'done' }, TOKEN, owned)).toEqual({ store: back, outcome: { kind: 'changed' } })
+})
+
+test('a walk\'s answer is still written after an update that changes only the brief or the note, or an append to an item the human never answered: none is a re-ask, so the count is as shown', () => {
+  const shown = store.items[0] as Item
+  for (const raw of [{ action: 'update', id: 3, detail: 'Which store?' }, { action: 'update', id: 3, note: 'recheck' }, { action: 'append', id: 3, text: 'More context.' }]) {
+    const now = applied(store, raw)
+    expect([raw, now.items[0]?.reasks]).toEqual([raw, shown.reasks])
+    const out = answerShown(now, shown, { kind: 'done' }, TOKEN, owned)
+    expect([raw, out.outcome.kind]).toEqual([raw, 'applied'])
+    expect(out.store.items[0]).toMatchObject({ state: 'done-waiting', pressedAt: TOKEN })
+  }
+})
+
+// A tool call and its result as the transcript holds them, written at the given second.
+const callRow = (second: number, id: string, input: unknown) => ({ type: 'assistant', timestamp: stamp(second), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: TOOL, input }] } })
+const resultRow = (second: number, id: string, text: string) => ({ type: 'user', timestamp: stamp(second), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } })
+
+test('a walk\'s answer is still written when a rebuild joins the list a replay gives, at the transcript\'s row times and not the live clock\'s: for an item never re-asked, and for one re-asked once before the show', async () => {
+  const filed = { action: 'add', title: 'Pick a db', detail: 'postgres or sqlite' }
+  const sequences: Record<string, unknown>[][] = [[filed], [filed, REASKED]]
+  for (const calls of sequences) {
+    const live = calls.reduce<Store>((list, raw) => applied(list, raw), { items: [], next: 3, term: null })
+    const shown = live.items[0] as Item
+    const rows = calls.flatMap((raw, k) => [callRow(2 * k, `c${k}`, raw), resultRow(2 * k + 1, `c${k}`, raw.action === 'add' ? 'added #3' : 'updated #3')])
+    const rebuilt = await replay(transcriptOf(...rows))
+    const merged = mergeRestored(live, rebuilt.store, rebuilt.known)
+    expect([calls.length, merged.items[0]?.createdAt === shown.createdAt]).toEqual([calls.length, false])
+    expect([calls.length, merged.items[0]?.reasks]).toEqual([calls.length, calls.length - 1])
+    const out = answerShown(merged, shown, { kind: 'done' }, TOKEN, owned)
+    expect([calls.length, out.outcome.kind]).toEqual([calls.length, 'applied'])
   }
 })

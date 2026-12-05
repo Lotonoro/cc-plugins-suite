@@ -25,9 +25,10 @@ const item = (id: number, blocking = false, posed = false): Item => ({
   thread: [],
   windowTurns: [],
   windowChanged: false,
+  reasks: 0,
 })
 
-const ids = (rows: ReturnType<typeof bandRows>): number[] => rows.map(r => (r.kind === 'item' ? r.item.id : -1))
+const ids =(rows: ReturnType<typeof bandRows>): number[] => rows.map(r => (r.kind === 'item' ? r.item.id : -1))
 
 test('a short list draws every item, with no summary', () => {
   expect(bandRows([item(1), item(2), item(3)], 5)).toEqual([

@@ -9,9 +9,13 @@ import { oneLine } from './cut'
 // the reply settles the ask: the agent removes the item, appends to it, or re-asks it with update, after which it is open for their next reply.
 const THEN = 'then remove it. Keep it only if the human still has a step of their own to take, updated to name that step; your own follow-up work does not stay on the list.'
 
-// How the agent re-asks an item whose ask has changed. A reply's notice, the steering, the tool description and the buttons note say it in these words, so it is defined
-// here and steering.ts imports it: this module cannot import steering.ts, which reaches it through todo.ts and items.ts.
-export const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
+// How the agent re-asks an item whose ask has changed, and what a re-ask does: it clears the item's earlier exchange (items.ts), so the new detail must state what that exchange
+// settled and point to none of it. The trigger is named as items.ts decides it. A reply's notice, the steering, the tool description and the buttons note say it in these words, so it is defined
+// here and steering.ts imports it: this module cannot import steering.ts, which reaches it through todo.ts and items.ts. It holds no line break, since the replay reads a notice marker at the
+// start of any line (replay.ts) and a break would start one inside it, and since the tool's reply, which carries it in the buttons note, stays one line (register.tsx);
+// and no opening parenthesis, since the buttons note wraps this text in a pair.
+export const REASK =
+  "If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item's earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange."
 
 // The stack of an error, not only its message: a log line that names no place cannot be traced back to where the failure came from. An error
 // with no stack is logged by its message, and a value that is not an Error as it is.
@@ -218,15 +222,17 @@ const sameThread = (a: readonly Turn[], b: readonly Turn[]): boolean =>
   a.length === b.length && a.every((turn, k) => turn.speaker === b[k]?.speaker && turn.words === b[k]?.words)
 
 // Whether an item still means to an answer what it meant when a walk showed it: it is open, and its title, its options' labels in the pane's order, its
-// done label and its thread are as shown. A turn is added to the thread only once the item has been answered, so an item answered elsewhere and reopened, or
-// one the agent has answered back, differs. A note or brief edit, and the agent's append to an item the human never answered (which lands in the brief),
-// leave it as it was, since they change what the item says and not what an answer to it means. The yes/no mark cannot change after filing.
+// done label, its thread and its re-ask count are as shown. A turn is added to the thread only once the item has been answered, so an item answered elsewhere and reopened, or
+// one the agent has answered back, differs. A re-ask empties the thread, which that rests on, so the count carries what the thread no longer can: an item whose thread was empty when
+// it was shown, re-asked and then given back the title shown, differs by the count alone, and only a re-ask raises it. A note or brief edit, and the agent's append to an item the
+// human never answered (which lands in the brief), leave it as it was, since they change what the item says and not what an answer to it means. The yes/no mark cannot change after filing.
 const sameAsShown = (now: Item, shown: Item): boolean =>
   now.state === 'open' &&
   now.title === shown.title &&
   now.doneLabel === shown.doneLabel &&
   sameLabels(orderedOptions(now), orderedOptions(shown)) &&
-  sameThread(now.thread, shown.thread)
+  sameThread(now.thread, shown.thread) &&
+  now.reasks === shown.reasks
 
 // A walk's answer to the item it showed: the resolver's write (answerOf) for `form`, unless the walk no longer owns its session, which writes nothing and answers
 // `session`, or the item is no longer as shown (sameAsShown), which writes nothing and answers `changed`, or has left the list, which answers `missing`. The guard

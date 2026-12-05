@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { displayColumns } from './columns'
-import { act, listText, normalizeItem } from './items'
+import { act, listText, normalizeItem, parseInput } from './items'
 import { answerOf, doneNotice, expire, press, reply, type Form } from './done'
 import { backlogTail, bandDraws, cutToColumns, headerLines, rowLayout, wrapText } from './layout'
 import { backlogPane, backlogRows, band, claudeColumn, pane, paneRows, rowTexts, toolLine, type Handlers, type Table, type View } from './ui'
@@ -48,7 +48,7 @@ const item: Item = {
   agent: null,
   unread: false,
   posed: false,
-  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false,
+  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false, reasks: 0,
 }
 const store: Store = { items: [item], next: 2, term: null }
 
@@ -842,6 +842,52 @@ test('the pane asks for the rows a reply in its undo window draws: its header, t
   const waiting: Item = { ...at(1, true), state: 'done-waiting', pressedAt: 0, answer: 'Use sqlite', replied: true, windowTurns: [{ speaker: 'agent', words: 'Noted.' }] }
   expect(paneRows(waiting)).toBe(1 + 1 + 2 + 1)
   expect(paneRows(waiting)).toBe(drawnRows(pane(withInput, handlers, { items: [waiting], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 })))
+})
+
+// The list after one call of the agent's, the call parsed as the tool parses it: a re-ask is the agent's update, so the item the pane draws after it is the one the calls leave.
+const afterCall = (list: Store, raw: Record<string, unknown>): Store => {
+  const parsed = parseInput(raw)
+  if (!parsed.ok) throw new Error(parsed.reason)
+  const out = act(list, parsed.value, { agent: null, now: 0 })
+  if ('deny' in out) throw new Error(out.deny)
+  return out.store
+}
+const NO_ITEMS: Store = { items: [], next: 1, term: null }
+const turnRows = (tree: unknown): Node[] => nodes(tree, 'Box').filter(box => String(box.key).startsWith('turn-'))
+
+test('after a re-ask the pane draws the item as a freshly filed one: the new title, brief and buttons, none of the reply and no turn row, and the rows and the tree a freshly added item with them has', () => {
+  const filing = { action: 'add', title: 'Pick a db', detail: 'Which store?', options: [{ label: 'Use sqlite' }, { label: 'Use postgres' }] }
+  const reask = { action: 'update', id: 1, title: 'Pick a store at scale', detail: 'Which store holds up at ten times the load?' }
+  const fresh = afterCall(NO_ITEMS, { ...filing, title: reask.title, detail: reask.detail })
+  const freshTree = pane(withInput, handlers, fresh, { ...view(), selected: 1 })
+  const replied = expire(reply(afterCall(NO_ITEMS, filing), 1, 1000, 'What about scale?'), 1, 1000).store
+  const answeredBack = afterCall(replied, { action: 'append', id: 1, text: 'It needs a file.' })
+  const before = pane(withInput, handlers, answeredBack, { ...view(), selected: 1 })
+  expect(turnRows(before).length).toBe(2)
+  expect(JSON.stringify(before)).toContain('What about scale?')
+  for (const [name, list] of [['open, with the exchange', answeredBack], ['sent, with the reply', replied]] as const) {
+    const reasked = afterCall(list, reask)
+    const tree = pane(withInput, handlers, reasked, { ...view(), selected: 1 })
+    const drawn = JSON.stringify(tree)
+    expect(drawn, name).toContain('Pick a store at scale')
+    expect(drawn, name).not.toContain('What about scale?')
+    expect(drawn, name).not.toContain('It needs a file.')
+    expect(turnRows(tree), name).toEqual([])
+    expect(nodes(tree, 'Markdown').map(n => n.text), name).toEqual([reask.detail])
+    expect(nodes(tree, 'Button').filter(n => String(n.key).startsWith('answer-')).map(n => n.label), name).toEqual(['[Use sqlite]', '[Use postgres]'])
+    expect(paneRows(reasked.items[0]), name).toBe(paneRows(fresh.items[0]))
+    expect(drawn, name).toBe(JSON.stringify(freshTree))
+  }
+})
+
+test('after a re-ask the pane draws a to-do whose bare done press was sent with no pressed done turn', () => {
+  const pressed = expire(press(afterCall(NO_ITEMS, { action: 'add', title: 'Pick a db' }), 1, 1000, null), 1, 1000).store
+  expect(JSON.stringify(pane(withInput, handlers, pressed, { ...view(), selected: 1 }))).toContain('pressed done')
+  const reasked = afterCall(pressed, { action: 'update', id: 1, title: 'Install the db', detail: 'Install postgres 16.' })
+  const tree = pane(withInput, handlers, reasked, { ...view(), selected: 1 })
+  expect(JSON.stringify(tree)).not.toContain('pressed done')
+  expect(turnRows(tree)).toEqual([])
+  expect(paneRows(reasked.items[0])).toBe(paneRows(afterCall(NO_ITEMS, { action: 'add', title: 'Install the db', detail: 'Install postgres 16.' }).items[0]))
 })
 
 test('a fence in a second-level list item has a copy button, its block is drawn without the item\'s indent, and the pane asks for its row', () => {

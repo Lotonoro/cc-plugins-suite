@@ -774,12 +774,12 @@ test('a reply typed into the terminal pane is sent through the undo window, and 
   await ui.input({ key: 'reply-1', text: 'Use sqlite' })
   await clock.advance(5000)
   expect(sent).toEqual([
-    '#1 is done: Pick a db\nThe human replied on #1: Use sqlite\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #1. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
+    '#1 is done: Pick a db\nThe human replied on #1: Use sqlite\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #1. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item\'s earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
   ])
 })
 
 // The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
-const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
+const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item\'s earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange.'
 
 test('after a reply to a decision is sent, the agent\'s reframing append is answered with the buttons it left and the way to re-ask, a second append with none; the update that re-asks with four options redraws the pane and /todo with them, and the append after it is told nothing', async ($, on) => {
   on('prompt.submit', (_$, e) => ({ text: e.text }))
@@ -805,6 +805,54 @@ test('after a reply to a decision is sent, the agent\'s reframing append is answ
   const printed = await $.command.run({ command: 'todo', args: '1', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
   expect(printed.text).toContain('  options:\n  1. Replicated (recommended)\n  2. Sharded\n  3. Managed\n  4. Keep sqlite\n')
   expect(await append('Replicated it is.')).toBe('appended to #1')
+})
+
+test('after a reply to a decision is sent, a re-ask with a new title, a new detail and four options is answered updated #1, the pane draws that question and its four buttons and none of the reply\'s words, and list prints no you: line', async ($, on) => {
+  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db', detail: 'Which store?', options: [{ label: 'Use sqlite' }, { label: 'Use postgres', recommended: true }] })
+  const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: { title: 'Items for you', isFocused: true, bodyColumns: 80, placement: 'inline', scroll: { offset: 0, bodyRows: 20 }, view: {} } })
+  const buttons = async () => elementsOf((await pane.drawn()) as El, 'Button').filter(button => button.props?.key?.startsWith('answer-')).map(button => button.props?.label)
+  await pane.input({ key: 'reply-1', text: 'What about scale?' })
+  await clock.advance(5000)
+  // The reply is on the item before the re-ask: in the pane, and as a line of list.
+  expect(JSON.stringify(await pane.drawn())).toContain('What about scale?')
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('  you: What about scale?')
+  const four = [{ label: 'Sharded' }, { label: 'Replicated', recommended: true }, { label: 'Managed' }, { label: 'Keep sqlite' }]
+  const reasked = await $.tool.call({ tool: TOOL, action: 'update', id: 1, title: 'Pick a store at scale', detail: 'Which store holds up at ten times the load?', options: four })
+  expect(reasked.result).toBe('updated #1')
+  const drawn = JSON.stringify(await pane.drawn())
+  expect(drawn).toContain('#1 non-blocking, open: Pick a store at scale')
+  expect(drawn).toContain('Which store holds up at ten times the load?')
+  expect(drawn).not.toContain('What about scale?')
+  expect(await buttons()).toEqual(['[Replicated (recommended)]', '[Sharded]', '[Managed]', '[Keep sqlite]'])
+  const listed = String((await $.tool.call({ tool: TOOL, action: 'list' })).result)
+  expect(listed).toBe('#1 non-blocking, open: Pick a store at scale - Which store holds up at ten times the load?\n  option: Replicated (recommended)\n  option: Sharded\n  option: Managed\n  option: Keep sqlite')
+  expect(listed).not.toContain('you:')
+})
+
+test('a re-ask of an open item the pane does not show leaves it unread in the band, and a re-ask of the item the pane shows is read at once', async ($, on) => {
+  backlogRecord(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db', detail: 'Which store?' })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a cache', detail: 'Which cache?' })
+  const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  const drawn = async () => JSON.stringify(await band.drawn())
+  // The pane shows #2 and then #1, reading each as it shows it, so the pane ends on #1 and the band marks neither item.
+  await band.press({ key: 'title-2' })
+  await band.press({ key: 'title-1' })
+  expect(await drawn()).not.toMatch(/• #[12]/)
+  await $.tool.call({ tool: TOOL, action: 'update', id: 2, title: 'Pick a cache store', detail: 'Which cache store holds up?' })
+  await clock.advance(1)
+  expect(await drawn()).toContain('• #2')
+  expect(await drawn()).not.toContain('• #1')
+  await $.tool.call({ tool: TOOL, action: 'update', id: 1, title: 'Pick a store at scale', detail: 'Which store holds up at ten times the load?' })
+  await clock.advance(1)
+  expect(await drawn()).toContain('• #2')
+  expect(await drawn()).not.toContain('• #1')
 })
 
 // The restatement check reads the closing reply alone, and never sees the Claude list's writes. The write carries an open human item's topic

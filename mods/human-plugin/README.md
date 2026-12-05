@@ -27,7 +27,9 @@ A decision comes with the context, the agent’s recommendation, and the options
 with their trade-offs. You can read it and respond when you’re ready. A reply
 can reach the agent mid-turn or wake it if it’s idle. If you
 need more detail, reply on the item and the agent can follow up in the same
-thread. The request stays pinned until it’s resolved. Filing it once can save
+thread. When the question itself changes, the agent asks it afresh: the item
+then shows the new question alone, with what you settled earlier written into
+it. The request stays pinned until it’s resolved. Filing it once can save
 output tokens the agent would spend recapping open asks at the end of each
 turn.
 
