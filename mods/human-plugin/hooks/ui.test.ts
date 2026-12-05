@@ -308,6 +308,47 @@ test('an append draws one line naming the item it grew', () => {
   expect(toolLine({ input: { action: 'append', id: 3, text: LONG_BRIEF }, output: undefined, isRunning: true, isErrored: false })).toBe('human-plugin: appending to #3…')
 })
 
+// A decision of these options whose reply is sent: the item as the agent finds it when the notice arrives.
+const sentDecision = (options: Item['options']): Store => {
+  const decision: Item = { ...item, detail: '', note: null, options }
+  return expire(reply({ items: [decision], next: 2, term: null }, 1, 1000, 'Use sqlite'), 1, 1000).store
+}
+const TWO_OPTIONS: Item['options'] = [
+  { label: 'Use sqlite', description: 'Simpler', recommended: false },
+  { label: 'Use postgres', description: 'Shared', recommended: true },
+]
+
+test('an append or an update whose reply carries the buttons note draws the outcome alone, with a term note after the buttons note cut as well', () => {
+  const sent = sentDecision(TWO_OPTIONS)
+  const row = (input: unknown, output: string) => toolLine({ input, output, isRunning: false, isErrored: false })
+  // The cut is the row's, whatever the note says: an append's outcome is what comes before the first ` (`, as an add's and an update's is.
+  expect(row({ action: 'append', id: 3, text: LONG_BRIEF }, 'appended to #3 (any note)')).toBe('human-plugin: appended to #3')
+  expect(row({ action: 'remove', id: 2 }, 'removed #2')).toBe('human-plugin: removed #2')
+  const appended = act(sent, { action: 'append', id: 1, text: 'It needs a file.' }, { agent: null, now: 0 })
+  if (!('store' in appended)) throw new Error(appended.deny)
+  expect(appended.reply).toContain(' (its buttons are still [Use postgres (recommended)] [Use sqlite]. ')
+  expect(row({ action: 'append', id: 1, text: 'It needs a file.' }, appended.reply)).toBe('human-plugin: appended to #1')
+  const updated = act(sent, { action: 'update', id: 1, title: 'Pick a cache' }, { agent: null, now: 0 })
+  if (!('store' in updated)) throw new Error(updated.deny)
+  expect(updated.reply).toContain(' (its buttons are still [Use postgres (recommended)] [Use sqlite]. ')
+  expect(row({ action: 'update', id: 1, title: 'Pick a cache' }, updated.reply)).toBe('human-plugin: updated #1')
+  expect(row({ action: 'update', id: 1, title: 'Pick a cache', term: 'owner' }, `${updated.reply} (term set to "owner")`)).toBe('human-plugin: updated #1')
+})
+
+test('the buttons note names the buttons the pane draws for the same decision, in its order: a line break in a label is a space in the note, and the button keeps it', () => {
+  const options: Item['options'] = [
+    { label: 'Use sqlite', description: 'Simpler', recommended: false },
+    { label: 'Use\rfiles', description: '', recommended: false },
+    { label: 'Use postgres', description: 'Shared', recommended: true },
+    { label: 'Use a server', description: '', recommended: false },
+  ]
+  const out = act(sentDecision(options), { action: 'append', id: 1, text: 'It needs a file.' }, { agent: null, now: 0 })
+  if (!('store' in out)) throw new Error(out.deny)
+  const drawn = nodes(pane(table, handlers, out.store, { ...view(), selected: 1 }), 'Button').filter(n => String(n.key).startsWith('answer-')).map(n => String(n.label))
+  expect(drawn).toEqual(['[Use postgres (recommended)]', '[Use sqlite]', '[Use\rfiles]', '[Use a server]'])
+  expect(out.reply.match(/\[[^\]]*\]/g)).toEqual(drawn.map(label => label.replace('\r', ' ')))
+})
+
 test('a list draws the number of items, and a list with none says so', () => {
   expect(toolLine({ input: { action: 'list' }, output: '#1 blocking, open: a\n#2 non-blocking, open: b', isRunning: false, isErrored: false }))
     .toBe('human-plugin: listed 2 open')

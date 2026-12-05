@@ -1,6 +1,6 @@
 import type { Item, ItemOption, ItemState, Selection, Store, Turn } from '../types'
 import { displayColumns } from './columns'
-import { answered, archive, cancelWindow, labelOf, optionText, orderedOptions, reopen, turnsOf, withSection } from './done'
+import { REASK, answered, archive, cancelWindow, labelOf, optionText, orderedOptions, reopen, turnsOf, withSection } from './done'
 
 export const PLUGIN = 'human-plugin'
 export const TOOL = 'mcp__human-plugin__human_items'
@@ -291,38 +291,56 @@ const change = (store: Store, target: Item, after: Item, reply: string): Applied
   return { store: out.store, reply, added: null, changed: { id: target.id, reopened: out.reopened, promoted } }
 }
 
+// A note a reply ends with, after the item's outcome: the buttons note, then the term note. An outcome holds no opening parenthesis, so outcomeOf can cut every note off.
+const replyNote = (text: string): string => ` (${text})`
+
+// An option as the buttons note names it: its text as the pane's button writes it (optionText, done.ts) in brackets, a line break written as a space so the reply stays one line.
+const buttonOf = (option: ItemOption): string => `[${optionText(option).split(LINE_BREAK).join(' ')}]`
+
+// The note a call to a sent decision ends its outcome with when it leaves the buttons as they were: the buttons in the pane's order, then the re-ask sentence (done.ts). The agent that
+// has just reframed the ask learns, in the result of that call, that the human still sees the old buttons. A sent item is one the agent has not responded to, so this is its first
+// call after the human's answer, and the call leaves the item open (reopen, appendTurn): no later call finds it sent until the human answers again. An append leaves the buttons as
+// they were; an update does when it asks through the title or the detail and its options are the stored ones. Each reads the rule above (asks, unchanged) over the item with only
+// those fields applied, so the trim and clear conventions stay in FIELDS. The note informs and refuses nothing: the call is applied as it was made. The empty text is no note.
+const buttonsNote = (target: Item, input: Extract<ToolInput, { action: 'append' | 'update' }>): string => {
+  if (target.state !== 'done-pending' || target.options.length === 0) return ''
+  if (input.action === 'update') {
+    const withTitleAndDetail = { ...target, title: input.title ?? target.title, detail: input.detail ?? target.detail }
+    const withOptions = { ...target, options: input.options ?? target.options }
+    if (!asks(target, withTitleAndDetail) || !unchanged(target, withOptions)) return ''
+  }
+  return replyNote(`its buttons are still ${orderedOptions(target).map(buttonOf).join(' ')}. ${REASK}`)
+}
+
 // An agent addition to an item the human has answered is a turn after the answer, not a change to the brief. A sent answer is archived first, so
 // the turn follows it, and the item reopens; an answer in its undo window keeps the window, and the turn waits in it for the window's end (done.ts).
 // A turn outside a window is unread, as a reopen is: the person may have read the item since its last turn. The turn leaves the item unposed, in a window or not, as
-// every change does (change).
-const appendTurn = (store: Store, target: Item, text: string): Outcome => {
-  const turn: Turn = { speaker: 'agent', words: text }
+// every change does (change). The reply carries the buttons note, when the call earns it.
+const appendTurn = (store: Store, target: Item, input: Extract<ToolInput, { action: 'append' }>): Outcome => {
+  const turn: Turn = { speaker: 'agent', words: input.text }
   const base = target.state === 'done-pending' ? archive(target) : target
   const added = target.state === 'done-waiting' ? { ...base, windowTurns: [...base.windowTurns, turn] } : { ...base, unread: true, thread: [...base.thread, turn] }
   const after = { ...added, posed: false }
   return {
     store: { ...store, items: store.items.map(it => (it.id === target.id ? after : it)) },
-    reply: `appended to #${target.id}`,
+    reply: `appended to #${target.id}${buttonsNote(target, input)}`,
     added: null,
     changed: { id: target.id, reopened: target.state === 'done-pending', promoted: false },
   }
 }
 
-// The note a reply ends with about the term, after the item's outcome. An outcome holds no opening parenthesis, so outcomeOf can cut it off.
-const termNote = (text: string): string => ` (${text})`
-
 // The term a call leaves on the list, as the call states it. A subagent's term is not used, valid or not, and the reply says so. The main
 // agent's term replaces the list's, a blank one clearing it; a term it states that is refused refuses the whole call, so nothing is applied.
-// A call with no term leaves the list's as it is. The reply names what became of the term, after the item's outcome.
+// A call with no term leaves the list's as it is. The reply names what became of the term, after the item's outcome and its buttons note.
 const withTerm = (out: Applied, term: TermCheck | undefined, ctx: Ctx): Outcome => {
   if (term === undefined) return out
-  if (ctx.agent !== null) return { ...out, reply: `${out.reply}${termNote('term not used: only the main agent sets it')}` }
+  if (ctx.agent !== null) return { ...out, reply: `${out.reply}${replyNote('term not used: only the main agent sets it')}` }
   if (!term.ok) return { deny: term.reason }
-  const note = term.value === '' ? termNote('term cleared') : termNote(`term set to "${term.value}"`)
+  const note = term.value === '' ? replyNote('term cleared') : replyNote(`term set to "${term.value}"`)
   return { ...out, store: { ...out.store, term: term.value }, reply: `${out.reply}${note}` }
 }
 
-// The item's outcome in a reply: the reply without the term note that follows it (the transcript row, ui.ts, draws the outcome alone).
+// The item's outcome in a reply: the reply without the notes that follow it, the buttons note and the term note (the transcript row, ui.ts, draws the outcome alone).
 export const outcomeOf = (reply: string): string => {
   const at = reply.indexOf(' (')
   return at === -1 ? reply : reply.slice(0, at)
@@ -357,7 +375,7 @@ export const act = (store: Store, input: ToolInput, ctx: Ctx): Outcome => {
   const target = store.items.find(it => it.id === input.id)
   if (target === undefined) return { deny: `no item #${input.id}` }
   if (input.action === 'append') {
-    if (answered(target)) return appendTurn(store, target, input.text)
+    if (answered(target)) return appendTurn(store, target, input)
     const detail = withSection(target.detail, input.text)
     return change(store, target, { ...target, detail }, `appended to #${target.id}`)
   }
@@ -383,7 +401,7 @@ export const act = (store: Store, input: ToolInput, ctx: Ctx): Outcome => {
     note: input.note !== undefined ? input.note : target.note,
     options: input.options ?? target.options,
     doneLabel: input.doneLabel !== undefined ? input.doneLabel : target.doneLabel,
-  }, `updated #${target.id}`), input.term, ctx)
+  }, `updated #${target.id}${buttonsNote(target, input)}`), input.term, ctx)
 }
 
 // The item the pane shows: the selected one, or with no selection the first of the whole list in the ranking, the band's first row. A selection
