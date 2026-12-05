@@ -1,6 +1,7 @@
 """Tests for the drive verbs as a client runs them: through the dispatcher, on a scratch state root.
 
-`drive start` runs the real wrapper and so is run on macOS only; `renew` and `end` run anywhere. The
+A `drive start` that reaches the real wrapper's kqueue is run on macOS only; `renew`, `end` and a start
+that does not reach it run anywhere. The
 command of a start is a Python program that writes the environment it was handed, so a test learns the
 ticket and the device's name from the run itself, and the device is made in the fake tool once the
 start has returned, as the command would have made it: a fake tool reaches no further than the process
@@ -552,8 +553,8 @@ class RefusedStartTest(DriveVerbCase):
         self.assertEqual((self.sims.devices, self.held()), ([], ()))
 
 
-@ON_MACOS
 class StartVerbTest(ConfiguredCase):
+    @ON_MACOS
     def test_a_command_that_exited_0_makes_the_lease_and_prints_the_device_the_directory_the_lease_and_the_deadline(self) -> None:
         self.assertEqual(self.start(), 0)
         (ticket,) = self.tickets()
@@ -569,6 +570,7 @@ class StartVerbTest(ConfiguredCase):
             (Lease(device, ticket["id"], str(os.getppid()), os.getcwd(), tuple(ticket["command"]), deadline, "delete"),),
         )
 
+    @ON_MACOS
     def test_the_run_is_an_interactive_one_of_kind_startup_and_its_length_is_recorded_under_that_kind(self) -> None:
         self.assertEqual(self.start(), 0)
         (ticket,) = self.tickets()
@@ -577,6 +579,7 @@ class StartVerbTest(ConfiguredCase):
         self.assertEqual(dict(history.runs), {"startup": (0,)})
         self.assertEqual([grant.klass for grant in history.grants], ["interactive"])
 
+    @ON_MACOS
     def test_the_command_is_handed_the_name_and_the_directory_the_lines_name(self) -> None:
         self.assertEqual(self.start(), 0)
         environment = self.reported()["environment"]
@@ -586,6 +589,7 @@ class StartVerbTest(ConfiguredCase):
         self.assertEqual(lines["lease"], lines["device"])
         self.assertTrue(self.reported()["directory"])
 
+    @ON_MACOS
     def test_the_deadline_is_the_cap_the_configuration_gives_from_the_time_the_lease_is_made(self) -> None:
         self.assertEqual(self.main("configure", "--lease-cap-seconds", "600"), 0)
         self.forget_output()
@@ -594,6 +598,7 @@ class StartVerbTest(ConfiguredCase):
         self.assertEqual(lease.deadline, self.clock.now() + 600)
         self.assertEqual(self.out.getvalue().splitlines()[-1], f"deadline: {lease.deadline}")
 
+    @ON_MACOS
     def test_a_command_that_failed_exits_with_its_status_makes_no_lease_and_the_next_sweep_deletes_its_device(self) -> None:
         self.assertEqual(self.start(status=7), 7)
         self.assertEqual((self.held(), self.out.getvalue(), self.err.getvalue()), ((), "", ""))
@@ -605,6 +610,7 @@ class StartVerbTest(ConfiguredCase):
         (line,) = self.deletion_log()
         self.assertEqual((line["device"], line["reason"]), (device.name, "dead ticket"))
 
+    @ON_MACOS
     def test_the_ticket_is_held_until_the_lease_is_made_so_a_sweep_in_between_finds_the_device_owned(self) -> None:
         real = LeaseStore.write
         verdicts: List[bool] = []
@@ -623,6 +629,7 @@ class StartVerbTest(ConfiguredCase):
         self.assertEqual(self.main("sweep"), 0)  # the ticket is dead now, and the lease alone keeps the device
         self.assertEqual((len(self.sims.devices), self.sims.deleted(), len(self.held())), (1, [], 1))
 
+    @ON_MACOS
     def test_the_slot_is_free_and_the_ticket_dead_once_the_start_has_exited_and_the_lease_holds_neither(self) -> None:
         self.assertEqual(self.start(), 0)
         root = open_root(self.root, 12)
@@ -642,6 +649,7 @@ class StartVerbTest(ConfiguredCase):
         self.assertRegex(start.err.splitlines()[-1], r"^sim-lock: ticket [0-9a-f]{12}: place 1, ")
         self.assertIn("gave up after 3600s", self.err.getvalue())
 
+    @ON_MACOS
     def test_a_start_that_is_admitted_at_once_starts_its_sweep_before_its_command_runs(self) -> None:
         marks: List[bool] = []
         mark = os.path.join(self.dir, "mark")
@@ -657,6 +665,7 @@ class StartVerbTest(ConfiguredCase):
         )
         self.assertEqual((marks, os.path.exists(mark), len(self.kit.starter.starts)), ([False], True, 1))  # type: ignore[attr-defined]
 
+    @ON_MACOS
     def test_a_lease_that_cannot_be_made_ends_the_start_with_78_and_the_line_and_prints_none_of_the_lines(self) -> None:
         with mock.patch.object(LeaseStore, "write", side_effect=StateError("cannot write the lease: no room")):
             self.assertEqual(self.start(), protocol.EXIT_CONFIG)
@@ -670,6 +679,7 @@ class StartVerbTest(ConfiguredCase):
         self.assertEqual(self.main("drive", "start", "/nonexistent/command"), protocol.EXIT_NOT_FOUND)
         self.assertEqual((self.held(), self.out.getvalue()), ((), ""))
 
+    @ON_MACOS
     def test_a_command_with_flags_of_its_own_is_taken_with_or_without_the_dashes(self) -> None:
         self.assertEqual(self.main("drive", "start", "/bin/sh", "-c", "exit 3"), 3)
         self.assertEqual(self.main("drive", "start", "--", "/bin/sh", "-c", "exit 4"), 4)
@@ -679,16 +689,19 @@ class StartVerbTest(ConfiguredCase):
         self.assertEqual(self.start(), protocol.EXIT_FAMILY_DISAGREES)
         self.assertEqual((self.starter.starts, os.path.exists(os.path.join(self.dir, "report.json"))), ([], False))
 
+    @ON_MACOS
     def test_a_session_the_environment_names_is_the_leases(self) -> None:
         self.env[protocol.SESSION_VARIABLE] = "session-from-claude"
         self.assertEqual(self.start(), 0)
         self.assertEqual([lease.session for lease in self.held()], ["session-from-claude"])
 
+    @ON_MACOS
     def test_two_starts_make_two_leases_on_two_devices(self) -> None:
         self.assertEqual(self.start(), 0)
         self.assertEqual(self.start(), 0)
         self.assertEqual(len({lease.device for lease in self.held()}), 2)
 
+    @ON_MACOS
     def test_the_name_a_start_prints_is_the_name_a_renew_and_an_end_take(self) -> None:
         self.assertEqual(self.start(), 0)
         lease = re.search(r"^lease: (\S+)$", self.out.getvalue(), re.MULTILINE)
@@ -699,6 +712,7 @@ class StartVerbTest(ConfiguredCase):
         self.assertEqual(self.main("drive", "end", lease.group(1)), 0)
         self.assertEqual((self.sims.devices, self.held()), ([], ()))
 
+    @ON_MACOS
     def test_the_status_lists_the_lease_a_start_made_and_a_renewal_moved_and_none_once_it_is_ended(self) -> None:
         self.assertEqual(self.start(), 0)
         (made,) = self.held()

@@ -9,7 +9,6 @@ would read them. No real simulator is reachable: the path holds the stand-ins fi
 
 from __future__ import annotations
 
-import sys
 import time
 import unittest
 from typing import Dict, List
@@ -18,12 +17,9 @@ from broker import protocol
 from broker.clock import SystemClock
 from broker.leases import Lease
 from broker.stateroot import open_root
-from broker.tests.process_case import ONLY_ON_MACOS
 from broker.tests.stand_ins import BOOTED_AT
 from broker.tests.support import wait_for_the_sweeps_of
 from broker.tests.test_sweep_process import SweepProcessCase
-
-ON_MACOS = unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 
 UDID = "3B1F6C58-0E7D-4A52-9C4B-8D2E5A7F1B64"
 OTHER_UDID = "8A4E1D07-5B3C-4F96-A2D8-0C7B9E6F3A15"
@@ -31,7 +27,6 @@ NAME = "my-persistent-device"
 LIST = ["simctl", "list", "devices", "--json"]
 
 
-@ON_MACOS
 class ShutdownProcessCase(SweepProcessCase):
     def put(self, lease: Lease) -> None:
         open_root(self.root, 12).leases(SystemClock()).write(lease)
@@ -63,7 +58,6 @@ class ShutdownProcessCase(SweepProcessCase):
         return self.xcrun.states()
 
 
-@ON_MACOS
 class ShutdownByTheSweepVerbCase(ShutdownProcessCase):
     def test_the_booted_device_of_a_release_record_that_is_not_live_is_shut_down_and_the_record_cleared(self) -> None:
         self.xcrun.add(NAME, UDID, "Booted")
@@ -157,7 +151,6 @@ class ShutdownByTheSweepVerbCase(ShutdownProcessCase):
         self.assertEqual(self.states(), {UDID: "Shutdown", OTHER_UDID: "Booted"})
 
 
-@ON_MACOS
 class ReleaseByAClientCallCase(ShutdownProcessCase):
     def test_a_lease_that_is_not_live_is_released_by_the_sweep_a_client_call_starts_and_its_device_stays_booted(self) -> None:
         self.xcrun.add(NAME, UDID, "Booted")

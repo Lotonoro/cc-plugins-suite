@@ -2,9 +2,9 @@
 
 The simulators are a `FakeTool`, which boots nothing. An attach of a simulator that is booted waits in the queue
 alone and takes no slot, so it runs anywhere; one of a simulator that is shut down boots it as the metered run of
-the command the tool gives, under the real wrapper, and so is run on macOS only, the command being a Python
-program of the test's. The same verb with a stand-in `xcrun` on the path, as separate processes, is in
-`test_attach_process`.
+the command the tool gives, under the real wrapper; a test whose boot reaches the wrapper's kqueue is run on
+macOS only, the command being a Python program of the test's. The same verb with a stand-in `xcrun` on the path,
+as separate processes, is in `test_attach_process`.
 """
 
 from __future__ import annotations
@@ -473,7 +473,6 @@ class ReleaseTest(AttachCase):
         self.assertEqual(self.out.getvalue(), f"deadline: {self.clock.now() + CAP}\n")
 
 
-@ON_MACOS
 class ShutDownTest(AttachCase):
     """A simulator that is not booted is booted by the tool's command, as the metered run of an interactive startup."""
 
@@ -486,6 +485,7 @@ class ShutDownTest(AttachCase):
     def boots_by(self, source: str, *args: str) -> None:
         self.sims.boot_commands[NAME] = tuple(self.python(source, *args))
 
+    @ON_MACOS
     def test_the_command_runs_under_a_slot_and_when_it_exits_0_the_lease_is_made_and_the_lines_printed(self) -> None:
         self.boots_by(programs.LEAVE_A_MARK, "booted", self.mark)
         self.assertEqual(self.attach(), 0)
@@ -501,6 +501,7 @@ class ShutDownTest(AttachCase):
         self.assertEqual(list(self.lines()), ["device", "name", "lease", "deadline"])
         self.assertEqual(self.err.getvalue(), "")
 
+    @ON_MACOS
     def test_the_boots_length_is_recorded_under_the_kind_startup(self) -> None:
         self.boots_by(programs.LEAVE_A_MARK, "booted", self.mark)
         self.assertEqual(self.attach(), 0)
@@ -508,12 +509,14 @@ class ShutDownTest(AttachCase):
         self.assertEqual(dict(history.runs), {"startup": (0,)})
         self.assertEqual([grant.klass for grant in history.grants], ["interactive"])
 
+    @ON_MACOS
     def test_the_deadline_is_the_cap_from_the_time_the_boot_has_ended(self) -> None:
         self.boots_by(programs.LEAVE_A_MARK, "booted", self.mark)
         self.assertEqual(self.attach(), 0)
         (lease,) = self.held()
         self.assertEqual(lease.deadline, self.clock.now() + CAP)
 
+    @ON_MACOS
     def test_the_slot_is_free_and_the_ticket_dead_once_the_attach_has_exited(self) -> None:
         self.boots_by(programs.LEAVE_A_MARK, "booted", self.mark)
         self.assertEqual(self.attach(), 0)
@@ -521,11 +524,13 @@ class ShutDownTest(AttachCase):
         (seen,) = open_root(self.root, 12).tickets().scan()
         self.assertFalse(seen.alive)
 
+    @ON_MACOS
     def test_a_boot_that_exits_with_a_status_makes_no_lease_prints_nothing_and_exits_with_that_status(self) -> None:
         self.boots_by(programs.EXIT_WITH, "7")
         self.assertEqual(self.attach(), 7)
         self.assertEqual((self.held(), self.out.getvalue(), self.err.getvalue()), ((), "", ""))
 
+    @ON_MACOS
     def test_a_boot_that_runs_past_its_limit_is_ended_and_exits_124_with_no_lease_and_no_advice_to_delete(self) -> None:
         self.boots_by("import time\ntime.sleep(60)\n")
         with mock.patch.object(protocol, "BOOT_TIMEOUT_SECONDS", 1):
@@ -543,6 +548,7 @@ class ShutDownTest(AttachCase):
         self.assertFalse(os.path.exists(self.mark), "the boot ran")
         self.assertIn(f"gave up after {protocol.TIMEOUT_SECONDS}s", self.err.getvalue())
 
+    @ON_MACOS
     def test_a_device_that_is_held_is_waited_for_without_a_slot_and_booted_under_one_once_its_holder_is_gone(self) -> None:
         self.boots_by(programs.LEAVE_A_MARK, "booted", self.mark)
         self.hold_the_device(seconds=100)
@@ -560,6 +566,7 @@ class ShutDownTest(AttachCase):
         (lease,) = self.held()
         self.assertEqual((lease.session, lease.is_release), ("second", False))
 
+    @ON_MACOS
     def test_the_sweep_the_attach_starts_is_started_once_with_the_slot_held(self) -> None:
         self.boots_by(programs.LEAVE_A_MARK, "booted", self.mark)
         self.assertEqual(self.attach(), 0)

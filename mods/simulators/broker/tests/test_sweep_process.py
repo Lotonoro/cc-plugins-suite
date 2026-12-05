@@ -275,8 +275,8 @@ class SweepProcessCase(ClientCase):
         self.assertGreater(line["at"], 0)
 
 
-@ON_MACOS
 class KilledRunsCase(SweepProcessCase):
+    @ON_MACOS
     def test_a_run_whose_wrapper_and_command_are_killed_mid_run_leaves_its_device_until_the_next_client_call(self) -> None:
         run = self.run_that_made_a_device()
         wrapper = parent_of(run.command)
@@ -288,6 +288,7 @@ class KilledRunsCase(SweepProcessCase):
         self.sweep_by_a_client_call()
         self.the_device_was_deleted(run)
 
+    @ON_MACOS
     def test_a_run_whose_client_alone_is_killed_keeps_its_device_while_its_command_runs_and_loses_it_once_it_ends(self) -> None:
         run = self.run_that_made_a_device()
         wrapper = parent_of(run.command)
@@ -301,6 +302,7 @@ class KilledRunsCase(SweepProcessCase):
         self.sweep_by_a_client_call()
         self.the_device_was_deleted(run)
 
+    @ON_MACOS
     def test_a_run_killed_right_after_its_command_made_its_device_has_it_deleted_the_same_way(self) -> None:
         run = self.run_that_made_a_device()
         wrapper = parent_of(run.command)
@@ -311,6 +313,7 @@ class KilledRunsCase(SweepProcessCase):
         self.sweep_by_a_client_call()
         self.the_device_was_deleted(run)
 
+    @ON_MACOS
     def test_a_run_that_exits_124_at_the_run_limit_with_a_trap_that_does_not_finish_has_its_device_deleted_by_the_next_call(self) -> None:
         client = self.start("/bin/sh", "-c", MAKES_A_DEVICE_AND_IGNORES_TERM, self.dir, run_limit=1, grace=1, env=self.environment())
         status, _, err = self.finish(client)
@@ -336,7 +339,6 @@ class KilledRunsCase(SweepProcessCase):
         self.assertEqual((self.xcrun.devices(), self.records(other)), ([], []))
 
 
-@ON_MACOS
 class HungListingCase(SweepProcessCase):
     """A listing that hangs holds up a sweep and nothing else, and is killed at the time the file gives."""
 
@@ -397,6 +399,7 @@ class HungListingCase(SweepProcessCase):
         stop_process(client)  # it waits for a slot that nothing frees
         return took
 
+    @ON_MACOS
     def test_a_run_takes_a_free_slot_on_its_first_attempt_and_its_command_runs_while_the_sweeps_listing_hangs(self) -> None:
         healthy = self.seconds_until_the_command_runs("healthy")  # the same run with a listing that does not hang
         wait_for_the_sweeps_of(self, self.root, within=30.0)
@@ -432,7 +435,6 @@ class HungListingCase(SweepProcessCase):
         self.the_listing_is_killed_at_its_time(seen)
 
 
-@ON_MACOS
 class SweepVerbProcessCase(SweepProcessCase):
     def test_the_verb_exits_0_when_every_step_finished_and_80_plus_the_steps_it_skipped_otherwise(self) -> None:
         _, name, udid = self.dead_simulator()
@@ -483,6 +485,7 @@ class SweepVerbProcessCase(SweepProcessCase):
         self.xcrun.release()
         wait_for_the_sweeps_of(self, self.root, within=30.0)
 
+    @ON_MACOS
     def test_with_xcrun_missing_the_command_runs_and_exits_with_its_own_status_and_the_log_says_why_nothing_was_deleted(self) -> None:
         _, name, udid = self.dead_simulator()
         ran = self.client("run", "--", "/bin/sh", "-c", "exit 5", env={"PATH": f"{self.ps.bin}:/usr/sbin:/sbin"})
@@ -493,6 +496,7 @@ class SweepVerbProcessCase(SweepProcessCase):
         self.assertEqual(note["detail"], "simctl: cannot run xcrun: No such file or directory; nothing is deleted")
         self.assertEqual((self.xcrun.calls(), self.xcrun.devices(), self.deletions()), ([], [(name, udid)], []))
 
+    @ON_MACOS
     def test_with_a_listing_that_fails_the_command_runs_and_exits_with_its_own_status_and_nothing_is_deleted(self) -> None:
         _, name, udid = self.dead_simulator()
         self.xcrun.make("list.fail")

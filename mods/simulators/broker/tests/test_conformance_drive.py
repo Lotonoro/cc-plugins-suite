@@ -4,8 +4,8 @@
 sentences of "Leases" and "The sweep" that name them, their lines on stdout and on stderr and their two
 exit codes out of it in the same way, through `Docs`, and drive the verbs through the dispatcher on a
 scratch state root with fake device tools, so that a code that drifts from its file fails the case that
-drives it, and `NegativeControlTest` shows that a change to the file is found. A case that runs a
-`drive start` runs the real wrapper, and so runs on macOS only.
+drives it, and `NegativeControlTest` shows that a change to the file is found. A test whose
+`drive start` reaches the real wrapper's kqueue is skipped off macOS; the rest run anywhere.
 
 - `DriveVerbsCase`: the rows of "Verbs": the run a `drive start` makes of its command and the status it
   exits with, the wait of `drive end`, and the slot that neither `drive renew` nor `drive end` waits for.
@@ -412,7 +412,6 @@ class LinesCase(DriveCase):
 
 
 class SweepStartsCase(DriveCase):
-    @ON_MACOS
     def test_a_drive_start_starts_one_after_its_first_attempt_has_ended_and_what_the_attempt_printed_is_out(self) -> None:
         self.hold_every_slot()
         self.assertEqual(self.start(), Docs.exit_code("the wait reached"))
