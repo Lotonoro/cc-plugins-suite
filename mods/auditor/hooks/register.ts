@@ -207,6 +207,16 @@ const change = (
   fn: (c: Conversation) => Conversation,
 ): Promise<Conversation> => update($, CONV, c => fn(withDefaults(c ?? fresh())))
 
+// The path of review `number`'s log in `dir`: `NNNN.json`, or, where that name is taken, the first of `NNNN-2.json`, `NNNN-3.json` and so on that is not. A restart empties the conversation, so the run after it numbers its reviews from 1 again under the session id of the run before, and its logs go beside that run's instead of over them. A check that fails or does not answer in time counts as no collision, so the log is still written; `within` records it. The engine's write cannot refuse to replace a file, so a check then a write is the guard, and two writers of one name at once are not covered.
+const freeLogPath = async ($: Pick<Scope, 'clock' | 'ui' | 'fs'>, dir: string, number: number): Promise<string> => {
+  const stem = `${dir}/${numbered(number)}`
+  for (let n = 1; ; n++) {
+    const path = n === 1 ? `${stem}.json` : `${stem}-${n}.json`
+    const taken = await within($, 'review log existence check', () => $.fs.exists(path))
+    if (taken?.value !== true) return path
+  }
+}
+
 const logReview = async ($: Scope, sessionId: string, log: boolean, closed: Closed, ending: Ending): Promise<void> => {
   if (!log) return
   const { review, models, turnEnd, lapse } = closed
@@ -251,7 +261,7 @@ const logReview = async ($: Scope, sessionId: string, log: boolean, closed: Clos
       lapse_unknown_spawns: lapse?.unknown?.map(spawn => ({ agent_id: spawn.agentId, status: spawn.status })) ?? null,
       lapse_unknown_spawns_total: lapse?.unknownTotal ?? null,
     }
-    await $.fs.write(`${await sessionDir($, sessionId)}/${numbered(review.number)}.json`, JSON.stringify(body))
+    await $.fs.write(await freeLogPath($, await sessionDir($, sessionId), review.number), JSON.stringify(body))
   } catch (err) {
     recordFailed($, 'review log', err)
   }
