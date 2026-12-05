@@ -93,3 +93,6 @@ export const paneOf = (t: Table, rows: PaneRow[]): RenderElement =>
       return t.Text({ ...(row.kind === 'heading' ? { bold: true } : {}), wrap: 'wrap', children: row.kind === 'blank' ? [' '] : childrenOf(t, row) })
     }),
   })
+
+const typeError: number = 'x'
+export { typeError }
