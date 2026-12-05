@@ -190,6 +190,15 @@ Scratch scripts, fixtures and probe apps you write live under `mktemp -d`, never
   `axe describe-ui --point X,Y`, which takes screen points: it must return the element you mean. A
   tap on a window that is not in front only raises it, and with two app windows open
   `describe-ui --agent` reads one app: terminate the other.
+- **A thumb-sized press.** Every touch AXe sends arrives with a major radius of 20 pt, which SwiftUI
+  hit-tests as a cloud of points, the same as any radius from 13 pt up: a `Button` fired up to 11 pt
+  outside its frame on one control and 15 pt on another, and between two SwiftUI targets the nearer
+  one fired, while a UIKit `UIButton` fired only inside its bounds. To see which control a thumb
+  fires, read both frames from `axe describe-ui`, tap a 1 pt grid across the gap at the control's
+  vertical centre, about 0.8 s apart, record which target fires at each point, and report each as a
+  20 pt contact. A light fingertip under about 13 pt, and the release and a drag off the control, are
+  not covered; a smaller radius needs a test-only hook in the app that sets the UITouch's radius
+  (`measurements.md`, Q37).
 - **Web content, Safari's included,** is one opaque `WebView` row to AXe: a page element has no ref,
   and a selector or ref tap returns `targetMissing`. Read the page from a screenshot, find an
   element with `axe describe-ui --point X,Y`, which reaches the page and returns its role, label and
@@ -451,7 +460,8 @@ simulator or run tests: they run outside the broker.
 
 ## Limits
 
-- **No contact patch or pressure:** a touch has no radius or force, and at most two contacts.
+- **A fixed contact patch and no pressure:** every touch has a major radius of 20 pt and no force,
+  and at most two contacts.
 - **A cancelled press:** a second `axe touch -x X -y Y --down` moves the same touch, so `--down`,
   `--down` elsewhere and `--up` there is a press released outside the control. A button or list row
   does not fire, a `UISwitch` toggles on every release, and UIKit's `touchCancel` never arrives.

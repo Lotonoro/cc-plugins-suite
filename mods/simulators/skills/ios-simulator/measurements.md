@@ -583,8 +583,8 @@ Investigations of gaps sessions reported in this skill, with Xcode 27.2 (27B52),
 
 - **The metronome session's**, 2026-12-04 to 2026-12-05, raw notes, disassembly, a probe app and logs
   in `2026-12-04-metronome-sim-gaps/` (`README.md`, `gap1/`, `gap2/`,
-  `udids.txt`). An iPad mini (A20 Pro) and an iPhone 17, each created and deleted by the run. Q36
-  rests on it, and on Q1.
+  `udids.txt`). An iPad mini (A20 Pro) and an iPhone 17, each created and deleted by the run. Q36 and
+  Q37 rest on it, and on Q1.
 - **The xctrace run's**, 2026-12-05, raw logs, traces, scripts and the scratch app in
   `2026-12-05-ios-xctrace-recipe/` (`README.md`). Three iPhone 17s, two created
   under `sim-lock.sh` and one by the simulators plugin's broker (`drive start`), and an iPad mini (A20
@@ -678,6 +678,40 @@ a window of 320 pt, narrower, is compact too, which was not measured. Not covere
 or at a width from 321 to 374 pt, which no route here makes; layout that depends on width at 320 pt
 (fixed-width rows, `ViewThatFits`, `GeometryReader` and `containerRelativeFrame` breakpoints,
 truncation, adaptive grid columns); the Application frame on another iPad type; an iPadOS 18 runtime.
+
+### Q37: a thumb-sized press (`README.md` of the metronome session's folder, `gap2/`)
+
+The metronome session's reading of the 27.2 shared cache and its measurements, on an iPad mini (A20
+Pro) and an iPhone 17, with its probe app (`probe-src/`, `gap2/tap-grid-summary.txt`,
+`gap2/tap-grid-iphone17-summary.txt`), whose `-forceRadius R` overwrote the UITouch's major radius
+before delivery:
+
+- AXe's taps arrived with `majorRadius=20.0` and `majorRadiusTolerance=5.0` on both devices.
+- SwiftUI reads `-[UITouch majorRadius]` and hit-tests the touch as a cloud of points
+  (`UIKitGestureRecognizer.convert(touches:with:)`, `ViewResponder.hitTest(globalPoint:radius:…)`):
+  the centre alone for a radius of 1 or less, otherwise rings at steps of max(r/6, 4) pt, at most 5.
+  UIKit hit-tests the touch's point with `-[UIView hitTest:withEvent:]` and reads the radius only when
+  that finds no view.
+- The lone SwiftUI `Button` (56x56 pt, empty space to its right) fired for taps this far outside its
+  frame: at radius 0.5, 0 pt; at 10, 7 pt; at 13, 16, 20, 29, 45 and 61, 11 pt, and 12 pt was the first
+  miss. So the radius is capped upstream, between 12 and 16; the cap's site was not found.
+- In a row of a `Button` (a stepper) and an `onTapGesture` area (a ring) 14 pt apart, taps 1 to 6 pt
+  outside the button fired the stepper and taps from 7 pt on fired the ring, for radii 10 to 61; at 0.5
+  nothing fired.
+- A UIKit `UIButton` fired only inside its bounds: 1 pt outside, the touch went to `_UIHostingView` and
+  nothing fired.
+- The iPhone 17 gave the same results for the default radius, 0.5 and 45.
+
+The xctrace run cross-checked the reach in its scratch app: `Button("Tap me")` with
+`.buttonStyle(.borderedProminent)`, 79.5x34.5 pt, in a full-screen window on the iPad mini, with AXe's
+own radius. Each tap at the frame's vertical centre 11, 12, 13, 14 and 15 pt beyond its right edge added
+one to the label's count, and taps 16, 17, 18, 19, 20, 22 and 24 pt beyond added none
+(`101-P-ipad-swiftui-button-reach.txt`, `102-P-ipad-swiftui-button-reach-far.txt`). So how far a SwiftUI
+`Button` reaches differs by control: 11 pt for the probe's, 15 pt for this one. Not covered: a
+radius under about 13 pt, such as a light fingertip; the release and a drag off the control at any
+radius; `contentShape` and padding on custom controls; a UIKit control that overrides
+`point(inside:with:)`. AXe sets no radius, so a smaller one needs a test-only hook in the app that
+overwrites the UITouch's radius, as `-forceRadius` did.
 
 ## Limits
 
@@ -861,3 +895,6 @@ conditions, numbers and evidence):
 - **`os_signpost` and `Thermal State` are instruments, not templates**, and the first `xctrace
   record` on a fresh simulator exited 21 while the app ran, three times in three; one rerun hung
   (Q35).
+- **Every AXe touch carries a radius of 20 pt, which SwiftUI hit-tests as a cloud capped near 12 to
+  16 pt: a `Button` fires outside its frame, by a distance that differs by control, and UIKit's does
+  not** (Q37, an iPad mini (A20 Pro) and an iPhone 17 for the radius; the reach on the iPad only).
