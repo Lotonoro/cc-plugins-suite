@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# The auditor mod's declared check. The CI gate runs it from this directory, and a developer runs it
+# by hand, from the repository root:
+#
+#     FLEA_PLUGIN_TYPES=$PWD/.github/plugin-types mods/auditor/check
+#
+# It runs `tsc` over the mod's hooks, types and tests against the shared copy of the engine's types
+# that the gate names in FLEA_PLUGIN_TYPES (claude-code/ and claude-code-tools/).
+#
+# `tsc -p mods/auditor` reads the .claude-plugin/types that the engine writes when it loads the mod,
+# which a CI runner never does. This lays nothing in the mod: a temporary tsconfig names the shared
+# types as its typeRoots, and nothing is copied. Its compiler options and the directories it covers
+# are those of the engine's own tsconfig, which the mod's tsconfig.json extends, except for the MCP
+# types the engine writes, which list one machine's connected tools and which the shared copy leaves
+# out.
+#
+# TSC names the compiler when it is not `tsc` on PATH.
+set -euo pipefail
+
+# The temporary directory that holds the tsconfig. It is global because the EXIT trap that removes
+# it runs after main has returned.
+work=""
+
+die() {
+    printf 'check: %s\n' "$*" >&2
+    exit 1
+}
+
+cleanup() {
+    rm -rf -- "${work:?}"
+}
+
+# The absolute path of the shared engine types, which the gate names in FLEA_PLUGIN_TYPES.
+shared_types() {
+    : "${FLEA_PLUGIN_TYPES:?is not set: the gate sets it to the path of .github/plugin-types}"
+    [[ -d "$FLEA_PLUGIN_TYPES" ]] || die "FLEA_PLUGIN_TYPES is not a directory: $FLEA_PLUGIN_TYPES"
+    cd -- "$FLEA_PLUGIN_TYPES" && pwd
+}
+
+# Writes the tsconfig to $1, for the shared types at $2 and the mod at $3.
+write_tsconfig() {
+    local file="$1" types="$2" mod="$3"
+    cat >"$file" <<JSON
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react",
+    "jsxFactory": "h",
+    "jsxFragmentFactory": "Fragment",
+    "typeRoots": ["$types"],
+    "types": ["claude-code", "claude-code-tools"]
+  },
+  "include": ["$mod/hooks", "$mod/types", "$mod/tests"]
+}
+JSON
+}
+
+main() {
+    local types mod
+    types="$(shared_types)"
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+    mod="$(pwd)"
+    work="$(mktemp -d)"
+    trap cleanup EXIT
+    write_tsconfig "$work/tsconfig.json" "$types" "$mod"
+    "${TSC:-tsc}" -p "$work/tsconfig.json"
+}
+
+main "$@"

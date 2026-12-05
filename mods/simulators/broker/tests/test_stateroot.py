@@ -118,6 +118,25 @@ class OpenTest(RootCase):
         self.assertEqual(got.tickets().directory, os.path.join(got.state_dir, "tickets"))
         self.assertEqual(got.history().path, os.path.join(got.state_dir, "history.json"))
 
+    def test_the_places_are_in_the_state_directory(self) -> None:
+        got = open_root(self.root, CORES)
+        self.assertEqual(got.places().path, os.path.join(got.state_dir, "places.json"))
+
+    def test_the_leaf_keeps_and_takes_the_places_of_the_roots_state_directory(self) -> None:
+        got = open_root(self.root, CORES)
+        clock = FakeClock()
+        leaf = got.leaf(FakeMachine(clock=clock), clock)
+        first = leaf.enter(APPLICANT)
+        self.addCleanup(close_quietly, first.fd)
+        clock.advance(180)
+        leaf.keep_place(first)
+        self.assertEqual([place.arrived for place in got.places().read()], [first.record.arrived])
+        clock.advance(15)
+        second = leaf.enter(APPLICANT)
+        self.addCleanup(close_quietly, second.fd)
+        self.assertEqual((second.record.arrived, second.record.polled), (first.record.arrived, clock.now()))
+        self.assertEqual(got.places().read(), ())
+
     def test_the_leases_are_in_the_state_directory_under_the_clock_they_are_given(self) -> None:
         got = open_root(self.root, CORES)
         clock = FakeClock()

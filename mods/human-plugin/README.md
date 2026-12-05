@@ -61,6 +61,8 @@ from the repository root.
   Buttons and typed replies give you a short undo window before they’re sent.
   The pane moves on to the next open request once the answer to the item it
   shows is sent, and closes when none is left.
+- **See which ask is open.** The list above the prompt marks the ask the pane
+  is open on with `▸`, and clicking that ask’s title closes the pane.
 - **Answer from the prompt.** Run `/todo` to list requests and
   `/todo <n>` to see one item and its valid responses. For example, run
   `/todo 4 done` or `/todo 4 reply Use the existing API`.

@@ -62,8 +62,9 @@ class Applicant:
 
 @dataclass(frozen=True)
 class TicketRecord:
-    """A ticket as its record says it; `polled` is the time of its client's latest poll, which is
-    `arrived` until the first, and `slot` and `granted` are None until the ticket is granted."""
+    """A ticket as its record says it; `arrived` is the second it was made, or the arrival of the place it took, and
+    `polled` is the time of its client's latest poll, which is the second it was made until the first. `slot` and
+    `granted` are None until the ticket is granted."""
 
     id: str
     klass: str
@@ -217,8 +218,12 @@ class TicketStore:
     def _path(self, identifier: str) -> str:
         return os.path.join(self.directory, identifier + protocol.TICKET_SUFFIX)
 
-    def create(self, applicant: Applicant, now: int) -> Ticket:
-        """Makes a ticket for the applicant, arrived at `now`, and holds its flock.
+    def create(self, applicant: Applicant, now: int, arrived: Optional[int] = None) -> Ticket:
+        """Makes a ticket for the applicant at `now`, and holds its flock.
+
+        The ticket arrives at `now`, or at `arrived` when it is given one, which is the arrival of the place that the
+        ticket takes. Its latest poll is `now` all the same, so a ticket that took an arrival from before is not one
+        that has not polled for as long.
 
         The caller closes the descriptor of the ticket, or hands it on to the run's wrapper.
         """
@@ -240,7 +245,7 @@ class TicketStore:
                 command=tuple(applicant.command),
                 device=applicant.device,
                 needs_slot=applicant.needs_slot,
-                arrived=now,
+                arrived=now if arrived is None else arrived,
                 polled=now,
                 slot=None,
                 granted=None,

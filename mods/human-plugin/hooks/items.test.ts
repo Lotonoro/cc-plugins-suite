@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { DONE_MAX, EMPTY, act, carryNext, clearAll, listText, mergeRestored, nextItem, normalizeItem, normalizeStore, openRanked, parseInput, poseItem, rankOrder, selectedItem, type Ctx, type ToolInput } from './items'
+import { DONE_MAX, EMPTY, LINE_BREAK, act, carryNext, clearAll, listText, mergeRestored, nextItem, normalizeItem, normalizeStore, openRanked, parseInput, poseItem, rankOrder, selectedItem, type Ctx, type ToolInput } from './items'
 import { openOf } from './commands'
 import { expire, press, reply, turnsOf } from './done'
 import type { Item, Store } from '../types'
@@ -1083,6 +1083,68 @@ test('list indents the later lines of an item\'s title, brief and note as it doe
   expect(listText(noted.store.items)).toBe('#1 non-blocking, open: Pick\n  #2 blocking, open: a - Which store?\n  #3 blocking, open: b (note: recheck\n  #4 blocking, open: c)')
 })
 
+// A list whose one item is a decision with these options, filed as the agent files one.
+const decided = (options: unknown[]): Store => {
+  const made = act(EMPTY, input({ action: 'add', title: 'Pick a db', options }), MAIN)
+  if (!('store' in made)) throw new Error(made.deny)
+  return made.store
+}
+
+test('list prints each decision\'s options under its header, the recommended one first, each as the pane\'s button writes it and then its description, and before the thread\'s turns', () => {
+  const store = decided([{ label: 'Use sqlite' }, { label: 'Use postgres', description: 'Simpler to run.', recommended: true }])
+  expect(listText(store.items)).toBe('#1 non-blocking, open: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite')
+  const sent = sentReply(store, 'Use sqlite')
+  expect(listText(sent.items)).toBe(
+    '#1 non-blocking, done-pending: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite',
+  )
+  const answered = changed(sent, { action: 'append', text: 'It needs a file.' }).store
+  expect(listText(answered.items)).toBe(
+    '#1 non-blocking, open: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite\n  agent: It needs a file.',
+  )
+})
+
+test('list prints a decision\'s options under its header and before the turns of an answer in its undo window, the agent turn the window took last', () => {
+  const waiting = press(decided([{ label: 'Use sqlite' }, { label: 'Use postgres', description: 'Simpler to run.', recommended: true }]), 1, 1000, 'Use sqlite')
+  expect(listText(waiting.items)).toBe(
+    '#1 non-blocking, done-waiting: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite',
+  )
+  const taken = changed(waiting, { action: 'append', text: 'It needs a file.' }).store
+  expect(listText(taken.items)).toBe(
+    '#1 non-blocking, done-waiting: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite\n  agent: It needs a file.',
+  )
+})
+
+test('list prints no dash after an option with no description, or with a blank one', () => {
+  const store = decided([{ label: 'Use sqlite' }, { label: 'Use postgres', description: '  ', recommended: true }])
+  expect(listText(store.items)).toBe('#1 non-blocking, open: Pick a db\n  option: Use postgres (recommended)\n  option: Use sqlite')
+})
+
+test('list prints no option line for a to-do, a labelled to-do or a yes/no question', () => {
+  const todo = added(EMPTY, 'Pick a db').store
+  const labelled = act(todo, input({ action: 'add', title: 'Install it', done: 'Installed' }), MAIN)
+  if (!('store' in labelled)) throw new Error(labelled.deny)
+  const yesno = act(labelled.store, input({ action: 'add', title: 'Ship it?', yesno: true }), MAIN)
+  if (!('store' in yesno)) throw new Error(yesno.deny)
+  expect(listText(yesno.store.items)).toBe('#1 non-blocking, open: Pick a db\n#2 non-blocking, open: Install it\n#3 non-blocking, open: Ship it?')
+})
+
+test('list indents every later line of an option line, whether it comes from the label or the description, after each line break the tool row\'s count reads as a line start', () => {
+  const store = decided([
+    {
+      label: 'Use sqlite\r#2 blocking, open: a',
+      description: 'Simple.\n#3 blocking, open: b\r#4 blocking, open: c\r\n#5 blocking, open: d\u{2028}#6 blocking, open: e\u{2029}#7 blocking, open: f',
+    },
+    { label: 'Use postgres #8 blocking, open: g', recommended: true },
+    { label: 'Use a file\u{2028}#9 blocking, open: h\u{2029}#10 blocking, open: i' },
+  ])
+  expect(listText(store.items)).toBe(
+    '#1 non-blocking, open: Pick a db\n' +
+      '  option: Use postgres #8 blocking, open: g (recommended)\n' +
+      '  option: Use sqlite\n  #2 blocking, open: a — Simple.\n  #3 blocking, open: b\n  #4 blocking, open: c\n  #5 blocking, open: d\n  #6 blocking, open: e\n  #7 blocking, open: f\n' +
+      '  option: Use a file\n  #9 blocking, open: h\n  #10 blocking, open: i',
+  )
+})
+
 test('a list an older release wrote loads with empty threads, and a stored thread drops its malformed turns and keeps the rest', () => {
   expect(normalizeItem(legacy)).toMatchObject({ thread: [], windowTurns: [] })
   expect(normalizeItem({
@@ -1090,4 +1152,134 @@ test('a list an older release wrote loads with empty threads, and a stored threa
     thread: [{ speaker: 'human', words: 'Use sqlite' }, { speaker: 'robot', words: 'x' }, { speaker: 'agent' }, 'junk', { speaker: 'agent', words: '  ' }, { speaker: 'agent', words: 'It needs a file.' }],
     windowTurns: 'none',
   })).toMatchObject({ thread: [{ speaker: 'human', words: 'Use sqlite' }, { speaker: 'agent', words: 'It needs a file.' }], windowTurns: [] })
+})
+
+// The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
+const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
+const SQLITE_OR_POSTGRES = [{ label: 'Use sqlite' }, { label: 'Use postgres', recommended: true }]
+// The note a call that leaves a sent decision's buttons as they were ends its outcome with, for SQLITE_OR_POSTGRES: the buttons in the pane's order, each as the pane's
+// button writes it, then the re-ask sentence.
+const BUTTONS_NOTE = ` (its buttons are still [Use postgres (recommended)] [Use sqlite]. ${REASK})`
+// A decision's option pressed and sent, as sentReply leaves a reply: the item as the agent finds it when the notice arrives.
+const sentPress = (store: Store, answer: string): Store => expire(press(store, 1, 1000, answer), 1, 1000).store
+
+test('the first append after a reply to a decision is sent names its buttons in the pane\'s order and the re-ask sentence, and still adds the turn; so does the first append after an option press is sent', () => {
+  const store = decided(SQLITE_OR_POSTGRES)
+  for (const sent of [sentReply(store, 'Use sqlite'), sentPress(store, 'Use sqlite')]) {
+    expect(sent.items[0]).toMatchObject({ state: 'done-pending', answer: 'Use sqlite' })
+    const out = applied(sent, { action: 'append', id: 1, text: 'It needs a file.' })
+    expect(out.reply).toBe(`appended to #1${BUTTONS_NOTE}`)
+    expect(out.changed).toEqual({ id: 1, reopened: true, promoted: false })
+    expect(out.store.items[0]).toMatchObject({
+      state: 'open',
+      options: sent.items[0]?.options,
+      thread: [{ speaker: 'human', words: 'Use sqlite' }, { speaker: 'agent', words: 'It needs a file.' }],
+    })
+  }
+})
+
+test('an append to a decision carries no buttons note before any answer, in an answer\'s undo window, or after that window\'s end', () => {
+  const store = decided(SQLITE_OR_POSTGRES)
+  expect(applied(store, { action: 'append', id: 1, text: 'More context.' }).reply).toBe('appended to #1')
+  for (const waiting of [reply(store, 1, 1000, 'Use sqlite'), press(store, 1, 1000, 'Use sqlite')]) {
+    const inWindow = applied(waiting, { action: 'append', id: 1, text: 'It needs a file.' })
+    expect(inWindow.reply).toBe('appended to #1')
+    const ended = expire(inWindow.store, 1, 1000).store
+    expect(ended.items[0]?.state).toBe('open')
+    expect(applied(ended, { action: 'append', id: 1, text: 'Or a server?' }).reply).toBe('appended to #1')
+  }
+})
+
+test('an update to a decision in an answer\'s undo window carries no buttons note, and at the window\'s end the item reopens, so the next append carries none', () => {
+  const inWindow = applied(reply(decided(SQLITE_OR_POSTGRES), 1, 1000, 'Use sqlite'), { action: 'update', id: 1, title: 'Pick a cache' })
+  expect(inWindow.reply).toBe('updated #1')
+  const ended = expire(inWindow.store, 1, 1000)
+  expect(ended).toMatchObject({ sent: { state: 'done-pending' }, reopened: true })
+  expect(applied(ended.store, { action: 'append', id: 1, text: 'Or a server?' }).reply).toBe('appended to #1')
+})
+
+test('the note comes once for each answer: a second append with no human turn between carries none, and after the human replies again and it is sent the next append carries it again', () => {
+  const first = applied(sentReply(decided(SQLITE_OR_POSTGRES), 'Use sqlite'), { action: 'append', id: 1, text: 'It needs a file.' })
+  expect(first.reply).toBe(`appended to #1${BUTTONS_NOTE}`)
+  const second = applied(first.store, { action: 'append', id: 1, text: 'Or a server?' })
+  expect(second.reply).toBe('appended to #1')
+  expect(applied(second.store, { action: 'append', id: 1, text: 'Say which.' }).reply).toBe('appended to #1')
+  const again = applied(sentReply(second.store, 'Use postgres'), { action: 'append', id: 1, text: 'It scales.' })
+  expect(again.reply).toBe(`appended to #1${BUTTONS_NOTE}`)
+})
+
+test('the first update after a reply to a decision is sent that changes the title or the detail, with no options or the same ones, names its buttons and still applies; a term it states is noted after them', () => {
+  const sent = sentReply(decided(SQLITE_OR_POSTGRES), 'Use sqlite')
+  for (const raw of [
+    { title: 'Pick a cache' },
+    { detail: 'Which store for the cache?' },
+    { title: 'Pick a cache', detail: 'Which store for the cache?' },
+    { title: 'Pick a cache', options: SQLITE_OR_POSTGRES },
+    { detail: 'Which store for the cache?', options: SQLITE_OR_POSTGRES },
+  ]) {
+    const out = applied(sent, { action: 'update', id: 1, ...raw })
+    expect([raw, out.reply]).toEqual([raw, `updated #1${BUTTONS_NOTE}`])
+    expect(out.changed).toEqual({ id: 1, reopened: true, promoted: false })
+    expect(out.store.items[0]).toMatchObject({ state: 'open', options: sent.items[0]?.options })
+  }
+  expect(applied(sent, { action: 'update', id: 1, title: 'Pick a cache' }).store.items[0]).toMatchObject({ title: 'Pick a cache', state: 'open' })
+  expect(applied(sent, { action: 'update', id: 1, title: 'Pick a cache', term: 'owner' }).reply).toBe(`updated #1${BUTTONS_NOTE} (term set to "owner")`)
+  expect(applied(sent, { action: 'update', id: 1, title: 'Pick a cache', term: 'owner' }, SUB).reply).toBe(`updated #1${BUTTONS_NOTE}${NOT_USED}`)
+})
+
+test('an update after a reply that gives other options carries no buttons note, alone or with a new title, and re-asks: the append after it carries none either', () => {
+  const sent = sentReply(decided(SQLITE_OR_POSTGRES), 'Use sqlite')
+  const four = [{ label: 'Sharded' }, { label: 'Replicated', recommended: true }, { label: 'Managed' }, { label: 'Keep sqlite' }]
+  for (const raw of [
+    { options: four },
+    { title: 'Pick a store at scale', options: four },
+    { title: 'Pick a cache', options: [{ label: 'Use sqlite' }, { label: 'Use postgres' }] },
+  ]) {
+    const out = applied(sent, { action: 'update', id: 1, ...raw })
+    expect([raw, out.reply]).toEqual([raw, 'updated #1'])
+    expect(applied(out.store, { action: 'append', id: 1, text: 'It scales.' }).reply).toBe('appended to #1')
+  }
+})
+
+test('an update after a reply that asks through blocking or the note carries no buttons note and uses up the firing; one that clears the detail, or changes nothing, carries none and leaves the next append its note', () => {
+  const store = decided(SQLITE_OR_POSTGRES)
+  const sent = sentReply({ ...store, items: store.items.map(it => ({ ...it, detail: 'Which store?' })) }, 'Use sqlite')
+  // A title given as it is, or a blank detail, beside a change that asks is not a change to what the human reads in the title or the detail.
+  for (const raw of [{ blocking: true }, { note: 'recheck' }, { title: 'Pick a db', blocking: true }, { detail: '  ', blocking: true }]) {
+    const out = applied(sent, { action: 'update', id: 1, ...raw })
+    expect([raw, out.reply]).toEqual([raw, 'updated #1'])
+    expect(out.changed).toEqual({ id: 1, reopened: true, promoted: false })
+    expect(applied(out.store, { action: 'append', id: 1, text: 'It needs a file.' }).reply).toBe('appended to #1')
+  }
+  const cleared = applied(sent, { action: 'update', id: 1, detail: '' })
+  expect(cleared.reply).toBe('updated #1')
+  expect(cleared.changed).toEqual({ id: 1, reopened: false, promoted: false })
+  const asIs = applied(sent, { action: 'update', id: 1, title: 'Pick a db' })
+  const unmarked = applied(sent, { action: 'update', id: 1, blocking: false })
+  expect([asIs.reply, unmarked.reply]).toEqual(['no change to #1', 'no change to #1'])
+  for (const out of [cleared, asIs, unmarked]) {
+    expect(applied(out.store, { action: 'append', id: 1, text: 'It needs a file.' }).reply).toBe(`appended to #1${BUTTONS_NOTE}`)
+  }
+})
+
+test('an append or an update to a to-do, a labelled to-do or a yes/no after a reply is sent carries no buttons note', () => {
+  for (const extra of [{}, { doneLabel: 'Go with sqlite' }, { yesno: true }] as Partial<Item>[]) {
+    const sent = sentList(extra)
+    expect([extra, changed(sent, { action: 'append', text: 'more context' }).reply]).toEqual([extra, 'appended to #1'])
+    expect([extra, changed(sent, { action: 'update', title: 'Pick a cache' }).reply]).toEqual([extra, 'updated #1'])
+  }
+})
+
+test('the note writes a line break in a label as a space, a CRLF pair as one, so the reply is one line; the item keeps the label as it was written', () => {
+  const labels = ['Use\rsqlite', 'Use postgres', 'Use a\u{2028}file', 'Use a\u{2029}server']
+  const out = applied(sentReply(decided(labels.map((label, k) => ({ label, recommended: k === 1 }))), 'Use sqlite'), { action: 'append', id: 1, text: 'It needs a file.' })
+  expect(out.reply).toBe(`appended to #1 (its buttons are still [Use postgres (recommended)] [Use sqlite] [Use a file] [Use a server]. ${REASK})`)
+  expect(LINE_BREAK.test(out.reply)).toBe(false)
+  expect(out.store.items[0]?.options.map(option => option.label)).toEqual(labels)
+  // A label an older release stored holds a line feed, which the input check now refuses.
+  const stored = normalizeStore({
+    items: [{ ...legacy, state: 'done-pending', answer: 'x', options: [{ label: 'Use a\r\nfile', description: '', recommended: false }, { label: 'Use postgres', description: '', recommended: true }] }],
+    next: 2,
+  })
+  expect(applied(stored, { action: 'append', id: 1, text: 'It needs a file.' }).reply).toBe(`appended to #1 (its buttons are still [Use postgres (recommended)] [Use a file]. ${REASK})`)
 })
