@@ -25,10 +25,11 @@ from __future__ import annotations
 import argparse
 import os
 import pwd
+import re
 import sys
 from dataclasses import dataclass
 from functools import partial
-from typing import Callable, Mapping, NoReturn, Optional, Sequence, TextIO, Tuple
+from typing import Callable, List, Mapping, NoReturn, Optional, Sequence, TextIO, Tuple
 
 from broker import protocol
 from broker.attach import Attach, Client
@@ -51,9 +52,9 @@ from broker.tickets import Applicant, Ticket
 from broker.waiter import Waiter
 
 USAGE = f"""\
-usage: broker run [--] COMMAND [ARGUMENT...]
-       broker drive start [--] COMMAND [ARGUMENT...]
-       broker drive attach DEVICE
+usage: broker run [{protocol.WAIT_LIMIT_OPTION} SECONDS] [--] COMMAND [ARGUMENT...]
+       broker drive start [{protocol.WAIT_LIMIT_OPTION} SECONDS] [--] COMMAND [ARGUMENT...]
+       broker drive attach [{protocol.WAIT_LIMIT_OPTION} SECONDS] DEVICE
        broker drive renew LEASE
        broker drive end LEASE
        broker configure [--family PATH] [--shared] [--max-runs N] [--slots N]
@@ -88,6 +89,15 @@ usage: broker run [--] COMMAND [ARGUMENT...]
              happen) and 4 (a record or directory stayed) for those that did not, and
              {protocol.EXIT_SWEEP_NOT_RUN} when another sweep held the lock and none ran
 
+  {protocol.WAIT_LIMIT_OPTION} SECONDS
+             the most seconds that run, drive start or drive attach waits for its grant: a whole number from
+             {protocol.MIN_WAIT_LIMIT_SECONDS} to {protocol.MAX_WAIT_LIMIT_SECONDS}, which is also the limit without it.
+             A wait that runs out ends as the one of {protocol.TIMEOUT_SECONDS} does, exiting {protocol.EXIT_TIMEOUT}
+             ({protocol.EXIT_ATTACH_HELD} for an attach whose device is held), with no ticket held and nothing run.
+             It bounds the wait and nothing after it: a command that is granted its slot runs to its own limit. It
+             comes first, before --, the command or the device, and its number is the next word, as in
+             {protocol.WAIT_LIMIT_OPTION} 30 and not {protocol.WAIT_LIMIT_OPTION}=30.
+
 The state root is the directory that {protocol.STATE_ROOT_SETTING} names, and by default
 ~/{os.path.join(*protocol.DEFAULT_ROOT_PARTS)}. A run and a status start a sweep of their own
 once they have printed, which neither waits for.
@@ -108,6 +118,7 @@ class Request:
     action: str = ""  # the drive verb: start, attach, renew or end
     lease: str = ""  # the drive verb's renew and end: the lease's name
     device: str = ""  # the drive verb's attach: the identifier or the name of the simulator
+    wait_limit: Optional[int] = None  # the seconds a run, start or attach waits at most, when the line gave a limit
 
 
 @dataclass(frozen=True)
@@ -181,11 +192,12 @@ def _parse(argv: Sequence[str]) -> Request:
     if verb == protocol.VERB_HELP or verb in protocol.HELP_FLAGS:
         return Request(protocol.VERB_HELP)
     if verb == protocol.VERB_RUN:
+        wait_limit, arguments = _wait_limit(arguments)
         if arguments[:1] == ["--"]:
             arguments = arguments[1:]
         if not arguments:
             raise UsageError("run needs a command")
-        return Request(verb, command=tuple(arguments))
+        return Request(verb, command=tuple(arguments), wait_limit=wait_limit)
     if verb == protocol.VERB_STATUS:
         if arguments not in ([], [protocol.STATUS_JSON_OPTION]):
             raise UsageError(f"status takes no argument but {protocol.STATUS_JSON_OPTION}")
@@ -208,14 +220,21 @@ def _drive_request(arguments: Sequence[str]) -> Request:
         raise UsageError("drive needs " + ", ".join(protocol.DRIVE_ACTIONS[:-1]) + " or " + protocol.DRIVE_ACTIONS[-1])
     action, rest = arguments[0], list(arguments[1:])
     if action == protocol.DRIVE_START:
+        wait_limit, rest = _wait_limit(rest)
         if rest[:1] == ["--"]:
             rest = rest[1:]
         if not rest:
             raise UsageError("drive start needs a command")
         return Request(
-            protocol.VERB_DRIVE, command=tuple(rest), klass=protocol.CLASS_INTERACTIVE, kind=protocol.KIND_STARTUP, action=action
+            protocol.VERB_DRIVE,
+            command=tuple(rest),
+            klass=protocol.CLASS_INTERACTIVE,
+            kind=protocol.KIND_STARTUP,
+            action=action,
+            wait_limit=wait_limit,
         )
     if action == protocol.DRIVE_ATTACH:
+        wait_limit, rest = _wait_limit(rest)
         if len(rest) != 1 or rest[0].startswith("-"):
             raise UsageError(f"drive {action} takes the identifier or the name of one simulator")
         return Request(
@@ -224,12 +243,44 @@ def _drive_request(arguments: Sequence[str]) -> Request:
             kind=protocol.KIND_STARTUP,
             action=action,
             device=rest[0],
+            wait_limit=wait_limit,
         )
     if action in (protocol.DRIVE_RENEW, protocol.DRIVE_END):
         if len(rest) != 1 or rest[0].startswith("-"):
             raise UsageError(f"drive {action} takes the name of one lease")
         return Request(protocol.VERB_DRIVE, action=action, lease=rest[0])
     raise UsageError(f"unknown drive action {action!r}")
+
+
+def _wait_limit(arguments: List[str]) -> Tuple[Optional[int], List[str]]:
+    """The wait limit that opens a command line, and the rest of the line; None for a line that does not open with one.
+
+    The option is the line's first word, which is the one place it can be told from the command it comes before: a
+    word after `--`, or after the first word of the command, is the command's. Its number is a word of its own, so a
+    first word that gives it after an equals sign is neither the option nor the command, and is refused with the form
+    to write. The number is a whole number of seconds written with the digits 0 to 9, from `MIN_WAIT_LIMIT_SECONDS` to
+    `MAX_WAIT_LIMIT_SECONDS`: a sign, a space, a separator, an exponent or digits of another script make a different
+    number of it or none, and are refused.
+    """
+    option = protocol.WAIT_LIMIT_OPTION
+    first = arguments[0] if arguments else ""
+    if first.startswith(option + "="):
+        raise UsageError(
+            f"{first!r} is not the form of the option: write {option} SECONDS, with the number as a word of its own"
+        )
+    if first != option:
+        return None, arguments
+    if len(arguments) == 1:
+        raise UsageError(f"{option} needs a number of seconds")
+    value = arguments[1]
+    low, high = protocol.MIN_WAIT_LIMIT_SECONDS, protocol.MAX_WAIT_LIMIT_SECONDS
+    # The digits are counted before they are read: `int` refuses more than 4300 of them with a ValueError, which is no
+    # usage error, and a number of more digits than the most has is out of range whatever they are.
+    digits = value.lstrip("0")
+    seconds = int(digits or "0") if re.fullmatch("[0-9]+", value) and len(digits) <= len(str(high)) else None
+    if seconds is None or not low <= seconds <= high:
+        raise UsageError(f"{option} takes a whole number of seconds from {low} to {high}, not {value!r}")
+    return seconds, arguments[2:]
 
 
 def _settings(arguments: Sequence[str]) -> Settings:
@@ -383,7 +434,14 @@ def _run(
     for `drive start`, whose `after` makes the lease. `sweep_started` starts the run's sweep once its
     first attempt is over and what it prints is out.
     """
-    waiter = Waiter(root.leaf(machine, clock), clock, err, notice=root.notice(), after_first_attempt=sweep_started)
+    waiter = Waiter(
+        root.leaf(machine, clock),
+        clock,
+        err,
+        notice=root.notice(),
+        after_first_attempt=sweep_started,
+        wait_limit=request.wait_limit,
+    )
     applicant = Applicant(
         pid=os.getpid(),
         cwd=directory,
@@ -425,6 +483,7 @@ def _attach(
         notice=root.notice(),
         after_first_attempt=sweep_started,
         keep_waiting=attach.keep_waiting,
+        wait_limit=request.wait_limit,
     )
     limits = RunLimits(run_limit_seconds=protocol.BOOT_TIMEOUT_SECONDS, limit_line=protocol.LINE_BOOT_LIMIT)
 
