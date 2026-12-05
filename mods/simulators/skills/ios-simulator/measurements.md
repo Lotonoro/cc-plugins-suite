@@ -768,11 +768,11 @@ Not covered: a Debug build; the instrument form with no environment variable; `D
 
 ### Q40: the microphone grant and a WAV input in a UI test run
 
-One `xcodebuild test -only-testing:` run of a UI test that launches the scratch app with a WAV in place of the microphone, on a simulator the run created and deleted (iPhone 17, iOS 27.2). The test takes its paths from `TEST_RUNNER_` variables, passes them to the app in `launchEnvironment`, polls for the app's report, prints each line as `AUDIO_FILE:`, and asserts `microphone_permission=granted` and `frequency_hz` within 2 Hz of 440.
+One `xcodebuild test -only-testing:` run of a UI test that launches the scratch app with a WAV in place of the microphone, on a simulator the run created and deleted (an iPhone simulator on the iOS 27.2 runtime). The test takes its paths from `TEST_RUNNER_` variables, passes them to the app in `launchEnvironment`, polls for the app's report, prints each line as `AUDIO_FILE:`, and asserts `microphone_permission=granted` and `frequency_hz` within 2 Hz of 440.
 
 - **Granted, the grant before `xcodebuild`:** `AUDIO_FILE: frequency_hz=440.00`, `AUDIO_FILE: microphone_permission=granted`, `** TEST SUCCEEDED **`. The grant came before the install that the same `xcodebuild` made, and it held at the app's first launch.
 - **No grant, a fresh simulator:** `AUDIO_FILE: frequency_hz=440.00`, `AUDIO_FILE: microphone_permission=undetermined`, then the assertion on `granted` failed and `** TEST FAILED **`. A fresh simulator reads `undetermined` without the grant, not `denied`.
-- **Granted, a silent WAV:** `AUDIO_FILE: error=fewer than two rising zero crossings`, the assertion that no error is reported failed, and `** TEST FAILED **`.
+- **Granted, a silent WAV:** `AUDIO_FILE: error=fewer than two rising zero crossings`, the assertion that no error is reported and the frequency assertion failed (two failures), and `** TEST FAILED **`.
 - The `TEST_RUNNER_` paths were absolute paths on the Mac. The app read the WAV from its path and wrote its report to the output path, which the test read back; no file was copied into the app's container.
 
 ## Limits

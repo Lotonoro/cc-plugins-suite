@@ -869,18 +869,17 @@ Command log audit of the run: 0 violation(s) over 134 commands; adb calls 19, de
 
 ### M18, `test-run.sh` on the Android scratch app: the grant, the WAV and the result line
 
-The scratch app's test reads a WAV named by `input_wav` in place of the microphone and reports `frequency_hz` and `microphone_permission`. Each run below went through `test-run.sh` on `system-images;android-36;google_apis;arm64-v8a` as one command of the broker's `run`, and each ended with the emulator killed and the adb server stopped.
+The scratch app's test reads a WAV named by `input_wav` in place of the microphone and reports `frequency_hz` and `microphone_permission`. Each run below went through `test-run.sh`, and each ended with the emulator killed and the adb server stopped.
 
 - **M18-1, granted, the 440 Hz reference:** the grant, the copy into `files/` and `am instrument -w -e input_wav`. Read: `INSTRUMENTATION_STATUS: microphone_permission=granted`, `INSTRUMENTATION_STATUS: frequency_hz=440.00`, `OK (1 test)`, exit 0.
 - **M18-2, the grant removed:** the same script without its `pm grant` line. Read: `microphone_permission=denied` with `frequency_hz=440.00`; `FAILURES!!!` with `expected:<[grant]ed> but was:<[deni]ed>`; exit 1.
-- **M18-3, a silent WAV, granted:** Read: `error=IllegalArgumentException: 0 rising zero crossings; at least 2 are needed` and no `frequency_hz`; `FAILURES!!!`; exit 1.
+- **M18-3, a silent WAV, granted:** Read: `error=IllegalArgumentException: 0 rising zero crossings; at least 2 are needed` and `frequency_hz=` with no value; `FAILURES!!!`; exit 1.
 - **M18-4, a 330 Hz file, granted:** before the frequency assertion, the test passed it (`microphone_permission=granted`, `frequency_hz=330.00`, `OK (1 test)`, exit 0). After the assertion, `expected:<440.0> but was:<330.0>`, `FAILURES!!!`, exit 1.
 
-Three things the runs showed:
+Two things the runs showed:
 
-- `am instrument -w` exits 0 when a test fails. M18-2 printed `FAILURES!!!` and the run's status stayed 0 until `test-run.sh` read the result line for `OK (<n> tests)` with n at least 1.
+- `am instrument -w` exits 0 when a test fails: a run that printed `FAILURES!!!` exited 0 before `test-run.sh` read the result line. The script now requires `OK (<n> tests)` with n at least 1, and M18-2 exits 1 with `the instrumentation printed no OK result for a test`.
 - A fresh install has no `files` directory until the app first launches. Before the fix, the copy failed with `cp: files/tone.wav: No such file or directory` and the run stopped before the instrumentation. `run-as <package> mkdir -p files` before the copy fixed it.
-- The reference tone is read in place: `--input-wav` takes any file's path, so the run needs no copy of it.
 
 <!-- M18:end -->
 
