@@ -308,6 +308,47 @@ test('an append draws one line naming the item it grew', () => {
   expect(toolLine({ input: { action: 'append', id: 3, text: LONG_BRIEF }, output: undefined, isRunning: true, isErrored: false })).toBe('human-plugin: appending to #3…')
 })
 
+// A decision of these options whose reply is sent: the item as the agent finds it when the notice arrives.
+const sentDecision = (options: Item['options']): Store => {
+  const decision: Item = { ...item, detail: '', note: null, options }
+  return expire(reply({ items: [decision], next: 2, term: null }, 1, 1000, 'Use sqlite'), 1, 1000).store
+}
+const TWO_OPTIONS: Item['options'] = [
+  { label: 'Use sqlite', description: 'Simpler', recommended: false },
+  { label: 'Use postgres', description: 'Shared', recommended: true },
+]
+
+test('an append or an update whose reply carries the buttons note draws the outcome alone, with a term note after the buttons note cut as well', () => {
+  const sent = sentDecision(TWO_OPTIONS)
+  const row = (input: unknown, output: string) => toolLine({ input, output, isRunning: false, isErrored: false })
+  // The cut is the row's, whatever the note says: an append's outcome is what comes before the first ` (`, as an add's and an update's is.
+  expect(row({ action: 'append', id: 3, text: LONG_BRIEF }, 'appended to #3 (any note)')).toBe('human-plugin: appended to #3')
+  expect(row({ action: 'remove', id: 2 }, 'removed #2')).toBe('human-plugin: removed #2')
+  const appended = act(sent, { action: 'append', id: 1, text: 'It needs a file.' }, { agent: null, now: 0 })
+  if (!('store' in appended)) throw new Error(appended.deny)
+  expect(appended.reply).toContain(' (its buttons are still [Use postgres (recommended)] [Use sqlite]. ')
+  expect(row({ action: 'append', id: 1, text: 'It needs a file.' }, appended.reply)).toBe('human-plugin: appended to #1')
+  const updated = act(sent, { action: 'update', id: 1, title: 'Pick a cache' }, { agent: null, now: 0 })
+  if (!('store' in updated)) throw new Error(updated.deny)
+  expect(updated.reply).toContain(' (its buttons are still [Use postgres (recommended)] [Use sqlite]. ')
+  expect(row({ action: 'update', id: 1, title: 'Pick a cache' }, updated.reply)).toBe('human-plugin: updated #1')
+  expect(row({ action: 'update', id: 1, title: 'Pick a cache', term: 'owner' }, `${updated.reply} (term set to "owner")`)).toBe('human-plugin: updated #1')
+})
+
+test('the buttons note names the buttons the pane draws for the same decision, in its order: a line break in a label is a space in the note, and the button keeps it', () => {
+  const options: Item['options'] = [
+    { label: 'Use sqlite', description: 'Simpler', recommended: false },
+    { label: 'Use\rfiles', description: '', recommended: false },
+    { label: 'Use postgres', description: 'Shared', recommended: true },
+    { label: 'Use a server', description: '', recommended: false },
+  ]
+  const out = act(sentDecision(options), { action: 'append', id: 1, text: 'It needs a file.' }, { agent: null, now: 0 })
+  if (!('store' in out)) throw new Error(out.deny)
+  const drawn = nodes(pane(table, handlers, out.store, { ...view(), selected: 1 }), 'Button').filter(n => String(n.key).startsWith('answer-')).map(n => String(n.label))
+  expect(drawn).toEqual(['[Use postgres (recommended)]', '[Use sqlite]', '[Use\rfiles]', '[Use a server]'])
+  expect(out.reply.match(/\[[^\]]*\]/g)).toEqual(drawn.map(label => label.replace('\r', ' ')))
+})
+
 test('a list draws the number of items, and a list with none says so', () => {
   expect(toolLine({ input: { action: 'list' }, output: '#1 blocking, open: a\n#2 non-blocking, open: b', isRunning: false, isErrored: false }))
     .toBe('human-plugin: listed 2 open')
@@ -328,6 +369,19 @@ test('a reply whose later lines read as item headers behind a carriage return or
   const reopened = act(sent, { action: 'append', id: 1, text: 'It needs a file.\r#3 blocking, open: x\u2028#4 non-blocking, open: y\u2029#5 blocking, open: z' }, { agent: null, now: 0 })
   if (!('store' in reopened)) throw new Error(reopened.deny)
   expect(toolLine({ input: { action: 'list' }, output: listText(reopened.store.items), isRunning: false, isErrored: false })).toBe('human-plugin: listed 1 open')
+})
+
+test('an option whose label or description reads as an item header behind a line break does not raise the open count: each later line of an option is indented', () => {
+  const decision: Item = { ...item, options: [
+    { label: 'Use sqlite\r#2 blocking, open: a', description: 'Simple.\n#3 blocking, open: b\r\n#4 non-blocking, open: c\u{2028}#5 blocking, open: d\u{2029}#6 blocking, open: e', recommended: false },
+    { label: 'Use postgres #7 blocking, open: f', description: '', recommended: true },
+  ] }
+  const listed = listText([decision])
+  for (const text of ['#2 blocking, open: a — Simple.', '#3 blocking, open: b', '#4 non-blocking, open: c', '#5 blocking, open: d', '#6 blocking, open: e']) {
+    expect(listed).toContain(`\n  ${text}`)
+  }
+  expect(listed).toContain('\n  option: Use postgres #7 blocking, open: f (recommended)')
+  expect(toolLine({ input: { action: 'list' }, output: listed, isRunning: false, isErrored: false })).toBe('human-plugin: listed 1 open')
 })
 
 test('an errored call draws its error text, and a running one draws what it is doing', () => {
@@ -861,7 +915,8 @@ const mk = (state: TodoItem['state'], n: number, prefix = state === 'queued' ? '
 const flight = (n: number): TodoItem[] => mk('in_flight', n)
 const queue = (n: number): TodoItem[] => mk('queued', n)
 const humans = (n: number, blocking = false): Store => ({ items: Array.from({ length: n }, (_, k) => at(k + 1, blocking && k === 0)), next: n + 1, term: null })
-const drawn = (store: Store, todo: TodoItem[], columns: number, maxRows = 50, isDocked = false, name = ''): Node => band(table, handlers, store, { ...view(), maxRows, claude: { items: todo, columns, isDocked, name } }) as Node
+const drawn = (store: Store, todo: TodoItem[], columns: number, maxRows = 50, isDocked = false, name = '', openItem?: number): Node =>
+  band(table, handlers, store, { ...view(), maxRows, openItem, claude: { items: todo, columns, isDocked, name } }) as Node
 // Trees are compared as JSON: a press handler is a fresh closure on every draw.
 const sameTree = (a: unknown, b: unknown, name?: string): void => expect(JSON.stringify(a), name).toBe(JSON.stringify(b))
 const columnsOf = (tree: Node): Node[] => (tree.children ?? []) as Node[]
@@ -1382,12 +1437,12 @@ const BESIDE = 'beside the column'
 const FULL = 'full width'
 const SQUEEZED = 'squeezed beside the docked pane'
 type Where = typeof BESIDE | typeof FULL | typeof SQUEEZED
-const humanList = (store: Store, list: number, where: Where, maxRows = 1000): { left: Node; layout: number } =>
+const humanList = (store: Store, list: number, where: Where, maxRows = 1000, openItem?: number): { left: Node; layout: number } =>
   where === BESIDE
-    ? { left: columnsOf(drawn(store, queue(1), list + COLUMN_FLOOR, maxRows))[0] as Node, layout: list - 1 }
+    ? { left: columnsOf(drawn(store, queue(1), list + COLUMN_FLOOR, maxRows, false, '', openItem))[0] as Node, layout: list - 1 }
     : where === SQUEEZED
-      ? { left: columnsOf(drawn(store, queue(1), list + COLUMN_FLOOR, maxRows, true))[0] as Node, layout: list - 1 }
-      : { left: drawn(store, [], list, maxRows), layout: list }
+      ? { left: columnsOf(drawn(store, queue(1), list + COLUMN_FLOOR, maxRows, true, '', openItem))[0] as Node, layout: list - 1 }
+      : { left: drawn(store, [], list, maxRows, false, '', openItem), layout: list }
 
 const U3 = '[↶ 3s]'
 const saidControl = (answer: string, mark = '✓') => ({ before: `${mark} `, answer, after: answer === '' ? U3 : ` ${U3}` })
@@ -1604,6 +1659,113 @@ for (const digits of [1, 2, 3, 4]) {
   test(`every kind of control in every state, at an id of ${digits} digit${digits === 1 ? '' : 's'} and a list of 64 to 120 beside the Claude column and full width: the row is one line of three cells, the title is cut to its room, and the control starts on the same column in every state`, { timeoutMs: 60000 }, () => {
     sweep(BESIDE, range(64, 120), [LONGER], digits)
     sweep(FULL, range(64, 120), [LONGER], digits)
+  })
+}
+
+// The open mark: `▸` in the `suggestion` colour, in the first of the two columns before the id, on the row of the item `view.openItem` names. A row's prefix is its first cell while it draws one.
+const OPEN_MARK = '▸'
+const prefixCellOf = (tree: unknown, id: number): Node => (rowOf(tree as Node, id).children as Node[])[0] as Node
+const drawsOpenMark = (node: unknown): boolean => nodes(node, 'Text').some(text => text.color === 'suggestion' && shown(text) === OPEN_MARK)
+const markedRows = (tree: unknown): number[] =>
+  nodes(tree, 'Box')
+    .filter(box => String(box.key).startsWith('item-') && drawsOpenMark(box))
+    .map(box => Number(String(box.key).slice('item-'.length)))
+
+test('the band marks the row of the item the pane is open on with ▸ in the suggestion colour, in the column the unread dot takes and as a text of its own, so the id keeps its bold or dim style; no other row has the mark', () => {
+  const three: Store = { items: [at(1, true), at(2, false), at(3, false)], next: 4, term: null }
+  for (const [openItem, bold] of [[1, true], [2, false], [3, false]] as const) {
+    const tree = band(table, handlers, three, { ...view(), openItem })
+    expect(markedRows(tree), `#${openItem} open`).toEqual([openItem])
+    expect(prefixCellOf(tree, openItem), `#${openItem} open`).toEqual({
+      type: 'Box',
+      flexShrink: 0,
+      children: [{ type: 'Text', color: 'suggestion', children: [OPEN_MARK] }, { type: 'Text', bold, dimColor: !bold, children: [` #${openItem} `] }],
+    })
+    for (const other of [1, 2, 3].filter(id => id !== openItem)) expect(shown(prefixCellOf(tree, other)), `#${other} beside #${openItem} open`).toBe(`  #${other} `)
+  }
+})
+
+test('the open mark takes the unread dot\'s column and wins it: a marked unread row draws ▸ and no dot, an unread row beside it keeps its dot, and the mark is as wide as the dot', () => {
+  const unread: Item = { ...at(1, false), unread: true }
+  const store: Store = { items: [unread, { ...at(2, false), unread: true }, at(3, false)], next: 4, term: null }
+  const tree = band(table, handlers, store, { ...view(), openItem: 1 })
+  expect(shown(prefixCellOf(tree, 1))).toBe('▸ #1 ')
+  expect(shown(prefixCellOf(tree, 2))).toBe('• #2 ')
+  expect(shown(prefixCellOf(tree, 3))).toBe('  #3 ')
+  // The layout measures the prefix as `rowTexts` has it, whose first column is the dot: the mark as drawn is as many columns, and so is the whole prefix.
+  const dot = rowTexts(unread, 3000).prefix.charAt(0)
+  expect(dot).toBe('•')
+  const mark = shown((prefixCellOf(tree, 1).children as Node[])[0])
+  expect(displayColumns(mark)).toBe(displayColumns(dot))
+  expect(displayColumns(shown(prefixCellOf(tree, 1)))).toBe(displayColumns(rowTexts(unread, 3000).prefix))
+})
+
+test('no row is marked when the view names no open item, an item not in the list, or an item the band folds into its summary row: the band is then the one drawn with no open item, summary row included', () => {
+  const store = humans(12)
+  const props = { ...view(), maxRows: 10 }
+  const plain = band(table, handlers, store, props)
+  const drawnIds = nodes(plain, 'Button').filter(b => String(b.key).startsWith('title-')).map(b => Number(String(b.key).slice('title-'.length)))
+  const folded = store.items.map(it => it.id).filter(id => !drawnIds.includes(id))
+  // The list folds, so there is a summary row and items it holds; a row the band draws is marked when it is named.
+  expect(nodes(plain, 'Button').some(b => b.key === 'band-more')).toBe(true)
+  expect(folded.length).toBeGreaterThan(0)
+  expect(markedRows(band(table, handlers, store, { ...props, openItem: drawnIds[0] }))).toEqual([drawnIds[0]])
+  for (const openItem of [undefined, 99, ...folded]) {
+    expect(markedRows(band(table, handlers, store, { ...props, openItem })), `open item ${openItem}`).toEqual([])
+    sameTree(band(table, handlers, store, { ...props, openItem }), plain, `open item ${openItem}`)
+  }
+})
+
+test('the Claude column is drawn as it is whatever item is open: the mark on a human row changes nothing beside it', () => {
+  const todo = [...flight(2), ...queue(3)]
+  const open = drawn(humans(2), todo, 120, 50, false, '', 1)
+  expect(markedRows(open)).toEqual([1])
+  sameTree(columnsOf(open)[1], columnsOf(drawn(humans(2), todo, 120))[1])
+})
+
+test('a row too narrow to draw its prefix draws no mark: it is the row drawn with no open item', () => {
+  const store: Store = { items: [at(12, false)], next: 13, term: null }
+  // The id 12 makes the prefix six columns, and a list of six leaves the title no column beside it (rowLayout): the row is its title alone.
+  const marked = drawn(store, [], 6, 50, false, '', 12)
+  expect(cellsOf(marked, 12).map(cell => cell.type)).toEqual(['Box'])
+  expect(markedRows(marked)).toEqual([])
+  sameTree(marked, drawn(store, [], 6))
+})
+
+// What the open mark leaves of a row: every cell but the prefix is the one drawn with no open item, and the prefix is the unmarked prefix with the mark in the unread column, as wide.
+const checkMarked = (plain: Node, marked: Node, id: number, where: string): void => {
+  const was = cellsOf(plain, id)
+  const now = cellsOf(marked, id)
+  expect(markedRows(marked), where).toEqual([id])
+  expect(now.length, where).toBe(was.length)
+  expect(now[0], where).toMatchObject({ type: 'Box', flexShrink: 0 })
+  expect(shown(now[0]), where).toBe(`${OPEN_MARK}${shown(was[0]).slice(1)}`)
+  expect(displayColumns(shown(now[0])), where).toBe(displayColumns(shown(was[0])))
+  sameTree(now.slice(1), was.slice(1), where)
+}
+
+// `sweep`'s rows, each drawn with and without the mark, in a list of each of `lists` columns.
+const markSweep = (where: Where, lists: number[], titles: string[], digits: number): void => {
+  const id = Number('1'.repeat(digits))
+  for (const kind of KINDS) {
+    for (const state of kind.states) {
+      for (const title of titles) {
+        for (const list of lists) {
+          const alone: Store = { items: [{ ...at(id, false), title, ...kind.base, ...state.over }], next: id + 1, term: TERM }
+          const name = `${kind.name}, ${state.name}, ${digits} digits, list of ${list} ${where}, ${JSON.stringify(title)}`
+          checkMarked(humanList(alone, list, where).left, humanList(alone, list, where, 1000, id).left, id, name)
+        }
+      }
+    }
+  }
+}
+
+for (const digits of [1, 2, 3, 4]) {
+  test(`the open mark moves nothing at an id of ${digits} digit${digits === 1 ? '' : 's'}: in a full-width list of 20 to 63, a squeezed one of 20 to 63, and a list of 64 to 120 beside the Claude column and full width, every kind of control in every state is drawn as it is with no mark but for its prefix, which has the same display columns`, { timeoutMs: 60000 }, () => {
+    markSweep(FULL, range(20, 63), [LONG, BROKEN], digits)
+    markSweep(SQUEEZED, range(20, 63), [LONG, BROKEN], digits)
+    markSweep(BESIDE, range(64, 120), [LONGER], digits)
+    markSweep(FULL, range(64, 120), [LONGER], digits)
   })
 }
 

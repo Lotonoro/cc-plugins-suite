@@ -2,7 +2,7 @@ import type { ButtonProps, BoxProps, ElementConstructor, InputProps, MarkdownPro
 import type { Item, Selection, Store, TodoItem, Turn } from '../types'
 import { displayColumns } from './columns'
 import { oneLine } from './cut'
-import { labelOf, orderedOptions, replyText, turnsOf } from './done'
+import { labelOf, optionText, orderedOptions, replyText, turnsOf } from './done'
 import { briefParts } from './fences'
 import { outcomeOf, parseInput, selectedItem, type ToolInput } from './items'
 import {
@@ -59,15 +59,23 @@ export type Handlers = {
 }
 
 // What the band draws with: the rows the surface has, the time now, and the undo window's length. `selected`: what the pane shows, if anything (an item, the Claude list, or
-// none, which counts the first item as shown), which the pane's draw alone reads. `claude`: the Claude list and the columns the band is laid out in, which the Claude column is drawn from. It also gives the human
+// none, which counts the first item as shown), which the pane's draw alone reads. `openItem`: the item whose title press would close the pane (pane.ts), which the band's row draws the open mark for;
+// left out, or naming no row the band draws (an item the list lacks, or one folded into the summary row), no row is marked. `claude`: the Claude list and the columns the band is laid out in, which the Claude column is drawn from. It also gives the human
 // list its width, which its rows are laid out and cut in; without it the band has no width to fit its rows to, and draws each whole, nothing cut.
 // `isDocked`: whether this plugin's pane is docked on the band's surface (pane.ts), which narrows the width the two lists need. `name`: the name the agent stated for the Claude list, which heads its column;
 // left out, or the empty text, where it stated none or cleared it.
-export type View = { maxRows: number; now: number; windowMs: number; selected?: Selection; claude?: { items: readonly TodoItem[]; columns: number; isDocked?: boolean; name?: string } }
+export type View = {
+  maxRows: number
+  now: number
+  windowMs: number
+  selected?: Selection
+  openItem?: number
+  claude?: { items: readonly TodoItem[]; columns: number; isDocked?: boolean; name?: string }
+}
 
 const CHECK = { color: 'green' }
 
-// The answers a decision offers, recommended first: one row each, a ▸ in the inline-code colour then the option's label in brackets, which takes that colour and
+// The answers a decision offers, recommended first: one row each, a ▸ in the inline-code colour then the option's text (optionText, done.ts) in brackets, which takes that colour and
 // bold under the pointer. No description is drawn: the brief above the controls explains the options.
 const answers = (t: Table, h: Handlers, item: Item): RenderElement =>
   t.Box({
@@ -80,7 +88,7 @@ const answers = (t: Table, h: Handlers, item: Item): RenderElement =>
           t.Button({
             key: `answer-${item.id}-${i}`,
             plain: true,
-            label: `[${option.label}${option.recommended ? ' (recommended)' : ''}]`,
+            label: `[${optionText(option)}]`,
             hover: { color: 'suggestion', bold: true },
             onPress: () => h.done(item.id, option.label),
           }),
@@ -99,8 +107,12 @@ const NO = '[✗]'
 const DECISION_MARKER = ' […]'
 const undoLabel = (seconds: number): string => `[↶ ${seconds}s]`
 
-// The unread mark and the id before a title. They are whole in every row: the title is cut, never they.
-const prefixOf = (item: Item): string => `${item.unread ? '• ' : '  '}#${item.id} `
+// The unread mark and the id before a title: the unread dot, or a blank, in the first of the two columns before the id, and a space in the second. The row of the item the pane is open on
+// draws the open mark in the first column instead (itemRow), which is one column as the dot is, so the prefix measures the same with it. They are whole in every row: the title is cut, never they.
+const UNREAD_DOT = '•'
+const OPEN_MARK = '▸'
+const idOf = (item: Item): string => ` #${item.id} `
+const prefixOf = (item: Item): string => `${item.unread ? UNREAD_DOT : ' '}${idOf(item)}`
 
 // The open control as three parts, the answer between the other two being the text the layout cuts: none for a decision, whose answers are in the pane
 // alone; a labelled to-do's press sends its label as the answer, what the press means as the agent reads it (done.ts), and the label is the answer here.
@@ -219,10 +231,15 @@ const hasBrief = (item: Item): boolean => item.detail.trim() !== ''
 // A band row. `width`: the columns the row is laid out in (layout.ts), null for a
 // band with no width. `squeezed`: whether its list is a squeezed one (isSqueezed), whose rows start the ladder at its last stage. A laid-out row is one line of three
 // cells: its prefix, its title's button in a box that shrinks, its label the title cut to the room, and the control's cell, as wide as the row's widest state needs and
-// never shrunk, with the state's control at its start. A row too narrow for them leaves out the control's cell, then the prefix (rowLayout). The titles and the answers are the strings the layout cut, drawn bare, so the terminal never wraps them.
+// never shrunk, with the state's control at its start. A row too narrow for them leaves out the control's cell, then the prefix (rowLayout), and the open mark with it. The titles and the answers are the strings the layout cut, drawn bare, so the terminal never wraps them.
+// The row of the item the pane is open on has the open mark in the unread dot's column, winning it, as a text of its own so the id keeps its style: bold for a blocking item, dim otherwise.
 const itemRow = (t: Table, h: Handlers, item: Item, view: View, width: number | null, squeezed: boolean): RenderElement => {
   const texts = rowTexts(item, view.windowMs)
-  const prefix = t.Box({ flexShrink: 0, children: [t.Text({ bold: item.blocking, dimColor: !item.blocking, children: [texts.prefix] })] })
+  const style = { bold: item.blocking, dimColor: !item.blocking }
+  const prefix = t.Box({
+    flexShrink: 0,
+    children: view.openItem === item.id ? [t.Text({ color: 'suggestion', children: [OPEN_MARK] }), t.Text({ ...style, children: [idOf(item)] })] : [t.Text({ ...style, children: [texts.prefix] })],
+  })
   const title = (label: string): RenderElement => t.Button({ key: `title-${item.id}`, plain: true, label, onPress: () => h.pick(item.id) })
   if (width === null) {
     const control = doneControl(t, h, item, view, false)
@@ -283,6 +300,7 @@ const doing = (input: ToolInput): string => {
   }
 }
 
+// A finished call's row: the outcome of its reply, without the notes after it (outcomeOf, items.ts), then an add's title; a list's row counts the items it found open.
 const done = (input: ToolInput, reply: string): string => {
   switch (input.action) {
     case 'add':
@@ -290,10 +308,8 @@ const done = (input: ToolInput, reply: string): string => {
     case 'list':
       // One header line per item (`#N blocking, state: title`), so an open item is a line with `open:`; a detail's own lines are not items.
       return `listed ${(reply.match(/^#\d+ (non-)?blocking, open: /gm) ?? []).length} open`
-    case 'update':
-      return outcomeOf(reply)
     default:
-      return reply
+      return outcomeOf(reply)
   }
 }
 
