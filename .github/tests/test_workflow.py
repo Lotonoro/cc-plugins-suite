@@ -59,6 +59,12 @@ def steps() -> List[List[str]]:
     return items
 
 
+def npm_installs() -> List[str]:
+    """The workflow's `npm install` commands, each on one line, its continuation lines joined."""
+    joined = re.sub(r"\\\n\s*", "", workflow_text())
+    return [line.strip() for line in joined.splitlines() if "npm install" in line]
+
+
 def mod_names() -> List[str]:
     """Every name a mod has here: its directory under mods/ and its marketplace entry."""
     names = {entry.name for entry in (REPO / "mods").iterdir() if entry.is_dir()}
@@ -88,24 +94,44 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(block("permissions:"), ["  contents: read"])
         self.assertIsNone(re.search(r":\s*write\b", text))
 
-    def test_workflow_pins_the_runner_python_and_cli(self) -> None:
+    def test_workflow_pins_the_runner_python_cli_and_typescript(self) -> None:
         text = workflow_text()
         self.assertRegex(text, r"(?m)^    runs-on: ubuntu-24\.04$")
         self.assertRegex(text, r'(?m)^          python-version: "3\.9"$')
         self.assertRegex(text, r'(?m)^  CLAUDE_CODE_VERSION: "\d+\.\d+\.\d+"$')
+        self.assertRegex(text, r'(?m)^  TYPESCRIPT_VERSION: "\d+\.\d+\.\d+"$')
         self.assertRegex(text, r'(?m)^  DISABLE_UPDATES: "1"$')
-        for name in ("CLAUDE_CODE_VERSION", "DISABLE_UPDATES"):
+        for name in ("CLAUDE_CODE_VERSION", "TYPESCRIPT_VERSION", "DISABLE_UPDATES"):
             with self.subTest(name=name):
                 declared = re.findall(name + r"""["']?[ \t]*:""", text)
                 self.assertEqual(len(declared), 1, "a job's or step's own env would override it")
 
     def test_workflow_installs_the_pinned_cli_and_runs_its_postinstall_itself(self) -> None:
         joined = re.sub(r"\\\n\s*", "", workflow_text())
-        installs = [line.strip() for line in joined.splitlines() if "npm install" in line]
+        installs = [line for line in npm_installs() if "@anthropic-ai/claude-code" in line]
         self.assertEqual(len(installs), 1)
         self.assertIn('"@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"', installs[0])
-        self.assertIn("--ignore-scripts", installs[0])
         self.assertIn("claude-code/install.cjs", joined)
+
+    def test_workflow_installs_the_pinned_typescript_and_puts_its_tsc_on_the_path(self) -> None:
+        installs = [line for line in npm_installs() if "typescript" in line]
+        self.assertEqual(len(installs), 1)
+        self.assertIn('"typescript@$TYPESCRIPT_VERSION"', installs[0])
+        typescript = [step for step in steps() if any("typescript@" in line for line in step)]
+        self.assertEqual(len(typescript), 1)
+        joined = re.sub(r"\\\n\s*", "", "\n".join(typescript[0]))
+        self.assertIn('>> "$GITHUB_PATH"', joined, "the gate's checks find tsc on the PATH")
+        self.assertIn('/bin/tsc" --version', joined, "the log shows which compiler the run used")
+        text = workflow_text()
+        position = text.find('"typescript@$TYPESCRIPT_VERSION"')
+        self.assertLess(position, text.find("run: python3 .github/gate.py"), "installed first")
+
+    def test_workflow_installs_only_the_cli_and_typescript_and_runs_no_install_script(self) -> None:
+        installs = npm_installs()
+        self.assertEqual(len(installs), 2, installs)
+        for line in installs:
+            with self.subTest(install=line):
+                self.assertIn("--ignore-scripts", line)
 
     def test_workflow_pins_every_action_to_a_commit(self) -> None:
         uses = re.findall(r"(?m)^\s*-?\s*uses: (\S+)(?: +#.*)?$", workflow_text())
