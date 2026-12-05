@@ -6,10 +6,13 @@ Run it from anywhere inside the repository, with no argument. It runs every step
 when an earlier one fails, so one run names every failure, and it exits 1 when any step failed.
 
 1. `claude --version`, first, so that the log shows which CLI the run used.
-2. `.github/plugin-types/VERSION` must hold the version the workflow pins as
-   `CLAUDE_CODE_VERSION`. The declarations beside it, which the TypeScript mods' checks type-check
-   against, carry no version of their own, so `refresh_plugin_types.py` writes it; a CLI bump that
-   leaves them behind fails here, naming both versions.
+2. `.github/plugin-types` must hold the shared types, and only them. `VERSION` must hold the version
+   the workflow pins as `CLAUDE_CODE_VERSION`: the declarations beside it, which the TypeScript
+   mods' checks type-check against, carry no version of their own, so `refresh_plugin_types.py`
+   writes it, and a CLI bump that leaves them behind fails here, naming both versions. The
+   `index.d.ts` of `claude-code` and of `claude-code-tools` must be there, and no other file may be
+   tracked there: the engine writes `claude-code-mcp` beside them, which lists the MCP tools of one
+   machine. A file missing, or a file beside, fails the gate by its path.
 3. `claude plugin validate .`, on the marketplace.
 4. For every mod `.claude-plugin/marketplace.json` lists, found by its `source` directory:
    `claude plugin validate <mod>`, and `claude plugin test <mod>` when the mod has a `hooks/`
@@ -19,7 +22,8 @@ when an earlier one fails, so one run names every failure, and it exits 1 when a
    lists it, and a new mod or a new suite edits nothing here.
 6. The leak check, `leak_check.py` beside this file, over every tracked file under a mod's
    directory (`mods/<name>/...`, as `git ls-files` lists them, since a mod's directory is what an
-   install copies) and over `README.md` and `.claude-plugin/marketplace.json`, which the
+   install copies), over every tracked file under `.github/plugin-types`, which the engine writes
+   on one machine, and over `README.md` and `.claude-plugin/marketplace.json`, which the
    marketplace's page shows. A path among them that holds CR or LF fails the gate by name and is
    left out, since the check prints a path as it is and the log ends a line at either.
 
@@ -81,8 +85,14 @@ README = "README.md"
 WORKFLOW = ".github/workflows/gate.yml"
 CLI_PIN = re.compile(r'(?m)^  CLAUDE_CODE_VERSION: "(\d+\.\d+\.\d+)"$')
 PLUGIN_TYPES = ".github/plugin-types"
+TYPES_PREFIX = f"{PLUGIN_TYPES}/"
 VERSION_FILE = "VERSION"
 REFRESH = ".github/refresh_plugin_types.py"
+
+# The declarations every mod shares: the `index.d.ts` in a directory for each. The engine writes
+# `claude-code-mcp` beside them, which lists the MCP tools of the machine that wrote it.
+SHARED_TYPES = ("claude-code", "claude-code-tools")
+DECLARATION_FILE = "index.d.ts"
 
 # The variable that gives a mod's check the path of the plugin types.
 TYPES_VARIABLE = "FLEA_PLUGIN_TYPES"
@@ -190,17 +200,41 @@ def plugin_types_problems(root: Path) -> List[Problem]:
     return []
 
 
+def plugin_types_files_problems(root: Path, tracked: Iterable[str]) -> List[Problem]:
+    """What keeps the plugin types from being exactly the shared files, if anything does.
+
+    The shared files are `VERSION`, which `plugin_types_problems` reads, and the declaration file
+    of each of `SHARED_TYPES`. One that is not there fails, and so does any other tracked file
+    under `.github/plugin-types`: an untracked one is not in the pull request.
+    """
+    label = "plugin types"
+    declarations = [f"{module}/{DECLARATION_FILE}" for module in SHARED_TYPES]
+    problems: List[Problem] = []
+    for declaration in declarations:
+        if not (root / PLUGIN_TYPES / declaration).is_file():
+            why = f"{TYPES_PREFIX}{declaration} is missing; refresh the types with {REFRESH}"
+            problems.append((label, why))
+    shared = [VERSION_FILE, *declarations]
+    for path in tracked:
+        if path.startswith(TYPES_PREFIX) and path.removeprefix(TYPES_PREFIX) not in shared:
+            why = f"{path} is not one of the shared types' files ({', '.join(shared)}); remove it"
+            problems.append((label, why))
+    return problems
+
+
 def tracked_files(root: Path) -> List[str]:
     names = os.fsdecode(git(root, "ls-files", "-z")).split("\0")
     return [name for name in names if name]
 
 
 def files_to_leak_check(tracked: Iterable[str]) -> List[str]:
-    """The tracked files the leak check covers: under a mod's directory, README and marketplace."""
+    """The tracked files the leak check covers: mods', plugin types', README and marketplace."""
     return [
         path
         for path in tracked
-        if path in (README, MARKETPLACE) or (path.startswith("mods/") and path.count("/") >= 2)
+        if path in (README, MARKETPLACE)
+        or path.startswith(TYPES_PREFIX)
+        or (path.startswith("mods/") and path.count("/") >= 2)
     ]
 
 
@@ -373,6 +407,7 @@ def plan(root: Path, tracked: Sequence[str], base_branch: str) -> Tuple[List[Ste
         if not (root / now).is_file():
             problems.append((f"{directory}: check", removed_check(name or directory, was, now)))
     problems.extend(plugin_types_problems(root))
+    problems.extend(plugin_types_files_problems(root, tracked))
     types_path = ((TYPES_VARIABLE, str(root / PLUGIN_TYPES)),)
     steps = [
         Step("claude --version", ("claude", "--version"), root),
