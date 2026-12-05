@@ -19,6 +19,9 @@ WORKFLOW = REPO / ".github" / "workflows" / "gate.yml"
 # The gate takes about ten minutes; the bound is for a check that hangs.
 LONGEST_RUN_MINUTES = 30
 
+# The activities of a pull request that run the gate: GitHub's three by default, and `edited`.
+PULL_REQUEST_TYPES = ("opened", "synchronize", "reopened", "edited")
+
 
 def workflow_lines() -> List[str]:
     """The workflow's lines, without its comment lines."""
@@ -87,7 +90,10 @@ class WorkflowTest(unittest.TestCase):
 
     def test_workflow_runs_on_every_pull_request_to_any_branch_and_on_nothing_else(self) -> None:
         # A branch filter would skip a pull request stacked on another branch, and the gate with it.
-        self.assertEqual(block("on:"), ["  pull_request:"])
+        # `edited` is the activity that changing a pull request's base brings: without it, a pull
+        # request retargeted at main keeps the verdict it got against the branch it was stacked on.
+        types = f"    types: [{', '.join(PULL_REQUEST_TYPES)}]"
+        self.assertEqual(block("on:"), ["  pull_request:", types])
 
     def test_workflow_evaluates_no_expression_and_only_reads_the_repository(self) -> None:
         text = workflow_text()
