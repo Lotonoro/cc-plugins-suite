@@ -1083,6 +1083,68 @@ test('list indents the later lines of an item\'s title, brief and note as it doe
   expect(listText(noted.store.items)).toBe('#1 non-blocking, open: Pick\n  #2 blocking, open: a - Which store?\n  #3 blocking, open: b (note: recheck\n  #4 blocking, open: c)')
 })
 
+// A list whose one item is a decision with these options, filed as the agent files one.
+const decided = (options: unknown[]): Store => {
+  const made = act(EMPTY, input({ action: 'add', title: 'Pick a db', options }), MAIN)
+  if (!('store' in made)) throw new Error(made.deny)
+  return made.store
+}
+
+test('list prints each decision\'s options under its header, the recommended one first, each as the pane\'s button writes it and then its description, and before the thread\'s turns', () => {
+  const store = decided([{ label: 'Use sqlite' }, { label: 'Use postgres', description: 'Simpler to run.', recommended: true }])
+  expect(listText(store.items)).toBe('#1 non-blocking, open: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite')
+  const sent = sentReply(store, 'Use sqlite')
+  expect(listText(sent.items)).toBe(
+    '#1 non-blocking, done-pending: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite',
+  )
+  const answered = changed(sent, { action: 'append', text: 'It needs a file.' }).store
+  expect(listText(answered.items)).toBe(
+    '#1 non-blocking, open: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite\n  agent: It needs a file.',
+  )
+})
+
+test('list prints a decision\'s options under its header and before the turns of an answer in its undo window, the agent turn the window took last', () => {
+  const waiting = press(decided([{ label: 'Use sqlite' }, { label: 'Use postgres', description: 'Simpler to run.', recommended: true }]), 1, 1000, 'Use sqlite')
+  expect(listText(waiting.items)).toBe(
+    '#1 non-blocking, done-waiting: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite',
+  )
+  const taken = changed(waiting, { action: 'append', text: 'It needs a file.' }).store
+  expect(listText(taken.items)).toBe(
+    '#1 non-blocking, done-waiting: Pick a db\n  option: Use postgres (recommended) — Simpler to run.\n  option: Use sqlite\n  you: Use sqlite\n  agent: It needs a file.',
+  )
+})
+
+test('list prints no dash after an option with no description, or with a blank one', () => {
+  const store = decided([{ label: 'Use sqlite' }, { label: 'Use postgres', description: '  ', recommended: true }])
+  expect(listText(store.items)).toBe('#1 non-blocking, open: Pick a db\n  option: Use postgres (recommended)\n  option: Use sqlite')
+})
+
+test('list prints no option line for a to-do, a labelled to-do or a yes/no question', () => {
+  const todo = added(EMPTY, 'Pick a db').store
+  const labelled = act(todo, input({ action: 'add', title: 'Install it', done: 'Installed' }), MAIN)
+  if (!('store' in labelled)) throw new Error(labelled.deny)
+  const yesno = act(labelled.store, input({ action: 'add', title: 'Ship it?', yesno: true }), MAIN)
+  if (!('store' in yesno)) throw new Error(yesno.deny)
+  expect(listText(yesno.store.items)).toBe('#1 non-blocking, open: Pick a db\n#2 non-blocking, open: Install it\n#3 non-blocking, open: Ship it?')
+})
+
+test('list indents every later line of an option line, whether it comes from the label or the description, after each line break the tool row\'s count reads as a line start', () => {
+  const store = decided([
+    {
+      label: 'Use sqlite\r#2 blocking, open: a',
+      description: 'Simple.\n#3 blocking, open: b\r#4 blocking, open: c\r\n#5 blocking, open: d\u{2028}#6 blocking, open: e\u{2029}#7 blocking, open: f',
+    },
+    { label: 'Use postgres #8 blocking, open: g', recommended: true },
+    { label: 'Use a file\u{2028}#9 blocking, open: h\u{2029}#10 blocking, open: i' },
+  ])
+  expect(listText(store.items)).toBe(
+    '#1 non-blocking, open: Pick a db\n' +
+      '  option: Use postgres #8 blocking, open: g (recommended)\n' +
+      '  option: Use sqlite\n  #2 blocking, open: a — Simple.\n  #3 blocking, open: b\n  #4 blocking, open: c\n  #5 blocking, open: d\n  #6 blocking, open: e\n  #7 blocking, open: f\n' +
+      '  option: Use a file\n  #9 blocking, open: h\n  #10 blocking, open: i',
+  )
+})
+
 test('a list an older release wrote loads with empty threads, and a stored thread drops its malformed turns and keeps the rest', () => {
   expect(normalizeItem(legacy)).toMatchObject({ thread: [], windowTurns: [] })
   expect(normalizeItem({
