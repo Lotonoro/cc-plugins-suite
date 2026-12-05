@@ -1,0 +1,217 @@
+"""`test-run.sh` grants the app under test its microphone and feeds it the input it is given.
+
+`ScriptTest` runs a copy of the script beside stubs of its startup and check steps and a recording adb in place
+of the emulator's, and reads the calls the script makes: the test APK installed, the microphone granted to the app
+under test before the instrumentation starts, and an input WAV copied into the app's files directory with its name
+passed to the instrumentation. `NegativeControlTest` changes the grant in the copy and shows that the same reading
+finds it changed, so that no check passes whatever the script does.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from typing import List, NamedTuple
+
+SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.pardir, "skills", "android-emulator", "scripts", "test-run.sh"
+)
+APP = "com.example.app"
+TEST_PACKAGE = APP + ".test"
+COMPONENT = TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner"
+RECORD_AUDIO = "android.permission.RECORD_AUDIO"
+GRANT = f"shell pm grant {APP} {RECORD_AUDIO}"
+INSTRUMENTATION = f"instrumentation:{COMPONENT} (target={APP})"
+CONSOLE_PORT = "5556"
+
+# The adb the script calls. It records each call after the -P and -s options the script always gives first, and
+# answers the calls the script reads: the instrumentation listing, the package's dump and the grant's output.
+FAKE_ADB = """#!{python}
+import os
+import sys
+
+call = " ".join(sys.argv[5:])
+with open(os.environ["FAKE_ADB_LOG"], "a", encoding="utf-8") as log:
+    log.write(call + "\\n")
+if call == "shell pm list instrumentation":
+    sys.stdout.write(os.environ["FAKE_INSTRUMENTATION"] + "\\n")
+elif call.startswith("shell dumpsys package "):
+    sys.stdout.write("Packages:\\n  requested permissions:\\n" + os.environ["FAKE_REQUESTED"] + "\\n")
+elif call.startswith("shell pm grant "):
+    sys.stdout.write(os.environ["FAKE_GRANT_OUTPUT"])
+elif call.startswith("shell am instrument "):
+    sys.stdout.write("OK (1 test)\\n")
+"""
+
+# Stands in for startup.sh: records that it ran, and writes the state file the script reads, starting nothing.
+STUB_STARTUP = """#!/bin/bash
+echo "startup $*" >> "$FAKE_STARTUP_LOG"
+printf 'D=%s\\nADB=%s\\nADB_PORT=5555\\nSERIAL=emulator-5554\\nCONSOLE_PORT={port}\\nAVD_NAME=stub\\n' \\
+    "$CLAUDE_SIMULATORS_SCRATCH" "$FAKE_ADB" > "$CLAUDE_SIMULATORS_SCRATCH/state"
+"""
+
+# Stands in for check.sh, which only reads the state file and checks the processes it names.
+STUB_CHECK = """. "$1"
+"""
+
+# Stands in for stop-adb.sh, which runs only when the state file names an adb server, and none does here.
+STUB_STOP = """exit 0
+"""
+
+
+class Result(NamedTuple):
+    status: int
+    stderr: str
+    calls: List[str]
+    started: bool
+
+
+def write(path: str, text: str, executable: bool = False) -> None:
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    if executable:
+        os.chmod(path, 0o755)
+
+
+def run_script(
+    script: str,
+    args: List[str],
+    requested: str = RECORD_AUDIO,
+    instrumentation: str = INSTRUMENTATION,
+    grant_output: str = "",
+) -> Result:
+    """Runs `script` as test-run.sh, beside its stubs, with `args`, and returns what it did."""
+    with tempfile.TemporaryDirectory() as root:
+        scripts = os.path.join(root, "scripts")
+        scratch = os.path.join(root, "scratch")
+        home = os.path.join(root, "home")
+        for directory in (scripts, scratch, home):
+            os.mkdir(directory)
+        adb = os.path.join(root, "adb")
+        calls = os.path.join(root, "calls.log")
+        startup_log = os.path.join(root, "startup.log")
+        write(adb, FAKE_ADB.format(python=sys.executable), executable=True)
+        write(os.path.join(scripts, "test-run.sh"), script, executable=True)
+        write(os.path.join(scripts, "startup.sh"), STUB_STARTUP.format(port=CONSOLE_PORT), executable=True)
+        write(os.path.join(scripts, "check.sh"), STUB_CHECK)
+        write(os.path.join(scripts, "stop-adb.sh"), STUB_STOP, executable=True)
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": home,
+            "CLAUDE_SIMULATORS_SCRATCH": scratch,
+            "FAKE_ADB": adb,
+            "FAKE_ADB_LOG": calls,
+            "FAKE_STARTUP_LOG": startup_log,
+            "FAKE_INSTRUMENTATION": instrumentation,
+            "FAKE_REQUESTED": requested,
+            "FAKE_GRANT_OUTPUT": grant_output,
+        }
+        run = subprocess.run(
+            ["bash", os.path.join(scripts, "test-run.sh"), *args],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        recorded = []
+        if os.path.exists(calls):
+            with open(calls, encoding="utf-8") as handle:
+                recorded = handle.read().splitlines()
+        return Result(run.returncode, run.stderr, recorded, os.path.exists(startup_log))
+
+
+def with_app_and_test_apks(*options: str) -> List[str]:
+    return ["image", "app.apk", "test.apk", COMPONENT, *options]
+
+
+def granted_before_instrumentation(result: Result) -> bool:
+    """True when the app's microphone is granted in the calls, and before the first instrumentation starts."""
+    instrument = next((i for i, call in enumerate(result.calls) if call.startswith("shell am instrument ")), None)
+    if GRANT not in result.calls or instrument is None:
+        return False
+    return result.calls.index(GRANT) < instrument
+
+
+def without_the_grant(script: str) -> str:
+    """The script with its grant changed to a revoke, which the adb recorder reads as no grant at all."""
+    changed = script.replace(
+        'shell pm grant "$APP" android.permission.RECORD_AUDIO',
+        'shell pm revoke "$APP" android.permission.RECORD_AUDIO',
+    )
+    if changed == script:
+        raise AssertionError("the script holds no grant of RECORD_AUDIO to change")
+    return changed
+
+
+class ScriptTest(unittest.TestCase):
+    def setUp(self) -> None:
+        with open(SCRIPT, encoding="utf-8") as handle:
+            self.script = handle.read()
+
+    def test_the_app_is_granted_its_microphone_after_the_test_apk_and_before_the_instrumentation(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks())
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertTrue(granted_before_instrumentation(result), result.calls)
+        self.assertLess(result.calls.index("install -r test.apk"), result.calls.index(GRANT), result.calls)
+
+    def test_an_app_that_does_not_request_the_microphone_is_not_granted_one_and_still_runs(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), requested="")
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertNotIn(GRANT, result.calls)
+        self.assertTrue(any(call.startswith("shell am instrument ") for call in result.calls), result.calls)
+
+    def test_a_grant_that_fails_stops_the_run_before_the_instrumentation(self) -> None:
+        result = run_script(
+            self.script,
+            with_app_and_test_apks(),
+            grant_output="Exception occurred while executing 'grant': java.lang.SecurityException\n",
+        )
+        self.assertNotEqual(result.status, 0)
+        self.assertFalse(any(call.startswith("shell am instrument ") for call in result.calls), result.calls)
+        self.assertIn("SecurityException", result.stderr)
+
+    def test_an_input_wav_is_copied_into_the_apps_files_and_named_to_the_instrumentation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, "tone.wav")
+            write(wav, "RIFF")
+            result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks("-e", "class", "x.Y")])
+        self.assertEqual(result.status, 0, result.stderr)
+        push = f"push {wav} /data/local/tmp/tone.wav"
+        copy = f"shell run-as {APP} cp /data/local/tmp/tone.wav files/tone.wav"
+        instrument = f"shell am instrument -w -e input_wav tone.wav -e class x.Y {COMPONENT}"
+        self.assertIn(push, result.calls)
+        self.assertIn(copy, result.calls)
+        self.assertIn(instrument, result.calls)
+        self.assertLess(result.calls.index(copy), result.calls.index(instrument), result.calls)
+        self.assertTrue(granted_before_instrumentation(result), result.calls)
+
+    def test_a_package_with_no_instrumentation_target_stops_the_run_before_the_instrumentation(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrumentation="")
+        self.assertNotEqual(result.status, 0)
+        self.assertIn(TEST_PACKAGE, result.stderr)
+        self.assertFalse(any(call.startswith("shell am instrument ") for call in result.calls), result.calls)
+
+    def test_an_input_wav_that_is_not_a_file_stops_the_run_before_startup(self) -> None:
+        result = run_script(self.script, ["--input-wav", "/no/such/tone.wav", *with_app_and_test_apks()])
+        self.assertEqual(result.status, 64, result.stderr)
+        self.assertFalse(result.started)
+
+
+class NegativeControlTest(unittest.TestCase):
+    def setUp(self) -> None:
+        with open(SCRIPT, encoding="utf-8") as handle:
+            self.script = handle.read()
+
+    def test_a_script_whose_grant_is_a_revoke_is_found(self) -> None:
+        result = run_script(without_the_grant(self.script), with_app_and_test_apks())
+        self.assertFalse(granted_before_instrumentation(result), result.calls)
+        self.assertNotIn(GRANT, result.calls)
+        self.assertIn(f"shell pm revoke {APP} {RECORD_AUDIO}", result.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()
