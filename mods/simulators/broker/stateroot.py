@@ -1,10 +1,10 @@
 """The open step: a state root's configuration, checked against the family a client was given.
 
 The root is a directory holding `config.json` and one state directory, which holds the last
-decision, the tickets, the leases and the history. Opening it loads and validates the configuration, and when
-the dispatcher hands it a family, compares that with the configuration's: a client whose
-environment names another family than its root's would run one queue against two families, so it
-reports both and runs nothing.
+decision, the tickets, the leases, the history and the places. Opening it loads and validates the
+configuration, and when the dispatcher hands it a family, compares that with the configuration's: a
+client whose environment names another family than its root's would run one queue against two
+families, so it reports both and runs nothing.
 
 It reads no environment and no clock: the dispatcher alone reads the client's environment and
 hands this module the values, so every test of it runs with none.
@@ -25,6 +25,7 @@ from broker.history import HistoryStore
 from broker.leaf import TakeTimeLeaf
 from broker.leases import LeaseStore
 from broker.machine import MachineAdapter
+from broker.places import PlaceStore
 from broker.policy import Rules
 from broker.settings import Config, LoadedConfig, load_config
 from broker.tickets import TicketStore
@@ -75,6 +76,10 @@ class Root:
     def history(self) -> HistoryStore:
         return HistoryStore(self.state_dir)
 
+    def places(self) -> PlaceStore:
+        """The places that the calls of this root which gave up kept, which the tickets of their reruns take."""
+        return PlaceStore(self.state_dir)
+
     def leases(self, clock: Clock) -> LeaseStore:
         """The leases of this root, which read the time from `clock` where a change needs it."""
         return LeaseStore(self.state_dir, clock)
@@ -91,7 +96,7 @@ class Root:
 
     def leaf(self, machine: MachineAdapter, clock: Clock) -> TakeTimeLeaf:
         """The take-time leaf over this root's family, state and settings, which a ticket that names a
-        device waits for the leases of this root to let go of."""
+        device waits for the leases of this root to let go of, and which keeps and takes the places of this root."""
         return TakeTimeLeaf(
             self.family(),
             self.config.settle_seconds,
@@ -102,6 +107,7 @@ class Root:
             self.tickets(),
             self.history(),
             self.leases(clock),
+            self.places(),
         )
 
     def notice(self) -> Optional[str]:

@@ -156,6 +156,26 @@ class CreateTest(StoreCase):
         (found,) = self.seen()
         self.assertEqual(found.record.polled, NOW + 7)  # type: ignore[union-attr]
 
+    def test_a_ticket_made_with_an_arrival_of_its_place_has_it_and_counts_as_polled_when_it_is_made(self) -> None:
+        ticket = self.store.create(APPLICANT, NOW + 195, arrived=NOW)
+        self.addCleanup(self.close_quietly, ticket.fd)
+        self.assertEqual((ticket.record.arrived, ticket.record.polled), (NOW, NOW + 195))
+        (found,) = self.seen()
+        assert isinstance(found.record, TicketRecord)
+        self.assertEqual((found.record.arrived, found.record.polled), (NOW, NOW + 195))
+        self.assertEqual(found.record, ticket.record)
+
+    def test_a_ticket_made_with_an_arrival_has_the_published_keys_and_nothing_else_of_it_changes(self) -> None:
+        plain = self.made(now=NOW + 195)
+        placed = self.store.create(APPLICANT, NOW + 195, arrived=NOW)
+        self.addCleanup(self.close_quietly, placed.fd)
+        with open(placed.path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(list(data), list(protocol.TICKET_KEYS))
+        self.assertEqual(
+            dataclasses.replace(placed.record, id=plain.record.id, arrived=plain.record.arrived), plain.record
+        )
+
     def test_the_makers_handle_carries_the_applicant_it_was_made_for(self) -> None:
         ticket = self.made()
         self.assertEqual(ticket.applicant, APPLICANT)
