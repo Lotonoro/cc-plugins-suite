@@ -1,8 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 import { replay, rowsOf, type Source } from './replay'
-import { TOOL } from './items'
+import { expire, reply } from './done'
+import { TOOL, act, parseInput } from './items'
 import { NO_ETA, TODO_TOOL } from './todo'
 import { correctionText } from './restatement'
+import type { Store } from '../types'
 
 const row = (ts: string, content: unknown, extra: Record<string, unknown> = {}) =>
   JSON.stringify({ type: 'user', timestamp: ts, message: { role: 'user', content }, ...extra })
@@ -207,6 +209,53 @@ test('on an item answered before, an append made before the next reply notice re
     { speaker: 'agent', words: 'sqlite needs a file' },
     { speaker: 'agent', words: 'postgres needs a server' },
   ])
+})
+
+// A run of the agent's calls and the human's replies on one item, written as the transcript holds them (a reply as its notice) and applied live as the tool applies them (a reply
+// sent past its window). The two come from the same steps, so the list the replay rebuilds is compared with the one the calls left.
+type Step = { call: Record<string, unknown> } | { reply: string }
+const second = (k: number): string => `2026-10-20T10:00:${String(k).padStart(2, '0')}.000Z`
+const RESULTS: Record<string, string> = { add: 'added #1', update: 'updated #1', append: 'appended to #1' }
+const transcriptOfSteps = (steps: Step[]): string =>
+  steps.flatMap((step, k) => {
+    if ('reply' in step) return [notice(second(2 * k), `#1 is done: Pick a db\nThe human replied on #1: ${step.reply}\nAct on that reply, then remove it.`)]
+    return [call(second(2 * k), `c${k}`, step.call), result(second(2 * k + 1), `c${k}`, RESULTS[String(step.call.action)] ?? '')]
+  }).join('\n') + '\n'
+const liveOfSteps = (steps: Step[]): Store =>
+  steps.reduce<Store>((list, step, k) => {
+    if ('reply' in step) return expire(reply(list, 1, 1000 * k, step.reply), 1, 1000 * k).store
+    const parsed = parseInput(step.call)
+    if (!parsed.ok) throw new Error(parsed.reason)
+    const out = act(list, parsed.value, { agent: null, now: 1000 * k })
+    if ('deny' in out) throw new Error(out.deny)
+    return out.store
+  }, { items: [], next: 1, term: null })
+
+const FILING: Step = { call: { action: 'add', title: 'Pick a db', detail: 'pg or sqlite' } }
+const FIRST_REASK: Step = { call: { action: 'update', id: 1, title: 'Pick a store', detail: 'Which store holds up at scale?' } }
+const SECOND_REASK: Step = { call: { action: 'update', id: 1, title: 'Pick a cache store', detail: 'Which store suits the cache?' } }
+
+test('a re-ask after a reply notice rebuilds the item as the live calls left it: the re-ask\'s title and detail, the append a brief section, an empty thread and a re-ask count of 1', async () => {
+  const steps: Step[] = [FILING, { reply: 'use sqlite' }, FIRST_REASK, { call: { action: 'append', id: 1, text: 'It needs a file.' } }]
+  const { store } = await replay([sourceOf(transcriptOfSteps(steps))])
+  expect(store.items[0]).toMatchObject({
+    state: 'open', title: 'Pick a store', detail: 'Which store holds up at scale?\n\nIt needs a file.', thread: [], windowTurns: [], answer: null, replied: false, reasks: 1,
+  })
+  const live = liveOfSteps(steps).items[0]
+  expect(live).toMatchObject({ state: 'open', thread: [], reasks: 1 })
+  expect(store.items[0]?.reasks).toBe(live?.reasks)
+  expect(store.items[0]?.detail).toBe(live?.detail)
+})
+
+test('a transcript with two re-asks rebuilds a re-ask count of 2, the one the live calls give, and a re-ask of an item no reply notice reached counts too', async () => {
+  const twice: Step[] = [FILING, { reply: 'use sqlite' }, FIRST_REASK, { reply: 'use postgres' }, SECOND_REASK]
+  const rebuilt = (await replay([sourceOf(transcriptOfSteps(twice))])).store.items[0]
+  expect(rebuilt).toMatchObject({ state: 'open', title: 'Pick a cache store', detail: 'Which store suits the cache?', thread: [], reasks: 2 })
+  expect(rebuilt?.reasks).toBe(liveOfSteps(twice).items[0]?.reasks)
+  const unanswered: Step[] = [FILING, FIRST_REASK]
+  expect((await replay([sourceOf(transcriptOfSteps(unanswered))])).store.items[0]).toMatchObject({ state: 'open', thread: [], reasks: 1 })
+  const edits: Step[] = [FILING, { call: { action: 'update', id: 1, detail: 'Which store?' } }, { call: { action: 'update', id: 1, note: 'recheck' } }, { call: { action: 'append', id: 1, text: 'More.' } }]
+  expect((await replay([sourceOf(transcriptOfSteps(edits))])).store.items[0]?.reasks).toBe(0)
 })
 
 test('a failed or denied tool result is not replayed', async () => {
