@@ -9,8 +9,8 @@
 
 What was measured, on this Mac, about driving an iOS simulator with AXe and stock `simctl` and
 `devicectl`: which stock commands take effect, how agent mode, a long session and startup under
-the lock behave and what they take (M9 to M12), what the gap investigations of 2026-11-25 found,
-and the limits a session must work within. Each
+the lock behave and what they take (M9 to M12), what the gap investigations of 2026-11-25 and
+2026-12-05 found, and the limits a session must work within. Each
 result names its date, Xcode build, AXe version and runtime identifiers, because any of them can
 change the answer.
 
@@ -576,6 +576,70 @@ evidence folders, and no investigation measured them.
   `"expiresInSeconds":59.99…` (`logs/q12-describe-agent-full.json` in the second folder); `axe --help`,
   `axe describe-ui --help` and `axe tap --help` state no lifetime.
 
+## Gap investigations of 2026-12-05
+
+Investigations of gaps sessions reported in this skill, with Xcode 27.2 (27B52), `xctrace` 27.2, AXe
+2.0.4 and macOS 27.2.1 (26B131), on `com.apple.CoreSimulator.SimRuntime.iOS-27-2` (build 24B8117).
+
+- **The xctrace run's**, 2026-12-05, raw logs, traces, scripts and the scratch app in
+  `2026-12-05-ios-xctrace-recipe/` (`README.md`). Three iPhone 17s, two created
+  under `sim-lock.sh` and one by the simulators plugin's broker (`drive start`), each deleted by the
+  run; the scratch app `com.pangoscale.scratchapp`. The 1-minute load average read 130 to 432 on 12
+  cores at the nine readings taken; its source was not measured.
+
+### Q35: Instruments traces on a simulator (`README.md` of the xctrace run's folder)
+
+The scratch app, a SwiftUI app built as Release, logged through `Logger` and drew a signpost interval
+of a 100 ms sleep every 500 ms. `xcodebuild -project ScratchApp.xcodeproj -scheme ScratchApp
+-configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath <dir> build`
+exited 0 and made `Build/Products/Release-iphonesimulator/ScratchApp.app` (`01-build-release.log`).
+`xcrun simctl launch <udid> com.pangoscale.scratchapp` printed `com.pangoscale.scratchapp: 40648`, and
+`com.pangoscale.scratchapp: 18632` and `com.pangoscale.scratchapp: 92972` on the second and third
+iPhones. Each record below named the simulator with `--device <udid>`, the app with `--attach <pid>`,
+and `--no-prompt`:
+
+| Record | Exit | What it did |
+|---|---|---|
+| `--template Logging --time-limit 10s` | 0 | `export --toc` named platform "iOS Simulator", model "Simulated iPhone 17", end reason "Time limit reached", 10.64 s; tables `os-log`, `os-log-arg`, `os-signpost`, `os-signpost-arg`, `thread-info`, `process-info` |
+| `--instrument os_signpost --time-limit 5s` | 0 | the log says "Blank template and os_signpost Instrument"; tables `os-signpost` and `os-signpost-arg` |
+| `--instrument 'Thermal State' --time-limit 5s` | 0 | table `device-thermal-state-intervals` |
+| `--template os_signpost`, `--template 'Thermal State'` | 33 | "Cannot find template matching name: os_signpost", and the same for `Thermal State`: `xctrace list templates` has neither, `xctrace list instruments` has both |
+| `--template 'Activity Monitor' --time-limit 5s` | 2 | "Activity monitoring service not available on this device." twice, then "Recording failed with errors" and a trace; its `export --toc` exited 0 and named platform "macOS", model "Mac mini" and `<all-processes/>`, and its `activity-monitor-system` table had no rows |
+| `--template 'Power Profiler' --time-limit 5s` | 2 | "The Power Profiler instrument is not supported on the Simulator." and "This device does not support Location energy tracing."; its `export --toc` exited 10 with "Export failed: Trace is malformed - run data is missing." |
+
+The second iPhone gave the same exits and messages for Activity Monitor (platform "macOS"), Power
+Profiler (export 10), `--template os_signpost` and `--instrument os_signpost`, and a 10 s Logging
+record that exited 0 (platform "iOS Simulator"). `--attach ScratchApp`, by name, recorded a 3 s
+Logging trace with exit 0.
+
+- **The first record on each of the three fresh simulators exited 21** within seconds, with
+  `Cannot find process for provided pid: <pid>`, while the app ran (`ps` and `launchctl list` showed
+  it). On the first iPhone the rerun at once printed `Starting recording with the Logging template…`
+  and nothing more, never the `Ctrl-C to stop the recording` line, for over 4 minutes, with `xctrace`,
+  DTServiceHub and the simulator's `com.apple.instruments.deviceservice` idle (`sample` of it in
+  `22-L-xctrace-hung.sample.txt`); the harness stopped it, and the next record, five minutes later,
+  worked. On the second iPhone the rerun 17 s after the failure ended worked, and a third record
+  there, 57 s after that, exited 21 again after 16 s, with a SIGINT sent 12 s in and no `Starting
+  recording` line. On the third iPhone the rerun at once worked. Of the 16 records of Logging, Time
+  Profiler or an instrument, 11 recorded, 4 exited 21 and 1 hung.
+- **A record ends 5 to 18 s after its time limit.** At 1-minute load averages of 224 to 381 a 10 s
+  Logging record took 27.7 s from the command to its exit; `/usr/bin/time -l` gave the `xctrace`
+  process tree 2.77 s of user and 0.72 s of system CPU and 504 MB at its peak, and the simulator's
+  `com.apple.instruments.deviceservice` used 2.14 s of CPU more (`ps` before and after). A 10 s Time
+  Profiler record, at 323 to 270, took 19.3 s, 2.93 s, 0.56 s, 520 MB and 0.96 s. A 10 s Logging
+  record took 15 s on the second iPhone and 17 s on the third.
+- **The `os-signpost` table of the Logging record held 20 `tick` intervals of a 100 ms sleep**: 100.4
+  to 106.7 ms, median 103.5 ms (`52-L-tick-durations.txt`), at a 1-minute load average of 202.
+- **A SIGINT ended a running record and kept its trace**: sent to the recorder, started with `&`, 8 s
+  after its `Ctrl-C to stop the recording` line, it exited 0 after `Stopping recording...`, and
+  `export --toc` gave end reason "User pressed Stop", 9.05 s, time limit "1 minute". On the third
+  iPhone a loop that waited 20 s for a record of a 300 s limit and then sent SIGINT got exit 0 and
+  "User pressed Stop" at 18.32 s (`block-run-3/`).
+
+Not covered: why the first record fails and why one hung, SIGINT on a record that hung, a Debug build,
+templates other than Logging and Time Profiler, `--launch`, `--all-processes`, a physical device, and
+an idle Mac (the load average read 130 or more every time it was read).
+
 ## Limits
 
 From M6, 2026-11-18 and 2026-11-19. There were eight runs with Xcode 27.2 (27B52), AXe 2.0.4, an
@@ -748,3 +812,12 @@ conditions, numbers and evidence):
   iPhone 17e and iPad (A16), on a static screen).
 - **The status bar strip is the safe area's top inset, 8 pt taller than `statusBarFrame` on an
   iPhone 17, and no AXe element spans it there** (Q34, four device types).
+
+From the gap investigations of 2026-12-05 (§ Gap investigations of 2026-12-05 holds each one's
+conditions, numbers and evidence):
+
+- **Activity Monitor and Power Profiler do not record on a simulator**: Activity Monitor records the
+  Mac, and Power Profiler's trace cannot be exported (Q35, two iPhone 17s).
+- **`os_signpost` and `Thermal State` are instruments, not templates**, and the first `xctrace
+  record` on a fresh simulator exited 21 while the app ran, three times in three; one rerun hung
+  (Q35).
