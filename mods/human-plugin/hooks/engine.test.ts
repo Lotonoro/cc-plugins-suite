@@ -778,6 +778,35 @@ test('a reply typed into the terminal pane is sent through the undo window, and 
   ])
 })
 
+// The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
+const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
+
+test('after a reply to a decision is sent, the agent\'s reframing append is answered with the buttons it left and the way to re-ask, a second append with none; the update that re-asks with four options redraws the pane and /todo with them, and the append after it is told nothing', async ($, on) => {
+  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db', detail: 'Which store?', options: [{ label: 'Use sqlite' }, { label: 'Use postgres', recommended: true }] })
+  const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: { title: 'Items for you', isFocused: true, bodyColumns: 80, placement: 'inline', scroll: { offset: 0, bodyRows: 20 }, view: {} } })
+  const buttons = async () => elementsOf((await pane.drawn()) as El, 'Button').filter(button => button.props?.key?.startsWith('answer-')).map(button => button.props?.label)
+  const append = async (text: string) => (await $.tool.call({ tool: TOOL, action: 'append', id: 1, text })).result
+  expect(await buttons()).toEqual(['[Use postgres (recommended)]', '[Use sqlite]'])
+  await pane.input({ key: 'reply-1', text: 'What about scale?' })
+  await clock.advance(5000)
+  expect(await append('Scale changes the question. Pick one: 1. Sharded 2. Replicated 3. Managed 4. Keep sqlite')).toBe(
+    `appended to #1 (its buttons are still [Use postgres (recommended)] [Use sqlite]. ${REASK})`,
+  )
+  // The pane still draws the old buttons, which the note named: only an update replaces them.
+  expect(await buttons()).toEqual(['[Use postgres (recommended)]', '[Use sqlite]'])
+  expect(await append('Say which you prefer.')).toBe('appended to #1')
+  const four = [{ label: 'Sharded' }, { label: 'Replicated', recommended: true }, { label: 'Managed' }, { label: 'Keep sqlite' }]
+  expect((await $.tool.call({ tool: TOOL, action: 'update', id: 1, title: 'Pick a store at scale', options: four })).result).toBe('updated #1')
+  expect(await buttons()).toEqual(['[Replicated (recommended)]', '[Sharded]', '[Managed]', '[Keep sqlite]'])
+  const printed = await $.command.run({ command: 'todo', args: '1', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(printed.text).toContain('  options:\n  1. Replicated (recommended)\n  2. Sharded\n  3. Managed\n  4. Keep sqlite\n')
+  expect(await append('Replicated it is.')).toBe('appended to #1')
+})
+
 // The restatement check reads the closing reply alone, and never sees the Claude list's writes. The write carries an open human item's topic
 // and asks the human; only the reply decides whether the turn restated the item.
 const CLAUDE_WRITE = [{ title: `Ask the human: ${RETRY}`, state: 'queued' }]
