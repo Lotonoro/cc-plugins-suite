@@ -1,4 +1,4 @@
-import { atom, read, update, type EngineInterface, type PaneCloseOrigin, type PaneOpenArgs, type RenderPropsOf } from 'claude-code'
+import { atom, read, update, type EngineInterface, type PaneCloseInput, type PaneOpenArgs, type RenderPropsOf } from 'claude-code'
 import type { Item, Selection, TodoItem } from '../types'
 import { nextItem, poseItem, selectedItem, type Outcome } from './items'
 import { inBackground, readList, updateList } from './shared'
@@ -24,7 +24,7 @@ type Shown = Exclude<Selection, null>
 // Whether the pane is open, as the mod last knows it. Set when its open is made; cleared by its own close when that is made
 // (closePane), by a close it hears that it did not make (personClosed), and by a session's end (endPane). A band draw resyncs it from the engine's record of the pane
 // (syncPane). The press decides on it synchronously, because the open must be made inside the press: an open made after an await is
-// not counted as asked, and below 144 columns the pane then waits undrawn.
+// not counted as asked, and below 144 columns the pane then waits undrawn. The band marks the row the press would close (openItem), so each change of it asks for the band to draw again (redrawBand).
 let paneOpen = false
 // The open the mod has made and the engine has not settled yet: the engine's record does not list the pane until it settles.
 let pendingOpen = false
@@ -62,6 +62,15 @@ export const setDrawnTodo = (todo: readonly TodoItem[], name: string): void => {
 // docked pane is not seen, and a pane open on a surface that has not drawn it as a dock is not counted docked.
 export const paneDocked = (surface: string): boolean => paneOpen && docks.has(surface)
 
+// Asks for the band to draw again, which marks the row whose title press closes the pane (openItem). It is asked, with no compare, once each change of whether the pane is open has settled: an
+// open from closed (openPane), the mod's close (closePane), the person's (personClosed), a session's end that closes nothing (endPane), and a selection write that was refused (select). Each
+// is made outside a draw, and the draw it brings resyncs the flag (syncPane), which puts right what the mod's own belief got wrong: a close a hook kept open or refused, an open that was refused, a
+// pane that stays open through a session's end. A switch, and a move on that keeps the pane open, ask for nothing: each writes a new selection, which the band's draw reads, so it draws again.
+// It is never asked from a draw, which would draw again without end; seated, which is called from one, asks for itself, on a compare.
+function redrawBand($: EngineInterface): void {
+  $.ui.invalidate('ui.render')
+}
+
 // The Pane draw's report of where its `surface` seated the pane. The band's width rule turns on the answer, and the engine does not draw a band again when
 // only the pane's placement changes, so a report that changes what paneDocked answers for that surface asks for a redraw, and a report that changes nothing
 // asks for none, which is what ends the redraws.
@@ -77,10 +86,17 @@ export async function syncPane($: EngineInterface): Promise<void> {
   if (!pendingOpen) paneOpen = (await $.ui.panes()).some(pane => pane.id === PANE)
 }
 
-// A close of the pane the mod hears that it did not make: the person's.
-export const personClosed = (id: string, origin: PaneCloseOrigin['kind']): void => {
-  // The mod's own close ('plugin') cleared the flag when it was made; its late report must not undo an open made since.
-  if (id === PANE && origin !== 'plugin') paneOpen = false
+// A close of the pane the mod hears that it did not make: the person's. The flag clears before the close is passed on to the hooks beneath (`pass`), and the band is asked to draw again once they have
+// settled, whether they passed the close on, kept the pane open or refused it, so the draw it brings reads the engine's record after the close; their answer, or their refusal, is returned as it is.
+// The mod's own close ('plugin') cleared the flag when it was made, and its late report must not undo an open made since. Another plugin's close of the pane looks the same, and is left to the next draw's resync.
+export async function personClosed<Answer>($: EngineInterface, e: PaneCloseInput, pass: () => Promise<Answer>): Promise<Answer> {
+  if (e.id !== PANE || e.origin.kind === 'plugin') return pass()
+  paneOpen = false
+  try {
+    return await pass()
+  } finally {
+    redrawBand($)
+  }
 }
 
 // The item view's request for `id` shown: its rows come from `items` (the list last drawn, or the list a tool call has just written)
@@ -105,7 +121,8 @@ function recordAsked({ todo, heading }: ClaudeView, opening: Promise<unknown>): 
 // The first thing a press does is open the pane: a press is only counted as asked while it is still running. The pane asks for
 // rows, so an inline pane is tall enough for its view (left out, it is a third of the screen), and for the keyboard, so its
 // scroll keys work; the surface grants the keyboard only over an empty composer. The open is made inside the press, before any
-// read could settle, so its rows are taken from the lists last drawn.
+// read could settle, so its rows are taken from the lists last drawn. Once the open has settled, accepted or refused, and the open-in-flight mark is clear, the band is asked
+// to draw again (redrawBand): its draw resyncs the flag, which an open another plugin refused leaves set, and marks the row of the item opened.
 function openPane($: EngineInterface, request: PaneOpenArgs): Promise<unknown> {
   paneOpen = true
   pendingOpen = true
@@ -113,6 +130,7 @@ function openPane($: EngineInterface, request: PaneOpenArgs): Promise<unknown> {
   docks.clear()
   return $.ui.open(request).finally(() => {
     pendingOpen = false
+    redrawBand($)
   })
 }
 
@@ -133,21 +151,21 @@ function moveOn($: EngineInterface, items: readonly Item[]): void {
 
 // Selects `view`: it is shown at once (shownPick), and its selection write follows. A write that fails drops the view the mod set, unless
 // another press or move has set one since, so the draw falls back to the stored selection. A refused write changes no state, so nothing
-// would redraw the surfaces drawn on the pressed view: the drop asks for the redraw itself. A write that another beat is tried again
+// would redraw the surfaces drawn on the pressed view: the drop asks for the redraw itself (redrawBand). A write that another beat is tried again
 // (update) with the view shown by then, so when two presses' writes land out of order, the later press is what is saved.
 function select($: EngineInterface, view: Shown): Promise<unknown> {
   shownPick = view
   return update($, selection, () => shownPick ?? view).catch((err: unknown) => {
     if (shownPick === view) {
       shownPick = null
-      $.ui.invalidate('ui.render')
+      redrawBand($)
     }
     throw err
   })
 }
 
 // What the pane draws as shown: the view the mod last set, else the stored selection. The pane's draw reads it, so it agrees with the follow-ups before a selection write
-// lands; the band's draw reads it too, only for the record it keeps. The stored selection is read either way, so a drawing stays subscribed to it, and what it read is kept for a press to look at (lastRead).
+// lands; the band's draw reads it too, only for the record it keeps (lastRead), which openItem reads for the open mark. The stored selection is read either way, so a drawing stays subscribed to it, and what it read is kept for a press to look at (lastRead).
 export async function shownSelection($: EngineInterface): Promise<Selection> {
   lastRead = await readSelection($)
   return shownPick ?? lastRead
@@ -161,6 +179,17 @@ async function shownView($: EngineInterface): Promise<Shown | undefined> {
 
 // What a press decides on, with no await: the view the mod last set, else the stored selection its draws last read. The same fall back as shownView.
 const shownNow = (): Shown | undefined => shownPick ?? lastRead ?? selectedItem(drawnItems, null)?.id
+
+// The view a title press closes the pane on: nothing while the pane is closed, else the view it shows (shownNow), which is nothing when no item is open to show. A press on that view's title
+// closes the pane and a press on any other shows it (pickItem, pickBacklog), and a session's end that closes a pane on the Claude list decides on it too (endPane).
+const closeView = (): Shown | undefined => (paneOpen ? shownNow() : undefined)
+
+// The item whose row the band marks: the one a title press closes the pane on, from the same definition as the press. Nothing for the Claude list, which its own column closes, and nothing while the pane
+// is closed. The band's draw asks it after its reads of the list and the selection (syncPane, setDrawn, shownSelection), so the answer is made of that draw's list and what it read.
+export const openItem = (): number | undefined => {
+  const view = closeView()
+  return typeof view === 'number' ? view : undefined
+}
 
 // After a tool call on the human list: an empty list closes the pane, whatever item it last showed. Otherwise the pane moves on only when its item has left
 // the list. A sent item the person is viewing stays. A change to the item shown re-asks its rows as a switch does, and reads it: its rows
@@ -250,37 +279,43 @@ export function markPosed($: EngineInterface, shown: Item, owns: () => boolean):
 }
 
 // The flag clears before the close is awaited: an open made while the close is in flight counts as open, and the close's settling
-// must not clear it.
+// must not clear it. Once the close has settled, the band is asked to draw again (redrawBand), whether the pane is gone, a hook answered for it and left it open, or another plugin refused it: the
+// draw resyncs the flag to the engine's record, and marks no row for a pane that is gone and the row of the item shown for one that is not. A refusal puts the flag back to open first, since the pane is
+// where it was; the engine draws nothing again for it, so the bands drawn while the flag was clear, which had no dock beside them, are among those the ask redraws.
 async function closePane($: EngineInterface): Promise<void> {
   paneOpen = false
-  // A close another plugin refuses leaves the pane open, so the flag goes back to open. The pane is where it was and the engine draws nothing again for it,
-  // so the bands drawn since the flag cleared, which had no dock beside them, are asked to draw again when any surface has seen it docked.
-  await $.ui.close({ id: PANE }).catch((err: unknown) => {
+  try {
+    await $.ui.close({ id: PANE })
+  } catch (err) {
     paneOpen = true
-    if (docks.size > 0) $.ui.invalidate('ui.render')
     throw err
-  })
+  } finally {
+    redrawBand($)
+  }
 }
 
-// A press on the item the pane shows closes the pane; a press on any other item shows it. The press decides on the mod's own records of what the pane shows (shownNow), not
+// A press on the item the pane shows closes the pane; a press on any other item shows it. The press decides on the mod's own records of what the pane shows (closeView), not
 // on the band's draw, so a second press that lands before the band draws again sees the first press's view.
 export function pickItem($: EngineInterface, id: number): Promise<unknown> {
-  return paneOpen && shownNow() === id ? closePane($) : showItem($, id)
+  return closeView() === id ? closePane($) : showItem($, id)
 }
 
 // A press on the Claude column closes the pane when it shows the Claude list, and shows the list otherwise.
 export function pickBacklog($: EngineInterface): Promise<unknown> {
-  return paneOpen && shownNow() === CLAUDE_VIEW ? closePane($) : showBacklog($)
+  return closeView() === CLAUDE_VIEW ? closePane($) : showBacklog($)
 }
 
 // A session's end: the flag and the records of what the pane shows clear, and the pane closes first when it is open on the Claude list, whatever ended the session: a resume
 // rebuilds that list from its transcript, a writer the list's follow-up never sees, so the pane would hold rows for a list that no longer matches. A /clear closes an open pane
-// whichever view it shows, since its item leaves with the list and the pane must not stay open on nothing. A pane on a human item otherwise stays.
+// whichever view it shows, since its item leaves with the list and the pane must not stay open on nothing: it reads the bare flag, for an open pane whose list leaves no item to show has no
+// view to close. A pane on a human item otherwise stays. An end that closes nothing asks for the band to draw again, whether or not the flag was set: the records it cleared are what the band's
+// mark was drawn from, and the draw resyncs the flag to the engine's record, so a pane that stays open is marked again and a pane that is gone is not. An end that closes asks through its close.
 export function endPane($: EngineInterface, clear: boolean): void {
-  const closes = paneOpen && (clear || shownNow() === CLAUDE_VIEW)
+  const closes = clear ? paneOpen : closeView() === CLAUDE_VIEW
   paneOpen = false
   shownPick = null
   lastRead = null
   asked = null
   if (closes) inBackground($, closePane($))
+  else redrawBand($)
 }

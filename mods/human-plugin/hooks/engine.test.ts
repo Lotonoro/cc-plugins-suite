@@ -1684,3 +1684,45 @@ test('a press on the title of an unread item, with the pane shut, reads that ite
   expect(after).toContain('• #2')
   expect(after).not.toContain('• #1')
 })
+
+// The band's rows that draw the open mark, `▸` in the suggestion colour, as the terminal's table has them.
+const markedRowIds = (tree: unknown): number[] =>
+  elementsOf(tree as El, 'Box')
+    .filter(box => String(box.props?.key).startsWith('item-') && elementsOf(box, 'Text').some(text => text.props?.color === 'suggestion' && shownOf(text) === '▸'))
+    .map(box => Number(String(box.props?.key).slice('item-'.length)))
+
+test('the band marks the row whose title press closes the pane as the pane opens, switches and closes, with no redraw but the ones the mod asks for; a close a hook beneath refuses or keeps open leaves the mark where it was', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const shown = paneRecord(on)
+  // What the engine beneath the mod does with its close: drops the pane, or another plugin's hook refuses it or answers for it and leaves it open.
+  let closing: 'drop' | 'refuse' | 'keep' = 'drop'
+  on('ui.close', (_$, e) => {
+    if (closing === 'refuse') return { deny: 'kept open by another plugin' }
+    if (closing === 'drop') shown.delete(e.id)
+    return { value: undefined }
+  })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a cache' })
+  const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  expect(markedRowIds(await band.drawn())).toEqual([])
+  await band.press({ key: 'title-2' })
+  expect(markedRowIds(await band.drawn())).toEqual([2])
+  await band.press({ key: 'title-1' })
+  expect(markedRowIds(await band.drawn())).toEqual([1])
+  await band.press({ key: 'title-1' })
+  expect(markedRowIds(await band.drawn())).toEqual([])
+  expect(shown.size).toBe(0)
+  // A press on the open item's title asks to close the pane, and a hook beneath refuses it or answers for it and leaves it open: the pane is still open, and so is the mark.
+  for (const answer of ['refuse', 'keep'] as const) {
+    await band.press({ key: 'title-2' })
+    expect(markedRowIds(await band.drawn()), answer).toEqual([2])
+    closing = answer
+    await band.press({ key: 'title-2' })
+    expect(shown.size, answer).toBe(1)
+    expect(markedRowIds(await band.drawn()), answer).toEqual([2])
+    closing = 'drop'
+    await band.press({ key: 'title-2' })
+    expect(markedRowIds(await band.drawn()), answer).toEqual([])
+  }
+})
