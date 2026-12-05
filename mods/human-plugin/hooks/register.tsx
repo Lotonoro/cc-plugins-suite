@@ -150,7 +150,7 @@ const handlers = ($: EngineInterface, windowMs: number): Handlers => ({
   copy: (text, surface) => inBackground($, copyText($, text, surface)),
 })
 
-// The tool's answer. A blocking add, or an update that marks an open item blocking, plays a sound; the reply stays one short line.
+// The tool's answer. A blocking add, or an update that marks an open item blocking, plays a sound; the reply stays one line.
 // While the list is being rebuilt from a transcript the call waits for it, so it never numbers or changes items the rebuild has not filled in.
 const answer = async ($: EngineInterface, e: unknown) => {
   const parsed = parseInput(e)

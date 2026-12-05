@@ -300,6 +300,7 @@ const doing = (input: ToolInput): string => {
   }
 }
 
+// A finished call's row: the outcome of its reply, without the notes after it (outcomeOf, items.ts), then an add's title; a list's row counts the items it found open.
 const done = (input: ToolInput, reply: string): string => {
   switch (input.action) {
     case 'add':
@@ -307,10 +308,8 @@ const done = (input: ToolInput, reply: string): string => {
     case 'list':
       // One header line per item (`#N blocking, state: title`), so an open item is a line with `open:`; a detail's own lines are not items.
       return `listed ${(reply.match(/^#\d+ (non-)?blocking, open: /gm) ?? []).length} open`
-    case 'update':
-      return outcomeOf(reply)
     default:
-      return reply
+      return outcomeOf(reply)
   }
 }
 
