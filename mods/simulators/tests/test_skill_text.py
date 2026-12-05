@@ -139,8 +139,9 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
     simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
     simulator and what it answers, the slot of a record, the narrowest iPad window, what a thumb-sized press fires,
     the option that a screenshot of the iPhone Duo needs, and the launch and the live-only list of an Allocations
-    table. For the emulator, they are the grant a test run gives its app, the input WAV it takes, and the near silence
-    its microphone delivers without one (M5, M17). The numbers and messages are those measured (Q35 to Q39, M5, M17).
+    table. For the emulator, they are the grant a test run gives its app, the input WAV it takes, the near silence
+    its microphone delivers without one (M5, M17), and the end marker a read-back waits for. The numbers and messages
+    are those measured (Q35 to Q39, M5, M17).
     """
     if name == SCRATCH_SKILL:
         return (
@@ -148,11 +149,10 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             ("the input WAV a test run takes", "With `--input-wav <wav>` before the image"),
             ("the near silence without an input",
              "Without an input WAV, the emulator's microphone delivers near silence"),
-            ("the gRPC route a test run does not take", "The gRPC injection of M17 is not used"),
             ("the files directory a fresh install lacks",
              "Before the app's first launch its `files` directory does not exist"),
-            ("the status a failed test does not give",
-             "`am instrument -w` exits 0 when a test fails, so its status alone is no result."),
+            ("the end marker a read-back waits for",
+             "an end marker, until the marker is there, not merely the file"),
         )
     if name != "ios-simulator":
         return ()
@@ -932,16 +932,14 @@ CHANGES = (
      r'''grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"''',
      r'''grep -Eq '^OK \([0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"''',
      "lacks the result line that sets the run's status"),
-    ("android-emulator", "SKILL.md",
-     "`am instrument -w` exits 0 when a test fails, so its status alone is no result.",
-     "`am instrument -w` exits 0 when a test passes, so its status is the result.",
-     "lacks the status a failed test does not give"),
     ("android-emulator", "SKILL.md", "`test-run.sh` grants the app under test its microphone",
      "`test-run.sh` leaves the app's permissions as installed", "lacks the grant a test run gives its app"),
     ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",
      "lacks the input WAV a test run takes"),
     ("android-emulator", "SKILL.md", "Without an input WAV, the emulator's microphone delivers near silence",
      "Without an input WAV, the emulator's microphone delivers a tone", "lacks the near silence without an input"),
+    ("android-emulator", "SKILL.md", "until the marker is there, not merely the file", "",
+     "lacks the end marker a read-back waits for"),
     ("ios-simulator", "SKILL.md", 'xcrun simctl privacy "$u" grant microphone <bundle-id> &&', "",
      "lacks the microphone grant a test run gives its app"),
     ("ios-simulator", "SKILL.md", 'simctl privacy "$u" grant microphone <bundle-id>',

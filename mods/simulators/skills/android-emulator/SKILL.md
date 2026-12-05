@@ -252,10 +252,7 @@ Use M9's invocations, each through `-s`, and set each back before the emulator i
 
 ## Audio-file tests
 
-Audio is validated through files. Without an input WAV, the emulator's microphone delivers near silence:
-in `M17-4`'s control, which had no stream and no `-allow-host-audio` (startup.sh passes none either), the
-peak was 0.0002 and the frequency estimate 372.95 Hz. The gRPC injection of M17 is not used: whether it
-delivers a tone was not measured.
+Audio is validated through files. Without an input WAV, the emulator's microphone delivers near silence.
 
 - **The app's side.** The app takes a test-only launch setting, as intent extras, naming an input WAV
   and an output file in its private storage. Under it the app reads the WAV in place of the microphone
@@ -266,9 +263,8 @@ delivers a tone was not measured.
 - **The order** for a drive, every step after `check.sh` in its call:
   1. Install the app (loop step 2).
   2. Grant the microphone before the launch, which M5 found ends no running app:
-     `shell pm grant <package> android.permission.RECORD_AUDIO`. M5's denied control read
-     `frequency_hz=440.00 microphone_permission=denied`, the same frequency as the granted runs, so a
-     check reads `microphone_permission` as well as the frequency.
+     `shell pm grant <package> android.permission.RECORD_AUDIO`. A check reads
+     `microphone_permission` as well as the frequency, since a denied run reads the same frequency.
   3. Copy the WAV into the app's private storage: `push <wav> /data/local/tmp/<name>.wav`, then
      `shell run-as <package> mkdir -p files`, then
      `shell run-as <package> cp /data/local/tmp/<name>.wav files/<name>.wav`.
@@ -276,7 +272,8 @@ delivers a tone was not measured.
      failed without the `mkdir`.
   4. Launch with the extras: `shell am start -S -W -n <package>/<activity> --es <key> <value> …`.
   5. Drive if the behaviour needs it. If the app exits, launch it again with the extras.
-  6. Read the output back, `shell run-as <package> cat files/<output>`, until it is there, at most 10
+  6. Read the output back, `shell run-as <package> cat files/<output>`, until it is there (for an app whose
+     own contract names an end marker, until the marker is there, not merely the file), at most 10
      reads 1 s apart (a limit this skill sets), and check it against what the WAV should produce.
 
 ## Tests
@@ -289,7 +286,6 @@ delivers a tone was not measured.
   the emulator as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options
   you give after the component, asks the emulator to end by its console, stops its adb server on
   every exit, a failed step's included, and exits 0 only when the instrumentation's result is OK for at least one test.
-  `am instrument -w` exits 0 when a test fails, so its status alone is no result.
   `test-run.sh` grants the app under test its microphone when the app requests it, after the install
   and before the instrumentation, as a drive does (§ Audio-file tests). Run it as loop step 2 runs the
   startup, the reruns included, when the suite
