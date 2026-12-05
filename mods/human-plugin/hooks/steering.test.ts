@@ -45,7 +45,7 @@ test('the tool description says which of the two a question is for, and that a q
 
 test('the tool description and schema name append, the action that adds to a brief and, once the human has answered, to the thread', () => {
   expect(TOOL_SPEC.description).toContain("append adds text to an item: a section at the end of its detail until the human has answered it, then a turn in its thread after theirs, and a reply's notice says whether to append, update or remove.")
-  expect(TOOL_SPEC.description).toContain('list returns every item with its state and thread')
+  expect(TOOL_SPEC.description).toContain('list returns every item with its state, its options and its thread, and is the only action that returns the list.')
   expect(TOOL_SPEC.inputSchema.properties.text.type).toBe('string')
   expect(TOOL_SPEC.inputSchema.properties.text.description).toBe('What append adds: a section at the end of the detail, or a turn in the thread once the human has answered.')
 })

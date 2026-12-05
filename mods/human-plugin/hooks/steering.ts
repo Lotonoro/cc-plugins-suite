@@ -46,7 +46,7 @@ export const TOOL_SPEC = {
     `text, the title, blocking, a note, a decision's options, a done label or a term; options it is given replace the decision's options whole. A detail it is given replaces the whole detail, so add with append instead. ${REASK} Any change to a sent item (an append, or an update that sets something) reopens it for the human, ` +
     'so change a sent item only when the human has something more to read or answer, and otherwise remove it; clearing a ' +
     'field alone (a blank note, done or detail) does not reopen it. remove takes an item off once it no longer applies: the human ' +
-    'handled it, you resolved it, or it became moot. list returns every item with its state and thread, and is the only action that ' +
+    'handled it, you resolved it, or it became moot. list returns every item with its state, its options and its thread, and is the only action that ' +
     'returns the list. Use it for what the human does outside the chat, what can wait, and a decision that needs a long ' +
     'brief; AskUserQuestion is for a question needed now with a few options. A question you will still need answered after ' +
     'this turn goes on the list the moment you would write it, not in a closing recap. One item asks one question. A decision must be filed with options, as AskUserQuestion takes them, ' +

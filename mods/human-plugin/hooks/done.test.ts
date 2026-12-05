@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { answerOf, answerShown, doneNotice, expire, findOpen, formsOf, isNumbered, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
+import { answerOf, answerShown, doneNotice, expire, findOpen, formsOf, isNumbered, optionText, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
 import { TOOL, act, parseInput } from './items'
 import { replay, rowsOf, type Source } from './replay'
 import type { Item, Store, Turn } from '../types'
@@ -340,6 +340,12 @@ test('orderedOptions puts the recommended option first and keeps the rest in the
   ]
   expect(orderedOptions({ ...item, options }).map(option => option.label)).toEqual(['C', 'A', 'B', 'D'])
   expect(options.map(option => option.label)).toEqual(['A', 'B', 'C', 'D'])
+})
+
+test('optionText writes an option as the pane\'s button shows it: its label, then (recommended) on the recommended one, and never its description', () => {
+  expect(optionText({ label: 'Use postgres', description: 'Simpler to run.', recommended: true })).toBe('Use postgres (recommended)')
+  expect(optionText({ label: 'Use sqlite', description: 'Simpler to run.', recommended: false })).toBe('Use sqlite')
+  expect(optionText({ label: 'Use sqlite', description: '', recommended: false })).toBe('Use sqlite')
 })
 
 const DECISION = [
