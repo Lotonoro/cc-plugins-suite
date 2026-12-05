@@ -22,15 +22,18 @@ read in place:
 ## Presence check, first
 
 ```bash
+rc=0
 SDK=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
 JDK=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 echo "SDK=$SDK"
 echo "JDK=$JDK"
-ls -d "$SDK/platform-tools/adb" "$SDK/emulator/emulator" "$SDK/cmdline-tools/latest/bin/avdmanager" "$JDK/bin/java" "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
-ls -d "$SDK"/system-images/android-*/google_apis/arm64-v8a
-grep -H Pkg.Revision "$SDK"/system-images/android-*/google_apis/arm64-v8a/source.properties
-"$SDK/emulator/emulator" -version | head -1
-"$SDK/platform-tools/adb" version
+ls -d "$SDK/platform-tools/adb" "$SDK/emulator/emulator" "$SDK/cmdline-tools/latest/bin/avdmanager" "$JDK/bin/java" "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" || rc=1
+ls -d "$SDK"/system-images/android-*/google_apis/arm64-v8a || rc=1
+grep -H Pkg.Revision "$SDK"/system-images/android-*/google_apis/arm64-v8a/source.properties || rc=1
+emulator_version=$("$SDK/emulator/emulator" -version) || rc=1
+printf '%s\n' "$emulator_version" | head -1
+"$SDK/platform-tools/adb" version || rc=1
+exit "$rc"
 ```
 
 The SDK is `ANDROID_HOME` when it is set, otherwise the Homebrew location `measurements.md` was taken

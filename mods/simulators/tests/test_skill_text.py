@@ -14,8 +14,9 @@ the broker's contract missing from the text: the configure prohibition, the no-h
 cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's budget and the renew
 rule, a fact the skill states from this mod's own measurements that a session cannot work out for itself
 (`measured_rules`), a command that records an Instruments trace without naming its device or inside a
-call of the broker, and a presence check whose one block would stop a session that drives nothing for want
-of AXe. `SkillTextTest` shows that each skill as it stands has none.
+call of the broker, a presence check whose block lets a failed check pass for a success (`masking_problems`),
+and a presence check whose one block would stop a session that drives nothing for want of AXe. `SkillTextTest`
+shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
 that no check passes whatever the text says.
 """
@@ -315,6 +316,15 @@ RECORD_DEVICE = re.compile(r"--device \S+")
 PRESENCE_HEADING = "\n## Presence check, first\n"
 EVERY_SESSION_CHECK = re.compile(r"simulators-broker|xcodebuild")
 AXE_CHECK = re.compile(r"\baxe\b|\$AXE\b")
+# A line of a presence block that runs no check: a comment, or a command that only prints or ends the block.
+NOT_A_CHECK = re.compile(r"#|(?:echo|printf|set|exit)\b")
+# An assignment whose value runs no command. A `$(` substitution in one runs a command, so it is a check.
+PLAIN_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=(?!\$\()")
+# The status a check sets when it fails, and the `exit` that closes the block with that status.
+FAILURE_SETS = re.compile(r"\|\| ([A-Za-z_]\w*)=1$")
+CLOSING_EXIT = re.compile(r'exit "\$([A-Za-z_]\w*)"$')
+# A pipe, not the `||` of a guard, whose failing command `pipefail` makes the pipe's status.
+PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 
 
 def record_problems(name: str, skill: str) -> List[str]:
@@ -336,19 +346,48 @@ def record_problems(name: str, skill: str) -> List[str]:
     return found
 
 
-def presence_problems(name: str, skill: str) -> List[str]:
-    """What is wrong with the skill's presence check: a block holds a check of AXe and one every session runs.
+def masking_problems(name: str, block: str) -> List[str]:
+    """What in a presence block lets a failed check pass for a success.
 
-    A failed check of the block stops the session, so a session that runs no `axe` would stop for want of AXe.
+    The block's exit status is that of its last command alone, so each check sets the block's status when it fails,
+    the block starts that status at 0, and it closes with `exit` of it. A pipe's status is its last command's unless
+    `pipefail` is set, so a piped check needs `pipefail`.
     """
-    if name not in AXE_SKILLS:
+    lines = [line.strip() for line in block.splitlines() if line.strip()]
+    if not lines:
         return []
+    closing = CLOSING_EXIT.match(lines[-1])
+    status = closing.group(1) if closing else None
+    found: List[str] = []
+    if closing is None:
+        found.append(f'{name}\'s presence block does not close with exit "$<status>": {lines[-1]!r}')
+    elif f"{status}=0" not in lines:
+        found.append(f"{name}'s presence block never sets {status}=0, so its exit status is empty when every check "
+                     "passes")
+    checks = [line for line in lines if not NOT_A_CHECK.match(line) and not PLAIN_ASSIGNMENT.match(line)]
+    for line in checks:
+        failure = FAILURE_SETS.search(line)
+        if failure is None or failure.group(1) != status:
+            found.append(f"{name}'s presence block runs {line!r}, and its failure does not reach the block's exit "
+                         "status")
+    if any(PIPE.search(line) for line in checks) and "set -o pipefail" not in lines:
+        found.append(f"{name}'s presence block pipes a check without `set -o pipefail`, which would hide its failure")
+    return found
+
+
+def presence_problems(name: str, skill: str) -> List[str]:
+    """What is wrong with the skill's presence check: a block lets a failed check pass (`masking_problems`), and an
+    AXe skill's block holds a check of AXe and one every session runs.
+
+    A failed check of AXe stops the session, so a session that runs no `axe` would stop for want of AXe.
+    """
     parts = skill.split(PRESENCE_HEADING, 1)
     if len(parts) != 2:
         return [f"{name} has no section {PRESENCE_HEADING.strip()!r}"]
     found: List[str] = []
     for block in fenced_blocks(parts[1].split("\n## ", 1)[0]):
-        if AXE_CHECK.search(block) and EVERY_SESSION_CHECK.search(block):
+        found.extend(masking_problems(name, block))
+        if name in AXE_SKILLS and AXE_CHECK.search(block) and EVERY_SESSION_CHECK.search(block):
             found.append(f"{name}'s presence check holds a check of AXe and one every session runs in a block: {block!r}")
     return found
 
@@ -510,6 +549,11 @@ class SkillTextTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(problems(name, read_skill(name)), [])
 
+    def test_each_presence_block_carries_every_failure_to_its_exit(self) -> None:
+        for name in SKILL_NAMES:
+            with self.subTest(name):
+                self.assertEqual(presence_problems(name, read_skill(name)["SKILL.md"]), [])
+
     def test_the_skills_directory_holds_the_skills_and_nothing_else(self) -> None:
         self.assertEqual(sorted(os.listdir(SKILLS)), sorted(SKILL_NAMES))
 
@@ -621,8 +665,55 @@ CHANGES = (
      "lacks what a failed check of AXe stops"),
     ("ios-simulator", "SKILL.md", "A build, a test run and a trace go on without AXe.", "",
      "lacks what goes on without AXe"),
-    ("ios-simulator", "SKILL.md", "xcodebuild -version\n```", "xcodebuild -version\naxe --version\n```",
+    ("ios-simulator", "SKILL.md", "xcodebuild -version || rc=1\nexit \"$rc\"",
+     "xcodebuild -version || rc=1\naxe --version || rc=1\nexit \"$rc\"",
      "holds a check of AXe and one every session runs"),
+    ("ios-simulator", "SKILL.md", "rc=0\nls -d", "ls -d", "never sets rc=0"),
+    ("ios-simulator", "SKILL.md", "ls -d \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" || rc=1",
+     "ls -d \"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\"", "does not reach the block's exit status"),
+    ("ios-simulator", "SKILL.md", "xcodebuild -version || rc=1\nexit \"$rc\"", "xcodebuild -version\nexit \"$rc\"",
+     "does not reach the block's exit status"),
+    ("ios-simulator", "SKILL.md", "axe describe-ui --help | grep -- --agent || rc=1",
+     "axe describe-ui --help | grep -- --agent", "does not reach the block's exit status"),
+    ("ios-simulator", "SKILL.md", "set -o pipefail\n", "", "without `set -o pipefail`"),
+    ("ios-simulator", "SKILL.md", "axe --version || rc=1\nexit \"$rc\"", "axe --version\nexit \"$rc\"",
+     "does not reach the block's exit status"),
+    ("ios-simulator", "SKILL.md", "axe --version || rc=1\nexit \"$rc\"", "axe --version || rc=1",
+     "does not close with exit"),
+    ("ios-simulator", "SKILL.md", "axe --version || rc=1\nexit \"$rc\"", "axe --version || rc=1\nexit 0",
+     "does not close with exit"),
+    ("ios-simulator", "SKILL.md", "axe describe-ui --help | grep -- --agent || rc=1",
+     "axe describe-ui --help | grep -- --agent || true", "does not reach the block's exit status"),
+    ("ios-simulator", "SKILL.md", "AXE=$(realpath \"$(command -v axe)\") || rc=1",
+     "AXE=$(realpath \"$(command -v axe)\")", "does not reach the block's exit status"),
+    ("ios-simulator", "SKILL.md", "skills/axe/SKILL.md\" || rc=1", "skills/axe/SKILL.md\"",
+     "does not reach the block's exit status"),
+    ("ios-simulator", "SKILL.md", "rc=0\nAXE=", "AXE=", "never sets rc=0"),
+    ("ios-simulator", "SKILL.md", "xcodebuild -version || rc=1\nexit \"$rc\"", "xcodebuild -version || rc=1",
+     "does not close with exit"),
+    ("ios-simulator", "SKILL.md", "xcodebuild -version || rc=1\nexit \"$rc\"", "xcodebuild -version || rc=1\nexit 0",
+     "does not close with exit"),
+    ("ios-simulator", "SKILL.md", "simulators-broker\" || rc=1", "simulators-broker\" || true",
+     "does not reach the block's exit status"),
+    ("android-emulator", "SKILL.md", "rc=0\nSDK=", "SDK=", "never sets rc=0"),
+    ("android-emulator", "SKILL.md",
+     "grep -H Pkg.Revision \"$SDK\"/system-images/android-*/google_apis/arm64-v8a/source.properties || rc=1",
+     "grep -H Pkg.Revision \"$SDK\"/system-images/android-*/google_apis/arm64-v8a/source.properties",
+     "does not reach the block's exit status"),
+    ("android-emulator", "SKILL.md", "emulator_version=$(\"$SDK/emulator/emulator\" -version) || rc=1",
+     "emulator_version=$(\"$SDK/emulator/emulator\" -version)", "does not reach the block's exit status"),
+    ("android-emulator", "SKILL.md", "\"$SDK/platform-tools/adb\" version || rc=1\nexit \"$rc\"",
+     "\"$SDK/platform-tools/adb\" version\nexit \"$rc\"", "does not reach the block's exit status"),
+    ("android-emulator", "SKILL.md", "\"$SDK/platform-tools/adb\" version || rc=1\nexit \"$rc\"",
+     "\"$SDK/platform-tools/adb\" version || rc=1", "does not close with exit"),
+    ("android-emulator", "SKILL.md", "\"$SDK/platform-tools/adb\" version || rc=1\nexit \"$rc\"",
+     "\"$SDK/platform-tools/adb\" version || rc=1\nexit 0", "does not close with exit"),
+    ("android-emulator", "SKILL.md", "simulators-broker\" || rc=1", "simulators-broker\"",
+     "does not reach the block's exit status"),
+    ("android-emulator", "SKILL.md", "arm64-v8a || rc=1", "arm64-v8a",
+     "does not reach the block's exit status"),
+    ("android-emulator", "SKILL.md", "source.properties || rc=1", "source.properties || true",
+     "does not reach the block's exit status"),
     ("ios-simulator", "SKILL.md", "Exit 21 with `Cannot find process", "Exit 22 with `Cannot find process",
      "lacks the exit of a first record that finds no process"),
     ("ios-simulator", "SKILL.md", "run the same call again, once, and report", "stop and report",
