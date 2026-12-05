@@ -14,7 +14,7 @@ import type { Item, Store } from '../types'
 const WINDOW = 3000
 const base: Item = {
   id: 0, title: '', detail: '', blocking: false, createdAt: 0, state: 'open', pressedAt: null, note: null, agent: null, unread: false, posed: false,
-  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false,
+  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false, reasks: 0,
 }
 const made = (id: number, extra: Partial<Item> = {}): Item => ({ ...base, id, title: `Item ${id}`, detail: `Brief ${id}.`, ...extra })
 const SQLITE = { label: 'Use sqlite', description: '', recommended: false }

@@ -5,16 +5,17 @@ import {
   PHONE_ITEMS, PHONE_REBUILDING, PHONE_TITLE, PUSH_POINTER, USAGE, WALK_POINTER, WALK_WORD, answerLine, answerTo, claudeTodoText, hasArgument,
   openOf, outcomeLine, parseAsk, parseDo, phoneBlock, readAnswer, skippedLine, walkDialog, walkEnd, walkSummary, type Reason,
 } from './commands'
+import { expire, press, reply as sendReply } from './done'
 import { restatedIds } from './restatement'
-import { TOOL } from './items'
+import { TOOL, act, parseInput } from './items'
 import { replay, rowsOf, type Source } from './replay'
 import { GLYPH, NO_ETA, etaTail } from './todo'
-import type { Item, TodoItem, Turn } from '../types'
+import type { Item, Store, TodoItem, Turn } from '../types'
 
 // The `/todo` answers, parsed and worded. The expectations spell out each layout, so a change to a line shows here.
 const base: Item = {
   id: 0, title: '', detail: '', blocking: false, createdAt: 0, state: 'open', pressedAt: null, note: null, agent: null, unread: false, posed: false,
-  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false,
+  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false, reasks: 0,
 }
 const made = (id: number, extra: Partial<Item> = {}): Item => ({ ...base, id, title: `Item ${id}`, ...extra })
 const numbered = (ids: number[], state: Item['state'] = 'open'): Item[] => ids.map(id => made(id, { state }))
@@ -1329,4 +1330,43 @@ test('no end text says refused, declined, timed out or closed, whichever reason 
       for (const open of [null, 0, 1, 4]) expect(walkEnd(outcome, reason, 2, open)).not.toMatch(/refused|declined|timed out|closed/)
     }
   }
+})
+
+// The list after the agent's and the human's calls, each applied in order: a re-ask is the agent's update, so the item a surface prints after it is the one the calls leave.
+const afterCall = (list: Store, raw: Record<string, unknown>): Store => {
+  const parsed = parseInput(raw)
+  if (!parsed.ok) throw new Error(parsed.reason)
+  const out = act(list, parsed.value, { agent: null, now: 1000 })
+  if ('deny' in out) throw new Error(out.deny)
+  return out.store
+}
+const NONE: Store = { items: [], next: 1, term: null }
+// The human's answer to item 1, pressed or typed, and sent past its undo window.
+const sentTo = (list: Store, answer: string | null, replied: boolean): Store => expire(replied && answer !== null ? sendReply(list, 1, 1000, answer) : press(list, 1, 1000, answer), 1, 1000).store
+
+test('after a re-ask, /todo <n> prints the item as freshly filed with no thread, and the walk\'s dialog shows no agent turn: the reply, and the agent\'s turn after it, are gone', () => {
+  const filing = { action: 'add', title: 'Pick a db', detail: 'Which store?', options: [{ label: 'Use sqlite' }, { label: 'Use postgres' }] }
+  const reask = { action: 'update', id: 1, title: 'Pick a store at scale', detail: 'Which store holds up at ten times the load?' }
+  const fresh = afterCall(NONE, { ...filing, title: reask.title, detail: reask.detail })
+  // The human replied and the agent answered back, so the thread's newest turn is the agent's, which the walk's dialog shows.
+  const replied = sentTo(afterCall(NONE, filing), 'What about scale?', true)
+  const answeredBack = afterCall(replied, { action: 'append', id: 1, text: 'It needs a file.' })
+  expect(whole(answeredBack.items, '1')).toContain('  thread:\n  you:\n  What about scale?\n  agent:\n  It needs a file.')
+  expect(walkDialog(answeredBack.items[0] as Item, 1, 1, []).question).toContain('  agent:\n  It needs a file.')
+  for (const [name, before] of [['open, with the exchange', answeredBack], ['sent, with the reply', replied]] as const) {
+    const reasked = afterCall(before, reask)
+    expect(whole(reasked.items, '1'), name).not.toContain('thread:')
+    expect(whole(reasked.items, '1'), name).toBe(whole(fresh.items, '1'))
+    const dialog = walkDialog(reasked.items[0] as Item, 1, 1, [])
+    expect(dialog.question, name).not.toMatch(/agent:|It needs a file/)
+    expect(dialog, name).toEqual(walkDialog(fresh.items[0] as Item, 1, 1, []))
+  }
+})
+
+test('after a re-ask, a to-do whose bare done press was sent shows no pressed done turn in /todo <n> or in the walk\'s dialog', () => {
+  const pressed = sentTo(afterCall(NONE, { action: 'add', title: 'Pick a db' }), null, false)
+  expect(whole(pressed.items, '1')).toContain('  thread:\n  you:\n  pressed done')
+  const reasked = afterCall(pressed, { action: 'update', id: 1, title: 'Install the db', detail: 'Install postgres 16.' })
+  expect(whole(reasked.items, '1')).toBe('  #1 non-blocking: Install the db\n  brief:\n  Install postgres 16.\n  /todo 1 done\n  /todo 1 reply <text>')
+  expect(walkDialog(reasked.items[0] as Item, 1, 1, []).question).not.toContain('pressed done')
 })

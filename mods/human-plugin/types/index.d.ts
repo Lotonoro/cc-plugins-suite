@@ -39,14 +39,18 @@ export type Item = {
   // Null for a plain to-do with a bare `[✓]`, and for a yes/no or a decision, which say what a press means themselves.
   doneLabel: string | null
   // The exchange on the item, in order: each answer the human sent that the agent reopened past (archived by done.ts), and each agent
-  // addition after it.
+  // addition after it. A re-ask (items.ts) empties it.
   thread: Turn[]
   // The agent's additions made while the item's answer is in its undo window. They follow that answer, which joins the thread when the
-  // window ends; a cancelled window gives them to the brief, or to the thread after a human turn (done.ts).
+  // window ends; a cancelled window gives them to the brief, or to the thread after a human turn (done.ts). A re-ask (items.ts) empties them.
   windowTurns: Turn[]
   // An update made while the item's answer is in its undo window, of the kind that reopens a sent item (items.ts): the item reopens when the
   // window ends, as it does for a window turn. It has no words, so it is no turn; a cancelled window drops it, and the update stays (done.ts).
   windowChanged: boolean
+  // How many times the agent has re-asked the item: an update that changes both its title and its detail, which starts its exchange over (items.ts). 0 when the item is filed, and for
+  // an item an older release stored (the normalizer, items.ts). The walk's guard reads it (done.ts), since a re-ask empties the thread the guard otherwise tells a changed item by, and it
+  // is part of the pane's whole-item comparison (sameContent, pane.ts).
+  reasks: number
 }
 
 // The whole list, in one value so a write checks it at once: the items, the number the next item takes, and the term the agent states for
