@@ -135,6 +135,24 @@ from the repository root.
   beside the earlier one as `0003-2.json`, then `0003-3.json`, and so on, so no
   log overwrites another. `/clear` starts a new transcript and resets the
   reviewer’s memory.
+- **See why no review went out.** With the plugin’s `log` option on, Auditor
+  also appends to `~/.claude/auditor/<session id>/events.jsonl`, one JSON
+  object per line, so a session that stops reviewing leaves the sequence that
+  led there. A line is written each time Auditor dispatches a review and each
+  time the condition holding the next one changes (the conditions
+  `/auditor state` names); an attempt that finds the same condition writes
+  nothing, and the next line counts it. An `attempt` line has the time (`at`),
+  the dispatch count (`dispatches`), the verdict (`kind` is `dispatch` or the
+  condition holding the review, with the open review’s number or the held
+  notes’ count where there is one), the number of the review it dispatched
+  (`review`, null when it held one) and the attempts since the line before
+  (`attempts`). A review that fails adds a `failed` line with its review number
+  and reason; a dispatch that throws before it has a review to fail adds an
+  `error` line with the error message. A reason or message keeps its first 300
+  characters and says how many it cut, and no line holds any of the
+  transcript. Past 256 KB (262,144 bytes) the file is rewritten with its newer
+  half, cut at a line boundary so no line is kept in part. With `log` off no
+  events file is written.
 - **Choose the reviewer’s model.** Run `/auditor model` to list the choices and
   `/auditor model <name>` to set one. The choices are `haiku`, `sonnet`,
   `opus`, and `fable`, plus the model ids `/model` lists, narrowed by your
