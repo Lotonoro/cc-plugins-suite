@@ -5743,10 +5743,10 @@ describe('the /auditor command', () => {
   // The answer's first line: the label the footer draws. The popup's rows follow it (see the cost tests).
   const label = async ($: any, args = ''): Promise<string | undefined> => (await run($, args))?.split('\n')[0]
 
-  test('the command is registered as immediate, with an on, off, memory or model argument hint', ON, async ($, on) => {
+  test('the command is registered as immediate, with an on, off, memory, state or model argument hint', ON, async ($, on) => {
     const seen = engine(on)
     await $.session.start({ cwd: '/', surface: null, isInteractive: true })
-    expect(seen.commands.find(c => c.name === 'auditor')).toMatchObject({ name: 'auditor', immediate: true, argumentHint: '[on|off|memory|model [name]]' })
+    expect(seen.commands.find(c => c.name === 'auditor')).toMatchObject({ name: 'auditor', immediate: true, argumentHint: '[on|off|memory|state|model [name]]' })
   })
 
   test('bare, the command says whether the reviewer is on, as the footer button does', ON, async ($, on) => {
@@ -5792,9 +5792,11 @@ describe('the /auditor command', () => {
     expect(await label($)).toBe('auditor off')
   })
 
-  test('an argument that is none of on, off, memory and model is refused with its usage, and changes nothing', ON, async ($, on) => {
+  test('an argument that is none of on, off, memory, state and model is refused with its usage, which names state, and changes nothing', ON, async ($, on) => {
     engine(on)
-    expect(await run($, 'bogus')).toBe('Usage: /auditor [on|off|memory|model [name]]')
+    expect(await run($, 'bogus')).toBe('Usage: /auditor [on|off|memory|state|model [name]]')
+    expect(await run($, 'state bogus')).toBe('Usage: /auditor [on|off|memory|state|model [name]]')
+    expect(await run($, 'statefoo')).toBe('Usage: /auditor [on|off|memory|state|model [name]]')
     expect(await label($)).toBe('auditor on')
   })
 
@@ -5805,6 +5807,140 @@ describe('the /auditor command', () => {
     expect(await label($)).toBe('auditor failing')
     expect(await label($, 'off')).toBe('auditor off')
     expect(await label($, 'on')).toBe('auditor on')
+  })
+})
+
+describe('/auditor state', () => {
+  const state = async ($: any, args = 'state'): Promise<string> => (await $.command.run({ command: 'auditor', args })).text
+  const lines = async ($: any, args = 'state'): Promise<string[]> => (await state($, args)).split('\n')
+  // The user's Esc on a turn the worker had started.
+  const aborted = ($: any) => $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' } as any)
+  // 14:32 on a day of November, built from local parts so the test holds in any time zone.
+  const AT = new Date(2026, 10, 9, 14, 32).getTime()
+  const ONE_ENTRY = { record: { blocks: ['[1] USER: fix the parser\n\n'] } }
+
+  test('a conversation just begun prints nothing recorded as what holds the gate, then every field', ON, async ($, on) => {
+    engine(on)
+    expect(await state($)).toBe(
+      [
+        'gate: holds: nothing recorded',
+        'off: no',
+        'open review: none',
+        'record entries: 0',
+        'interrupt mark: no',
+        'held notes: 0',
+        'failing: no',
+        'turn start: none',
+        'mid-turn: no',
+        'dispatches: 0',
+        'epoch: 0',
+        'last completed review: none',
+        'session: s1',
+      ].join('\n'),
+    )
+  })
+
+  test('a review open is what holds the gate: its number is the verdict, and its number and age are its field, beside the dispatch count', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await drained()
+    seen.clock = seen.conversation.review.dispatchedAt + 5 * 60_000 + 3
+    const printed = await lines($)
+    expect(printed[0]).toBe('gate: holds: review 1 open')
+    expect(printed).toContain('open review: 1, 5 min old')
+    expect(printed).toContain('dispatches: 1')
+  })
+
+  test('off, it still prints, with off as what holds the gate and the epoch the switch moved', ON, async ($, on) => {
+    engine(on)
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.command.run({ command: 'auditor', args: 'off' } as any)
+    const printed = await lines($)
+    expect(printed[0]).toBe('gate: holds: off')
+    expect(printed).toContain('off: yes')
+    expect(printed).toContain('epoch: 1')
+  })
+
+  test('after a failed review it prints failing and its cause as what holds the gate outside a turn the user\'s own prompt started, and the next turn end dispatches nothing; the user\'s own prompt makes it dispatch, and the next turn end does', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    let printed = await lines($)
+    expect(printed[0]).toBe("gate: holds: failing outside a turn the user's own prompt started")
+    expect(printed).toContain('failing: yes, cause no answer')
+    expect(printed).toContain('turn start: none')
+    await workerTurn($, 'More.')
+    expect(seen.spawns.length).toBe(1)
+    await $.prompt.submit(COMPOSER('go on'))
+    printed = await lines($)
+    expect(printed[0]).toBe('gate: dispatch')
+    expect(printed).toContain('failing: yes, cause no answer')
+    expect(printed).toContain('turn start: user')
+    expect(printed).toContain('mid-turn: yes')
+    await $.classic.Stop(stop)
+    expect(seen.spawns.length).toBe(2)
+  })
+
+  test('held notes are what holds the gate, with their count in the verdict and in their field', ON, async ($, on) => {
+    engine(on, { stateSeed: { ...ONE_ENTRY, pendingNotes: [{ number: 1, text: 'a' }, { number: 2, text: 'b' }] } })
+    const printed = await lines($)
+    expect(printed[0]).toBe('gate: holds: 2 held notes')
+    expect(printed).toContain('held notes: 2')
+    expect(printed).toContain('record entries: 1')
+  })
+
+  test('after the user stops a turn it prints the interrupt mark as what holds the gate, and the user\'s next prompt lifts it', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('first'))
+    await step($, 'working')
+    await aborted($)
+    let printed = await lines($)
+    expect(printed[0]).toBe('gate: holds: interrupt mark')
+    expect(printed).toContain('interrupt mark: yes')
+    expect(printed).toContain('record entries: 3')
+    expect(seen.spawns.length).toBe(0)
+    await $.prompt.submit(COMPOSER('second'))
+    printed = await lines($)
+    expect(printed[0]).toBe('gate: dispatch')
+    expect(printed).toContain('interrupt mark: no')
+    await $.classic.Stop(stop)
+    expect(seen.spawns.length).toBe(1)
+  })
+
+  test('it prints the last completed review\'s date and time, and the session id', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { ...ONE_ENTRY, last: { at: AT, note: true } } })
+    seen.session = 'ae9e0eed'
+    const printed = await lines($)
+    expect(printed).toContain('last completed review: 2026-11-09 14:32')
+    expect(printed).toContain('session: ae9e0eed')
+  })
+
+  test('it changes nothing: the conversation is as it was, and no conversation, store or file write is made', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await drained()
+    const before = structuredClone(seen.conversation)
+    const [attempts, stored, files] = [seen.stateWriteAttempts, seen.storeWrites.length, seen.writes.length]
+    await state($)
+    await state($, 'STATE')
+    expect(seen.conversation).toEqual(before)
+    expect(seen.stateWriteAttempts).toBe(attempts)
+    expect(seen.storeWrites.length).toBe(stored)
+    expect(seen.writes.length).toBe(files)
+  })
+
+  test('the argument is read whatever its case or spacing', ON, async ($, on) => {
+    engine(on)
+    expect(await state($, ' STATE ')).toBe(await state($))
+  })
+
+  test('a clock that cannot be read leaves the open review\'s age unread and is recorded, and the rest still prints', ON, async ($, on) => {
+    const seen = engine(on, { clockFails: true, stateSeed: { ...ONE_ENTRY, review: { number: 3, record: [], dispatchedAt: 1000, nothingWakes: false } } })
+    const printed = await lines($)
+    expect(printed[0]).toBe('gate: holds: review 3 open')
+    expect(printed).toContain('open review: 3, age unread')
+    expect(printed).toContain('session: s1')
+    expect(debugLines(seen, 'state clock read failed').length).toBe(1)
   })
 })
 
@@ -7881,7 +8017,7 @@ describe('the auditor\'s cost', () => {
     test('the usage line names the model argument, the memory print is unchanged, and the description names the cost', ON, async ($, on) => {
       const seen = engine(on)
       await $.session.start({ cwd: '/', surface: null, isInteractive: true })
-      expect(await run($, 'bogus')).toBe('Usage: /auditor [on|off|memory|model [name]]')
+      expect(await run($, 'bogus')).toBe('Usage: /auditor [on|off|memory|state|model [name]]')
       expect(await run($, 'memory')).toBe(printMemory([]))
       expect(seen.commands.find(c => c.name === 'auditor').description).toMatch(/cost/)
     })
@@ -11040,10 +11176,10 @@ describe('the reviewer model each conversation chooses', () => {
       const seen = engine(on)
       await started($)
       const registered = seen.commands.find(c => c.name === 'auditor')
-      expect(registered.argumentHint).toBe('[on|off|memory|model [name]]')
+      expect(registered.argumentHint).toBe('[on|off|memory|state|model [name]]')
       expect(registered.description).toContain('model')
-      expect(await run($, 'modelfoo')).toBe('Usage: /auditor [on|off|memory|model [name]]')
-      expect(await run($, 'on model')).toBe('Usage: /auditor [on|off|memory|model [name]]')
+      expect(await run($, 'modelfoo')).toBe('Usage: /auditor [on|off|memory|state|model [name]]')
+      expect(await run($, 'on model')).toBe('Usage: /auditor [on|off|memory|state|model [name]]')
     })
   })
 
