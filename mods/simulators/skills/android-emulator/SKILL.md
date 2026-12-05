@@ -288,7 +288,8 @@ delivers a tone was not measured.
   app and test APKs (`assembleDebug assembleDebugAndroidTest`), then run `test-run.sh`, which starts
   the emulator as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options
   you give after the component, asks the emulator to end by its console, stops its adb server on
-  every exit, a failed step's included, and exits with the instrumentation's status.
+  every exit, a failed step's included, and exits 0 only when the instrumentation's result is OK for at least one test.
+  `am instrument -w` exits 0 when a test fails, so its status alone is no result.
   `test-run.sh` grants the app under test its microphone when the app requests it, after the install
   and before the instrumentation, as a drive does (§ Audio-file tests). A grant the device refuses
   stops the run there. Run it as loop step 2 runs the startup, the reruns included, when the suite
