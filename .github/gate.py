@@ -1,4 +1,4 @@
-"""The CI gate: what every pull request to main must pass.
+"""The CI gate: what every pull request must pass, whichever branch it targets.
 
     python3 .github/gate.py
 

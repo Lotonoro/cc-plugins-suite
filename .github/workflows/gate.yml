@@ -1,9 +1,9 @@
-# The gate every pull request to main must pass. Its steps are in .github/gate.py.
+# The gate every pull request must pass, whichever branch it targets: a pull request stacked on
+# another branch is checked too. Its steps are in .github/gate.py.
 name: gate
 
 on:
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
@@ -28,7 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The gate compares each listed mod's check with the pull request's base, so it needs the
-          # base branch and the history that joins it to the merge commit. It fetches nothing itself.
+          # base branch and the history that joins it to the merge commit. It fetches nothing
+          # itself.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
