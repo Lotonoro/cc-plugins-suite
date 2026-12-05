@@ -44,11 +44,13 @@ request removes the mod from the marketplace. A base with no marketplace, or one
 used (the run says so), holds an entry to its directory's check alone. The base is the merge base
 of HEAD and `origin/<GITHUB_BASE_REF>`: a pull request run names its target branch in that
 variable, and the workflow's checkout fetches the branch with its history (`fetch-depth: 0`), so a
-run that cannot find its base fails. The merge base, not the branch's tip, keeps a check the
-branch gained after the pull request was cut from being taken for one the pull request removed;
-for the merge commit a pull request run checks out, it is the base's tip as that commit was made,
-even when the base has moved on since. A local run has no such variable and compares with
-`origin/main`; when that does not exist it says so and compares nothing.
+run that cannot find its base fails. The workflow runs the gate again when a pull request's base is
+edited, so a pull request retargeted from the branch it was stacked on to `main` is judged against
+its new base. The merge base, not the branch's tip, keeps a check the branch gained after the pull
+request was cut from being taken for one the pull request removed; for the merge commit a pull
+request run checks out, it is the base's tip as that commit was made, even when the base has moved
+on since. A local run has no such variable and compares with `origin/main`; when that does not
+exist it says so and compares nothing.
 
 No step has a timeout of its own. The workflow's `timeout-minutes` bounds the run, and the last
 `::group::` line of the log names the step that was running.

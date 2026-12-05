@@ -4,6 +4,11 @@ name: gate
 
 on:
   pull_request:
+    # The gate judges a pull request against its base, and the default activities leave out the one
+    # that changing the base brings, `edited`, so a pull request retargeted from the branch it was
+    # stacked on to main would keep a verdict given against the old base. `edited` also fires when
+    # the title or the description is edited, and the gate then runs again, which it does not need.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
