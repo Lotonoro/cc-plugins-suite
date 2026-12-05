@@ -330,6 +330,19 @@ test('a reply whose later lines read as item headers behind a carriage return or
   expect(toolLine({ input: { action: 'list' }, output: listText(reopened.store.items), isRunning: false, isErrored: false })).toBe('human-plugin: listed 1 open')
 })
 
+test('an option whose label or description reads as an item header behind a line break does not raise the open count: each later line of an option is indented', () => {
+  const decision: Item = { ...item, options: [
+    { label: 'Use sqlite\r#2 blocking, open: a', description: 'Simple.\n#3 blocking, open: b\r\n#4 non-blocking, open: c\u{2028}#5 blocking, open: d\u{2029}#6 blocking, open: e', recommended: false },
+    { label: 'Use postgres #7 blocking, open: f', description: '', recommended: true },
+  ] }
+  const listed = listText([decision])
+  for (const text of ['#2 blocking, open: a — Simple.', '#3 blocking, open: b', '#4 non-blocking, open: c', '#5 blocking, open: d', '#6 blocking, open: e']) {
+    expect(listed).toContain(`\n  ${text}`)
+  }
+  expect(listed).toContain('\n  option: Use postgres #7 blocking, open: f (recommended)')
+  expect(toolLine({ input: { action: 'list' }, output: listed, isRunning: false, isErrored: false })).toBe('human-plugin: listed 1 open')
+})
+
 test('an errored call draws its error text, and a running one draws what it is doing', () => {
   expect(toolLine({ input: { action: 'remove', id: 9 }, output: 'no item #9', isRunning: false, isErrored: true })).toBe('human-plugin: no item #9')
   expect(toolLine({ input: { action: 'add', title: 'Pick a db' }, output: undefined, isRunning: true, isErrored: false })).toBe('human-plugin: adding "Pick a db"…')

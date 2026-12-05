@@ -1,6 +1,6 @@
 import type { Item, ItemOption, ItemState, Selection, Store, Turn } from '../types'
 import { displayColumns } from './columns'
-import { answered, archive, cancelWindow, labelOf, reopen, turnsOf, withSection } from './done'
+import { answered, archive, cancelWindow, labelOf, optionText, orderedOptions, reopen, turnsOf, withSection } from './done'
 
 export const PLUGIN = 'human-plugin'
 export const TOOL = 'mcp__human-plugin__human_items'
@@ -430,6 +430,9 @@ const entryLines = (text: string): string[] => {
   return [first, ...rest.map(line => `  ${line}`)]
 }
 
+// An option as `list` prints it under its item's header: its text (done.ts), then its description when it has one.
+const optionLine = (option: ItemOption): string => `  option: ${optionText(option)}${option.description.trim() === '' ? '' : ` — ${option.description}`}`
+
 export const listText = (items: readonly Item[]): string => {
   if (items.length === 0) return 'no items'
   return items
@@ -437,8 +440,10 @@ export const listText = (items: readonly Item[]): string => {
       const detail = it.detail === '' ? '' : ` - ${it.detail}`
       const note = it.note === null ? '' : ` (note: ${it.note})`
       const header = `#${it.id} ${it.blocking ? 'blocking' : 'non-blocking'}, ${it.state}: ${it.title}${detail}${note}`
-      // Each turn is labelled with who spoke, and its lines are indented as the header's later lines are.
-      return [...entryLines(header), ...turnsOf(it).flatMap(turn => entryLines(`  ${labelOf(turn)}: ${turn.words}`))].join('\n')
+      // After the header come the options, in the pane's order, then the turns, each labelled with who spoke. The lines of each entry after its first are indented as the
+      // header's later lines are.
+      const entries = [header, ...orderedOptions(it).map(optionLine), ...turnsOf(it).map(turn => `  ${labelOf(turn)}: ${turn.words}`)]
+      return entries.flatMap(entry => entryLines(entry)).join('\n')
     })
     .join('\n')
 }

@@ -774,7 +774,7 @@ test('a reply typed into the terminal pane is sent through the undo window, and 
   await ui.input({ key: 'reply-1', text: 'Use sqlite' })
   await clock.advance(5000)
   expect(sent).toEqual([
-    '#1 is done: Pick a db\nThe human replied on #1: Use sqlite\nIf that reply settles the ask, act on it, then remove the item; if you need more from the human, or they asked you something, append what you have to say to #1; the item is then open for their next reply. Your own follow-up work never stays on the list.',
+    '#1 is done: Pick a db\nThe human replied on #1: Use sqlite\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #1. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
   ])
 })
 
