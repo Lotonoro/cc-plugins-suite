@@ -21,8 +21,11 @@ from support import Result, run
 
 GATE = Path(__file__).resolve().parents[1] / "gate.py"
 
-# Appends its arguments to $FAKE_CLAUDE_LOG, and exits 1 when they hold $FAKE_CLAUDE_FAIL.
-FAKE_CLAUDE = """\
+FAKE_VERSION = "9.9.9 (fake claude)"
+
+# Appends its arguments to $FAKE_CLAUDE_LOG, exits 1 when they hold $FAKE_CLAUDE_FAIL, and prints
+# a version when asked for one.
+FAKE_CLAUDE = f"""\
 #!/usr/bin/env python3
 import json
 import os
@@ -34,7 +37,13 @@ failing = os.environ.get("FAKE_CLAUDE_FAIL")
 if failing and failing in " ".join(sys.argv[1:]):
     print("the fake claude refuses: " + " ".join(sys.argv[1:]))
     sys.exit(1)
+if sys.argv[1:] == ["--version"]:
+    print({FAKE_VERSION!r})
 """
+
+# What the gate asks the CLI first, and the log lines that show it.
+VERSION_CALL = ["--version"]
+VERSION_GROUP = ["::group::claude --version", "::endgroup::"]
 
 # A check writes `check-ran` into its working directory, which shows where the gate ran it.
 PASSING_CHECK = "#!/usr/bin/env python3\nopen('check-ran', 'w').close()\n"
@@ -160,13 +169,42 @@ class GateTest(unittest.TestCase):
         self.assertEqual(
             self.claude_calls(),
             [
+                VERSION_CALL,
                 ["plugin", "validate", "."],
                 ["plugin", "validate", "mods/alpha"],
                 ["plugin", "test", "mods/alpha"],
             ],
         )
         self.assertTrue(self.check_ran("alpha"))
-        self.assertEqual(result.out.splitlines()[-1], "gate: all 5 steps passed")
+        self.assertEqual(result.out.splitlines()[-1], "gate: all 6 steps passed")
+
+    def test_the_gate_prints_the_cli_version_once_ahead_of_every_other_step(self) -> None:
+        self.mod("alpha", hooks=True, check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        self.assertEqual(self.claude_calls()[0], VERSION_CALL)
+        self.assertEqual(self.claude_calls().count(VERSION_CALL), 1)
+        self.assertEqual(result.out.count(FAKE_VERSION), 1)
+        lines = result.out.split("\n")
+        first = lines.index("::group::claude --version")
+        self.assertEqual(
+            lines[first : first + 4],
+            ["::group::claude --version", "$ claude --version", FAKE_VERSION, "::endgroup::"],
+        )
+        self.assertEqual(command_lines(result.out)[:2], VERSION_GROUP)
+
+    def test_a_cli_that_cannot_print_its_version_fails_the_gate_and_the_other_steps_still_run(
+        self,
+    ) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.env["FAKE_CLAUDE_FAIL"] = "--version"
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("FAILED claude --version: exit status 1", result.out)
+        self.assertIn(["plugin", "validate", "mods/alpha"], self.claude_calls())
+        self.assertTrue(self.check_ran("alpha"))
 
     def test_listed_mod_with_no_hooks_and_no_check_is_validated_only(self) -> None:
         self.mod("beta")
@@ -175,15 +213,15 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result.code, 0, result.out)
         self.assertEqual(
             self.claude_calls(),
-            [["plugin", "validate", "."], ["plugin", "validate", "mods/beta"]],
+            [VERSION_CALL, ["plugin", "validate", "."], ["plugin", "validate", "mods/beta"]],
         )
-        self.assertEqual(result.out.splitlines()[-1], "gate: all 3 steps passed")
+        self.assertEqual(result.out.splitlines()[-1], "gate: all 4 steps passed")
 
     def test_unlisted_mod_runs_its_check_and_is_neither_validated_nor_tested(self) -> None:
         self.mod("gamma", hooks=True, check=PASSING_CHECK)
         result = self.gate()
         self.assertEqual(result.code, 0, result.out)
-        self.assertEqual(self.claude_calls(), [["plugin", "validate", "."]])
+        self.assertEqual(self.claude_calls(), [VERSION_CALL, ["plugin", "validate", "."]])
         self.assertTrue(self.check_ran("gamma"))
 
     def test_check_runs_from_the_mods_directory(self) -> None:
@@ -201,6 +239,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(
             self.claude_calls(),
             [
+                VERSION_CALL,
                 ["plugin", "validate", "."],
                 ["plugin", "validate", "mods/alpha"],
                 ["plugin", "validate", "mods/beta"],
@@ -214,7 +253,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result.code, 1)
         self.assertIn("FAILED mods/alpha: check: exit status 1", result.out)
         self.assertIn("the mod suite failed", result.out)
-        self.assertIn("gate: 1 of 4 steps failed", result.out)
+        self.assertIn("gate: 1 of 5 steps failed", result.out)
 
     def test_failing_check_fails_the_gate_naming_an_unlisted_mod(self) -> None:
         self.mod("gamma", check=FAILING_CHECK)
@@ -247,7 +286,7 @@ class GateTest(unittest.TestCase):
         self.assertIn("FAILED mods/alpha: check: removed", result.out)
         self.assertIn("remove the mod from the marketplace", result.out)
         self.assertIn(f"{base}, the merge base of HEAD and origin/main", result.out)
-        self.assertIn("gate: 1 of 4 steps failed", result.out)
+        self.assertIn("gate: 1 of 5 steps failed", result.out)
         self.assertFalse(self.check_ran("alpha"))
 
     def test_a_check_the_pull_request_renames_fails_the_gate_naming_the_mod(self) -> None:
@@ -292,7 +331,7 @@ class GateTest(unittest.TestCase):
         self.pull_request()
         result = self.gate()
         self.assertEqual(result.code, 0, result.out)
-        self.assertEqual(result.out.splitlines()[-1], "gate: all 3 steps passed")
+        self.assertEqual(result.out.splitlines()[-1], "gate: all 4 steps passed")
 
     def test_a_pull_request_that_also_removes_the_mod_from_the_marketplace_may_remove_its_check(
         self,
@@ -445,7 +484,7 @@ class GateTest(unittest.TestCase):
         self.assertIn(["plugin", "validate", "mods/beta"], self.claude_calls())
         self.assertTrue(self.check_ran("alpha"))
         self.assertTrue(self.check_ran("beta"))
-        self.assertIn("gate: 1 of 6 steps failed", result.out)
+        self.assertIn("gate: 1 of 7 steps failed", result.out)
 
     def test_failed_test_fails_the_gate_naming_the_mod(self) -> None:
         self.mod("alpha", hooks=True)
@@ -527,7 +566,7 @@ class GateTest(unittest.TestCase):
         self.add("mods/alpha/scratch.md", f"{LEAK}\n", track=False)
         result = self.gate()
         self.assertEqual(result.code, 0, result.out)
-        self.assertEqual(result.out.splitlines()[-1], "gate: all 3 steps passed")
+        self.assertEqual(result.out.splitlines()[-1], "gate: all 4 steps passed")
 
     def test_no_file_to_leak_check_fails_the_gate(self) -> None:
         self.git("rm", "--quiet", "--force", "--cached", "README.md")
@@ -562,6 +601,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(
             command_lines(result.out),
             [
+                *VERSION_GROUP,
                 "::group::marketplace: claude plugin validate .",
                 "::endgroup::",
                 f"::group::{mod}: claude plugin validate {mod}",
@@ -590,6 +630,7 @@ class GateTest(unittest.TestCase):
             command_lines(result.out),
             [
                 f"::error::marketplace: {why}",
+                *VERSION_GROUP,
                 "::group::marketplace: claude plugin validate .",
                 "::endgroup::",
                 "::group::leak check",
@@ -615,6 +656,7 @@ class GateTest(unittest.TestCase):
             [
                 f"::error::leak check: {first}",
                 f"::error::leak check: {second}",
+                *VERSION_GROUP,
                 "::group::marketplace: claude plugin validate .",
                 "::endgroup::",
                 "::group::mods/alpha: claude plugin validate mods/alpha",
@@ -629,7 +671,7 @@ class GateTest(unittest.TestCase):
         self.assertIn(f"mods/alpha/notes.md:1:see {LEAK}", lines)
         self.assertIn(f"FAILED leak check: {first}", lines)
         self.assertIn(f"FAILED leak check: {second}", lines)
-        self.assertIn("gate: 3 of 5 steps failed", lines)
+        self.assertIn("gate: 3 of 6 steps failed", lines)
         self.assertNotIn("\r", result.out)
 
     def test_a_tracked_path_with_a_line_end_outside_the_leak_checks_files_passes(self) -> None:
@@ -639,7 +681,7 @@ class GateTest(unittest.TestCase):
         self.add("mods/c\rd.md", "notes\n")
         result = self.gate()
         self.assertEqual(result.code, 0, result.out)
-        self.assertEqual(result.out.splitlines()[-1], "gate: all 3 steps passed")
+        self.assertEqual(result.out.splitlines()[-1], "gate: all 4 steps passed")
 
 
 if __name__ == "__main__":
