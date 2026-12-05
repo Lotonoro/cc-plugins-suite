@@ -40,8 +40,6 @@ from typing import Optional, Sequence
 
 import gate
 
-# The declarations every mod shares; the engine writes `claude-code-mcp` beside them.
-SHARED = ("claude-code", "claude-code-tools")
 PROMPT = "say ok"
 
 DEFAULT_TIMEOUT = 300
@@ -120,13 +118,13 @@ def load_in_engine(plugin_dir: Path, work: Path, timeout: int) -> None:
 
 def replace_types(written: Path, types: Path, version: str) -> None:
     """Puts the shared declarations the engine wrote where the repository keeps them."""
-    missing = [name for name in SHARED if not (written / name).is_dir()]
+    missing = [name for name in gate.SHARED_TYPES if not (written / name).is_dir()]
     if missing:
         raise Refused(f"the engine wrote no declarations for {', '.join(missing)} (logged in?)")
     try:
         types.mkdir(parents=True, exist_ok=True)
         (types / gate.VERSION_FILE).unlink(missing_ok=True)
-        for name in SHARED:
+        for name in gate.SHARED_TYPES:
             if (types / name).exists():
                 shutil.rmtree(types / name)
             shutil.copytree(written / name, types / name)

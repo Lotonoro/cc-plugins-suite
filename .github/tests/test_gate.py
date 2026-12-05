@@ -50,6 +50,11 @@ PIN = "2.0.0"
 WORKFLOW = ".github/workflows/gate.yml"
 PLUGIN_TYPES = ".github/plugin-types"
 TYPES_VERSION = f"{PLUGIN_TYPES}/VERSION"
+DECLARATIONS = (
+    f"{PLUGIN_TYPES}/claude-code/index.d.ts",
+    f"{PLUGIN_TYPES}/claude-code-tools/index.d.ts",
+)
+SHARED_FILES = "VERSION, claude-code/index.d.ts, claude-code-tools/index.d.ts"
 REFRESH = ".github/refresh_plugin_types.py"
 MARKETPLACE = ".claude-plugin/marketplace.json"
 
@@ -121,6 +126,8 @@ class GateTest(unittest.TestCase):
         self.marketplace([])
         self.add(WORKFLOW, f'env:\n  CLAUDE_CODE_VERSION: "{PIN}"\n')
         self.add(TYPES_VERSION, f"{PIN}\n")
+        for declaration in DECLARATIONS:
+            self.add(declaration, "// the engine's declarations\n")
 
     def git(self, *args: str) -> str:
         return scratch_git(self.root, self.env, *args)
@@ -795,10 +802,12 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result.code, 1, result.out)
         self.assertIn(f"FAILED plugin types: cannot read {TYPES_VERSION}", result.out)
         self.assertIn(f"refresh the types with {REFRESH}", result.out)
+        self.assertEqual(result.out.count("FAILED plugin types"), 1, "one failure, not two")
         (self.root / TYPES_VERSION).write_bytes(b"\xff\xfe\n")
         result = self.gate()
         self.assertEqual(result.code, 1, result.out)
         self.assertIn(f"FAILED plugin types: cannot read {TYPES_VERSION}", result.out)
+        self.assertEqual(result.out.count("FAILED plugin types"), 1, "one failure, not two")
         self.assertNotIn("Traceback", result.err)
 
     def test_a_workflow_that_does_not_pin_one_cli_version_fails_the_gate(self) -> None:
@@ -816,6 +825,74 @@ class GateTest(unittest.TestCase):
         result = self.gate()
         self.assertEqual(result.code, 1, result.out)
         self.assertIn(f"FAILED plugin types: cannot read {WORKFLOW}", result.out)
+
+    def test_a_missing_declaration_fails_the_gate_naming_it_and_the_other_steps_still_run(
+        self,
+    ) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit("the shared types")
+        for declaration in DECLARATIONS:
+            with self.subTest(declaration=declaration):
+                (self.root / "mods" / "alpha" / "check-ran").unlink(missing_ok=True)
+                self.git("rm", "--quiet", declaration)
+                result = self.gate()
+                self.assertEqual(result.code, 1, result.out)
+                why = f"{declaration} is missing; refresh the types with {REFRESH}"
+                self.assertIn(f"FAILED plugin types: {why}", result.out)
+                self.assertIn("gate: 1 of 6 steps failed", result.out)
+                self.assertTrue(self.check_ran("alpha"), "the other steps still run")
+                self.git("checkout", "--quiet", "HEAD", "--", declaration)
+
+    def test_two_missing_declarations_are_two_failures(self) -> None:
+        for declaration in DECLARATIONS:
+            self.git("rm", "--quiet", "--force", declaration)
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        for declaration in DECLARATIONS:
+            self.assertIn(f"FAILED plugin types: {declaration} is missing", result.out)
+        self.assertIn("gate: 2 of 5 steps failed", result.out)
+
+    def test_a_directory_where_a_declaration_belongs_is_a_missing_declaration(self) -> None:
+        declaration = DECLARATIONS[0]
+        self.git("rm", "--quiet", "--force", declaration)
+        (self.root / declaration).mkdir(parents=True)
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn(f"FAILED plugin types: {declaration} is missing", result.out)
+
+    def test_a_tracked_file_beside_the_shared_types_fails_the_gate_naming_it(self) -> None:
+        beside = (
+            f"{PLUGIN_TYPES}/claude-code-mcp/index.d.ts",  # what the engine writes for one machine
+            f"{PLUGIN_TYPES}/claude-code/extra.d.ts",
+            f"{PLUGIN_TYPES}/tsconfig.json",
+            f"{PLUGIN_TYPES}/notes.md",
+        )
+        for path in beside:
+            with self.subTest(path=path):
+                self.add(path, "// beside the shared types\n")
+                result = self.gate()
+                self.assertEqual(result.code, 1, result.out)
+                why = f"{path} is not one of the shared types' files ({SHARED_FILES}); remove it"
+                self.assertIn(f"FAILED plugin types: {why}", result.out)
+                self.assertIn("gate: 1 of 4 steps failed", result.out)
+                self.git("rm", "--quiet", "--force", path)
+
+    def test_an_untracked_file_beside_the_shared_types_does_not_fail_the_gate(self) -> None:
+        self.add(f"{PLUGIN_TYPES}/.DS_Store", "x", track=False)
+        self.add(f"{PLUGIN_TYPES}/claude-code-mcp/index.d.ts", "// one machine\n", track=False)
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+
+    def test_a_leak_in_the_shared_types_fails_the_gate_with_its_file_and_line(self) -> None:
+        for declaration in DECLARATIONS:
+            with self.subTest(declaration=declaration):
+                self.add(declaration, f"// fine\n// {LEAK}\n")
+                result = self.gate()
+                self.assertEqual(result.code, 1, result.out)
+                self.assertIn(f"{declaration}:2:// {LEAK}", result.out)
+                self.assertIn("FAILED leak check: exit status 1", result.out)
+                self.add(declaration, "// fine\n")
 
     def test_failed_validate_fails_the_gate_naming_the_mod_and_the_other_steps_still_run(
         self,
@@ -911,6 +988,9 @@ class GateTest(unittest.TestCase):
         self.marketplace(["alpha"])
         self.add("docs/notes.md", f"{LEAK}\n")
         self.add("mods/stray.md", f"{LEAK}\n")
+        # The leak check's reach ends at the plugin types' directory, `plugin-types-old` is outside.
+        self.add(".github/notes.md", f"{LEAK}\n")
+        self.add(f"{PLUGIN_TYPES}-old/claude-code/index.d.ts", f"{LEAK}\n")
         self.add("mods/alpha/scratch.md", f"{LEAK}\n", track=False)
         result = self.gate()
         self.assertEqual(result.code, 0, result.out)
@@ -919,6 +999,8 @@ class GateTest(unittest.TestCase):
     def test_no_file_to_leak_check_fails_the_gate(self) -> None:
         self.git("rm", "--quiet", "--force", "--cached", "README.md")
         self.git("rm", "--quiet", "--force", "--cached", ".claude-plugin/marketplace.json")
+        for path in (TYPES_VERSION, *DECLARATIONS):
+            self.git("rm", "--quiet", "--force", "--cached", path)
         result = self.gate()
         self.assertEqual(result.code, 1)
         self.assertIn("FAILED leak check: exit status 2", result.out)
@@ -1015,7 +1097,7 @@ class GateTest(unittest.TestCase):
             ],
         )
         lines = result.out.split("\n")
-        self.assertIn("$ python3 leak_check.py -- 4 files", lines)
+        self.assertIn("$ python3 leak_check.py -- 7 files", lines)
         self.assertIn(f"mods/alpha/notes.md:1:see {LEAK}", lines)
         self.assertIn(f"FAILED leak check: {first}", lines)
         self.assertIn(f"FAILED leak check: {second}", lines)
