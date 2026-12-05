@@ -238,7 +238,6 @@ class HolderProcessTest(AttachProcessCase):
         super().setUp()
         self.xcrun.add(NAME, UDID, "Booted")
 
-    @ON_MACOS
     def test_an_attach_waits_for_the_holder_with_no_place_while_a_run_behind_it_goes_and_takes_the_device_when_it_ends(
         self,
     ) -> None:

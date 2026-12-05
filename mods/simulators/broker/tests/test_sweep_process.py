@@ -276,7 +276,6 @@ class SweepProcessCase(ClientCase):
 
 
 class KilledRunsCase(SweepProcessCase):
-    @ON_MACOS
     def test_a_run_whose_wrapper_and_command_are_killed_mid_run_leaves_its_device_until_the_next_client_call(self) -> None:
         run = self.run_that_made_a_device()
         wrapper = parent_of(run.command)
@@ -399,7 +398,6 @@ class HungListingCase(SweepProcessCase):
         stop_process(client)  # it waits for a slot that nothing frees
         return took
 
-    @ON_MACOS
     def test_a_run_takes_a_free_slot_on_its_first_attempt_and_its_command_runs_while_the_sweeps_listing_hangs(self) -> None:
         healthy = self.seconds_until_the_command_runs("healthy")  # the same run with a listing that does not hang
         wait_for_the_sweeps_of(self, self.root, within=30.0)
@@ -485,7 +483,6 @@ class SweepVerbProcessCase(SweepProcessCase):
         self.xcrun.release()
         wait_for_the_sweeps_of(self, self.root, within=30.0)
 
-    @ON_MACOS
     def test_with_xcrun_missing_the_command_runs_and_exits_with_its_own_status_and_the_log_says_why_nothing_was_deleted(self) -> None:
         _, name, udid = self.dead_simulator()
         ran = self.client("run", "--", "/bin/sh", "-c", "exit 5", env={"PATH": f"{self.ps.bin}:/usr/sbin:/sbin"})

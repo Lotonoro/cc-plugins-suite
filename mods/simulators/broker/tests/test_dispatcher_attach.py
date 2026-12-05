@@ -485,7 +485,6 @@ class ShutDownTest(AttachCase):
     def boots_by(self, source: str, *args: str) -> None:
         self.sims.boot_commands[NAME] = tuple(self.python(source, *args))
 
-    @ON_MACOS
     def test_the_command_runs_under_a_slot_and_when_it_exits_0_the_lease_is_made_and_the_lines_printed(self) -> None:
         self.boots_by(programs.LEAVE_A_MARK, "booted", self.mark)
         self.assertEqual(self.attach(), 0)

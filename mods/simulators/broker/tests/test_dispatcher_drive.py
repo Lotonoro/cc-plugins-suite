@@ -554,7 +554,6 @@ class RefusedStartTest(DriveVerbCase):
 
 
 class StartVerbTest(ConfiguredCase):
-    @ON_MACOS
     def test_a_command_that_exited_0_makes_the_lease_and_prints_the_device_the_directory_the_lease_and_the_deadline(self) -> None:
         self.assertEqual(self.start(), 0)
         (ticket,) = self.tickets()

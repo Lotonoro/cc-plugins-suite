@@ -95,7 +95,6 @@ class DriveProcessCase(SweepProcessCase):
 
 
 class StartProcessTest(DriveProcessCase):
-    @ON_MACOS
     def test_a_start_leaves_the_device_leased_with_the_lines_printed_and_no_sweep_takes_it(self) -> None:
         lines = self.started()
         self.assertEqual(list(lines), LINE_NAMES)

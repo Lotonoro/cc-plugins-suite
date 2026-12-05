@@ -1787,7 +1787,6 @@ class RunningCase(ClientCase):
         child = self.start(*self.python(programs.WAIT_FOR_RELEASE, self.path("command-pid"), self.path("release")))
         return child, self.read_pid("command-pid")
 
-    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_exit_status_is_the_commands_own(self) -> None:
         code, out, err = self.run_client(*self.python(programs.EXIT_WITH, "3"))
         self.assertEqual((code, out, err), (3, "", ""))
@@ -2600,7 +2599,6 @@ class DevicesCase(ClientCase):
             data: Dict[str, Any] = json.load(handle)
         return data
 
-    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_name_is_the_files_prefix_and_the_identifier_of_the_runs_ticket(self) -> None:
         got = self.report()["environment"]
         (record,) = os.listdir(os.path.join(self.state, protocol.TICKETS_DIRECTORY))

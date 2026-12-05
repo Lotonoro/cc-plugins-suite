@@ -156,7 +156,6 @@ class WrapperProcessTest(ClientCase):
 
     # The command's status.
 
-    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_wrapper_exits_with_the_commands_own_status(self) -> None:
         for status in (0, 1, 7, 42):
             with self.subTest(status=status):

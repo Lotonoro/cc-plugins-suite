@@ -292,7 +292,6 @@ class HandoffTest(unittest.TestCase):
     def handoff(self, parent: Optional[str] = None) -> Handoff:
         return Handoff(self.client_environment, Scratch(self.parent if parent is None else parent))
 
-    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_command_is_handed_the_device_name_the_prefix_the_ticket_and_its_directory(self) -> None:
         ticket = self.run_with(self.handoff()).ticket.record.id
         environment = self.reported()["environment"]
@@ -355,7 +354,6 @@ class HandoffTest(unittest.TestCase):
 
 
 class RunStatusTest(ClientCase):
-    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_run_exits_with_the_commands_status_and_prints_nothing_of_its_own(self) -> None:
         for status in (0, 7):
             with self.subTest(status=status):
@@ -572,7 +570,6 @@ class SignalsAndLimitTest(ClientCase):
     def test_a_hangup_ends_a_run_still_waiting(self) -> None:
         self.end_a_waiting_run_with(signal.SIGHUP)
 
-    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_signal_to_the_client_reaches_the_command_and_the_run_ends_with_its_status(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signal=sig.name):
