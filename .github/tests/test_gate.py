@@ -22,8 +22,9 @@ GATE = Path(__file__).resolve().parents[1] / "gate.py"
 
 FAKE_VERSION = "9.9.9 (fake claude)"
 
-# Appends its arguments to $FAKE_CLAUDE_LOG, exits 1 when they hold $FAKE_CLAUDE_FAIL, and prints
-# a version when asked for one.
+# Appends its arguments to $FAKE_CLAUDE_LOG, and the FLEA_PLUGIN_TYPES it was given, `null` when it
+# was given none, to $FAKE_CLAUDE_LOG.types; exits 1 when the arguments hold $FAKE_CLAUDE_FAIL, and
+# prints a version when asked for one.
 FAKE_CLAUDE = f"""\
 #!/usr/bin/env python3
 import json
@@ -32,6 +33,8 @@ import sys
 
 with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
+with open(os.environ["FAKE_CLAUDE_LOG"] + ".types", "a", encoding="utf-8") as seen:
+    seen.write(json.dumps(os.environ.get("FLEA_PLUGIN_TYPES")) + "\\n")
 failing = os.environ.get("FAKE_CLAUDE_FAIL")
 if failing and failing in " ".join(sys.argv[1:]):
     print("the fake claude refuses: " + " ".join(sys.argv[1:]))
@@ -70,6 +73,14 @@ SEES_TYPES_AND_TSC = (
     "with open('saw', 'w') as out:\n"
     "    out.write(os.environ.get('FLEA_PLUGIN_TYPES', '<unset>') + '\\n')\n"
     "    out.write((shutil.which('tsc') or '<none>') + '\\n')\n"
+)
+
+# A stand-in for the leak check, which the fake claude and the mods' checks cannot show: it writes
+# the `FLEA_PLUGIN_TYPES` it was given, `<unset>` for none, into the file $LEAK_CHECK_SAW names.
+RECORDING_LEAK_CHECK = (
+    "import os\n"
+    "with open(os.environ['LEAK_CHECK_SAW'], 'w') as out:\n"
+    "    out.write(os.environ.get('FLEA_PLUGIN_TYPES', '<unset>') + '\\n')\n"
 )
 
 LEAK = "/Users/someone/x"
@@ -121,6 +132,8 @@ class GateTest(unittest.TestCase):
         # The workflow runs these tests on a pull request, where the runner sets this; a scratch
         # run is a local one until a test says it is a pull request's.
         self.env.pop("GITHUB_BASE_REF", None)
+        # What a step sees of this is what the gate gave it, unless a test sets it as the caller.
+        self.env.pop("FLEA_PLUGIN_TYPES", None)
         self.git("init", "--quiet")
         self.add("README.md", "# scratch\n")
         self.marketplace([])
@@ -205,6 +218,13 @@ class GateTest(unittest.TestCase):
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def claude_saw_types(self) -> List[Optional[str]]:
+        """The FLEA_PLUGIN_TYPES each call of the fake claude had, None for a call with none."""
+        seen = Path(f"{self.log}.types")
+        if not seen.exists():
+            return []
+        return [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()]
 
     def check_ran(self, name: str) -> bool:
         return (self.root / "mods" / name / "check-ran").exists()
@@ -761,6 +781,29 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result.code, 0, result.out)
         path = self.saw("alpha")[0]
         self.assertEqual(Path(path).resolve(), (self.root / PLUGIN_TYPES).resolve())
+
+    def test_only_a_mods_check_is_given_the_path_of_the_shared_types(self) -> None:
+        # The gate runs from a copy that sits beside the stand-in for the leak check.
+        copy = self.scratch / "gate-copy"
+        copy.mkdir()
+        (copy / "gate.py").write_text(GATE.read_text(encoding="utf-8"), encoding="utf-8")
+        (copy / "leak_check.py").write_text(RECORDING_LEAK_CHECK, encoding="utf-8")
+        leak_saw = self.scratch / "leak-check-saw"
+        self.env["LEAK_CHECK_SAW"] = str(leak_saw)
+        self.mod("alpha", hooks=True, check=SEES_TYPES_AND_TSC)
+        self.mod("gamma", check=SEES_TYPES_AND_TSC)
+        self.marketplace(["alpha"])
+        result = run([sys.executable, str(copy / "gate.py")], cwd=self.root, env=self.env)
+        self.assertEqual(result.code, 0, result.out)
+        self.assertEqual(result.out.splitlines()[-1], "gate: all 7 steps passed")
+        calls = self.claude_calls()
+        self.assertEqual(len(calls), 4, calls)  # the version, the marketplace, validate and test
+        self.assertEqual(self.claude_saw_types(), [None, None, None, None])
+        self.assertEqual(leak_saw.read_text(encoding="utf-8"), "<unset>\n")
+        for name in ("alpha", "gamma"):
+            with self.subTest(mod=name):
+                path = self.saw(name)[0]
+                self.assertEqual(Path(path).resolve(), (self.root / PLUGIN_TYPES).resolve())
 
     def test_plugin_types_of_another_cli_version_fail_the_gate_and_the_other_steps_still_run(
         self,
