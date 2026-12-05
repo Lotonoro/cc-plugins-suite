@@ -10,7 +10,7 @@ permissions:
 
 env:
   # The CLI's own validate and test give the verdict, so a new release is a reviewed edit here.
-  CLAUDE_CODE_VERSION: "2.1.326"
+  CLAUDE_CODE_VERSION: "2.1.332"
   # The CLI must not update itself during the run and undo the pin.
   DISABLE_UPDATES: "1"
 
