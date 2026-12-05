@@ -16,7 +16,7 @@ import { backlogPane, band, pane, toolLine, type Handlers, type View } from './u
 import { bandDraws } from './layout'
 import { correctionText, newlyRestated, restatedIds } from './restatement'
 import { enter } from './deliver'
-import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, markRead, paneDocked, personClosed, pickBacklog, pickItem, seated, setDrawn, setDrawnTodo, shownSelection, showItem, syncPane } from './pane'
+import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, markRead, openItem, paneDocked, personClosed, pickBacklog, pickItem, seated, setDrawn, setDrawnTodo, shownSelection, showItem, syncPane } from './pane'
 import { endPushes, pushAnswer } from './push'
 import { pressAnswer, pressDone, pressReply, rearmWindows, stopTicker } from './windows'
 import { isRestoring, restored, resetRebuild, setForkedTranscript, startForkRestore, startRestore } from './rebuild'
@@ -150,7 +150,7 @@ const handlers = ($: EngineInterface, windowMs: number): Handlers => ({
   copy: (text, surface) => inBackground($, copyText($, text, surface)),
 })
 
-// The tool's answer. A blocking add, or an update that marks an open item blocking, plays a sound; the reply stays one short line.
+// The tool's answer. A blocking add, or an update that marks an open item blocking, plays a sound; the reply stays one line.
 // While the list is being rebuilt from a transcript the call waits for it, so it never numbers or changes items the rebuild has not filled in.
 const answer = async ($: EngineInterface, e: unknown) => {
   const parsed = parseInput(e)
@@ -489,11 +489,9 @@ export const wireHooks = (on: On, windowMs: number): void => {
     return next(e)
   })
 
-  // A close the mod hears. The mod's own close clears the flag itself, before the close is awaited (closePane), so only another's counts.
-  on('ui.close', ($, e, next) => {
-    personClosed(e.id, e.origin.kind)
-    return next(e)
-  })
+  // A close the mod hears. The mod's own close clears the flag itself, before the close is awaited (closePane), so only another's counts: it clears the flag, passes the close on to the hooks beneath, and asks for
+  // the band to draw again once they have settled, whatever they answered.
+  on('ui.close', ($, e, next) => personClosed($, e, () => next(e)))
 
   // The mod's tools draw their own rows: one line for the call, and the result row beneath a standalone call, which would
   // only repeat the reply, is drawn empty. Every other tool's rows pass through.
@@ -517,9 +515,15 @@ export const wireHooks = (on: On, windowMs: number): void => {
     setDrawnTodo(todo, name)
     if (!bandDraws(store.items.length, todo)) return next(e)
     // Read for the record it keeps (pane.ts, lastRead): the stored selection a press decides on after a reload with the pane open, before any press or move has set one. The band draws
-    // no row as the shown one, so it uses nothing the read returns.
+    // no row as the shown one, so it uses nothing the read returns; the read feeds the open mark instead, which the draw asks for after it (openItem: the item whose title press closes the pane).
     await shownSelection($)
-    const view: View = { maxRows: e.props.maxRows, now: await $.clock.now(), windowMs, claude: { items: todo, columns: e.props.bodyColumns, isDocked: paneDocked(e.surface), name } }
+    const view: View = {
+      maxRows: e.props.maxRows,
+      now: await $.clock.now(),
+      windowMs,
+      openItem: openItem(),
+      claude: { items: todo, columns: e.props.bodyColumns, isDocked: paneDocked(e.surface), name },
+    }
     return band($.ui.resolve(e), handlers($, windowMs), store, view)
   })
 

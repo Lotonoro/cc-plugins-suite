@@ -774,8 +774,37 @@ test('a reply typed into the terminal pane is sent through the undo window, and 
   await ui.input({ key: 'reply-1', text: 'Use sqlite' })
   await clock.advance(5000)
   expect(sent).toEqual([
-    '#1 is done: Pick a db\nThe human replied on #1: Use sqlite\nIf that reply settles the ask, act on it, then remove the item; if you need more from the human, or they asked you something, append what you have to say to #1; the item is then open for their next reply. Your own follow-up work never stays on the list.',
+    '#1 is done: Pick a db\nThe human replied on #1: Use sqlite\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #1. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
   ])
+})
+
+// The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
+const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
+
+test('after a reply to a decision is sent, the agent\'s reframing append is answered with the buttons it left and the way to re-ask, a second append with none; the update that re-asks with four options redraws the pane and /todo with them, and the append after it is told nothing', async ($, on) => {
+  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db', detail: 'Which store?', options: [{ label: 'Use sqlite' }, { label: 'Use postgres', recommended: true }] })
+  const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: { title: 'Items for you', isFocused: true, bodyColumns: 80, placement: 'inline', scroll: { offset: 0, bodyRows: 20 }, view: {} } })
+  const buttons = async () => elementsOf((await pane.drawn()) as El, 'Button').filter(button => button.props?.key?.startsWith('answer-')).map(button => button.props?.label)
+  const append = async (text: string) => (await $.tool.call({ tool: TOOL, action: 'append', id: 1, text })).result
+  expect(await buttons()).toEqual(['[Use postgres (recommended)]', '[Use sqlite]'])
+  await pane.input({ key: 'reply-1', text: 'What about scale?' })
+  await clock.advance(5000)
+  expect(await append('Scale changes the question. Pick one: 1. Sharded 2. Replicated 3. Managed 4. Keep sqlite')).toBe(
+    `appended to #1 (its buttons are still [Use postgres (recommended)] [Use sqlite]. ${REASK})`,
+  )
+  // The pane still draws the old buttons, which the note named: only an update replaces them.
+  expect(await buttons()).toEqual(['[Use postgres (recommended)]', '[Use sqlite]'])
+  expect(await append('Say which you prefer.')).toBe('appended to #1')
+  const four = [{ label: 'Sharded' }, { label: 'Replicated', recommended: true }, { label: 'Managed' }, { label: 'Keep sqlite' }]
+  expect((await $.tool.call({ tool: TOOL, action: 'update', id: 1, title: 'Pick a store at scale', options: four })).result).toBe('updated #1')
+  expect(await buttons()).toEqual(['[Replicated (recommended)]', '[Sharded]', '[Managed]', '[Keep sqlite]'])
+  const printed = await $.command.run({ command: 'todo', args: '1', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(printed.text).toContain('  options:\n  1. Replicated (recommended)\n  2. Sharded\n  3. Managed\n  4. Keep sqlite\n')
+  expect(await append('Replicated it is.')).toBe('appended to #1')
 })
 
 // The restatement check reads the closing reply alone, and never sees the Claude list's writes. The write carries an open human item's topic
@@ -1683,4 +1712,46 @@ test('a press on the title of an unread item, with the pane shut, reads that ite
   const after = JSON.stringify(await ui.drawn())
   expect(after).toContain('• #2')
   expect(after).not.toContain('• #1')
+})
+
+// The band's rows that draw the open mark, `▸` in the suggestion colour, as the terminal's table has them.
+const markedRowIds = (tree: unknown): number[] =>
+  elementsOf(tree as El, 'Box')
+    .filter(box => String(box.props?.key).startsWith('item-') && elementsOf(box, 'Text').some(text => text.props?.color === 'suggestion' && shownOf(text) === '▸'))
+    .map(box => Number(String(box.props?.key).slice('item-'.length)))
+
+test('the band marks the row whose title press closes the pane as the pane opens, switches and closes, with no redraw but the ones the mod asks for; a close a hook beneath refuses or keeps open leaves the mark where it was', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const shown = paneRecord(on)
+  // What the engine beneath the mod does with its close: drops the pane, or another plugin's hook refuses it or answers for it and leaves it open.
+  let closing: 'drop' | 'refuse' | 'keep' = 'drop'
+  on('ui.close', (_$, e) => {
+    if (closing === 'refuse') return { deny: 'kept open by another plugin' }
+    if (closing === 'drop') shown.delete(e.id)
+    return { value: undefined }
+  })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a cache' })
+  const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  expect(markedRowIds(await band.drawn())).toEqual([])
+  await band.press({ key: 'title-2' })
+  expect(markedRowIds(await band.drawn())).toEqual([2])
+  await band.press({ key: 'title-1' })
+  expect(markedRowIds(await band.drawn())).toEqual([1])
+  await band.press({ key: 'title-1' })
+  expect(markedRowIds(await band.drawn())).toEqual([])
+  expect(shown.size).toBe(0)
+  // A press on the open item's title asks to close the pane, and a hook beneath refuses it or answers for it and leaves it open: the pane is still open, and so is the mark.
+  for (const answer of ['refuse', 'keep'] as const) {
+    await band.press({ key: 'title-2' })
+    expect(markedRowIds(await band.drawn()), answer).toEqual([2])
+    closing = answer
+    await band.press({ key: 'title-2' })
+    expect(shown.size, answer).toBe(1)
+    expect(markedRowIds(await band.drawn()), answer).toEqual([2])
+    closing = 'drop'
+    await band.press({ key: 'title-2' })
+    expect(markedRowIds(await band.drawn()), answer).toEqual([])
+  }
 })

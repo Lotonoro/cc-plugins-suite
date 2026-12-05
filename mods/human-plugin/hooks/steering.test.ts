@@ -3,6 +3,9 @@ import { STEERING, TODO_SPEC, TOOL_NAME, TOOL_SPEC } from './steering'
 import { TOOL } from './items'
 import { ETA_MAX, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL } from './todo'
 
+// The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
+const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
+
 test('the steering section is a session section that names the tool and its rules', () => {
   expect(STEERING.id).toBe('human-plugin:steering')
   expect(STEERING.scope).toBe('session')
@@ -41,19 +44,39 @@ test('the tool description says which of the two a question is for, and that a q
 })
 
 test('the tool description and schema name append, the action that adds to a brief and, once the human has answered, to the thread', () => {
-  expect(TOOL_SPEC.description).toContain("append adds text to an item: a section at the end of its detail until the human has answered it, then a turn in its thread after theirs, and a reply's notice says whether to append or remove.")
-  expect(TOOL_SPEC.description).toContain('list returns every item with its state and thread')
+  expect(TOOL_SPEC.description).toContain("append adds text to an item: a section at the end of its detail until the human has answered it, then a turn in its thread after theirs, and a reply's notice says whether to append, update or remove.")
+  expect(TOOL_SPEC.description).toContain('list returns every item with its state, its options and its thread, and is the only action that returns the list.')
   expect(TOOL_SPEC.inputSchema.properties.text.type).toBe('string')
   expect(TOOL_SPEC.inputSchema.properties.text.description).toBe('What append adds: a section at the end of the detail, or a turn in the thread once the human has answered.')
 })
 
-test('the steering line says append goes to the brief until the human answers and to the thread after, and points at the reply notice', () => {
-  expect(STEERING.text).toContain("- Use append to add to an item, so nothing is resent: until the human has answered the item, it adds a section at the end of the brief; once they have (a reply or a press), it adds your turn to the item's thread, after theirs, and a reply's notice says when to append and when to remove.")
+test('the steering line says append goes to the brief until the human answers and to the thread after, points at the reply notice, and lets update change a decision\'s options', () => {
+  expect(STEERING.text).toContain("- Use append to add to an item, so nothing is resent: until the human has answered the item, it adds a section at the end of the brief; once they have (a reply or a press), it adds your turn to the item's thread, after theirs, and a reply's notice says when to append, when to update and when to remove. Use update only to change existing text, the title, blocking, a note, a decision's options, a done label or a term.")
 })
 
-test('the remove line keeps an item updated to name the human step, and after a reply keeps it by appending, when the reply notice says', () => {
-  expect(STEERING.text).toContain("keep it only if the human still has a step of their own to take, updated to name that step; after a reply, you keep it by appending, and the reply's notice says when.")
+test('the steering line re-asks with update when the ask has changed, and says an append never changes the title or the buttons', () => {
+  expect(STEERING.text).toContain(`- ${REASK} An append never changes the title or the buttons: until the human has answered, it adds to the brief; once they have, it adds a turn to the thread.`)
+})
+
+test('the steering line tells the agent never to number an item\'s answers in its own text, since a number it writes can pick a different option', () => {
+  expect(STEERING.text).toContain("- Never number an item's answers in your own text, in chat or in the item: the pane draws a decision's options as buttons in recommended-first order, and `/todo` and the `/do` walk number them in that order, so a number you write can pick a different option.")
+})
+
+test('the remove line keeps an item updated to name the human step, and after a reply keeps it by appending, or by re-asking with update when the ask changed, when the reply notice says', () => {
+  expect(STEERING.text).toContain("keep it only if the human still has a step of their own to take, updated to name that step; after a reply, you keep it by appending, or by re-asking with update when the ask changed, and the reply's notice says when.")
   expect(STEERING.text).not.toContain('append instead')
+})
+
+test('the tool description says update takes a decision\'s options and replaces them whole, then gives the re-ask sentence, and the options field says to give them to update to replace the buttons', () => {
+  expect(TOOL_SPEC.description).toContain(`update changes existing text, the title, blocking, a note, a decision's options, a done label or a term; options it is given replace the decision's options whole. A detail it is given replaces the whole detail, so add with append instead. ${REASK} Any change to a sent item`)
+  expect(TOOL_SPEC.inputSchema.properties.options.description).toBe("The answers the human can press, as AskUserQuestion options; at most one recommended. Give them to add, or to update to replace a decision's buttons whole.")
+})
+
+test('no steering or tool text still limits update to text, the title, blocking and a note', () => {
+  for (const text of [STEERING.text, TOOL_SPEC.description]) {
+    expect(text).not.toContain('Use update only to change existing text, the title, blocking, or a note.')
+    expect(text).not.toContain('update changes existing text, the title, blocking or a note,')
+  }
 })
 
 test('no steering or tool text says append always adds to the brief or the detail', () => {
