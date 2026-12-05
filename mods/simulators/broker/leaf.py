@@ -239,7 +239,8 @@ class TakeTimeLeaf:
 
         The places only advise. When they cannot be read, or the place cannot be taken out of them, no place is taken
         and the ticket arrives when it is made; the failure is given to `place_not_taken`, if there is one, once the gate
-        is let go, so that what the caller says of it is never said under the gate.
+        is let go. The callback runs before the ticket is returned, so it only notes the failure: a callback that failed
+        would leave a ticket that nobody holds, and what the caller says of the failure is said once it holds the ticket.
 
         The caller keeps the ticket's descriptor open for as long as the run waits or runs, and
         closes it, or hands it to the run's wrapper, as the run ends.

@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Callable, Optional, TextIO, Union
+from typing import Callable, List, Optional, TextIO, Union
 
 from broker import protocol
 from broker.clock import Clock
@@ -110,9 +110,12 @@ class Waiter:
         run that is cleared, which took no slot. A run that gives up keeps the place of its ticket and
         lets the ticket go, and one that is stopped by an exception only lets it go.
         """
-        ticket = self.leaf.enter(applicant, self._place_not_taken)
+        not_taken: List[StateError] = []
+        ticket = self.leaf.enter(applicant, not_taken.append)
         outcome: Optional[Union[Admitted, Cleared, GaveUp]] = None
         try:
+            for err in not_taken:  # the leaf hands over at most the one, and it is said before the first attempt
+                self._say(protocol.LINE_PLACE_NOT_TAKEN.format(reason=err))
             outcome = self._attempts(ticket)
             if isinstance(outcome, GaveUp):
                 self._keep_place(ticket)
@@ -144,9 +147,6 @@ class Waiter:
         except StateError as err:
             logger.debug("[WAITER] the place of the ticket was not kept: %s", err)
             self._say(protocol.LINE_PLACE_NOT_KEPT.format(reason=err))
-
-    def _place_not_taken(self, err: StateError) -> None:
-        self._say(protocol.LINE_PLACE_NOT_TAKEN.format(reason=err))
 
     def _attempts(self, ticket: Ticket) -> Union[Admitted, Cleared, GaveUp]:
         started = self.clock.now()
