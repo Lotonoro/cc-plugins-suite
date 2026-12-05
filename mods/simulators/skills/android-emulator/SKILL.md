@@ -71,14 +71,17 @@ nobody owns it.
   `sim-lock: ticket <id>: place <N>, <estimate>`. Report the wait, its reasons, place and estimate to
   the user.
 - **Exit 75 means the wait limit ran out:** the call ran nothing and holds no ticket, so nothing is
-  leased. Tell the user you are still waiting, with the reasons, and run the same call again. At the
-  first such exit, record `date +%s`. When a waiting line lists no holder, run
+  leased. Tell the user you are still waiting, with the reasons.
+  At the first such exit, record `date +%s`. When a waiting line lists no holder, run
   `"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" status` and report its output to the user. At each
   later such exit, compare `date +%s` with the one recorded: once 3600 s have passed since the first
-  (a limit this skill sets), run `status`, report its output to the user, and stop. The limit bounds
-  the wait and not the command its grant starts, so a call's wait limit is 600 s, the tool's limit,
-  less 15 s that a wait can overrun it by (one 10 s poll and a sample), less the command's worst
-  case: each call below gives that worst case and its limit.
+  (a limit this skill sets), run `status`, report its output to the user, and stop.
+  Otherwise run the same call again at once, with no other step in between, so the place kept
+  for 120 s is taken; the steps above must fit in those 120 s, and
+  a rerun later than that gets a new arrival. The limit bounds the wait and not the command its grant
+  starts, so a call's wait limit is 600 s, the tool's limit, less 15 s that a wait can overrun it by
+  (one 10 s poll and a sample), less the command's worst case: each call below gives that worst case
+  and its limit.
 - **A call the tool cuts at 600000 ms,** because its command outran that worst case, leaves nothing
   leased, and whatever its command had made goes at the next sweep, so stop and delete nothing by hand.
   Use nothing the cut call printed: no device, UDID, scratch directory or lease. Report the cut to

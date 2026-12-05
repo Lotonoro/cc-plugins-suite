@@ -105,7 +105,13 @@ def contract_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         ("the configure prohibition", "Never run `configure`: its settings are the user's."),
         ("the tool's timeout on a call that waits", f"timeout at its maximum, {TOOL_TIMEOUT_MS} ms"),
         ("the exit codes of a wait that ran out", f"Exit {codes} means the wait limit ran out"),
-        ("the rerun", "Tell the user you are still waiting, with the reasons, and run the same call again."),
+        ("the report of a wait", "Tell the user you are still waiting, with the reasons."),
+        (
+            "the rerun at once",
+            f"Otherwise run the same call again at once, with no other step in between, so the place kept for"
+            f" {protocol.PLACE_GRACE_SECONDS} s is taken; the steps above must fit in those"
+            f" {protocol.PLACE_GRACE_SECONDS} s, and a rerun later than that gets a new arrival.",
+        ),
         ("the record of the first give-up", "At the first such exit, record `date +%s`."),
         (
             "the countable cap",
@@ -770,6 +776,22 @@ CHANGES = (
      "lacks the other display of a Duo screenshot"),
     ("ios-simulator", "SKILL.md", "the inner number from that listing", "the inner number, which is always 3",
      "lacks the inner screen's number taken from the listing"),
+    ("ios-simulator", "SKILL.md", "Otherwise run the same call again at once", "", "lacks the rerun at once"),
+    ("android-emulator", "SKILL.md", "Otherwise run the same call again at once", "", "lacks the rerun at once"),
+    ("ios-simulator", "SKILL.md", "for 120 s is taken", "for 600 s is taken", "lacks the rerun at once"),
+    ("android-emulator", "SKILL.md", "for 120 s is taken", "for 600 s is taken", "lacks the rerun at once"),
+    ("ios-simulator", "SKILL.md", "run the same call again at once", "run the same call again later",
+     "lacks the rerun at once"),
+    ("android-emulator", "SKILL.md", "run the same call again at once", "run the same call again later",
+     "lacks the rerun at once"),
+    ("ios-simulator", "SKILL.md", "the steps above must fit in those 120 s", "the steps above may take longer",
+     "lacks the rerun at once"),
+    ("android-emulator", "SKILL.md", "the steps above must fit in those 120 s", "the steps above may take longer",
+     "lacks the rerun at once"),
+    ("ios-simulator", "SKILL.md", "a rerun later than that gets a new arrival",
+     "a rerun later than that keeps its arrival", "lacks the rerun at once"),
+    ("android-emulator", "SKILL.md", "a rerun later than that gets a new arrival",
+     "a rerun later than that keeps its arrival", "lacks the rerun at once"),
 )  # fmt: skip
 
 
