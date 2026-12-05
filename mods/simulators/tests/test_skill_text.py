@@ -13,8 +13,9 @@ or too large for the wait, its overrun and the command to fit in the Bash tool's
 the broker's contract missing from the text: the configure prohibition, the no-hand-deletion rule, the
 cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's budget and the renew
 rule, a fact the skill states from this mod's own measurements that a session cannot work out for itself
-(`measured_rules`), a command that records an Instruments trace without naming its device or inside a
-call of the broker, a presence check whose block lets a failed check pass for a success (`masking_problems`),
+(`measured_rules`, and `measured_commands` for its code blocks), a command that records an Instruments trace
+without naming its device or inside a call of the broker, a presence check whose block lets a failed check pass
+for a success (`masking_problems`),
 and a presence check whose one block would stop a session that drives nothing for want of AXe. `SkillTextTest`
 shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
@@ -130,9 +131,9 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
 
     Each is a fact that a session cannot work out for itself, and the gap it closed: the path of a Release build for a
     simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
-    simulator and what it answers, the slot of a record, the narrowest iPad window, what a thumb-sized press fires
-    and the option that a screenshot of the iPhone Duo needs. The numbers and messages are those measured (Q35 to
-    Q38).
+    simulator and what it answers, the slot of a record, the narrowest iPad window, what a thumb-sized press fires,
+    the option that a screenshot of the iPhone Duo needs, and the launch and the live-only list of an Allocations
+    table. The numbers and messages are those measured (Q35 to Q39).
     """
     if name != "ios-simulator":
         return ()
@@ -228,7 +229,33 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             "the inner screen's number taken from the listing",
             "Take the inner number from that listing",
         ),
+        (
+            "the launch an Allocations table needs",
+            "An Allocations table needs `--launch`, not `--attach`",
+        ),
+        (
+            "the recipe's launch in place of the attach",
+            "`--launch -- <path to the .app>` in place of `--attach <pid>`",
+        ),
+        (
+            "the live-only limit of the Allocations list",
+            "The list holds only allocations still alive when the record stopped",
+        ),
+        (
+            "the log reported when the export has no row",
+            "If the export has no `<row>`, report the record's log to the user",
+        ),
     )
+
+
+def measured_commands(name: str) -> Tuple[Tuple[str, str], ...]:
+    """What skill `name` states in a command of its code blocks, each word for word with its lines joined.
+
+    The export of an Allocations record names the list detail its rows are read from (Q39).
+    """
+    if name != "ios-simulator":
+        return ()
+    return (("the export's Allocations List detail", 'detail[@name="Allocations List"]'),)
 
 
 def read_skill(name: str) -> Files:
@@ -470,12 +497,14 @@ def problems(name: str, files: Files) -> List[str]:
 
     # An exit code the text names is the broker's, one of the skill's own scripts', or another tool's listed above.
     scripts_codes = {
-        int(code) for path, text in texts.items() if path.endswith(".sh") for code in SCRIPT_EXIT.findall(text)
+        int(number) for path, text in texts.items() if path.endswith(".sh") for number in SCRIPT_EXIT.findall(text)
     }
     known = protocol_exit_codes() | scripts_codes | set(OTHER_TOOLS_CODES)
-    for code in EXIT_NAMED.findall(skill):
-        if int(code) not in known:
-            found.append(f"{name} names exit code {code}, which neither PROTOCOL.md's exit table nor its scripts have")
+    for number in EXIT_NAMED.findall(skill):
+        if int(number) not in known:
+            found.append(
+                f"{name} names exit code {number}, which neither PROTOCOL.md's exit table nor its scripts have"
+            )
 
     # Every call that waits for a slot, in the text or in a script, is bounded by its wait limit and by nothing else.
     for path, text in texts.items():
@@ -487,6 +516,10 @@ def problems(name: str, files: Files) -> List[str]:
     joined = " ".join(prose.split())
     for what, rule in contract_rules(name) + measured_rules(name):
         if rule not in joined:
+            found.append(f"{name} lacks {what}: {rule!r}")
+    joined_code = " ".join(code.split())
+    for what, rule in measured_commands(name):
+        if rule not in joined_code:
             found.append(f"{name} lacks {what}: {rule!r}")
     found.extend(record_problems(name, skill))
     found.extend(presence_problems(name, skill))
@@ -770,6 +803,26 @@ CHANGES = (
      "lacks the other display of a Duo screenshot"),
     ("ios-simulator", "SKILL.md", "the inner number from that listing", "the inner number, which is always 3",
      "lacks the inner screen's number taken from the listing"),
+    ("ios-simulator", "SKILL.md", "An Allocations table needs `--launch`, not `--attach`",
+     "An Allocations table needs `--attach`, not `--launch`", "lacks the launch an Allocations table needs"),
+    ("ios-simulator", "SKILL.md", "An Allocations table needs `--launch`, not `--attach`", "",
+     "lacks the launch an Allocations table needs"),
+    ("ios-simulator", "SKILL.md", "`--launch -- <path to the .app>` in place of `--attach <pid>`",
+     "`--attach <pid>` in place of `--launch -- <path to the .app>`", "lacks the recipe's launch in place of the attach"),
+    ("ios-simulator", "SKILL.md", "`--launch -- <path to the .app>` in place of `--attach <pid>`", "",
+     "lacks the recipe's launch in place of the attach"),
+    ("ios-simulator", "SKILL.md", "The list holds only allocations still alive when the record stopped",
+     "The list holds every allocation the record made", "lacks the live-only limit of the Allocations list"),
+    ("ios-simulator", "SKILL.md", "The list holds only allocations still alive when the record stopped", "",
+     "lacks the live-only limit of the Allocations list"),
+    ("ios-simulator", "SKILL.md", "If the export has no `<row>`, report the record's log to the user",
+     "If the export has no `<row>`, run the export again", "lacks the log reported when the export has no row"),
+    ("ios-simulator", "SKILL.md", "If the export has no `<row>`, report the record's log to the user", "",
+     "lacks the log reported when the export has no row"),
+    ("ios-simulator", "SKILL.md", 'detail[@name="Allocations List"]', 'detail[@name="Allocations"]',
+     "lacks the export's Allocations List detail"),
+    ("ios-simulator", "SKILL.md", '/details/detail[@name="Allocations List"]', "/details",
+     "lacks the export's Allocations List detail"),
 )  # fmt: skip
 
 

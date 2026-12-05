@@ -374,6 +374,14 @@ echo "TRACE $D/run.trace"
   held through a record would not steady it either: two more runs can start beside it, and the CPU
   is checked only when a run starts.
 
+**An Allocations table needs `--launch`, not `--attach`** (`measurements.md`, Q39). Use the block above with `--template Allocations` in place of `--template Logging`, and `--launch -- <path to the .app>` in place of `--attach <pid>`, put last after `--no-prompt`, as measured. An attach record saved no Allocations rows (the template with no environment variable, and the instrument with `MallocStackLogging=1`). A launch record with no environment variable saved the living allocations with their backtraces. Read the rows with:
+
+```bash
+xcrun xctrace export --input "$D/run.trace" --xpath '/trace-toc/run[@number="1"]/tracks/track[@name="Allocations"]/details/detail[@name="Allocations List"]'
+```
+
+The list holds only allocations still alive when the record stopped: Q39's Statistics counted 5839 allocations and the list had 586 rows, every one `live="true"`. So it cannot show that a thread made no short-lived allocation; that needs a counter inside the app. Measured on Xcode 27.2 only. If the export has no `<row>`, report the record's log to the user: a host Mac's Allocations record hung, and `malloc_history` and `leaks` refuse a simulator's pid, so no other route is measured.
+
 ## A persistent device the user keeps
 
 Some simulators are the user's to keep, such as one the user signed in to a web service. A session

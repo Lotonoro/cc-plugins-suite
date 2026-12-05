@@ -591,6 +591,7 @@ Investigations of gaps sessions reported in this skill, with Xcode 27.2 (27B52),
   Pro) and an iPhone Duo by the broker, each deleted by the run; the scratch app
   `com.pangoscale.scratchapp`. The 1-minute load average read 130 to 432 on 12 cores at the nine
   readings taken; its source was not measured.
+- **The allocations run's**, 2026-12-05, raw logs, exports, traces, tools and the probe app in `2026-12-05-ios-allocations-trace/` (`README.md`). One iPhone 17, created under `sim-lock.sh` and deleted by the run, and a host build of the same probe. Q39 rests on it.
 
 ### Q35: Instruments traces on a simulator (`README.md` of the xctrace run's folder)
 
@@ -642,7 +643,7 @@ Logging trace with exit 0.
   "User pressed Stop" at 18.32 s (`block-run-3/`).
 
 Not covered: why the first record fails and why one hung, SIGINT on a record that hung, a Debug build,
-templates other than Logging and Time Profiler, `--launch`, `--all-processes`, a physical device, and
+templates other than Logging and Time Profiler, `--launch` (Q39), `--all-processes`, a physical device, and
 an idle Mac (the load average read 130 or more every time it was read).
 
 ### Q36: the narrowest iPad window on iPadOS 26 and later (`README.md` of the metronome session's folder, `gap1/`)
@@ -742,6 +743,28 @@ sizes on its own Duo, and M6's `hinge set open` on its Duo named the active inne
 `iOS-27-1` (24A94425) and `iOS-27-2-iPhone19-4` (24B91016s), not for `iOS-26-5` (23F77) or `iOS-27-2`
 (24B8117); F3 has the Duo on `iOS-27-1` taking no input. Not covered: whether the numbers hold after
 the Duo reboots or on another build, `axe screenshot` on the Duo, and the cover screen in landscape.
+
+### Q39: Allocations tables on a simulator (`README.md` of the allocations run's folder)
+
+The probe is an iOS app with no UI, built as Release with `xcodebuild -project AllocProbe.xcodeproj -scheme AllocProbe -configuration Release -destination 'generic/platform=iOS Simulator' build` (`01-build-release.log`). It starts two named threads: `alloc-worker` appends a 1 KiB `[UInt8]` to an array every 2 ms and empties the array above 256 items, and `quiet-worker` only sleeps. The device was an iPhone 17 on iOS 27.2, created, booted and installed under `sim-lock.sh` (`02-create-boot-install.log`), and deleted after the runs. Each record had a 10 s time limit.
+
+| Record | Result |
+|---|---|
+| `--template Allocations`, attached to the app's pid (`09`) | Statistics and Allocations List: no rows (`v1-xpath-allocations-statistics.xml` and `v1-xpath-allocations-list.xml`, 148 bytes each) |
+| `--template Allocations --launch -- <installed .app>` (`28`) | Allocations List: 1025 rows |
+| the same, with `--env MallocStackLogging=1` (`30`) | List: 586 rows. Statistics "All Heap & Anonymous VM": count-persistent 586, count-transient 5253, count-total 5839, count-events 11088 |
+| `--launch -- <host build of the app>` (`36`), run from the installed copy | List: 924 rows |
+| `--instrument Allocations --attach <pid>`, with `MallocStackLogging=1` (`38`) | Statistics: no rows (`v5-xpath-statistics.xml`) |
+
+Every record saved its trace. Each TOC shows `exit(0)`, end reason "Time limit reached" and 10.4 to 10.7 s. The TOC has no allocation table: the Allocations track has two details, Statistics and Allocations List, and the rows come from XPath.
+
+Every row of the 586-row V4 list is `live="true"`, and that count equals the Statistics' count-persistent. Each row has a backtrace. In V4 (`47`), the 178 rows whose backtrace contains `allocLoop` all carry one `thread-id`, and no row has a `quietLoop` frame. V3 and V6 give 256 and 155 such rows on one `thread-id` (`63`, `64`).
+
+On the simulator, `malloc_history` and `leaks` refused the app's pid with "Process exists but has not fully started -- dyld has initialized but libSystem has not" (`42`, `44`, `50`, `52`). On the host, the probe built for macOS gave `malloc_history` reports with its `allocLoop` stacks and a `leaks` report (`60` to `62`).
+
+The host's Allocations records did not finish. `--launch` (`18`) and `--attach` (`20`) stopped after "Starting recording"; each was killed after a 70 s wait and an interrupt, and their exports failed with "Document Missing Template Error" (`c1-toc.xml`, `c2-toc.xml`). A Time Profiler record on the host saved and exported (`23`, `c3-toc.xml`).
+
+Not covered: a Debug build; the instrument form with no environment variable; `DYLD_INSERT_LIBRARIES`; a Leaks record with leaked blocks (`v7-xpath-leaks-detail.xml` has no rows); a host Allocations control; freed allocations (the export held none).
 
 ## Limits
 
