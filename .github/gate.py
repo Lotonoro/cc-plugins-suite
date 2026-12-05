@@ -6,14 +6,18 @@ Run it from anywhere inside the repository, with no argument. It runs every step
 when an earlier one fails, so one run names every failure, and it exits 1 when any step failed.
 
 1. `claude --version`, first, so that the log shows which CLI the run used.
-2. `claude plugin validate .`, on the marketplace.
-3. For every mod `.claude-plugin/marketplace.json` lists, found by its `source` directory:
+2. `.github/plugin-types/VERSION` must hold the version the workflow pins as
+   `CLAUDE_CODE_VERSION`. The declarations beside it, which the TypeScript mods' checks type-check
+   against, carry no version of their own, so `refresh_plugin_types.py` writes it; a CLI bump that
+   leaves them behind fails here, naming both versions.
+3. `claude plugin validate .`, on the marketplace.
+4. For every mod `.claude-plugin/marketplace.json` lists, found by its `source` directory:
    `claude plugin validate <mod>`, and `claude plugin test <mod>` when the mod has a `hooks/`
    directory.
-4. For every directory under `mods/`, listed or not, and for every listed mod: the mod's own
+5. For every directory under `mods/`, listed or not, and for every listed mod: the mod's own
    check, when it has one. A mod's pull request thus runs its suite before the pull request that
    lists it, and a new mod or a new suite edits nothing here.
-5. The leak check, `leak_check.py` beside this file, over every tracked file under a mod's
+6. The leak check, `leak_check.py` beside this file, over every tracked file under a mod's
    directory (`mods/<name>/...`, as `git ls-files` lists them, since a mod's directory is what an
    install copies) and over `README.md` and `.claude-plugin/marketplace.json`, which the
    marketplace's page shows. A path among them that holds CR or LF fails the gate by name and is
@@ -23,6 +27,12 @@ A mod declares its check as an executable file named `check` at the mod's root. 
 from the mod's directory, and its exit status is the step's: 0 passes. A `check` that is not
 executable fails the step. A check that must run on Python 3.9 starts `python3`, which the
 workflow puts first on PATH; `/usr/bin/python3` is the runner image's own Python.
+
+A check of a TypeScript mod finds two things the gate does not make. `tsc`, the pinned TypeScript's,
+is first on PATH, where the workflow puts it. `FLEA_PLUGIN_TYPES` is the absolute path of
+`.github/plugin-types`, with the engine's `claude-code` and `claude-code-tools` declarations in
+it; the gate sets it over any value the caller had, and only for a mod's check. A check reads the
+declarations from there, and the gate copies nothing into a mod.
 
 A listed mod's check cannot go missing unnoticed. When a mod the marketplace lists has an
 executable `check` on the pull request's base and none in the working tree, whether the pull
@@ -65,6 +75,10 @@ WORKFLOW = ".github/workflows/gate.yml"
 CLI_PIN = re.compile(r'(?m)^  CLAUDE_CODE_VERSION: "(\d+\.\d+\.\d+)"$')
 PLUGIN_TYPES = ".github/plugin-types"
 VERSION_FILE = "VERSION"
+REFRESH = ".github/refresh_plugin_types.py"
+
+# The variable that gives a mod's check the path of the plugin types.
+TYPES_VARIABLE = "FLEA_PLUGIN_TYPES"
 
 # The remote the checkout fetches from, and the branch a local run compares with.
 REMOTE = "origin"
@@ -95,6 +109,7 @@ class Step:
     argv: Tuple[str, ...]
     cwd: Path
     command: str = ""  # what the log shows as the command; the arguments joined when empty
+    env: Tuple[Tuple[str, str], ...] = ()  # set over the gate's own environment, not instead of it
 
     def shown(self) -> str:
         return self.command or shlex.join(self.argv)
@@ -131,16 +146,45 @@ def repository_root() -> Path:
     return Path(os.fsdecode(git(None, "rev-parse", "--show-toplevel")).strip())
 
 
+def read_text(root: Path, relative: str) -> str:
+    """A file of the repository as text; raises ValueError, saying why, when it cannot be read."""
+    try:
+        return (root / relative).read_text(encoding="utf-8")
+    except OSError as err:
+        raise ValueError(f"cannot read {relative}: {err.strerror or err}") from err
+    except ValueError as err:  # the bytes are not UTF-8
+        raise ValueError(f"cannot read {relative}: {err}") from err
+
+
 def pinned_version(root: Path) -> str:
     """The CLI version the workflow pins; raises ValueError, saying why, when it cannot be read."""
-    try:
-        text = (root / WORKFLOW).read_text(encoding="utf-8")
-    except OSError as err:
-        raise ValueError(f"cannot read {WORKFLOW}: {err.strerror or err}") from err
-    pins = CLI_PIN.findall(text)
+    pins = CLI_PIN.findall(read_text(root, WORKFLOW))
     if len(pins) != 1:
         raise ValueError(f"{WORKFLOW} has {len(pins)} lines that pin CLAUDE_CODE_VERSION, not one")
     return pins[0]
+
+
+def plugin_types_problems(root: Path) -> List[Problem]:
+    """What keeps the committed plugin types from being the pinned CLI's, if anything does.
+
+    The declarations carry no version of their own, so `refresh_plugin_types.py` writes the version
+    of the CLI that made them beside them, and it must be the one the workflow pins: a CLI bump
+    that leaves the types behind fails here, and not as a type error in some mod.
+    """
+    label = "plugin types"
+    try:
+        pinned = pinned_version(root)
+    except ValueError as err:
+        return [(label, str(err))]
+    version = f"{PLUGIN_TYPES}/{VERSION_FILE}"
+    try:
+        written = read_text(root, version).strip()
+    except ValueError as err:
+        return [(label, f"{err}; refresh the types with {REFRESH}")]
+    if written != pinned:
+        why = f"{version} says {written!r}, and the workflow pins {pinned!r}"
+        return [(label, f"{why}; refresh them with {REFRESH}")]
+    return []
 
 
 def tracked_files(root: Path) -> List[str]:
@@ -252,6 +296,8 @@ def plan(root: Path, tracked: Sequence[str], base_branch: str) -> Tuple[List[Ste
     listed_set: Set[str] = set(listed)
     had_check, base_problems = checks_on_base(root, listed, base_branch)
     problems.extend(base_problems)
+    problems.extend(plugin_types_problems(root))
+    types_path = ((TYPES_VARIABLE, str(root / PLUGIN_TYPES)),)
     steps = [
         Step("claude --version", ("claude", "--version"), root),
         claude_step(root, "marketplace", "validate", "."),
@@ -267,7 +313,7 @@ def plan(root: Path, tracked: Sequence[str], base_branch: str) -> Tuple[List[Ste
                 problems.append((f"{mod}: check", REMOVED_CHECK))
             continue
         if os.access(check, os.X_OK):
-            steps.append(Step(f"{mod}: check", ("./check",), root / mod))
+            steps.append(Step(f"{mod}: check", ("./check",), root / mod, env=types_path))
         else:
             problems.append((f"{mod}: check", "not executable"))
     # The leak check prints a path as it is, and the log ends a line at CR as well as LF, so a path
@@ -287,8 +333,9 @@ def run_step(step: Step) -> Optional[str]:
     """Runs a step with its output going straight to the log; returns why it failed, if it did."""
     say(f"::group::{step.label}")
     say(f"$ {step.shown()}")
+    environment = {**os.environ, **dict(step.env)}
     try:
-        done = subprocess.run(step.argv, cwd=step.cwd, stdin=subprocess.DEVNULL)
+        done = subprocess.run(step.argv, cwd=step.cwd, env=environment, stdin=subprocess.DEVNULL)
     except OSError as err:
         reason: Optional[str] = f"cannot run {step.argv[0]}: {err.strerror or err}"
     else:
