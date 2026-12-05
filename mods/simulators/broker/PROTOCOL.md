@@ -242,8 +242,8 @@ A call keeps the place of its ticket when it prints the line of giving up (see "
 limit, the timeout or the bound of an attach ended the wait, and in no other case: a ticket that is
 granted a slot or cleared keeps none, and neither does one whose client is ended by a signal or by an
 error. A place has the session, the project, the class and the kind of the ticket, its `arrived` and an
-`until`, which is 120 seconds after the second the call gave up. A place is live before its `until` and
-is not live at it or after it.
+`until`, which is 120 seconds after the second the place is kept, which the call reads once it holds
+the gate. A place is live before its `until` and is not live at it or after it.
 
 A ticket that is made while a live place has its session, project, class and kind takes the `arrived` of
 the place as its own, and the place is gone, so a place serves one ticket. A place that differs in any of
@@ -252,7 +252,10 @@ their own. When more than one live place has the four, the ticket takes the one 
 `arrived`, and the one kept first when two have the same. The ticket's `polled` is the second it was made,
 as any ticket's is. The `arrived` that a ticket took is the one that the order and the history read, and
 the one that the place of a call that gives up again keeps, so a run that is run again at each limit ages
-and ranks as its first ticket would have.
+and ranks as its first ticket would have. A ticket takes no `arrived` that is older than a wait can be:
+it takes the later of the `arrived` of the place and the second 3600 seconds before it is made, 3600
+seconds being the timeout, so a run that is run again at once, for hours, carries its first `arrived` for
+the timeout and no longer.
 
 The places are read and written under the gate, and a ticket takes its place in the same hold of the gate
 that makes it. A write leaves out the places that are not live, and a place that is not live is taken by
@@ -260,6 +263,16 @@ no ticket whether or not it has been left out. No sweep reads or removes a place
 none. When `CLAUDE_CODE_SESSION_ID` is unset the session is the client's parent process (see "Session and
 project"), so a call that is run again takes the place of one that gave up only when both calls have the
 same parent process.
+
+A place that a ticket takes is out of the file before the ticket is made, so a ticket that cannot then be
+made, as when the directory of the tickets cannot be written, takes the place with it: the call exits 78,
+and the call that is run again arrives when its own ticket is made.
+
+The places only advise, and a file of them that cannot be used stops no call. A call that cannot keep the
+place of its ticket, because the file cannot be read or written, prints one line (see "Lines on stderr")
+after the line of giving up, and exits as it would have if it had kept it: 75, or 92 for an attach. A
+ticket that cannot take a place, for the same reason, prints one line when it is made and arrives when it
+is made, as it would with no place.
 
 ### Estimates
 
@@ -697,8 +710,8 @@ command ends, so a run whose client is gone leaves none, and a client that canno
 One JSON object, written whole under the gate by the client that keeps a place and by the one that takes
 it, and read under the gate by every client that makes a ticket (see "A kept place"). A file that is not
 JSON, or not of this form, is read as no places, and the next write replaces it whole. A file that cannot
-be read or written at all, as a directory in its place cannot be, makes the client that meets it exit 78,
-naming the file.
+be read or written at all, as a directory in its place cannot be, stops no client: the client that meets
+it says so in a line that names the file (see "Lines on stderr") and goes on, as "A kept place" says.
 
 | Field | Value |
 |---|---|
@@ -1043,13 +1056,16 @@ a usage error then prints the usage. The broker's own lines are these.
 | the command ran over the run limit | `sim-lock: command ran over the run limit of {limit}s and was killed; its simulator may still be booted, so delete it` |
 | the boot of a `drive attach` ran over its limit | `sim-lock: command ran over the run limit of {limit}s and was killed; the simulator is not leased, and is left as it is` |
 | the command has ended and the length of the run could not be put in the history; the status of the run is the command's | `sim-lock: the length of the run was not recorded: {reason}` |
+| a ticket could not take a place (see "A kept place"), once, when it is made, before any line of its first attempt; the ticket arrives when it is made | `sim-lock: no place was taken, and the ticket arrives now: {reason}` |
+| a call that gave up could not keep the place of its ticket (see "A kept place"), once, after the line of giving up; the call exits as it would have | `sim-lock: the place of the ticket was not kept: {reason}` |
 | `drive renew` or `drive end` found no live lease of the name it was given | `sim-lock: the lease {lease} is not live: its deadline has passed, or none was made` |
 | `drive end` made its lease due and the lease's record is still there after its sweep, after the lines of the sweep | `sim-lock: the lease {lease} is due and its device stays until the next sweep: {reason}` |
 | `drive start` or `drive attach` found a state root whose configuration is missing or does not name `lease_cap_seconds`, before it waited for a slot | `sim-lock: nothing was run: {config} is missing or does not name lease_cap_seconds, so a client of version 1 may still use this state root, and its sweep would delete a leased device; run configure first` |
 
 `{reason}` of the last line is `another sweep held the sweep lock for {seconds}s` when no sweep took the
 lock, where `{seconds}` is the time `drive end` waited for it, and `the sweep did not end it` when a
-sweep ran.
+sweep ran. `{reason}` of the two lines about the places names the file and says what the system said of
+it.
 
 `{estimate}` is `no estimate yet`, `a slot is free`, `any moment now` or `about {duration} to wait`.
 `a slot is free` is for a slot that is free, and `any moment now` for a slot whose run is late (see

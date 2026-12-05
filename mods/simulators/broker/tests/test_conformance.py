@@ -183,6 +183,16 @@ class Docs:
         return Docs.client_line("could not be put in the history")
 
     @staticmethod
+    def place_not_kept_line() -> str:
+        """The line a call prints when the place of its ticket could not be kept, `{reason}` left in."""
+        return Docs.client_line("could not keep the place")
+
+    @staticmethod
+    def place_not_taken_line() -> str:
+        """The line a call prints when its ticket could not take a place, `{reason}` left in."""
+        return Docs.client_line("could not take a place")
+
+    @staticmethod
     def estimates() -> Tuple[str, str, str, str]:
         """The four forms of `{estimate}`: none yet, a slot free, a late holder, and a time with `{duration}` left in."""
         found = re.search(
@@ -255,9 +265,16 @@ class Docs:
 
     @staticmethod
     def place_grace_seconds() -> int:
-        """How long a place is kept from the second its call gave up, as the file gives it."""
-        found = re.search(r"(\d+) seconds after the second the call gave up", Docs.place_text())
+        """How long a place is kept from the second it is kept, as the file gives it."""
+        found = re.search(r"(\d+) seconds after the second the place is kept", Docs.place_text())
         assert found is not None, "the kept place's section gives no seconds"
+        return int(found.group(1))
+
+    @staticmethod
+    def place_age_cap_seconds() -> int:
+        """How long before the second a ticket is made the arrival it takes can be, as the file gives it."""
+        found = re.search(r"the second (\d+) seconds before it is made", Docs.place_text())
+        assert found is not None, "the kept place's section gives no age"
         return int(found.group(1))
 
     @staticmethod
@@ -935,6 +952,10 @@ CLIENT_CHANGES = (
     ("the cannot-start line", "`sim-lock: {command}: {reason}`", "`sim-lock: {command} - {reason}`", "line cannot start"),
     ("the run-limit line", "of {limit}s and was killed", "of {limit} seconds and was killed", "line run limit"),
     ("the line for a length not recorded", "`sim-lock: the length of the run was not recorded: {reason}`", "`sim-lock: the run's length was not recorded: {reason}`", "line not recorded"),
+    ("the line for a place not taken", "`sim-lock: no place was taken, and the ticket arrives now: {reason}`", "`sim-lock: no place was taken: {reason}`", "line place not taken"),
+    ("the line for a place not kept", "`sim-lock: the place of the ticket was not kept: {reason}`", "`sim-lock: the place was not kept: {reason}`", "line place not kept"),
+    ("what the reason of the lines about the places names", "`{reason}` of the two lines about the places names the file", "`{reason}` of the two lines about the places names the call", "the lines do not say what the reason of the lines about the places is"),
+    ("what the reason of the lines about the places says", "and says what the system said of", "and says what the call said of", "the lines do not say what the reason of the lines about the places is"),
     ("the forms of an estimate", "`no estimate yet`, `a slot is free`", "`no estimate`, `a slot is free`", "estimate forms"),
     ("the form of an estimate for a late holder", "`any moment now` or", "`very soon` or", "estimate forms"),
     ("the written form of a duration", "`2m05s` for 125 seconds", "`2m5s` for 125 seconds", "duration"),
@@ -1326,7 +1347,9 @@ CLIENT_CHANGES = (
     ("whether a granted ticket keeps a place", "granted a slot or cleared keeps none,", "granted a slot or cleared keeps one,", "a ticket that is granted a slot or cleared keeps no place"),
     ("whether a ticket that is ended by a signal keeps a place", "or cleared keeps none, and neither does one whose client", "or cleared keeps none, and so does one whose client", "a ticket that is granted a slot or cleared keeps no place"),
     ("what a place has of its ticket", "A place has the session, the project, the class and the kind of the ticket,", "A place has the session, the class and the kind of the ticket,", "a place has the session, the project, the class, the kind and the arrival of the ticket"),
-    ("how long a place is kept", "120 seconds after the second the call gave up", "180 seconds after the second the call gave up", "a place has the session, the project, the class, the kind and the arrival of the ticket"),
+    ("how long a place is kept", "120 seconds after the second the place is kept", "180 seconds after the second the place is kept", "a place has the session, the project, the class, the kind and the arrival of the ticket"),
+    ("what the end of a place is counted from", "after the second the place is kept,", "after the second the call gave up,", "an end that comes the grace seconds after the second it is kept"),
+    ("when the call reads the second a place is kept", "which the call reads once it holds", "which the call reads before it holds", "once it holds the gate"),
     ("when a place is not live", "is not live at it or after it.", "is live at it or after it.", "a place is live before its end and is not live at it or after it"),
     ("what a ticket takes of a place", "takes the `arrived` of", "takes the `polled` of", "a ticket that is made while a live place has its session, project, class and kind takes the arrival of the place as its own"),
     ("whether a place is gone once it is taken", "and the place is gone, so a place serves one ticket.", "and the place stays, so a place serves every ticket.", "a ticket that is made while a live place has its session, project, class and kind takes the arrival of the place as its own"),
@@ -1337,6 +1360,21 @@ CLIENT_CHANGES = (
     ("what reads the arrival a ticket took", "is the one that the order and the history read,", "is the one that the history reads,", "the arrival that a ticket took is the one that the order and the history read"),
     ("what a call that gives up again keeps", "the one that the place of a call that gives up again keeps,", "not the one that the place of a call that gives up again keeps,", "the arrival that a ticket took is the one that the order and the history read"),
     ("how a run that is run again ages and ranks", "and ranks as its first ticket would have.", "and ranks as a new ticket would.", "the arrival that a ticket took is the one that the order and the history read"),
+    ("whether a ticket takes an arrival older than a wait can be", "takes no `arrived` that is older than a wait can be", "takes any `arrived` that is older than a wait can be", "a ticket takes no arrival older than a wait can be"),
+    ("which of two seconds a ticket takes as its arrival", "it takes the later of the `arrived` of the place", "it takes the earlier of the `arrived` of the place", "the later of the arrival of the place"),
+    ("how long before the ticket is made the second is", "and the second 3600 seconds before it is made", "and the second 3000 seconds before it is made", "the second the timeout before it is made"),
+    ("what the age of an arrival is bounded by", "seconds being the timeout, so a run", "seconds being the run limit, so a run", "a ticket takes no arrival older than a wait can be"),
+    ("how long a run that is run again at once carries its first arrival", "carries its first `arrived` for", "carries its first `arrived` beyond", "a ticket takes no arrival older than a wait can be"),
+    ("whether the place a ticket takes is out of the file before the ticket is made", "A place that a ticket takes is out of the file before the ticket is made,", "A place that a ticket takes is out of the file after the ticket is made,", "a place that a ticket takes is out of the file before the ticket is made"),
+    ("what a ticket that cannot be made takes with it", "takes the place with it:", "leaves the place where it was:", "so a ticket that cannot then be made takes the place with it"),
+    ("what a call whose ticket cannot be made exits with", "the call exits 78,", "the call exits 75,", "so a ticket that cannot then be made takes the place with it"),
+    ("when a call whose ticket could not be made arrives", "and the call that is run again arrives when its own ticket is made.", "and the call that is run again arrives when the ticket that could not be made did.", "so a ticket that cannot then be made takes the place with it"),
+    ("whether the places only advise", "The places only advise, and a file of them that cannot be used stops no call.", "The places only advise, and a file of them that cannot be used stops every call.", "the places only advise, and a file of them that cannot be used stops no call"),
+    ("what a call that cannot keep a place prints", "prints one line (see \"Lines on stderr\")", "prints no line (see \"Lines on stderr\")", "a call that cannot keep the place of its ticket prints one line after the line of giving up"),
+    ("where the line of a place that cannot be kept comes", "after the line of giving up, and exits as it would have", "before the line of giving up, and exits as it would have", "a call that cannot keep the place of its ticket prints one line after the line of giving up"),
+    ("what a call that cannot keep a place exits with", "if it had kept it: 75, or 92 for an attach.", "if it had kept it: 78.", "a call that cannot keep the place of its ticket prints one line after the line of giving up"),
+    ("what a ticket that cannot take a place prints", "ticket that cannot take a place, for the same reason, prints one line when it is made", "ticket that cannot take a place, for the same reason, prints no line when it is made", "a ticket that cannot take a place prints one line when it is made"),
+    ("when a ticket that cannot take a place arrives", "is made, as it would with no place.", "is made, as it would with a place.", "a ticket that cannot take a place prints one line when it is made"),
     ("what the places are read and written under", "The places are read and written under the gate,", "The places are read and written with no lock,", "the places are read and written under the gate"),
     ("where a ticket takes its place", "takes its place in the same hold of the gate", "takes its place in a hold of the gate before", "the places are read and written under the gate"),
     ("what a write of the places leaves out", "A write leaves out the places that are not live,", "A write keeps the places that are not live,", "a write leaves out the places that are not live"),
@@ -1347,7 +1385,8 @@ CLIENT_CHANGES = (
     ("how the places are written", "One JSON object, written whole under the gate by the client that keeps a place", "One JSON object, written in place under the gate by the client that keeps a place", "the places are one JSON object"),
     ("how the places are read", "and read under the gate by every client that makes a ticket", "and read with no lock by every client that makes a ticket", "the places are one JSON object"),
     ("what a file that is not a record of places is read as", "is read as no places, and the next write replaces it whole.", "is read as an error, and the next write replaces it whole.", "a file that is not JSON, or not of this form, is read as no places"),
-    ("what a file of places that cannot be read makes a client exit with", "makes the client that meets it exit 78,", "makes the client that meets it exit 1,", "a file that cannot be read or written at all"),
+    ("whether a file of places that cannot be used stops a client", "stops no client: the client that meets", "stops every client: the client that meets", "a file that cannot be read or written at all stops no client"),
+    ("what the client that meets a file of places that cannot be used does", "says so in a line that names the file", "says so in a line that names no file", "names the file and goes on"),
     ("the field of the places", "| `places` |", "| `kept` |", "the places are listed"),
     ("the fields of a place", "`kind`, `arrived` (the arrival of the ticket whose call gave up) and `until`", "`kind`, `arrived` (the arrival of the ticket whose call gave up) and `ends`", "a place is listed"),
     ("what the arrival of a ticket is", "or the `arrived` of the place it took", "or the `arrived` of the ticket it followed", "may be that of a place it took"),

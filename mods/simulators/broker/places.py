@@ -13,8 +13,8 @@ or after it. A write leaves out the places that are not live, and a place that i
 whether or not it has been left out, so no sweep has anything to clear.
 
 The places only advise: a run starts without them. A file that is not JSON, or not of this form, is read as no places,
-so it stops no run; the next write replaces it whole. A file that cannot be opened is a `StateError`, as every
-record's is.
+so it stops no run; the next write replaces it whole. A file that cannot be opened or written is a `StateError`, which
+the leaf and the waiter say in a line and go on from, so that no call is stopped by it.
 """
 
 from __future__ import annotations

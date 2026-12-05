@@ -2,9 +2,10 @@
 
 The leaf keeps a place for a ticket whose call gave up, and gives the arrival of a place to the ticket it makes. The
 waiter keeps the place of a ticket when its wait ends in giving up and in no other way. The order reads the arrival the
-ticket took, so a run that is run again keeps its age. What a client of the dispatcher sees of all this is shown last, on
-a scratch root and a fake clock: a test run that its caller runs again 15 seconds after each wait limit of 180 seconds,
-so every 195 seconds, among a stream of drives that never lets it go first.
+ticket took, so a run that is run again keeps its age, which is never more than the timeout. The places only advise: a
+file of them that cannot be used is said by the waiter and stops no call. What a client of the dispatcher sees of all
+this is shown last, on a scratch root and a fake clock: a test run that its caller runs again 15 seconds after each wait
+limit of 180 seconds, so every 195 seconds, among a stream of drives that never lets it go first.
 
 - `KeepingTest` and `TakingTest`: the leaf, on a real family and state directory.
 - `GivingUpTest`: the waiter, on the leaf, with the other runs holding every slot.
@@ -14,10 +15,12 @@ so every 195 seconds, among a stream of drives that never lets it go first.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import errno
 import os
 import unittest
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from unittest import mock
 
 from broker import protocol, runner
@@ -112,6 +115,21 @@ class KeepingTest(PlacedLeafCase):
         self.clock.advance(180)
         leaf.keep_place(ticket)
         self.assertEqual(self.kept(), (THE_PLACE,))
+
+    def test_a_place_runs_to_120_seconds_after_the_second_it_is_kept_which_is_read_once_the_gate_is_held(self) -> None:
+        leaf = self.leaf()
+        ticket = self.enter(leaf)
+        real_gate = leaf.family.gate
+
+        @contextlib.contextmanager
+        def gate_after_a_wait() -> Iterator[None]:
+            self.clock.advance(7)  # the call waits 7 seconds for the gate
+            with real_gate():
+                yield
+
+        with mock.patch.object(leaf.family, "gate", gate_after_a_wait):
+            leaf.keep_place(ticket)
+        self.assertEqual(self.kept(), (dataclasses.replace(THE_PLACE, until=EPOCH + 7 + 120),))
 
     def test_a_ticket_that_took_a_place_and_gave_up_keeps_the_arrival_it_took_and_a_new_second_to_run_to(self) -> None:
         leaf = self.leaf()
@@ -246,13 +264,86 @@ class TakingTest(PlacedLeafCase):
         self.clock.advance(7)
         self.assertEqual(self.enter(leaf).record.arrived, EPOCH + 7)
 
-    def test_a_file_that_cannot_be_read_stops_the_ticket_from_being_made_and_names_the_file(self) -> None:
+    def test_a_file_that_cannot_be_read_gives_no_arrival_and_is_handed_to_the_caller_and_the_ticket_is_made_all_the_same(
+        self,
+    ) -> None:
+        leaf = self.leaf()
+        os.makedirs(PlaceStore(self.state).path)  # a directory where the file goes
+        self.clock.advance(7)
+        refused: List[StateError] = []
+        ticket = leaf.enter(APPLICANT, refused.append)
+        self.addCleanup(close_quietly, ticket.fd)
+        self.assertEqual((ticket.record.arrived, ticket.record.polled), (EPOCH + 7, EPOCH + 7))
+        self.assertEqual([seen.id for seen in self.tickets.scan()], [ticket.record.id])
+        (err,) = refused
+        self.assertEqual(str(err), f"cannot read {PlaceStore(self.state).path}: {os.strerror(errno.EISDIR)}")
+
+    def test_a_place_that_cannot_be_taken_out_of_the_file_is_not_taken_and_is_there_for_the_next_ticket(self) -> None:
+        leaf = self.leaf()
+        self.give_up(leaf, self.enter(leaf), after=180)
+        self.clock.advance(15)
+        refused: List[StateError] = []
+        with mock.patch("broker.places.write_whole", side_effect=OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))):
+            ticket = leaf.enter(APPLICANT, refused.append)
+        self.addCleanup(close_quietly, ticket.fd)
+        self.assertEqual(ticket.record.arrived, EPOCH + 195)
+        (err,) = refused
+        self.assertEqual(str(err), f"cannot write {PlaceStore(self.state).path}: {os.strerror(errno.ENOSPC)}")
+        self.assertEqual(self.enter(leaf).record.arrived, EPOCH)  # the place was not taken out, and the next ticket takes it
+
+    def test_a_file_that_cannot_be_read_stops_nothing_when_the_caller_is_not_to_be_told(self) -> None:
         leaf = self.leaf()
         os.makedirs(PlaceStore(self.state).path)
-        with self.assertRaises(StateError) as caught:
-            leaf.enter(APPLICANT)
-        self.assertIn(PlaceStore(self.state).path, str(caught.exception))
-        self.assertEqual(self.tickets.scan(), [])
+        self.clock.advance(7)
+        self.assertEqual(self.enter(leaf).record.arrived, EPOCH + 7)
+
+    def test_the_failure_is_handed_to_the_caller_once_the_gate_is_let_go(self) -> None:
+        leaf = self.leaf()
+        os.makedirs(PlaceStore(self.state).path)
+        held: List[bool] = []
+        ticket = leaf.enter(APPLICANT, lambda err: held.append(gate_is_held(leaf.family)))
+        self.addCleanup(close_quietly, ticket.fd)
+        self.assertEqual(held, [False])
+
+    def test_a_ticket_that_is_made_with_no_failure_hands_nothing_to_the_caller(self) -> None:
+        leaf = self.leaf()
+        refused: List[StateError] = []
+        self.addCleanup(close_quietly, leaf.enter(APPLICANT, refused.append).fd)  # no file
+        self.give_up(leaf, self.enter(leaf), after=180)
+        self.addCleanup(close_quietly, leaf.enter(APPLICANT, refused.append).fd)  # a place that is taken
+        self.assertEqual(refused, [])
+
+    def test_a_ticket_takes_an_arrival_that_is_the_places_when_it_is_not_older_than_an_hour_and_an_hour_before_it_otherwise(
+        self,
+    ) -> None:
+        leaf = self.leaf()
+        for age, arrived in ((3599, EPOCH - 3599), (3600, EPOCH - 3600), (3601, EPOCH - 3600), (7200, EPOCH - 3600)):
+            with self.subTest(age=age):
+                session = f"session-{age}"
+                PlaceStore(self.state).keep(Place(session, "/tmp/repo/.git", "batch", "test", EPOCH - age, EPOCH + 120), EPOCH)
+                ticket = self.enter(leaf, dataclasses.replace(APPLICANT, session=session))
+                self.assertEqual(ticket.record.arrived, arrived)
+
+    def test_calls_that_give_up_at_once_and_are_run_again_carry_their_first_arrival_for_an_hour_and_no_longer(self) -> None:
+        leaf = self.leaf()
+        made: List[Tuple[int, int]] = []  # the second each ticket was made, and the arrival it took, from the first second
+        for _ in range(40):  # a call every 100 seconds: one of waiting, and 99 before it is run again, in the place's 120
+            ticket = self.enter(leaf)
+            made.append((self.clock.now() - EPOCH, ticket.record.arrived - EPOCH))
+            self.give_up(leaf, ticket, after=1)
+            self.clock.advance(99)
+        self.assertEqual(made[:37], [(100 * made_at, 0) for made_at in range(37)])  # up to the 3600th second, the first
+        self.assertEqual(made[37:], [(3700, 100), (3800, 200), (3900, 300)])  # then an hour before the ticket is made
+
+    def test_a_place_that_a_ticket_took_is_gone_when_the_ticket_cannot_be_made(self) -> None:
+        leaf = self.leaf()
+        self.give_up(leaf, self.enter(leaf), after=180)
+        self.clock.advance(15)
+        with mock.patch.object(TicketStore, "create", side_effect=StateError("cannot write the ticket")):
+            with self.assertRaises(StateError):
+                leaf.enter(APPLICANT)
+        self.assertEqual(self.kept(), ())
+        self.assertEqual(self.enter(leaf).record.arrived, EPOCH + 195)  # the ticket that follows arrives when it is made
 
 
 class WithoutPlacesTest(PlacedLeafCase):
@@ -361,11 +452,44 @@ class GivingUpTest(WaiterCase):
         self.assert_nothing_is_kept()
         self.assertEqual(self.ticket_lives(), [False])
 
-    def test_a_place_that_cannot_be_kept_is_a_state_error_that_lets_the_ticket_go(self) -> None:
+    def test_a_place_that_cannot_be_kept_is_said_after_the_line_of_giving_up_and_costs_the_call_nothing(self) -> None:
         self.hold_all_slots()
         with mock.patch.object(PlaceStore, "keep", side_effect=StateError("cannot write the places")):
-            with self.assertRaises(StateError):
-                self.waiter(wait_limit=25).wait(APPLICANT)
+            got = self.wait(self.waiter(wait_limit=25))
+        self.assertEqual(got, GaveUp(30, ALL_HELD))
+        self.assertEqual(
+            self.lines()[-2:],
+            [
+                f"sim-lock: gave up after 30s: {ALL_HELD}",
+                "sim-lock: the place of the ticket was not kept: cannot write the places",
+            ],
+        )
+        self.assertEqual(self.ticket_lives(), [False])
+
+    def test_a_file_that_cannot_be_read_is_said_when_the_ticket_is_made_and_costs_a_run_that_is_granted_nothing_more(
+        self,
+    ) -> None:
+        os.makedirs(self.places.path)  # a directory where the file goes
+        got = self.wait(self.waiter())
+        self.assertIsInstance(got, Admitted)
+        self.assertEqual(
+            self.lines(),
+            [f"sim-lock: no place was taken, and the ticket arrives now: cannot read {self.places.path}: Is a directory"],
+        )
+        self.assertEqual([getattr(seen.record, "arrived", None) for seen in self.tickets.scan()], [EPOCH])
+
+    def test_a_file_that_cannot_be_read_is_said_when_the_ticket_is_made_and_again_when_its_place_is_not_kept(self) -> None:
+        os.makedirs(self.places.path)
+        self.hold_all_slots()
+        got = self.wait(self.waiter(wait_limit=25))
+        self.assertEqual(got, GaveUp(30, ALL_HELD))
+        reason = f"cannot read {self.places.path}: Is a directory"
+        self.assertEqual(self.lines()[0], f"sim-lock: no place was taken, and the ticket arrives now: {reason}")
+        self.assertEqual(
+            self.lines()[-2:],
+            [f"sim-lock: gave up after 30s: {ALL_HELD}", f"sim-lock: the place of the ticket was not kept: {reason}"],
+        )
+        self.assertEqual(sum(line.startswith("sim-lock: no place was taken") for line in self.lines()), 1)
         self.assertEqual(self.ticket_lives(), [False])
 
     def test_the_calls_that_follow_a_giving_up_take_the_arrival_of_the_first_and_each_keeps_it(self) -> None:

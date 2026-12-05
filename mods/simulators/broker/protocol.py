@@ -156,7 +156,7 @@ PLACE_KIND = "kind"
 PLACE_ARRIVED = "arrived"  # the arrival of the ticket whose call gave up
 PLACE_UNTIL = "until"  # the epoch second the place is kept to
 PLACE_KEYS = (PLACE_SESSION, PLACE_PROJECT, PLACE_CLASS, PLACE_KIND, PLACE_ARRIVED, PLACE_UNTIL)
-PLACE_GRACE_SECONDS = 120  # how long a place is kept, from the second its call gave up
+PLACE_GRACE_SECONDS = 120  # how long a place is kept, from the second it is kept
 # A batch ticket that has waited this many seconds, and has seen an interactive ticket that arrived
 # after it granted a slot, goes ahead of every ticket that has not.
 AGING_SECONDS = 600
@@ -432,6 +432,10 @@ ESTIMATE_KNOWN = "about {duration} to wait"
 # What a run says, once, when it ends and the length of the run could not be put in the history: the
 # command's status is the run's, whatever this line says.
 LINE_NOT_RECORDED = MESSAGE_PREFIX + "the length of the run was not recorded: {reason}"
+# What a call says, once each, when the places that only advise could not be used: a ticket that could not take a place
+# is made with its own arrival, and a call that could not keep the place of its ticket gives up as it would have.
+LINE_PLACE_NOT_TAKEN = MESSAGE_PREFIX + "no place was taken, and the ticket arrives now: {reason}"
+LINE_PLACE_NOT_KEPT = MESSAGE_PREFIX + "the place of the ticket was not kept: {reason}"
 
 # What a state root with no configuration says, once, before its first waiting line: it runs on the
 # broker's own defaults, its own family included. The plan says that such a root says so; the text
