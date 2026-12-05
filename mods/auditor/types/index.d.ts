@@ -65,6 +65,16 @@ export type MemoryEntry = { number: number; text: string; touched?: number } & (
 // What started a worker turn: the user's own prompt (typed, from a Remote Control client, or a headless run's), a reviewer's task notification, or anything else.
 export type TurnStart = 'user' | 'notice' | 'other'
 
+// The dispatch gate's answer: `dispatch`, or the first condition that holds it, in the gate's order. A review open and held notes carry the number and the count that name them.
+export type GateVerdict =
+  | { kind: 'dispatch' }
+  | { kind: 'off' }
+  | { kind: 'review open'; number: number }
+  | { kind: 'nothing recorded' }
+  | { kind: 'interrupt mark' }
+  | { kind: 'held notes'; count: number }
+  | { kind: 'failing' }
+
 // One conversation, from a /clear or resume to the next. A /clear forgets its current reviewer, its open review and that review's note slot, with the rest of what the session end's reset drops. It carries what the reset keeps but the spawns in flight: the toggle (`off`), the dispatch count with its prompt mark, the epoch moved on, the reviewer markers (`reviewerIds`, `reviewerNames`, `reviewerModels`), which mark traffic, not a review, the reason the last reviewer was let go (`lastLetGo`) and the choice (`choice`).
 export type Conversation = {
   // Dispatches this session has made. Numbers carry across /clear, since a session's logs share one directory, and never repeat: a send naming an older number is a former reviewer's.
@@ -107,6 +117,10 @@ export type Conversation = {
   spawnsInFlight: { brief: string; epoch: number; number: number; startedAt: number; choice?: string; id?: string; model?: string }[]
   // Why the last review failed, while none has succeeded since: no review is dispatched until a turn the user's own prompt started ends. Absent means not failing. A state stored before causes existed holds `true` (read as the unknown cause) or `false` (not failing).
   failing?: FailCause | boolean
+  // The gate's verdict at the latest dispatch attempt, which is the verdict of the events file's latest attempt line: an attempt that gets the same verdict writes no line, unless it dispatches (`attemptOf` in gate.ts). Absent until the first attempt of this conversation, so the first attempt after a restart writes a line; not kept while the `log` option is off.
+  lastVerdict?: GateVerdict
+  // The dispatch attempts since the events file's latest attempt line, not counting an attempt that writes a line: that line states how many there were, and the count starts again from it. Zero while the `log` option is off.
+  attempts: number
   // What started the worker's latest turn. A turn a reviewer's task notification started records nothing and dispatches nothing at its end.
   turnStart: TurnStart | null
   // The stall fact the worker's latest Stop gave, which the brief states. Null when the guards withheld it, a Stop omitted a list, the agent list was unread, the user's own prompt arrived while the Stop's hooks beneath ran, a ping went out at the Stop, or an aborted turn cleared it: a turn whose main loop sent a broadcast gets no stall verdict.
