@@ -129,8 +129,12 @@ from the repository root.
   list then (`lapse_held_id`, `lapse_held_status`), and up to three Auditor
   reviewers in the list that the plugin had no record of
   (`lapse_unknown_spawns`, with their total in `lapse_unknown_spawns_total`),
-  which may belong to another conversation. `/clear` starts a new transcript
-  and resets the reviewer’s memory.
+  which may belong to another conversation. Each review’s file is named by its
+  number within the session, `0003.json`. When a restart starts the numbering
+  over under the same session, a log whose name is already taken is written
+  beside the earlier one as `0003-2.json`, then `0003-3.json`, and so on, so no
+  log overwrites another. `/clear` starts a new transcript and resets the
+  reviewer’s memory.
 - **Choose the reviewer’s model.** Run `/auditor model` to list the choices and
   `/auditor model <name>` to set one. The choices are `haiku`, `sonnet`,
   `opus`, and `fable`, plus the model ids `/model` lists, narrowed by your
