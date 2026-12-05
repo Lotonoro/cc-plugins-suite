@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Sequence
 
 from support import GIT_ENV, Result, run, scratch_git
 
-GATE =Path(__file__).resolve().parents[1] / "gate.py"
+GATE = Path(__file__).resolve().parents[1] / "gate.py"
 
 FAKE_VERSION = "9.9.9 (fake claude)"
 
@@ -44,9 +44,27 @@ if sys.argv[1:] == ["--version"]:
 VERSION_CALL = ["--version"]
 VERSION_GROUP = ["::group::claude --version", "::endgroup::"]
 
+# The scratch repository pins the CLI as the workflow does and holds plugin types of that version,
+# so the gate's look at the types passes until a test says otherwise.
+PIN = "2.0.0"
+WORKFLOW = ".github/workflows/gate.yml"
+PLUGIN_TYPES = ".github/plugin-types"
+TYPES_VERSION = f"{PLUGIN_TYPES}/VERSION"
+REFRESH = ".github/refresh_plugin_types.py"
+
 # A check writes `check-ran` into its working directory, which shows where the gate ran it.
 PASSING_CHECK = "#!/usr/bin/env python3\nopen('check-ran', 'w').close()\n"
 FAILING_CHECK = "#!/usr/bin/env python3\nimport sys\nprint('the mod suite failed')\nsys.exit(1)\n"
+
+# A check that writes what it sees into `saw`: the path of the shared types it was given, and the
+# `tsc` it finds on its PATH.
+SEES_TYPES_AND_TSC = (
+    "#!/usr/bin/env python3\n"
+    "import os, shutil\n"
+    "with open('saw', 'w') as out:\n"
+    "    out.write(os.environ.get('FLEA_PLUGIN_TYPES', '<unset>') + '\\n')\n"
+    "    out.write((shutil.which('tsc') or '<none>') + '\\n')\n"
+)
 
 LEAK = "/Users/someone/x"
 
@@ -89,6 +107,8 @@ class GateTest(unittest.TestCase):
         self.git("init", "--quiet")
         self.add("README.md", "# scratch\n")
         self.marketplace([])
+        self.add(WORKFLOW, f'env:\n  CLAUDE_CODE_VERSION: "{PIN}"\n')
+        self.add(TYPES_VERSION, f"{PIN}\n")
 
     def git(self, *args: str) -> str:
         return scratch_git(self.root, self.env, *args)
@@ -151,6 +171,19 @@ class GateTest(unittest.TestCase):
 
     def check_ran(self, name: str) -> bool:
         return (self.root / "mods" / name / "check-ran").exists()
+
+    def with_tsc(self) -> Path:
+        """Puts a `tsc` first on the PATH of the gate run, as the workflow's install of it does."""
+        bin_dir = self.scratch / "tsc-bin"
+        bin_dir.mkdir()
+        (bin_dir / "tsc").write_text("#!/bin/sh\necho 'a fake tsc'\n", encoding="utf-8")
+        (bin_dir / "tsc").chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env['PATH']}"
+        return bin_dir / "tsc"
+
+    def saw(self, name: str) -> List[str]:
+        """What the mod's `SEES_TYPES_AND_TSC` check wrote: the types path, then the `tsc`."""
+        return (self.root / "mods" / name / "saw").read_text(encoding="utf-8").splitlines()
 
     def test_listed_mod_with_hooks_and_a_check_gets_validate_test_and_its_check(self) -> None:
         self.mod("alpha", hooks=True, check=PASSING_CHECK)
@@ -459,6 +492,93 @@ class GateTest(unittest.TestCase):
             self.assertRegex(line, r"^::(group|endgroup|error)::(?!injected)")
         summary = f"FAILED {mod}: check: removed"
         self.assertTrue(any(line.startswith(summary) for line in result.out.split("\n")))
+
+    def test_a_mods_check_gets_the_path_of_the_shared_types_and_finds_tsc(self) -> None:
+        tsc = self.with_tsc()
+        self.mod("alpha", check=SEES_TYPES_AND_TSC)
+        self.mod("gamma", check=SEES_TYPES_AND_TSC)
+        self.marketplace(["alpha"])
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        types = (self.root / PLUGIN_TYPES).resolve()
+        for name in ("alpha", "gamma"):
+            with self.subTest(mod=name):
+                path, found = self.saw(name)
+                self.assertTrue(Path(path).is_absolute(), path)
+                self.assertEqual(Path(path).resolve(), types)
+                self.assertEqual(found, str(tsc))
+
+    def test_the_path_of_the_shared_types_is_the_gates_even_when_the_caller_sets_another(
+        self,
+    ) -> None:
+        self.env["FLEA_PLUGIN_TYPES"] = "/elsewhere"
+        self.mod("alpha", check=SEES_TYPES_AND_TSC)
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        path = self.saw("alpha")[0]
+        self.assertEqual(Path(path).resolve(), (self.root / PLUGIN_TYPES).resolve())
+
+    def test_plugin_types_of_another_cli_version_fail_the_gate_and_the_other_steps_still_run(
+        self,
+    ) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.add(TYPES_VERSION, "1.9.9\n")
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        why = f"{TYPES_VERSION} says '1.9.9', and the workflow pins '{PIN}'"
+        self.assertIn(f"FAILED plugin types: {why}", result.out)
+        self.assertIn(f"refresh them with {REFRESH}", result.out)
+        self.assertIn("gate: 1 of 6 steps failed", result.out)
+        self.assertTrue(self.check_ran("alpha"), "the other steps still run")
+
+    def test_only_the_pinned_version_passes_the_plugin_types(self) -> None:
+        near_misses = (
+            "1.9.9",
+            "2.0",
+            "2.0.0.1",
+            "2.0.00",
+            "2.0.1",
+            "12.0.0",
+            "v2.0.0",
+            f"{PIN} (Claude Code)",  # what `claude --version` prints, pasted whole
+            "",
+        )
+        for written in near_misses:
+            with self.subTest(written=written):
+                self.add(TYPES_VERSION, f"{written}\n")
+                result = self.gate()
+                self.assertEqual(result.code, 1, result.out)
+                why = f"{TYPES_VERSION} says {written!r}, and the workflow pins '{PIN}'"
+                self.assertIn(f"FAILED plugin types: {why}", result.out)
+
+    def test_plugin_types_with_no_readable_version_fail_the_gate(self) -> None:
+        (self.root / TYPES_VERSION).unlink()
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn(f"FAILED plugin types: cannot read {TYPES_VERSION}", result.out)
+        self.assertIn(f"refresh the types with {REFRESH}", result.out)
+        (self.root / TYPES_VERSION).write_bytes(b"\xff\xfe\n")
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn(f"FAILED plugin types: cannot read {TYPES_VERSION}", result.out)
+        self.assertNotIn("Traceback", result.err)
+
+    def test_a_workflow_that_does_not_pin_one_cli_version_fails_the_gate(self) -> None:
+        pin = f'  CLAUDE_CODE_VERSION: "{PIN}"\n'
+        for text, count in (("name: gate\n", 0), (f"env:\n{pin}{pin}", 2)):
+            with self.subTest(pins=count):
+                self.add(WORKFLOW, text)
+                result = self.gate()
+                self.assertEqual(result.code, 1, result.out)
+                why = f"{WORKFLOW} has {count} lines that pin CLAUDE_CODE_VERSION, not one"
+                self.assertIn(f"FAILED plugin types: {why}", result.out)
+
+    def test_a_workflow_that_cannot_be_read_fails_the_gate(self) -> None:
+        (self.root / WORKFLOW).unlink()
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn(f"FAILED plugin types: cannot read {WORKFLOW}", result.out)
 
     def test_failed_validate_fails_the_gate_naming_the_mod_and_the_other_steps_still_run(
         self,
