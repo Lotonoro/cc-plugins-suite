@@ -6,8 +6,12 @@ import { oneLine } from './cut'
 // that, and `list` returns it. The marker line is what the replay reads back.
 // What a press's notice asks after acting: the item leaves the list unless the human still has a step of their own, since the list is what
 // the human owes and the agent's own follow-up work (a build, an install, a check) would read as theirs. A reply's notice asks instead whether
-// the reply settles the ask: the agent removes the item, or appends to it, after which it is open for their next reply.
+// the reply settles the ask: the agent removes the item, appends to it, or re-asks it with update, after which it is open for their next reply.
 const THEN = 'then remove it. Keep it only if the human still has a step of their own to take, updated to name that step; your own follow-up work does not stay on the list.'
+
+// How the agent re-asks an item whose ask has changed. A reply's notice, the steering and the tool description say it in these words, so it is defined
+// here and steering.ts imports it: this module cannot import steering.ts, which reaches it through todo.ts and items.ts.
+export const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
 
 // The stack of an error, not only its message: a log line that names no place cannot be traced back to where the failure came from. An error
 // with no stack is logged by its message, and a value that is not an Error as it is.
@@ -19,7 +23,7 @@ export const doneNotice = (item: Item): string => {
     answer === null
       ? `The human marked it done. If the item proposed something or carried a recommendation, that is a go-ahead for it. Check that it is finished, ${THEN}`
       : item.replied
-        ? `The human replied on #${item.id}: ${answer}\nIf that reply settles the ask, act on it, then remove the item; if you need more from the human, or they asked you something, append what you have to say to #${item.id}; the item is then open for their next reply. Your own follow-up work never stays on the list.`
+        ? `The human replied on #${item.id}: ${answer}\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #${item.id}. ${REASK} After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.`
         : item.yesno
           ? `The human answered ${answer} on #${item.id}. Act on that answer, ${THEN}`
           : item.doneLabel !== null
@@ -61,6 +65,10 @@ export const labelOf = (turn: Turn): string => (turn.speaker === 'human' ? 'you'
 
 // A decision's options in the order the pane draws them and `/todo` numbers them: the recommended one first, the rest in their own order.
 export const orderedOptions = (item: Item): ItemOption[] => [...item.options].sort((a, b) => Number(b.recommended) - Number(a.recommended))
+
+// An option as the pane's button shows it inside its brackets, and as `list` prints it: its label, then ` (recommended)` on the recommended one. Its description is
+// no part of it. `/todo <n>` and the `/do` walk (commands.ts) write the mark themselves, after cutting the label to the label limit.
+export const optionText = (option: ItemOption): string => `${option.label}${option.recommended ? ' (recommended)' : ''}`
 
 // Whether the human has answered the item, so an agent addition is a turn and not a change to the brief: a human turn is in the thread, or an
 // answer is out (in its undo window, or sent).

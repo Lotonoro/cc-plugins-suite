@@ -2,7 +2,7 @@ import type { ButtonProps, BoxProps, ElementConstructor, InputProps, MarkdownPro
 import type { Item, Selection, Store, TodoItem, Turn } from '../types'
 import { displayColumns } from './columns'
 import { oneLine } from './cut'
-import { labelOf, orderedOptions, replyText, turnsOf } from './done'
+import { labelOf, optionText, orderedOptions, replyText, turnsOf } from './done'
 import { briefParts } from './fences'
 import { outcomeOf, parseInput, selectedItem, type ToolInput } from './items'
 import {
@@ -75,7 +75,7 @@ export type View = {
 
 const CHECK = { color: 'green' }
 
-// The answers a decision offers, recommended first: one row each, a ▸ in the inline-code colour then the option's label in brackets, which takes that colour and
+// The answers a decision offers, recommended first: one row each, a ▸ in the inline-code colour then the option's text (optionText, done.ts) in brackets, which takes that colour and
 // bold under the pointer. No description is drawn: the brief above the controls explains the options.
 const answers = (t: Table, h: Handlers, item: Item): RenderElement =>
   t.Box({
@@ -88,7 +88,7 @@ const answers = (t: Table, h: Handlers, item: Item): RenderElement =>
           t.Button({
             key: `answer-${item.id}-${i}`,
             plain: true,
-            label: `[${option.label}${option.recommended ? ' (recommended)' : ''}]`,
+            label: `[${optionText(option)}]`,
             hover: { color: 'suggestion', bold: true },
             onPress: () => h.done(item.id, option.label),
           }),
