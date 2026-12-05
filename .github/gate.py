@@ -23,6 +23,17 @@ from the mod's directory, and its exit status is the step's: 0 passes. A `check`
 executable fails the step. A check that must run on Python 3.9 starts `python3`, which the
 workflow puts first on PATH; `/usr/bin/python3` is the runner image's own Python.
 
+A listed mod's check cannot go missing unnoticed. When a mod the marketplace lists has an
+executable `check` on the pull request's base and none in the working tree, whether the pull
+request deleted it or renamed it, the gate fails and names the mod. A mod that drops its check on
+purpose does so in the open: the same pull request removes the mod from the marketplace. The base
+is the merge base of HEAD and `origin/<GITHUB_BASE_REF>`: a pull request run names its target
+branch in that variable, and the workflow's checkout fetches the branch with its history
+(`fetch-depth: 0`), so a run that cannot find its base fails. The merge base, not the branch's
+tip, keeps a check the branch gained after the pull request was cut from being taken for one the
+pull request removed. A local run has no such variable and compares with `origin/main`; when that
+does not exist it says so and compares nothing.
+
 No step has a timeout of its own. The workflow's `timeout-minutes` bounds the run, and the last
 `::group::` line of the log names the step that was running.
 
@@ -45,6 +56,18 @@ from typing import Iterable, List, Optional, Sequence, Set, Tuple
 LEAK_CHECK = Path(__file__).resolve().with_name("leak_check.py")
 MARKETPLACE = ".claude-plugin/marketplace.json"
 README = "README.md"
+
+# The remote the checkout fetches from, and the branch a local run compares with.
+REMOTE = "origin"
+DEFAULT_BASE = "main"
+
+# What git lists a file that is executable and not a link as, in a tree.
+EXECUTABLE_MODE = "100755"
+
+REMOVED_CHECK = (
+    "removed: the mod has no check now, and had an executable one on the base; "
+    "to drop a mod's check on purpose, remove the mod from the marketplace in the same pull request"
+)
 
 EXIT_PASSED = 0
 EXIT_FAILED = 1
@@ -91,7 +114,7 @@ def git(root: Optional[Path], *args: str) -> bytes:
         raise StartError(f"cannot run git: {err.strerror or err}") from err
     if done.returncode != 0:
         detail = done.stderr.decode("utf-8", errors="replace").strip()
-        raise StartError(f"git {args[0]} failed: {detail}")
+        raise StartError(f"git {args[0]} failed: {detail or f'exit status {done.returncode}'}")
     return done.stdout
 
 
@@ -151,14 +174,63 @@ def mod_directories(root: Path) -> List[str]:
     return [f"mods/{entry.name}" for entry in mods.iterdir() if entry.is_dir()]
 
 
+def check_path(mod: str) -> str:
+    """A mod's declared check, as a path relative to the root, the way git lists it."""
+    return Path(mod, "check").as_posix()
+
+
+def executable_files(root: Path, commit: str, paths: Sequence[str]) -> Set[str]:
+    """Which of the paths are executable files in the commit's tree."""
+    if not paths:
+        return set()
+    listing = os.fsdecode(git(root, "ls-tree", "-z", commit, "--", *paths))
+    found: Set[str] = set()
+    for entry in listing.split("\0"):
+        info, _, path = entry.partition("\t")
+        if info.startswith(f"{EXECUTABLE_MODE} "):
+            found.add(path)
+    return found
+
+
+def checks_on_base(
+    root: Path, mods: Sequence[str], branch: str
+) -> Tuple[Set[str], List[Problem]]:
+    """The mods' checks, as `check_path` gives them, that are executable on the pull request's base.
+
+    `branch` is what GITHUB_BASE_REF holds: the pull request's target branch in a pull request run,
+    empty in a local one. A pull request run that cannot find its base is a failure, since passing
+    would leave every removed check unnoticed; a local run says so and goes on.
+    """
+    ref = f"{REMOTE}/{branch or DEFAULT_BASE}"
+    try:
+        base = os.fsdecode(git(root, "merge-base", "HEAD", ref)).strip()
+        found = executable_files(root, base, [check_path(mod) for mod in mods])
+    except StartError as err:
+        if branch:
+            why = (
+                f"cannot compare the mods' checks with {ref} ({err}); "
+                "the checkout must fetch it with its history"
+            )
+            return set(), [("base", why)]
+        say(
+            f"gate: no base to compare the mods' checks with ({err}); "
+            "a check removed from a listed mod would go unnoticed"
+        )
+        return set(), []
+    say(f"gate: the mods' checks are compared with {base}, the merge base of HEAD and {ref}")
+    return found, []
+
+
 def claude_step(root: Path, subject: str, verb: str, target: str) -> Step:
     label = f"{subject}: claude plugin {verb} {target}"
     return Step(label, ("claude", "plugin", verb, target), root)
 
 
-def plan(root: Path, tracked: Sequence[str]) -> Tuple[List[Step], List[Problem]]:
+def plan(root: Path, tracked: Sequence[str], base_branch: str) -> Tuple[List[Step], List[Problem]]:
     listed, problems = listed_mods(root)
     listed_set: Set[str] = set(listed)
+    had_check, base_problems = checks_on_base(root, listed, base_branch)
+    problems.extend(base_problems)
     steps = [claude_step(root, "marketplace", "validate", ".")]
     for mod in sorted(listed_set | set(mod_directories(root))):
         if mod in listed_set:
@@ -167,6 +239,8 @@ def plan(root: Path, tracked: Sequence[str]) -> Tuple[List[Step], List[Problem]]
                 steps.append(claude_step(root, mod, "test", mod))
         check = root / mod / "check"
         if not check.is_file():
+            if check_path(mod) in had_check:
+                problems.append((f"{mod}: check", REMOVED_CHECK))
             continue
         if os.access(check, os.X_OK):
             steps.append(Step(f"{mod}: check", ("./check",), root / mod))
@@ -212,7 +286,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except StartError as err:
         print(f"gate: {err}", file=sys.stderr)
         return EXIT_UNSTARTED
-    steps, problems = plan(root, tracked)
+    steps, problems = plan(root, tracked, os.environ.get("GITHUB_BASE_REF", ""))
     failures: List[str] = []
     for label, why in problems:
         failures.append(f"{label}: {why}")

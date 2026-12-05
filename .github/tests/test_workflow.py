@@ -121,6 +121,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(checkouts), 1)
         self.assertIn("          persist-credentials: false", checkouts[0])
 
+    def test_workflow_fetches_the_whole_history_so_the_gate_can_find_its_base(self) -> None:
+        checkouts = [
+            step for step in steps() if any("uses: actions/checkout@" in line for line in step)
+        ]
+        self.assertEqual(len(checkouts), 1)
+        self.assertIn("          fetch-depth: 0", checkouts[0])
+
     def test_workflow_runs_bash_that_stops_at_the_first_error(self) -> None:
         self.assertEqual(
             block("defaults:"), ["  run:", "    shell: bash --noprofile --norc -euo pipefail {0}"]

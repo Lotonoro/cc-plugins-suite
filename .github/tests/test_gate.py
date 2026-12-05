@@ -74,14 +74,39 @@ class GateTest(unittest.TestCase):
             "FAKE_CLAUDE_LOG": str(self.log),
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "scratch",
+            "GIT_AUTHOR_EMAIL": "scratch@example.invalid",
+            "GIT_COMMITTER_NAME": "scratch",
+            "GIT_COMMITTER_EMAIL": "scratch@example.invalid",
         }
         self.env.pop("FAKE_CLAUDE_FAIL", None)
+        # The workflow runs these tests on a pull request, where the runner sets this; a scratch
+        # run is a local one until a test says it is a pull request's.
+        self.env.pop("GITHUB_BASE_REF", None)
         self.git("init", "--quiet")
         self.add("README.md", "# scratch\n")
         self.marketplace([])
 
-    def git(self, *args: str) -> None:
-        subprocess.run(["git", *args], cwd=self.root, env=self.env, check=True, capture_output=True)
+    def git(self, *args: str) -> str:
+        done = subprocess.run(
+            ["git", *args], cwd=self.root, env=self.env, check=True, capture_output=True
+        )
+        return done.stdout.decode("utf-8").strip()
+
+    def commit(self, message: str) -> str:
+        """Commits what is staged and returns the new commit."""
+        self.git("commit", "--quiet", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def commit_base(self, branch: str = "main") -> str:
+        """Commits what is staged as the tip of origin/<branch>, the base of a pull request."""
+        commit = self.commit("the base")
+        self.git("update-ref", f"refs/remotes/origin/{branch}", commit)
+        return commit
+
+    def pull_request(self, base: str = "main") -> None:
+        """Makes the next gate run a pull request's: the runner names the base branch."""
+        self.env["GITHUB_BASE_REF"] = base
 
     def add(
         self, relative: str, content: str, *, executable: bool = False, track: bool = True
@@ -209,6 +234,201 @@ class GateTest(unittest.TestCase):
         result = self.gate()
         self.assertEqual(result.code, 1)
         self.assertIn("FAILED mods/alpha: check: cannot run", result.out)
+
+    def test_a_check_the_pull_request_deletes_fails_the_gate_naming_the_mod(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        base = self.commit_base()
+        self.git("rm", "--quiet", "mods/alpha/check")
+        self.commit("delete the check")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("FAILED mods/alpha: check: removed", result.out)
+        self.assertIn("remove the mod from the marketplace", result.out)
+        self.assertIn(f"{base}, the merge base of HEAD and origin/main", result.out)
+        self.assertIn("gate: 1 of 4 steps failed", result.out)
+        self.assertFalse(self.check_ran("alpha"))
+
+    def test_a_check_the_pull_request_renames_fails_the_gate_naming_the_mod(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.git("mv", "mods/alpha/check", "mods/alpha/check.sh")
+        self.commit("rename the check")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("FAILED mods/alpha: check: removed", result.out)
+
+    def test_a_check_the_pull_request_adds_passes_and_runs(self) -> None:
+        self.mod("alpha")
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.add("mods/alpha/check", PASSING_CHECK, executable=True)
+        self.commit("add a check")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        self.assertTrue(self.check_ran("alpha"))
+
+    def test_a_check_the_pull_request_keeps_passes_and_runs(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.add("mods/alpha/notes.md", "notes\n")
+        self.commit("change something else")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        self.assertTrue(self.check_ran("alpha"))
+
+    def test_a_mod_with_no_check_on_either_side_passes(self) -> None:
+        self.mod("alpha")
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.add("mods/alpha/notes.md", "notes\n")
+        self.commit("change something else")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        self.assertEqual(result.out.splitlines()[-1], "gate: all 3 steps passed")
+
+    def test_a_pull_request_that_also_removes_the_mod_from_the_marketplace_may_remove_its_check(
+        self,
+    ) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.mod("beta", check=PASSING_CHECK)
+        self.marketplace(["alpha", "beta"])
+        self.commit_base()
+        self.git("rm", "--quiet", "mods/alpha/check")
+        self.marketplace(["beta"])
+        self.commit("remove alpha from the marketplace and its check")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        self.assertNotIn("FAILED", result.out)
+        self.assertTrue(self.check_ran("beta"))
+
+    def test_every_listed_mod_is_compared_not_only_the_first(self) -> None:
+        for name in ("alpha", "beta", "gamma"):
+            self.mod(name, check=PASSING_CHECK)
+        self.marketplace(["alpha", "beta", "gamma"])
+        self.commit_base()
+        self.git("rm", "--quiet", "mods/beta/check", "mods/gamma/check")
+        self.commit("delete two checks")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("FAILED mods/beta: check: removed", result.out)
+        self.assertIn("FAILED mods/gamma: check: removed", result.out)
+        self.assertNotIn("FAILED mods/alpha", result.out)
+        self.assertTrue(self.check_ran("alpha"))
+
+    def test_a_check_that_was_not_executable_on_the_base_is_not_a_check_removed(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK, executable=False)
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.git("rm", "--quiet", "mods/alpha/check")
+        self.commit("delete the check")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+
+    def test_a_check_the_base_gained_after_the_branch_was_cut_is_not_a_check_removed(self) -> None:
+        self.mod("alpha")
+        self.marketplace(["alpha"])
+        fork_point = self.commit_base()
+        self.add("mods/alpha/check", PASSING_CHECK, executable=True)
+        self.commit("the base gains a check")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "--quiet", fork_point)
+        self.add("mods/alpha/notes.md", "notes\n")
+        self.commit("the pull request, cut before the base gained the check")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        self.assertIn(f"{fork_point}, the merge base of HEAD and origin/main", result.out)
+
+    def test_a_pull_request_on_another_branch_is_compared_with_that_branch(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.git("rm", "--quiet", "mods/alpha/check")
+        self.commit("a feature branch drops the check")
+        self.git("update-ref", "refs/remotes/origin/feature", "HEAD")
+        self.add("mods/alpha/notes.md", "notes\n")
+        self.commit("a pull request on the feature branch")
+        self.pull_request("feature")
+        self.assertEqual(self.gate().code, 0)
+        self.pull_request("main")
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("FAILED mods/alpha: check: removed", result.out)
+
+    def test_a_pull_request_run_that_cannot_find_its_base_fails_the_gate(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit("a commit with no base behind it")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("FAILED base: cannot compare the mods' checks with origin/main", result.out)
+        self.assertTrue(self.check_ran("alpha"), "the other steps still run")
+
+    def test_a_pull_request_run_whose_head_has_no_history_in_common_with_its_base_fails(
+        self,
+    ) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.git("checkout", "--quiet", "--orphan", "unrelated")
+        self.commit("a history that does not reach the base")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn(
+            "FAILED base: cannot compare the mods' checks with origin/main"
+            " (git merge-base failed: exit status 1)",
+            result.out,
+        )
+
+    def test_a_local_run_with_no_base_goes_on_and_says_so(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit("a commit with no origin/main")
+        result = self.gate()
+        self.assertEqual(result.code, 0, result.out)
+        self.assertIn("a check removed from a listed mod would go unnoticed", result.out)
+
+    def test_a_local_run_compares_the_working_tree_with_origin_main(self) -> None:
+        self.mod("alpha", check=PASSING_CHECK)
+        self.marketplace(["alpha"])
+        self.commit_base()
+        self.git("rm", "--quiet", "mods/alpha/check")
+        result = self.gate()
+        self.assertEqual(result.code, 1, result.out)
+        self.assertIn("FAILED mods/alpha: check: removed", result.out)
+
+    def test_a_removed_checks_mod_name_cannot_end_a_log_line_and_start_a_workflow_command(
+        self,
+    ) -> None:
+        self.mod(HOSTILE, check=PASSING_CHECK)
+        self.marketplace([HOSTILE])
+        self.commit_base()
+        self.git("rm", "--quiet", f"mods/{HOSTILE}/check")
+        self.commit("delete the check")
+        self.pull_request()
+        result = self.gate()
+        self.assertEqual(result.code, 1)
+        mod = f"mods/{ESCAPED}"
+        commands = command_lines(result.out)
+        annotation = f"::error::{mod}: check: removed"
+        self.assertTrue(any(line.startswith(annotation) for line in commands), commands)
+        for line in commands:
+            self.assertRegex(line, r"^::(group|endgroup|error)::(?!injected)")
+        summary = f"FAILED {mod}: check: removed"
+        self.assertTrue(any(line.startswith(summary) for line in result.out.split("\n")))
 
     def test_failed_validate_fails_the_gate_naming_the_mod_and_the_other_steps_still_run(
         self,
