@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The type gate: `tsc` over the mod's hooks and types against the engine's shared types.
 #
-# The gate runs this from the mod's directory with FLEA_PLUGIN_TYPES set to the shared copy of the
+# The gate runs this with FLEA_PLUGIN_TYPES set to the shared copy of the
 # engine's types for the pinned CLI (claude-code/ and claude-code-tools/). The engine writes the mod's
 # own .claude-plugin/types when it loads the mod, which a runner cannot do, so this lays nothing in
 # the mod: a temporary tsconfig names the shared types as its typeRoots, and nothing is copied. The
@@ -9,7 +9,7 @@
 # TSC names the compiler when it is not `tsc` on PATH.
 set -euo pipefail
 
-mod="$(pwd -P)"
+mod="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 types="${FLEA_PLUGIN_TYPES:?FLEA_PLUGIN_TYPES is not set: the gate names the shared engine types there}"
 types="$(cd "$types" && pwd -P)"
 tsc="${TSC:-tsc}"
