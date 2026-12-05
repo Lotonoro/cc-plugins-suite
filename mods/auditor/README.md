@@ -107,7 +107,16 @@ from the repository root.
   to control the current session. `/clear` keeps the toggle as it was. Each
   new session starts on while the plugin is enabled.
 - **Inspect findings.** Run `/auditor memory` to see the reviewer’s notes and
-  which findings are still open or settled. Enable the plugin’s `log` option
+  which findings are still open or settled. Run `/auditor state` to see what
+  holds the next review. It prints `dispatch` when nothing does, and otherwise
+  the first condition that holds it: Auditor off, a review open, nothing
+  recorded, the interrupt mark, held notes, or a failure outside a turn your
+  own prompt started. Below that it prints each field the gate reads (the open
+  review’s number and age, the record’s entry count, the interrupt mark, the
+  held notes’ count, the failure and its cause, what started the turn, and
+  whether the agent is mid-turn), then the dispatch count, the epoch, the date
+  and time of the last completed review, and the session id. It works with
+  Auditor on or off and changes nothing. Enable the plugin’s `log` option
   to write per-review JSON under `~/.claude/auditor/`, including timing, token
   use, the reviewer’s model, notes, and the reviewer the brief reached
   (`briefed_id`). It also counts the reviewer turn ends that arrived while the

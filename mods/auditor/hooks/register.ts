@@ -3,6 +3,7 @@ import { update } from 'claude-code'
 import type { BriefTo, Conversation, FailCause, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
+import { causeOf, printGate, verdictOf } from './gate'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, MEMORY_LOG_CHARS, REVIEW_ENDED, WHY_CHARS, bounded, changeMemory, printMemory, renderMemory, withNote } from './memory'
 import type { MemoryChange } from './memory'
 import { answerOf, buttonOf, modelAnswerOf, modelFiguresOf } from './button'
@@ -23,7 +24,7 @@ import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, SEARCH_TERM_CHARS, digestBlocks, diges
 
 const REVIEWER = 'auditor-reviewer'
 // What `/auditor` takes: the command's argument hint, and the usage line it answers an argument it does not take with.
-const ARGUMENTS = '[on|off|memory|model [name]]'
+const ARGUMENTS = '[on|off|memory|state|model [name]]'
 const USAGE = `Usage: /auditor ${ARGUMENTS}`
 const REVIEWER_TYPE = `${PLUGIN}:reviewer`
 // What the spawn is described as, which the engine's task notification for the reviewer names.
@@ -96,9 +97,6 @@ const switched = (c: Conversation, off: boolean): Release => {
 
 // What the footer label and `/auditor` say: off by the toggle, failing until a review succeeds, else on.
 const stateOf = (c: Conversation): 'on' | 'off' | 'failing' => (c.off ? 'off' : c.failing ? 'failing' : 'on')
-
-// Why the reviewer is failing, if it is: the cause itself, or the unknown cause for a state stored before causes existed (`true`).
-const causeOf = (c: Conversation): FailCause | undefined => (c.failing === true ? 'unknown' : c.failing || undefined)
 
 // The words a drawing shows, in order: its strings, the labels of its buttons and links, and the text a leaf holds in its props (a Markdown's `text`, a Code's `source`, a picture's `alt`). A drawing with none shows nothing. Core's own drawing is an opaque `engine` node whose words are not in the tree: it reads as `engine`, the words core draws there.
 const LEAF_WORDS = ['label', 'text', 'source', 'alt'] as const
@@ -746,9 +744,6 @@ const briefOf = (number: number, blocks: readonly string[], lastMessage: string,
   lastMessage === '' ? '(none)' : lastMessage,
 ].join('\n')
 
-// A review is dispatched only with no review open and entries to cover. After an Esc, while the interrupt mark is set or a note is held, none is: the engine refuses every message from the session to an agent until the user types again, and the user's next plain prompt clears both. After a failed review only a turn the user's own prompt started dispatches: a notice, a peer's message or a plugin's own prompt does not.
-const eligible = (c: Conversation): boolean => !c.off && c.review === undefined && c.record.blocks.length > 0 && !c.interrupted && c.pendingNotes.length === 0 && !(c.failing && c.turnStart !== 'user')
-
 // The brief a SendMessage's message or an Agent call's prompt is, when it is exactly one in flight: the plugin's own call, which the record leaves out.
 const briefCalled = (c: Conversation, tool: string, input: Record<string, unknown>): string | undefined => {
   const text = tool === 'SendMessage' ? input['message'] : tool === 'Agent' ? input['prompt'] : undefined
@@ -787,7 +782,7 @@ const lapseDiagnostics = async ($: Pick<Scope, 'agent' | 'clock' | 'ui'>, lapsed
 }
 
 // The reviewer gets one brief when it has no open review and turns since its last dispatch.
-// Eligibility is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it.
+// The gate (`verdictOf`) is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it.
 const dispatchIdle = async ($: Scope, log: boolean): Promise<void> => {
   const now = await $.clock.now()
   // Read before the review opens, so a failed read leaves none open that no brief went out for; and before the brief goes out, so a /clear while it is in flight leaves a failed review's log in the session it was dispatched in.
@@ -810,7 +805,7 @@ const dispatchIdle = async ($: Scope, log: boolean): Promise<void> => {
       planned.lapsed = { review: open, cause, reason: cause === 'no finish' ? REVIEW_LAPSED : SPAWN_LAPSED, models: reviewModels(c, open.number), released: gone.released, before: c }
       d = { ...gone.next, review: undefined, failing: cause, record: withEntriesFirst(open.record, c.record) }
     }
-    if (!eligible(d)) return d
+    if (verdictOf(d).kind !== 'dispatch') return d
     // A stored reviewer takes the brief only while it runs the model the conversation's choice names: one that does not is let go in this change, and the brief goes to a spawn (`letGoSwitched`). It covers what the switch itself could not let go: a reviewer that was mid-review at the switch, and a spawn in flight at the switch that landed on the old model.
     const switched = letGoSwitched(d, ids)
     planned.switched = switched.released
@@ -1168,6 +1163,12 @@ const modelCommand = async ($: Scope, name: string): Promise<string> => {
   return modelAnswerOf(modelFiguresOf(wanted, choices, ids), `Set: the next review runs on ${wanted}.`)
 }
 
+// `/auditor state`: the gate's verdict and the fields it reads, as the conversation holds them now (`printGate`), on or off. It reads the conversation, the clock for the open review's age and the session id, and changes nothing. A read of the clock or the session that fails or answers late is recorded (`within`), and its line reads unread.
+const stateCommand = async ($: Pick<Scope, 'state' | 'clock' | 'session' | 'ui'>): Promise<string> => {
+  const [c, now, sessionId] = await Promise.all([readConversation($), within($, 'state clock read', () => $.clock.now()), within($, 'state session read', () => $.session.id())])
+  return printGate(c, now?.value, sessionId?.value)
+}
+
 // Switches the auditor (`switched`) and returns the state after. A switch to off releases the reviewer it lets go, so a review under way ends now, and logs that review as incomplete.
 const toggle = async ($: Scope, log: boolean, off: (c: Conversation) => boolean): Promise<Conversation> => {
   // Read before the switch, so a /clear in between leaves the review's log in the session it was dispatched in. A failed read costs only that log: the switch still lands.
@@ -1257,7 +1258,7 @@ export const register: Register = (on, options) => {
   const log = options['log'] === true
   // What a /clear carries from its session end to the session start after it: the conversation the end's reset computed, with the choice of the conversation it cleared and no spawns in flight. The engine empties the conversation state between the two (`$.state` is scoped to the session id in force), but the hooks module's memory outlives both. Set by `session.end`, taken by `classic.SessionStart`. It is the registering function's own rather than the module's, so each load, and each test, starts with none, and it needs no session key: a process runs one session at a time. A fresh load between the two (a reload, an enable, a worker respawn), a failed state change at the start and a reset that fails at its read, where no earlier end set one, leave the new conversation with none: it starts on, at epoch and dispatch count zero, and takes the last model set.
   let carried: Conversation | undefined
-  // What the model row reads (`Memo`), until a refresh has landed: no last model set, the fallback choices and no ids, so the row shows the held choice as spelled, or haiku where there is none. Written by `refreshMemo` alone, which runs once at load (not awaited) and once in each `/auditor` that answers the state; `/auditor memory` and `/auditor model` run none, since neither prints the row and the second reads its own inputs. Another session's set, a /clear and a /resume refresh nothing: the row names what the memo last read until the next load or `/auditor`. It is the registering function's own, as `carried` is, so each load and each test starts with an empty one and a /clear keeps it. `refreshing` is the tail of the refreshes asked for so far.
+  // What the model row reads (`Memo`), until a refresh has landed: no last model set, the fallback choices and no ids, so the row shows the held choice as spelled, or haiku where there is none. Written by `refreshMemo` alone, which runs once at load (not awaited) and once in each `/auditor` that answers the state; `/auditor memory`, `/auditor state` and `/auditor model` run none, since none prints the row and the last reads its own inputs. Another session's set, a /clear and a /resume refresh nothing: the row names what the memo last read until the next load or `/auditor`. It is the registering function's own, as `carried` is, so each load and each test starts with an empty one and a /clear keeps it. `refreshing` is the tail of the refreshes asked for so far.
   let memo: Memo = { last: undefined, choices: FALLBACK_CHOICES, ids: {} }
   let refreshing: Promise<void> = Promise.resolve()
   const setMemo = (taken: Memo): void => {
@@ -1266,7 +1267,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     // The footer button's twin for every surface: a phone draws no footer, but its typed commands run here and their answer shows there.
-    await $.command.register({ name: 'auditor', description: 'Turn the auditor reviewer on or off for this session, say which it is and what it has cost, print its memory of the notes delivered, or show and set the model it runs on', argumentHint: ARGUMENTS, immediate: true })
+    await $.command.register({ name: 'auditor', description: 'Turn the auditor reviewer on or off for this session, say which it is and what it has cost, print its memory of the notes delivered, print what holds its next review, or show and set the model it runs on', argumentHint: ARGUMENTS, immediate: true })
     await $.tool.register({
       name: 'entries',
       description: "Returns the calling auditor reviewer's record for its open review, or the entries the worker recorded after that review's dispatch, as they are at the call, one page at a time from entry `from`.",
@@ -1361,6 +1362,8 @@ export const register: Register = (on, options) => {
     const wanted = e.args.trim().toLowerCase()
     // Read-only: the memory is printed as stored, on or off.
     if (wanted === 'memory') return { text: printMemory((await readConversation($)).memory) }
+    // Read-only too: what holds the next review, on or off.
+    if (wanted === 'state') return { text: await stateCommand($) }
     // The model, read or set, on or off: the choice is the conversation's, whatever the toggle says.
     const model = /^model(?:\s+([\s\S]*))?$/i.exec(e.args.trim())
     if (model !== null) return { text: await modelCommand($, (model[1] ?? '').trim()) }
@@ -1680,7 +1683,7 @@ export const register: Register = (on, options) => {
         // An aborted turn has no Stop, so its end clears the stall fact the last Stop left and sets the interrupt mark; every turn end resets the last-tool-call guard and the addresses messaged in the turn.
         await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, interrupted: true } : {}), ...(last === null ? {} : { lastMessage: last }) }))
         if (e.isAborted) await appendEntry($, INTERRUPTED)
-        // Stop and this turn end both dispatch: a turn with no Stop, or a reviewer settling between Stop and this end, is dispatched nowhere else. An aborted turn's end dispatches nothing, since it has just set the interrupt mark (`eligible`).
+        // Stop and this turn end both dispatch: a turn with no Stop, or a reviewer settling between Stop and this end, is dispatched nowhere else. An aborted turn's end dispatches nothing, since it has just set the interrupt mark (`verdictOf`).
         await atTurnEnd($, () => dispatchAtTurnEnd($, log))
       } else {
         const c = await readConversation($)
