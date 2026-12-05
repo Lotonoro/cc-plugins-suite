@@ -309,6 +309,11 @@ def script_commands(name: str) -> Tuple[Tuple[str, str, str], ...]:
         (run, "the input WAV named to the instrumentation as input_wav", 'INPUT_ARGS=(-e input_wav "$NAME")'),
         (run, "the result line that sets the run's status",
          r'''grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"'''),
+        (run, "the input WAV's name held to the characters the device shell takes", "*[!A-Za-z0-9._-]*)"),
+        (run, "the adb server stopped on every exit", "trap stop_adb_server EXIT"),
+        (run, "the adb server stopped only once startup has recorded one", "grep -q '^ADB_PID=' \"$STATE_FILE\""),
+        (run, "the message when an adb server that will not stop is reported",
+         "did not stop the adb server that startup.sh started"),
     )
 
 
@@ -941,6 +946,15 @@ CHANGES = (
      "lacks the microphone grant a test run gives its app"),
     ("ios-simulator", "SKILL.md", 'simctl privacy "$u" grant microphone <bundle-id>',
      'simctl privacy "$u" grant camera <bundle-id>', "lacks the microphone grant a test run gives its app"),
+    ("android-emulator", "scripts/test-run.sh", "*[!A-Za-z0-9._-]*)", "*)",
+     "lacks the input WAV's name held to the characters the device shell takes"),
+    ("android-emulator", "scripts/test-run.sh", "trap stop_adb_server EXIT", "",
+     "lacks the adb server stopped on every exit"),
+    ("android-emulator", "scripts/test-run.sh", "grep -q '^ADB_PID=' \"$STATE_FILE\"", "true",
+     "lacks the adb server stopped only once startup has recorded one"),
+    ("android-emulator", "scripts/test-run.sh",
+     '|| echo "test-run.sh: stop-adb.sh did not stop the adb server that startup.sh started" >&2', "|| true",
+     "lacks the message when an adb server that will not stop is reported"),
 )  # fmt: skip
 
 
