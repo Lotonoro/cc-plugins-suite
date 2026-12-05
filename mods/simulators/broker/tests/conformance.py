@@ -444,8 +444,8 @@ LOCK_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
 # words it says it in: the rule, and the words. The setting and the exit code are the code's. A case in
 # `test_conformance_version` drives each. No client of version 1 is in this tree, so what a statement says
 # of one is driven with the broker's own loader, writer and sweep, given what version 1 had: the settings
-# it listed and wrote, and a store that holds no lease. The last rule, of the wait limit, is driven by a case
-# in `test_conformance_wait_limit`.
+# it listed and wrote, and a store that holds no lease. The rule of the wait limit is driven by a case in
+# `test_conformance_wait_limit`, and those of the kept place, the last, by cases in `test_conformance_places`.
 VERSION_RULES = {
     "the setting is one that version 1's configuration has not, and its addition is a breaking change": (
         f"`{protocol.CHANGED_VERSION_2}`, which version 1's has not, and that is a breaking change."
@@ -526,6 +526,26 @@ VERSION_RULES = {
         "directory to the state root and changes none, so a client that has it and one that has not share a root as "
         "they did before."
     ),
+    "the kept place keeps the version and is an addition": (
+        'The kept place of "A kept place" keeps the version and is an addition.'
+    ),
+    "its file is one that no earlier client reads or writes": (
+        f"Its file, `{protocol.STATE_DIRECTORY}/{protocol.PLACES_FILE}`, is a file that no earlier client reads or writes,"
+    ),
+    "it leaves every record an earlier client reads or writes as it was, in form and in place": (
+        "and it leaves every record an earlier client does read or write as it was, in form and in place:"
+    ),
+    "a ticket that takes a place has the fields of any ticket and an arrival that is an epoch second, which an earlier client reads as the arrival of any other ticket": (
+        "a ticket that takes a place has the fields of any ticket and an `arrived` that is an epoch second, which an "
+        "earlier client reads as the arrival of any other ticket."
+    ),
+    "it needs no migration or drain": "So it needs no migration or drain.",
+    "a client that predates it keeps no place, takes none and leaves the file as it finds it": (
+        "A client that predates it keeps no place, takes none and leaves the file as it finds it,"
+    ),
+    "a client that has it reads a root with no such file as a root with no places": (
+        "and a client that has it reads a root with no such file as a root with no places."
+    ),
 }
 
 
@@ -553,6 +573,15 @@ def check_client_version(text: str) -> List[str]:
         "joined in version 2",
         {"paths": tuple(spans(joined_two.group(1)))},
         {"paths": protocol.JOINED_VERSION_2},
+    )
+    joined_three = re.search(r"Joined in version 3: (.*?)\.(?: |$)", flat(block))
+    if joined_three is None:
+        raise Missing("the version's section does not say what joined version 3")
+    compare(
+        found,
+        "joined in version 3",
+        {"paths": tuple(spans(joined_three.group(1)))},
+        {"paths": protocol.JOINED_VERSION_3},
     )
     changed = re.search(r"Changed in version 2: the configuration has the setting `(\w+)`", flat(block))
     if changed is None:
@@ -884,7 +913,7 @@ def check_client_environment(text: str) -> List[str]:
 
 def check_client_root(text: str) -> List[str]:
     found: List[str] = []
-    rows = first_table(section(text, "The state root"), 11)
+    rows = first_table(section(text, "The state root"), 12)
     code = {
         protocol.CONFIG_FILE,
         f"{protocol.FAMILY_DIRECTORY}/{protocol.FAMILY_FILE}",
@@ -892,6 +921,7 @@ def check_client_root(text: str) -> List[str]:
         f"{protocol.STATE_DIRECTORY}/{protocol.LAST_DECISION_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.TICKETS_DIRECTORY}",
         f"{protocol.STATE_DIRECTORY}/{protocol.HISTORY_FILE}",
+        f"{protocol.STATE_DIRECTORY}/{protocol.PLACES_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOCK_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.DELETION_LOG_FILE}",
         f"{protocol.STATE_DIRECTORY}/{protocol.SWEEP_LOG_FILE}",
@@ -1777,6 +1807,143 @@ def check_client_history(text: str) -> List[str]:
     return found
 
 
+# What the queue's section says of a kept place, in the words it says it in: the rule, and the words. The seconds a
+# place is kept for, the timeout that bounds the age of an arrival taken and the exit codes of a call that cannot keep
+# a place are the code's, in the words. A case in `test_conformance_places` drives each.
+PLACE_RULES = {
+    "a call that gives up keeps the place of its ticket, and the ticket of a call that is run again takes it": (
+        "A call that gives up therefore keeps the place of its ticket, and the ticket of a call that is run again "
+        "takes it."
+    ),
+    "a call keeps the place of its ticket when it prints the line of giving up, whether its wait limit, the timeout or the bound of an attach ended the wait, and in no other case": (
+        'A call keeps the place of its ticket when it prints the line of giving up (see "Verbs"), whether its wait '
+        "limit, the timeout or the bound of an attach ended the wait, and in no other case:"
+    ),
+    "a ticket that is granted a slot or cleared keeps no place, and neither does one whose client is ended by a signal or by an error": (
+        "a ticket that is granted a slot or cleared keeps none, and neither does one whose client is ended by a "
+        "signal or by an error."
+    ),
+    "a place has the session, the project, the class, the kind and the arrival of the ticket, and an end that comes the grace seconds after the second it is kept, which the call reads once it holds the gate": (
+        "A place has the session, the project, the class and the kind of the ticket, its `arrived` and an `until`, "
+        f"which is {protocol.PLACE_GRACE_SECONDS} seconds after the second the place is kept, which the call reads "
+        "once it holds the gate."
+    ),
+    "a place is live before its end and is not live at it or after it": (
+        "A place is live before its `until` and is not live at it or after it."
+    ),
+    "a ticket that is made while a live place has its session, project, class and kind takes the arrival of the place as its own, and the place is gone, so a place serves one ticket": (
+        "A ticket that is made while a live place has its session, project, class and kind takes the `arrived` of "
+        "the place as its own, and the place is gone, so a place serves one ticket."
+    ),
+    "a place that differs in the session, the project, the class or the kind is not taken": (
+        "A place that differs in any of the four is not taken, and the project is one of them, so a session's runs "
+        "in two projects each keep their own."
+    ),
+    "of several live places that have the four, the ticket takes the earliest arrival, and the one kept first when two have the same": (
+        "When more than one live place has the four, the ticket takes the one with the earliest `arrived`, and the "
+        "one kept first when two have the same."
+    ),
+    "the polled field of a ticket that took a place is the second it was made": (
+        "The ticket's `polled` is the second it was made, as any ticket's is."
+    ),
+    "the arrival that a ticket took is the one that the order and the history read, and the one that the place of a call that gives up again keeps": (
+        "The `arrived` that a ticket took is the one that the order and the history read, and the one that the place "
+        "of a call that gives up again keeps, so a run that is run again at each limit ages and ranks as its first "
+        "ticket would have."
+    ),
+    "a ticket takes no arrival older than a wait can be: the later of the arrival of the place and the second the timeout before it is made": (
+        "A ticket takes no `arrived` that is older than a wait can be: it takes the later of the `arrived` of the "
+        f"place and the second {protocol.TIMEOUT_SECONDS} seconds before it is made, {protocol.TIMEOUT_SECONDS} "
+        "seconds being the timeout, so a run that is run again at once, for hours, carries its first `arrived` for "
+        "the timeout and no longer."
+    ),
+    "the places are read and written under the gate, and a ticket takes its place in the hold of the gate that makes it": (
+        "The places are read and written under the gate, and a ticket takes its place in the same hold of the gate "
+        "that makes it."
+    ),
+    "a write leaves out the places that are not live, and a place that is not live is taken by no ticket whether or not it was left out": (
+        "A write leaves out the places that are not live, and a place that is not live is taken by no ticket "
+        "whether or not it has been left out."
+    ),
+    "no sweep reads or removes a place, and the status lists none": (
+        "No sweep reads or removes a place, and the status lists none."
+    ),
+    "when the session variable is unset the session is the parent process, so a call that is run again takes the place of one that gave up only when both have the same parent process": (
+        f"When `{protocol.SESSION_VARIABLE}` is unset the session is the client's parent process (see \"Session and "
+        "project\"), so a call that is run again takes the place of one that gave up only when both calls have the "
+        "same parent process."
+    ),
+    "a place that a ticket takes is out of the file before the ticket is made, so a ticket that cannot then be made takes the place with it": (
+        "A place that a ticket takes is out of the file before the ticket is made, so a ticket that cannot then be "
+        "made, as when the directory of the tickets cannot be written, takes the place with it: the call exits "
+        f"{protocol.EXIT_CONFIG}, and the call that is run again arrives when its own ticket is made."
+    ),
+    "the places only advise, and a file of them that cannot be used stops no call": (
+        "The places only advise, and a file of them that cannot be used stops no call."
+    ),
+    "a call that cannot keep the place of its ticket prints one line after the line of giving up and exits as it would have if it had kept it": (
+        "A call that cannot keep the place of its ticket, because the file cannot be read or written, prints one line "
+        '(see "Lines on stderr") after the line of giving up, and exits as it would have if it had kept it: '
+        f"{protocol.EXIT_TIMEOUT}, or {protocol.EXIT_ATTACH_HELD} for an attach."
+    ),
+    "a ticket that cannot take a place prints one line when it is made and arrives when it is made, as it would with no place": (
+        "A ticket that cannot take a place, for the same reason, prints one line when it is made and arrives when it "
+        "is made, as it would with no place."
+    ),
+}
+
+# What the verbs' section, the places' section and the cells of the ticket's and the history's tables say of a kept
+# place, in the words they say it in. A case in `test_conformance_places` drives each.
+PLACE_VERBS_WORDS = (
+    'A call that gives up keeps the place of its ticket for a call that is run again to take (see "A kept place").'
+)
+PLACE_RECORD_RULES = {
+    "the places are one JSON object, written whole under the gate by the client that keeps a place and by the one that takes it, and read under the gate by every client that makes a ticket": (
+        "One JSON object, written whole under the gate by the client that keeps a place and by the one that takes "
+        'it, and read under the gate by every client that makes a ticket (see "A kept place").'
+    ),
+    "a file that is not JSON, or not of this form, is read as no places, and the next write replaces it whole": (
+        "A file that is not JSON, or not of this form, is read as no places, and the next write replaces it whole."
+    ),
+    "a file that cannot be read or written at all stops no client, which says so in a line that names the file and goes on": (
+        "A file that cannot be read or written at all, as a directory in its place cannot be, stops no client: the "
+        'client that meets it says so in a line that names the file (see "Lines on stderr") and goes on, as "A kept '
+        'place" says.'
+    ),
+}
+PLACE_LINES_WORDS = "`{reason}` of the two lines about the places names the file and says what the system said of it."
+PLACE_ARRIVED_WORDS = 'or the `arrived` of the place it took (see "A kept place")'
+PLACE_GRANT_WORDS = "`arrived` (the arrival of its ticket)"
+
+
+def check_client_places(text: str) -> List[str]:
+    """What the file says of a kept place, in the queue's section, the verbs', the places' and the two tables'."""
+    found: List[str] = []
+    prose = flat(section(text, "A kept place"))
+    for rule, words in PLACE_RULES.items():
+        if words not in prose:
+            found.append(f"the kept place's section does not say that {rule}: {words!r}")
+    if PLACE_VERBS_WORDS not in flat(section(text, "Verbs")):
+        found.append(f"the verbs' section does not say that a call that gives up keeps the place of its ticket: {PLACE_VERBS_WORDS!r}")
+    record = section(text, "The places")
+    for rule, words in PLACE_RECORD_RULES.items():
+        if words not in flat(record):
+            found.append(f"the places' section does not say that {rule}: {words!r}")
+    rows = first_table(record)
+    if [span_of(row[0]) for row in rows] != [protocol.PLACES]:
+        found.append(f"the places are listed as {[span_of(row[0]) for row in rows]}, and the code writes {[protocol.PLACES]}")
+    elif spans(rows[0][1]) != list(protocol.PLACE_KEYS):
+        found.append(f"a place is listed as {spans(rows[0][1])}, and the code writes {list(protocol.PLACE_KEYS)}")
+    ticket = {span_of(row[0]): row for row in first_table(section(text, "A ticket"), len(protocol.TICKET_KEYS))}
+    arrived = ticket.get(protocol.TICKET_ARRIVED)
+    if arrived is not None and PLACE_ARRIVED_WORDS not in arrived[1]:
+        found.append(f"the ticket's field 'arrived' does not say that it may be that of a place it took: {PLACE_ARRIVED_WORDS!r}")
+    grants = {span_of(row[0]): row for row in first_table(section(text, "The history"), 2)}.get(protocol.HISTORY_GRANTS)
+    if grants is not None and PLACE_GRANT_WORDS not in grants[1]:
+        found.append(f"the history's grants do not say that a grant's arrival is that of its ticket: {PLACE_GRANT_WORDS!r}")
+    return found
+
+
 def _example_lines(block: str, what: str) -> List[object]:
     """The lines of the JSON example in `block`, each parsed; the example holds one object to a line."""
     example = re.search(r"```json\n(.*?)\n```", block, re.DOTALL)
@@ -2260,7 +2427,7 @@ def check_client_stdout(text: str) -> List[str]:
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stderr")
-    rows = first_table(block, 12)
+    rows = first_table(block, 14)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
@@ -2271,6 +2438,8 @@ def check_client_lines(text: str) -> List[str]:
         "ran over the run limit": "run limit",
         "ran over its limit": "boot limit",
         "could not be put in the history": "not recorded",
+        "could not take a place": "place not taken",
+        "could not keep the place": "place not kept",
         "found no live lease": "not live",
         "is still there after its sweep": "not ended",
         "does not name": "cap not named",
@@ -2286,12 +2455,16 @@ def check_client_lines(text: str) -> List[str]:
         "run limit": protocol.LINE_RUN_LIMIT,
         "boot limit": protocol.LINE_BOOT_LIMIT,
         "not recorded": protocol.LINE_NOT_RECORDED,
+        "place not taken": protocol.LINE_PLACE_NOT_TAKEN,
+        "place not kept": protocol.LINE_PLACE_NOT_KEPT,
         "not live": protocol.LINE_NOT_LIVE,
         "not ended": protocol.LINE_NOT_ENDED,
         "cap not named": protocol.LINE_LEASE_CAP_NOT_NAMED,
     }
     compare(found, "line", doc, code)
     prose = flat(block)
+    if PLACE_LINES_WORDS not in prose:
+        found.append(f"the lines do not say what the reason of the lines about the places is: {PLACE_LINES_WORDS!r}")
     reasons = re.search(
         r"`\{reason\}` of the last line is `([^`]+)` when no sweep took the lock, where `\{seconds\}` is .*? "
         r"and `([^`]+)` when a sweep ran",
@@ -2350,6 +2523,7 @@ CLIENT_CHECKS: Tuple[Callable[[str], List[str]], ...] = (
     check_client_last_decision,
     check_client_ticket,
     check_client_history,
+    check_client_places,
     check_client_deletion_log,
     check_client_sweep_log,
     check_client_lease,

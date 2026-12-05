@@ -20,7 +20,11 @@ The waiter holds neither the gate nor a slot while it sleeps, so a script waiter
 free slot, and its own process is the one that takes when its check passes. It holds its ticket,
 which is how the queue knows it is there, and each attempt stamps the ticket with the time of the
 poll, which is how the queue knows it is still polling: it lets the ticket go when it gives up or
-fails, and hands it on with the slot when it is admitted.
+fails, and hands it on with the slot when it is admitted. A wait that gives up, whatever ended it,
+keeps the place of its ticket first, for the ticket of the call that is run again to take (see the
+leaf); a ticket that is admitted or cleared keeps none, and nor does one that an exception ends. The places only
+advise: a place that cannot be kept, or that the ticket cannot take, is said in one line and costs the call nothing,
+which gives up, or waits for its slot, as it would have.
 
 A ticket that names a device, and so waits for it, can be in no place of the order: it then says what it
 waits for and that it has no place, and lists no holders of slots, since it waits for no slot. A ticket that
@@ -35,11 +39,11 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Callable, Optional, TextIO, Union
+from typing import Callable, List, Optional, TextIO, Union
 
 from broker import protocol
 from broker.clock import Clock
-from broker.errors import BrokerError
+from broker.errors import BrokerError, StateError
 from broker.leaf import Admitted, Cleared, TakeTimeLeaf, Waiting
 from broker.tickets import Applicant, Ticket
 
@@ -103,13 +107,18 @@ class Waiter:
         """Waits in the queue as `applicant`, and returns the slot taken, the clearing or the giving up.
 
         An admitted run's ticket, and its slot, are the caller's to close, and so is the ticket of a
-        run that is cleared, which took no slot. A run that gives up, or is stopped by an exception,
-        lets its ticket go.
+        run that is cleared, which took no slot. A run that gives up keeps the place of its ticket and
+        lets the ticket go, and one that is stopped by an exception only lets it go.
         """
-        ticket = self.leaf.enter(applicant)
+        not_taken: List[StateError] = []
+        ticket = self.leaf.enter(applicant, not_taken.append)
         outcome: Optional[Union[Admitted, Cleared, GaveUp]] = None
         try:
+            for err in not_taken:  # the leaf hands over at most the one, and it is said before the first attempt
+                self._say(protocol.LINE_PLACE_NOT_TAKEN.format(reason=err))
             outcome = self._attempts(ticket)
+            if isinstance(outcome, GaveUp):
+                self._keep_place(ticket)
             return outcome
         finally:
             if not isinstance(outcome, (Admitted, Cleared)):
@@ -129,6 +138,15 @@ class Waiter:
         except BrokerError as err:
             logger.debug("[WAITER] the length of the run was not recorded: %s", err)
             self._say(protocol.LINE_NOT_RECORDED.format(reason=err))
+
+    def _keep_place(self, ticket: Ticket) -> None:
+        """Keeps the place of the ticket of a call that gave up. A place that cannot be kept is said and costs the
+        call nothing: it gives up as it would have."""
+        try:
+            self.leaf.keep_place(ticket)
+        except StateError as err:
+            logger.debug("[WAITER] the place of the ticket was not kept: %s", err)
+            self._say(protocol.LINE_PLACE_NOT_KEPT.format(reason=err))
 
     def _attempts(self, ticket: Ticket) -> Union[Admitted, Cleared, GaveUp]:
         started = self.clock.now()
