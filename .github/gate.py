@@ -34,16 +34,21 @@ is first on PATH, where the workflow puts it. `FLEA_PLUGIN_TYPES` is the absolut
 it; the gate sets it over any value the caller had, and only for a mod's check. A check reads the
 declarations from there, and the gate copies nothing into a mod.
 
-A listed mod's check cannot go missing unnoticed. When a mod the marketplace lists has an
-executable `check` on the pull request's base and none in the working tree, whether the pull
-request deleted it or renamed it, the gate fails and names the mod. A mod that drops its check on
-purpose does so in the open: the same pull request removes the mod from the marketplace. The base
-is the merge base of HEAD and `origin/<GITHUB_BASE_REF>`: a pull request run names its target
-branch in that variable, and the workflow's checkout fetches the branch with its history
-(`fetch-depth: 0`), so a run that cannot find its base fails. The merge base, not the branch's
-tip, keeps a check the branch gained after the pull request was cut from being taken for one the
-pull request removed. A local run has no such variable and compares with `origin/main`; when that
-does not exist it says so and compares nothing.
+A listed mod's check cannot go missing unnoticed. The gate holds each marketplace entry to the
+executable `check` the pull request's base had for it: in the directory the entry lists, and in
+the directory the base's marketplace listed under the entry's name. When either was executable on
+the base and the entry's directory has no `check` in the working tree, whether the pull request
+deleted it, renamed it, moved the mod's directory or pointed the entry at another one, the gate
+fails and names the mod. A mod that drops its check on purpose does so in the open: the same pull
+request removes the mod from the marketplace. A base with no marketplace, or one that cannot be
+used (the run says so), holds an entry to its directory's check alone. The base is the merge base
+of HEAD and `origin/<GITHUB_BASE_REF>`: a pull request run names its target branch in that
+variable, and the workflow's checkout fetches the branch with its history (`fetch-depth: 0`), so a
+run that cannot find its base fails. The merge base, not the branch's tip, keeps a check the
+branch gained after the pull request was cut from being taken for one the pull request removed;
+for the merge commit a pull request run checks out, it is the base's tip as that commit was made,
+even when the base has moved on since. A local run has no such variable and compares with
+`origin/main`; when that does not exist it says so and compares nothing.
 
 No step has a timeout of its own. The workflow's `timeout-minutes` bounds the run, and the last
 `::group::` line of the log names the step that was running.
@@ -63,7 +68,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 LEAK_CHECK = Path(__file__).resolve().with_name("leak_check.py")
 MARKETPLACE = ".claude-plugin/marketplace.json"
@@ -87,16 +92,12 @@ DEFAULT_BASE = "main"
 # What git lists a file that is executable and not a link as, in a tree.
 EXECUTABLE_MODE = "100755"
 
-REMOVED_CHECK = (
-    "removed: the mod has no check now, and had an executable one on the base; "
-    "to drop a mod's check on purpose, remove the mod from the marketplace in the same pull request"
-)
-
 EXIT_PASSED = 0
 EXIT_FAILED = 1
 EXIT_UNSTARTED = 2
 
 Problem = Tuple[str, str]  # a step that cannot be run: its label, and why
+Entry = Tuple[str, str]  # a marketplace entry: its name, and the directory its source is
 
 
 class StartError(Exception):
@@ -209,27 +210,44 @@ def local_directory(root: Path, source: object) -> Optional[str]:
     return relative if (root / relative).is_dir() else None
 
 
-def listed_mods(root: Path) -> Tuple[List[str], List[Problem]]:
-    """The directories the marketplace lists, and what is wrong with its listing."""
+def plugin_list(data: object) -> Optional[List[object]]:
+    """The list of plugins a marketplace holds; None when it holds none."""
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    return plugins if isinstance(plugins, list) else None
+
+
+def name_and_source(entry: object) -> Tuple[object, object]:
+    """A marketplace entry's name and source; None for each it lacks."""
+    if isinstance(entry, dict):
+        return entry.get("name"), entry.get("source")
+    return None, None
+
+
+def listed_mods(root: Path) -> Tuple[List[Entry], List[Problem]]:
+    """The entries the marketplace lists, and what is wrong with its listing.
+
+    An entry whose name is not a string is listed with the name "", so that nothing is keyed on it.
+    """
     try:
         data = json.loads((root / MARKETPLACE).read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         return [], [("marketplace", f"cannot read {MARKETPLACE}: {err}")]
-    plugins = data.get("plugins") if isinstance(data, dict) else None
-    if not isinstance(plugins, list):
+    plugins = plugin_list(data)
+    if plugins is None:
         return [], [("marketplace", f"{MARKETPLACE} has no list of plugins")]
-    mods: List[str] = []
+    entries: List[Entry] = []
     problems: List[Problem] = []
-    for entry in plugins:
-        name = entry.get("name") if isinstance(entry, dict) else None
-        source = entry.get("source") if isinstance(entry, dict) else None
+    for item in plugins:
+        name, source = name_and_source(item)
         directory = local_directory(root, source)
         if directory is None:
             problem = f"{name}: source {source} is not a directory of this repository"
             problems.append(("marketplace", problem))
-        elif directory not in mods:
-            mods.append(directory)
-    return mods, problems
+            continue
+        entry = (name if isinstance(name, str) else "", directory)
+        if entry not in entries:
+            entries.append(entry)
+    return entries, problems
 
 
 def mod_directories(root: Path) -> List[str]:
@@ -244,23 +262,56 @@ def check_path(mod: str) -> str:
     return Path(mod, "check").as_posix()
 
 
-def executable_files(root: Path, commit: str, paths: Sequence[str]) -> Set[str]:
-    """Which of the paths are executable files in the commit's tree."""
-    if not paths:
-        return set()
-    listing = os.fsdecode(git(root, "ls-tree", "-z", commit, "--", *paths))
-    found: Set[str] = set()
-    for entry in listing.split("\0"):
-        info, _, path = entry.partition("\t")
-        if info.startswith(f"{EXECUTABLE_MODE} "):
-            found.add(path)
-    return found
+def removed_check(name: str, was: str, now: str) -> str:
+    """Why a mod listed at `now` fails: its check, executable at `was` on the base, is gone."""
+    return (
+        f"removed: {name} had an executable {was} on the base, and {now} is not a file now; "
+        "to drop a mod's check on purpose, "
+        "remove the mod from the marketplace in the same pull request"
+    )
+
+
+def tree_files(root: Path, commit: str) -> Dict[str, Tuple[str, str]]:
+    """The files in the commit's tree, each path with its mode and its object name."""
+    files: Dict[str, Tuple[str, str]] = {}
+    for line in os.fsdecode(git(root, "ls-tree", "-r", "-z", commit)).split("\0"):
+        info, _, path = line.partition("\t")
+        mode, _, rest = info.partition(" ")
+        if path:
+            files[path] = (mode, rest.partition(" ")[2])
+    return files
+
+
+def base_entries(marketplace: bytes) -> Tuple[List[Entry], str]:
+    """The entries a marketplace lists, as (name, directory); and why it gives none, if it cannot.
+
+    The directory is the source as a path, whether or not there is a directory there: whether it
+    held a check is for the base's tree to say.
+    """
+    try:
+        data = json.loads(marketplace.decode("utf-8"))
+    except ValueError as err:
+        return [], str(err)
+    plugins = plugin_list(data)
+    if plugins is None:
+        return [], "it has no list of plugins"
+    entries: List[Entry] = []
+    for item in plugins:
+        name, source = name_and_source(item)
+        if isinstance(name, str) and isinstance(source, str):
+            entries.append((name, os.path.normpath(source)))
+    return entries, ""
 
 
 def checks_on_base(
-    root: Path, mods: Sequence[str], branch: str
-) -> Tuple[Set[str], List[Problem]]:
-    """The mods' checks, as `check_path` gives them, that are executable on the pull request's base.
+    root: Path, entries: Sequence[Entry], branch: str
+) -> Tuple[Dict[Entry, str], List[Problem]]:
+    """The entries that had an executable check on the pull request's base, with the path of it.
+
+    An entry is held to the check its directory had there, and to the one in the directory the
+    base's marketplace listed under its name, so that a mod whose directory was renamed, or whose
+    entry was pointed at another directory, keeps the check it had. A base with no marketplace, or
+    none that can be used, holds an entry to its directory's check alone.
 
     `branch` is what GITHUB_BASE_REF holds: the pull request's target branch in a pull request run,
     empty in a local one. A pull request run that cannot find its base is a failure, since passing
@@ -269,21 +320,40 @@ def checks_on_base(
     ref = f"{REMOTE}/{branch or DEFAULT_BASE}"
     try:
         base = os.fsdecode(git(root, "merge-base", "HEAD", ref)).strip()
-        found = executable_files(root, base, [check_path(mod) for mod in mods])
+        files = tree_files(root, base)
+        listing = files.get(MARKETPLACE)
+        marketplace = git(root, "cat-file", "blob", listing[1]) if listing else None
     except StartError as err:
         if branch:
             why = (
                 f"cannot compare the mods' checks with {ref} ({err}); "
                 "the checkout must fetch it with its history"
             )
-            return set(), [("base", why)]
+            return {}, [("base", why)]
         say(
             f"gate: no base to compare the mods' checks with ({err}); "
             "a check removed from a listed mod would go unnoticed"
         )
-        return set(), []
+        return {}, []
     say(f"gate: the mods' checks are compared with {base}, the merge base of HEAD and {ref}")
-    return found, []
+    before: List[Entry] = []
+    if marketplace is not None:
+        before, why = base_entries(marketplace)
+        if why:
+            say(
+                f"gate: {MARKETPLACE} on {base} cannot be used ({why}); "
+                "the mods' checks are compared by directory only"
+            )
+    executable = {path for path, (mode, _) in files.items() if mode == EXECUTABLE_MODE}
+    had_check: Dict[Entry, str] = {}
+    for entry in entries:
+        name, directory = entry
+        places = [directory] + [place for named, place in before if name and named == name]
+        for place in places:
+            if check_path(place) in executable:
+                had_check[entry] = check_path(place)
+                break
+    return had_check, []
 
 
 def claude_step(root: Path, subject: str, verb: str, target: str) -> Step:
@@ -292,25 +362,27 @@ def claude_step(root: Path, subject: str, verb: str, target: str) -> Step:
 
 
 def plan(root: Path, tracked: Sequence[str], base_branch: str) -> Tuple[List[Step], List[Problem]]:
-    listed, problems = listed_mods(root)
-    listed_set: Set[str] = set(listed)
-    had_check, base_problems = checks_on_base(root, listed, base_branch)
+    entries, problems = listed_mods(root)
+    listed = {directory for _, directory in entries}
+    had_check, base_problems = checks_on_base(root, entries, base_branch)
     problems.extend(base_problems)
+    for (name, directory), was in had_check.items():
+        now = check_path(directory)
+        if not (root / now).is_file():
+            problems.append((f"{directory}: check", removed_check(name or directory, was, now)))
     problems.extend(plugin_types_problems(root))
     types_path = ((TYPES_VARIABLE, str(root / PLUGIN_TYPES)),)
     steps = [
         Step("claude --version", ("claude", "--version"), root),
         claude_step(root, "marketplace", "validate", "."),
     ]
-    for mod in sorted(listed_set | set(mod_directories(root))):
-        if mod in listed_set:
+    for mod in sorted(listed | set(mod_directories(root))):
+        if mod in listed:
             steps.append(claude_step(root, mod, "validate", mod))
             if (root / mod / "hooks").is_dir():
                 steps.append(claude_step(root, mod, "test", mod))
         check = root / mod / "check"
         if not check.is_file():
-            if check_path(mod) in had_check:
-                problems.append((f"{mod}: check", REMOVED_CHECK))
             continue
         if os.access(check, os.X_OK):
             steps.append(Step(f"{mod}: check", ("./check",), root / mod, env=types_path))

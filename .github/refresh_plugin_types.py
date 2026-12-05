@@ -81,8 +81,8 @@ def cli_version() -> str:
 
 def first_typescript_mod(root: Path) -> str:
     """The first mod the marketplace lists that has a tsconfig.json."""
-    listed, problems = gate.listed_mods(root)
-    for mod in listed:
+    entries, problems = gate.listed_mods(root)
+    for _, mod in entries:
         if (root / mod / "tsconfig.json").is_file():
             return mod
     detail = "".join(f"; {why}" for _, why in problems)
