@@ -107,3 +107,6 @@ export const displayColumns = (text: string): number => {
   }
   return total
 }
+
+const verifyStrictBites: number = "not a number";
+void verifyStrictBites;
