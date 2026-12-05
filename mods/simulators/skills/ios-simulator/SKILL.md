@@ -402,14 +402,19 @@ Use the commands M6 recorded as taking effect, with the invocations it recorded,
   PID once you are done.
 - Opening a URL: `xcrun simctl openurl`.
 
-**A narrow iPad window is 375 pt wide at the least**, compact width, on the two iPad types measured
-(Pro 13-inch M5 on iOS 27.2, mini 5th generation on iOS 26.5); no 320 pt iPad window was found, so
-report 320 pt as not covered. `appResize` fails on an iPad. A window's controls are the three
-dots at its top-left. Shrink a floating window with its bottom-right corner grabber (`axe drag`) to
-its 375×486 floor, or long-press the green dot (`axe tap -x X -y Y --hold 1.2`) for Enter Slide Over
-or Fill & Arrange, whose thirds are 375 pt wide. Tap in such a window as the rule for a window not at
-the screen's top-left says. Never turn on Display Zoom: under it AXe's taps, touches and agent reads
-fail.
+**A narrow iPad window is 375 pt wide at the least** on iPadOS 26 and later. SpringBoard's minimum
+width is 375 pt in Windowed Apps and Stage Manager, where windows float, tile and slide over, and 320
+pt only in Full Screen Apps, which has no split or Slide Over (`measurements.md`, Q36): report 320 pt
+as not covered. Width is compact at 375 pt (measured) and, being narrower, at 320 pt, so a size-class
+branch runs the same at both. Layout that depends on width is not covered: fixed-width rows,
+`ViewThatFits`, `GeometryReader` and `containerRelativeFrame` breakpoints, truncation, adaptive grid
+columns. A real 320 pt window needs an iPadOS 18 runtime, and none is installed. `appResize` fails on
+an iPad. A window's controls are the three dots at its top-left. Shrink a floating window with its
+bottom-right corner grabber (`axe drag`) to its 375×486 floor, or long-press the green dot
+(`axe tap -x X -y Y --hold 1.2`) for Enter Slide Over or Fill & Arrange, whose thirds are 375 pt
+wide. Read the window's size from the Application element's frame in `axe describe-ui --udid <UDID>`.
+Tap in such a window as the rule for a window not at the screen's top-left says. Never turn on
+Display Zoom: under it AXe's taps, touches and agent reads fail.
 
 ## Audio-file tests
 

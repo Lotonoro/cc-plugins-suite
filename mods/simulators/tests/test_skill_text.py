@@ -163,6 +163,20 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             "`export --toc` of its trace exits 10 with `Trace is malformed`",
         ),
         ("the slot of a record", "A record takes no slot and never goes through `run`."),
+        (
+            "the narrowest iPad window",
+            "SpringBoard's minimum width is 375 pt in Windowed Apps and Stage Manager",
+        ),
+        ("the 320 pt window of Full Screen Apps only", "and 320 pt only in Full Screen Apps"),
+        (
+            "the long press that offers Slide Over",
+            "long-press the green dot (`axe tap -x X -y Y --hold 1.2`) for Enter Slide Over or Fill & Arrange",
+        ),
+        ("width-dependent layout as not covered", "Layout that depends on width is not covered"),
+        (
+            "the window's size from the Application frame",
+            "Read the window's size from the Application element's frame in `axe describe-ui --udid <UDID>`",
+        ),
     )
 
 
@@ -579,6 +593,16 @@ CHANGES = (
     ("ios-simulator", "SKILL.md", "xcrun xctrace record --template Logging",
      "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run --wait-limit 180 -- xcrun xctrace record --template Logging",
      "records a trace inside a call of the broker"),
+    ("ios-simulator", "SKILL.md", "width is 375 pt in Windowed Apps", "width is 320 pt in Windowed Apps",
+     "lacks the narrowest iPad window"),
+    ("ios-simulator", "SKILL.md", "pt only in Full Screen Apps", "pt in every mode",
+     "lacks the 320 pt window of Full Screen Apps only"),
+    ("ios-simulator", "SKILL.md", "(`axe tap -x X -y Y --hold 1.2`)", "(`axe tap -x X -y Y`)",
+     "lacks the long press that offers Slide Over"),
+    ("ios-simulator", "SKILL.md", "Layout that depends on width is not covered",
+     "Layout that depends on width is covered", "lacks width-dependent layout as not covered"),
+    ("ios-simulator", "SKILL.md", "the Application element's frame in", "a screenshot's size in",
+     "lacks the window's size from the Application frame"),
 )  # fmt: skip
 
 
