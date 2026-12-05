@@ -17,25 +17,45 @@ from support import Result, run
 
 LEAK_CHECK = Path(__file__).resolve().parents[1] / "leak_check.py"
 
-MACHINE_SPECIFIC = ("/Users/someone/x", "~/temp/x", "$HOME/temp/x")
-STANDARD_LOCATIONS = ("~/.claude/x", "~/.android/avd", "/home/someone/x")
-# Other names that begin as `~/temp` and `$HOME/temp` do.
+MACHINE_SPECIFIC = (
+    "/Users/someone/x",
+    "~/temp/x",
+    "$HOME/temp/x",
+    "${HOME}/temp/x",
+    "/var/folders/zz/abc123/T/x",
+    "/private/var/folders/zz/abc123/T/x",
+)
+# What is the same on every Mac, including the rest of the directory the account's own is in.
+STANDARD_LOCATIONS = (
+    "~/.claude/x",
+    "~/.android/avd",
+    "/home/someone/x",
+    "/var/log/x",
+    "/private/var/log/x",
+)
+# Other names that begin as `~/temp`, `$HOME/temp` and `${HOME}/temp` do.
 OTHER_NAMES = (
     "~/templates/x",
     "$HOME/templates",
+    "${HOME}/templates/x",
     "~/temp-files/x",
     "~/temp_x",
     "$HOME/temp2",
+    "${HOME}/temp2",
     "~/temp.d/x",
+    "${HOME}/temp.d/x",
     "~/tempé",
 )
 # `temp` where the path ends: at a `/`, at a line end, or before a mark that is no part of a name.
 ENDS_IN_TEMP = (
     "~/temp",
     "$HOME/temp",
+    "${HOME}/temp",
     "~/temp/",
+    "${HOME}/temp/",
     "`~/temp`",
     '"$HOME/temp"',
+    '"${HOME}/temp"',
     "(~/temp)",
     "see ~/temp.",
     "~/temp, then",
