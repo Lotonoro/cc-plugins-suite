@@ -274,6 +274,32 @@ class ScriptTest(unittest.TestCase):
         self.assertFalse(result.started)
         self.assertEqual(result.calls, [])
 
+    def test_an_ok_line_for_three_tests_is_a_passed_run(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrument_output="OK (3 tests)\n")
+        self.assertEqual(result.status, 0, result.stderr)
+
+    def test_an_ok_line_for_twelve_tests_with_a_carriage_return_is_a_passed_run(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrument_output="OK (12 tests)\r\n")
+        self.assertEqual(result.status, 0, result.stderr)
+
+    def test_an_ok_text_inside_another_status_line_is_no_result(self) -> None:
+        result = run_script(
+            self.script, with_app_and_test_apks(), instrument_output="INSTRUMENTATION_STATUS: x=OK (1 test)\n"
+        )
+        self.assertNotEqual(result.status, 0, result.calls)
+
+    def test_an_ok_line_with_text_after_its_count_is_no_result(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrument_output="OK (1 test)x\n")
+        self.assertNotEqual(result.status, 0, result.calls)
+
+    def test_an_ok_line_beside_a_failures_line_is_a_failed_run(self) -> None:
+        result = run_script(
+            self.script,
+            with_app_and_test_apks(),
+            instrument_output="OK (1 test)\nFAILURES!!!\nTests run: 1,  Failures: 1\n",
+        )
+        self.assertNotEqual(result.status, 0, result.calls)
+
 
 class NegativeControlTest(unittest.TestCase):
     def setUp(self) -> None:

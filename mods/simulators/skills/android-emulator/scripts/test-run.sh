@@ -108,11 +108,12 @@ printf 'auth %s\navd name\nquit\n' "$(cat ~/.emulator_console_auth_token)" | nc 
 if grep -qx "$AVD_NAME" "$D/name"; then
     printf 'auth %s\nkill\n' "$(cat ~/.emulator_console_auth_token)" | nc -w 10 127.0.0.1 "$CONSOLE_PORT" | tr -d '\r'
 fi
-# am instrument -w exits 0 when a test fails, so the run passes only with an OK result for at least one test.
+# am instrument -w exits 0 when a test fails, so the run passes only with an OK result for at least one test and no
+# FAILURES!!! line.
 if [ "$RC" -ne 0 ]; then
     exit "$RC"
 fi
-if grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"; then
+if grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out" && ! grep -q '^FAILURES!!!' "$D/instrument.out"; then
     exit 0
 fi
 echo "test-run.sh: the instrumentation printed no OK result for a test" >&2
