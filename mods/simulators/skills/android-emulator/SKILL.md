@@ -270,7 +270,10 @@ delivers a tone was not measured.
      `frequency_hz=440.00 microphone_permission=denied`, the same frequency as the granted runs, so a
      check reads `microphone_permission` as well as the frequency.
   3. Copy the WAV into the app's private storage: `push <wav> /data/local/tmp/<name>.wav`, then
+     `shell run-as <package> mkdir -p files`, then
      `shell run-as <package> cp /data/local/tmp/<name>.wav files/<name>.wav`.
+     Before the app's first launch its `files` directory does not exist: on a fresh install the copy
+     failed without the `mkdir`.
   4. Launch with the extras: `shell am start -S -W -n <package>/<activity> --es <key> <value> …`.
   5. Drive if the behaviour needs it. If the app exits, launch it again with the extras.
   6. Read the output back, `shell run-as <package> cat files/<output>`, until it is there, at most 10

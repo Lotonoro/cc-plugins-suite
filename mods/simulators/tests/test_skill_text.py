@@ -149,6 +149,7 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             ("the near silence without an input",
              "Without an input WAV, the emulator's microphone delivers near silence"),
             ("the gRPC route a test run does not take", "The gRPC injection of M17 is not used"),
+            ("the files directory a fresh install lacks", "Before the app's first launch its `files` directory does not exist"),
         )
     if name != "ios-simulator":
         return ()
@@ -294,6 +295,7 @@ def script_commands(name: str) -> Tuple[Tuple[str, str, str], ...]:
          "grep -q 'android.permission.RECORD_AUDIO' <<< \"$DUMP\""),
         (run, "the input WAV pushed to the device",
          '"$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/$NAME"'),
+        (run, "the files directory made before the copy", 'shell run-as "$APP" mkdir -p files'),
         (run, "the input WAV copied into the app's files directory",
          'shell run-as "$APP" cp "/data/local/tmp/$NAME" "files/$NAME"'),
         (run, "the input WAV named to the instrumentation as input_wav", 'INPUT_ARGS=(-e input_wav "$NAME")'),
@@ -896,6 +898,10 @@ CHANGES = (
      'shell run-as "$APP" true', "lacks the input WAV copied into the app's files directory"),
     ("android-emulator", "scripts/test-run.sh", 'INPUT_ARGS=(-e input_wav "$NAME")',
      'INPUT_ARGS=(-e input_name "$NAME")', "lacks the input WAV named to the instrumentation as input_wav"),
+    ("android-emulator", "scripts/test-run.sh", 'shell run-as "$APP" mkdir -p files', 'shell run-as "$APP" true',
+     "lacks the files directory made before the copy"),
+    ("android-emulator", "SKILL.md", "Before the app's first launch its `files` directory does not exist",
+     "After the app's first launch its `files` directory exists", "lacks the files directory a fresh install lacks"),
     ("android-emulator", "SKILL.md", "`test-run.sh` grants the app under test its microphone",
      "`test-run.sh` leaves the app's permissions as installed", "lacks the grant a test run gives its app"),
     ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",

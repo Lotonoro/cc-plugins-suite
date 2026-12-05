@@ -84,6 +84,8 @@ INPUT_ARGS=()
 if [ -n "$WAV" ]; then
     NAME=$(basename -- "$WAV")
     "$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/$NAME"
+    # A fresh install has no files directory until the app first runs, so the copy needs it made first.
+    "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell run-as "$APP" mkdir -p files
     "$ADB" -P "$ADB_PORT" -s "$SERIAL" shell run-as "$APP" cp "/data/local/tmp/$NAME" "files/$NAME"
     INPUT_ARGS=(-e input_wav "$NAME")
 fi
