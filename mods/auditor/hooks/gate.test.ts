@@ -153,6 +153,10 @@ describe('printGate', () => {
     expect(reviewLine(3 * 86_400_000 + 7_200_000)).toBe('open review: 7, 3 d old')
   })
 
+  test('a review dispatched after the clock\'s reading prints an age of zero, not a negative one', () => {
+    expect(lines({ review: open(7, NOW + 3000) })).toContain('open review: 7, 0 s old')
+  })
+
   test('an age or a session id that was not read prints unread', () => {
     const printed = printGate(conversation({ review: open(7) }), undefined, undefined).split('\n')
     expect(printed).toContain('open review: 7, age unread')
