@@ -47,19 +47,23 @@ elif call.startswith("shell am instrument "):
     sys.exit(int(os.environ["FAKE_INSTRUMENT_STATUS"]))
 """
 
+# The line startup.sh adds to the state file once it has started an adb server, which it names by its pid.
+PID_LINE = 'echo "ADB_PID=4242" >> "$CLAUDE_SIMULATORS_SCRATCH/state"\n'
+
 # Stands in for startup.sh: records that it ran, and writes the state file the script reads, starting nothing.
 STUB_STARTUP = """#!/bin/bash
 echo "startup $*" >> "$FAKE_STARTUP_LOG"
 printf 'D=%s\\nADB=%s\\nADB_PORT=5555\\nSERIAL=emulator-5554\\nCONSOLE_PORT={port}\\nAVD_NAME=stub\\n' \\
     "$CLAUDE_SIMULATORS_SCRATCH" "$FAKE_ADB" > "$CLAUDE_SIMULATORS_SCRATCH/state"
-"""
+{pid_line}"""
 
 # Stands in for check.sh, which only reads the state file and checks the processes it names.
 STUB_CHECK = """. "$1"
 """
 
-# Stands in for stop-adb.sh, which runs only when the state file names an adb server, and none does here.
-STUB_STOP = """exit 0
+# Stands in for stop-adb.sh: records the state file it is given, and exits with the status it is given.
+STUB_STOP = """echo "stop $*" >> "$FAKE_STOP_LOG"
+exit {stop_status}
 """
 
 
@@ -68,6 +72,7 @@ class Result(NamedTuple):
     stderr: str
     calls: List[str]
     started: bool
+    stopped: List[str]
 
 
 def write(path: str, text: str, executable: bool = False) -> None:
@@ -85,6 +90,8 @@ def run_script(
     grant_output: str = "",
     instrument_output: str = "OK (1 test)\n",
     instrument_status: int = 0,
+    records_pid: bool = False,
+    stop_status: int = 0,
 ) -> Result:
     """Runs `script` as test-run.sh, beside its stubs, with `args`, and returns what it did."""
     with tempfile.TemporaryDirectory() as root:
@@ -96,11 +103,13 @@ def run_script(
         adb = os.path.join(root, "adb")
         calls = os.path.join(root, "calls.log")
         startup_log = os.path.join(root, "startup.log")
+        stop_log = os.path.join(root, "stop.log")
         write(adb, FAKE_ADB.format(python=sys.executable), executable=True)
         write(os.path.join(scripts, "test-run.sh"), script, executable=True)
-        write(os.path.join(scripts, "startup.sh"), STUB_STARTUP.format(port=CONSOLE_PORT), executable=True)
+        startup_stub = STUB_STARTUP.format(port=CONSOLE_PORT, pid_line=PID_LINE if records_pid else "")
+        write(os.path.join(scripts, "startup.sh"), startup_stub, executable=True)
         write(os.path.join(scripts, "check.sh"), STUB_CHECK)
-        write(os.path.join(scripts, "stop-adb.sh"), STUB_STOP, executable=True)
+        write(os.path.join(scripts, "stop-adb.sh"), STUB_STOP.format(stop_status=stop_status), executable=True)
         env = {
             "PATH": os.environ["PATH"],
             "HOME": home,
@@ -108,6 +117,7 @@ def run_script(
             "FAKE_ADB": adb,
             "FAKE_ADB_LOG": calls,
             "FAKE_STARTUP_LOG": startup_log,
+            "FAKE_STOP_LOG": stop_log,
             "FAKE_INSTRUMENTATION": instrumentation,
             "FAKE_REQUESTED": requested,
             "FAKE_GRANT_OUTPUT": grant_output,
@@ -126,7 +136,11 @@ def run_script(
         if os.path.exists(calls):
             with open(calls, encoding="utf-8") as handle:
                 recorded = handle.read().splitlines()
-        return Result(run.returncode, run.stderr, recorded, os.path.exists(startup_log))
+        stopped = []
+        if os.path.exists(stop_log):
+            with open(stop_log, encoding="utf-8") as handle:
+                stopped = handle.read().splitlines()
+        return Result(run.returncode, run.stderr, recorded, os.path.exists(startup_log), stopped)
 
 
 def with_app_and_test_apks(*options: str) -> List[str]:
@@ -228,6 +242,37 @@ class ScriptTest(unittest.TestCase):
         result = run_script(self.script, ["--input-wav", "/no/such/tone.wav", *with_app_and_test_apks()])
         self.assertEqual(result.status, 64, result.stderr)
         self.assertFalse(result.started)
+
+    def test_the_adb_server_startup_recorded_is_stopped_when_a_step_fails_before_the_instrumentation(self) -> None:
+        result = run_script(
+            self.script,
+            with_app_and_test_apks(),
+            grant_output="Exception occurred while executing 'grant': java.lang.SecurityException\n",
+            records_pid=True,
+        )
+        self.assertNotEqual(result.status, 0, result.stderr)
+        self.assertEqual(len(result.stopped), 1, result.stopped)
+
+    def test_no_adb_server_is_stopped_when_startup_recorded_none(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), grant_output="Exception\n")
+        self.assertNotEqual(result.status, 0, result.stderr)
+        self.assertEqual(result.stopped, [], result.stopped)
+
+    def test_a_stop_that_fails_is_reported_and_the_run_keeps_its_own_status(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), records_pid=True, stop_status=1)
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual(len(result.stopped), 1, result.stopped)
+        self.assertIn("did not stop the adb server that startup.sh started", result.stderr)
+
+    def test_an_input_wav_whose_name_has_a_space_stops_the_run_before_startup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, "my tone.wav")
+            write(wav, "RIFF")
+            result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks()])
+        self.assertEqual(result.status, 64, result.stderr)
+        self.assertIn("my tone.wav", result.stderr)
+        self.assertFalse(result.started)
+        self.assertEqual(result.calls, [])
 
 
 class NegativeControlTest(unittest.TestCase):
