@@ -22,10 +22,17 @@ MACHINE_SPECIFIC = (
     "~/temp/x",
     "$HOME/temp/x",
     "${HOME}/temp/x",
+    "/var/folders/zz/abc123/T/x",
     "/private/var/folders/zz/abc123/T/x",
 )
 # What is the same on every Mac, including the rest of the directory the account's own is in.
-STANDARD_LOCATIONS = ("~/.claude/x", "~/.android/avd", "/home/someone/x", "/private/var/log/x")
+STANDARD_LOCATIONS = (
+    "~/.claude/x",
+    "~/.android/avd",
+    "/home/someone/x",
+    "/var/log/x",
+    "/private/var/log/x",
+)
 # Other names that begin as `~/temp`, `$HOME/temp` and `${HOME}/temp` do.
 OTHER_NAMES = (
     "~/templates/x",
