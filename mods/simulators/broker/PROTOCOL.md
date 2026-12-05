@@ -27,6 +27,8 @@ Joined in version 1: `state/tickets` and `state/history.json`, which the queue k
 
 Joined in version 2: `state/leases` and `state/lease.lock`, which the leases keep.
 
+Joined in version 3: `state/places.json`, which the kept places keep.
+
 Changed in version 2: the configuration has the setting `lease_cap_seconds`, which version 1's has
 not, and that is a breaking change. It needs no migration: a client of version 2 reads a file of
 version 1, which leaves the setting out, as the setting's default, and `configure` of version 2
@@ -58,6 +60,13 @@ The `--wait-limit` option of "Verbs" keeps the version, and is neither an additi
 change: it is a word of the command line that no record carries, and it adds no record, file or
 directory to the state root and changes none, so a client that has it and one that has not share a
 root as they did before.
+
+The kept place of "A kept place" keeps the version and is an addition. Its file, `state/places.json`,
+is a file that no earlier client reads or writes, and it leaves every record an earlier client does read
+or write as it was, in form and in place: a ticket that takes a place has the fields of any ticket and
+an `arrived` that is an epoch second, which an earlier client reads as the arrival of any other ticket.
+So it needs no migration or drain. A client that predates it keeps no place, takes none and leaves the
+file as it finds it, and a client that has it reads a root with no such file as a root with no places.
 
 ## Verbs
 
@@ -101,7 +110,8 @@ multiple of the poll period ends the wait at the next poll after it. A call that
 of giving up, `sim-lock: gave up after {waited}s: {reason}`, where `{waited}` is the seconds counted at that
 attempt. Its ticket is let go and so is dead (see "The queue"), it runs nothing, and it exits with the code
 of "Exit codes" for a wait that reached the timeout, or for an attach that gave up (see "Attaching a
-device"). An attempt that takes a slot, or clears a ticket that needs none, is a grant whatever the seconds
+device"). A call that gives up keeps the place of its ticket for a call that is run again to take (see
+"A kept place"). An attempt that takes a slot, or clears a ticket that needs none, is a grant whatever the seconds
 counted are, and the call goes on. The wait limit bounds the wait and nothing after it: a command that has
 been granted its slot runs to the run limit, and the boot of an attach to its own limit.
 
@@ -136,6 +146,7 @@ A directory with a configuration and one state directory.
 | `state/last-decision.json` | the last admission decision |
 | `state/tickets` | the directory of the tickets, one `<id>.json` record for each |
 | `state/history.json` | the latest grants and run lengths, which the order and the estimates read |
+| `state/places.json` | the places that calls which gave up kept, which the tickets of their reruns take |
 | `state/sweep.lock` | the lock that the sweep that is running holds |
 | `state/deletions.log` | the deletions that sweeps started, one JSON object to a line |
 | `state/sweep.log` | what the sweeps, and the clients that started them, had to say, one JSON object to a line |
@@ -218,6 +229,37 @@ A batch ticket has aged when it has waited 600 seconds since it arrived and an i
 that arrived after it has been granted a slot. An aged ticket goes ahead of every ticket
 that has not aged, the oldest first, so a stream of interactive tickets cannot keep a batch ticket
 from its turn. A batch ticket that no interactive ticket went ahead of does not age.
+
+### A kept place
+
+A run that its caller runs again at each wait limit makes a new ticket each time, and a ticket arrives
+when it is made, so the run starts again at each limit: it would age only if one wait lasted as long as
+aging takes, and it would lose the place in the order that the arrival of its first ticket gave it. A
+call that gives up therefore keeps the place of its ticket, and the ticket of a call that is run again
+takes it.
+
+A call keeps the place of its ticket when it prints the line of giving up (see "Verbs"), whether its wait
+limit, the timeout or the bound of an attach ended the wait, and in no other case: a ticket that is
+granted a slot or cleared keeps none, and neither does one whose client is ended by a signal or by an
+error. A place has the session, the project, the class and the kind of the ticket, its `arrived` and an
+`until`, which is 120 seconds after the second the call gave up. A place is live before its `until` and
+is not live at it or after it.
+
+A ticket that is made while a live place has its session, project, class and kind takes the `arrived` of
+the place as its own, and the place is gone, so a place serves one ticket. A place that differs in any of
+the four is not taken, and the project is one of them, so a session's runs in two projects each keep
+their own. When more than one live place has the four, the ticket takes the one with the earliest
+`arrived`, and the one kept first when two have the same. The ticket's `polled` is the second it was made,
+as any ticket's is. The `arrived` that a ticket took is the one that the order and the history read, and
+the one that the place of a call that gives up again keeps, so a run that is run again at each limit ages
+and ranks as its first ticket would have.
+
+The places are read and written under the gate, and a ticket takes its place in the same hold of the gate
+that makes it. A write leaves out the places that are not live, and a place that is not live is taken by
+no ticket whether or not it has been left out. No sweep reads or removes a place, and the status lists
+none. When `CLAUDE_CODE_SESSION_ID` is unset the session is the client's parent process (see "Session and
+project"), so a call that is run again takes the place of one that gave up only when both calls have the
+same parent process.
 
 ### Estimates
 
@@ -622,7 +664,7 @@ holds one record for each run that has not been retired.
 | `command` | the command line, a list of strings |
 | `device` | the device the run targets, which the ticket waits for to be free (see "The queue"), or `null` for a run with none |
 | `needs_slot` | `true` for a ticket that waits for a slot, `false` for one that waits for none |
-| `arrived` | the epoch second the ticket was made |
+| `arrived` | the epoch second the ticket was made, or the `arrived` of the place it took (see "A kept place") |
 | `polled` | the epoch second of the latest poll of the ticket's client, which is the second the ticket was made until its first poll |
 | `slot` | the slot the ticket was granted, or `null` while it waits |
 | `granted` | the epoch second of the grant, or `null` while it waits |
@@ -643,12 +685,24 @@ meets it exit 78, naming the file.
 
 | Field | Value |
 |---|---|
-| `grants` | the latest 200 grants, oldest first, each an object of `at` (the epoch second of the grant), `class`, `project`, `session` and `arrived` (the epoch second its ticket was made) |
+| `grants` | the latest 200 grants, oldest first, each an object of `at` (the epoch second of the grant), `class`, `project`, `session` and `arrived` (the arrival of its ticket) |
 | `runs` | an object from each kind to the lengths in whole seconds of its latest 20 runs, oldest first |
 
 A length is the seconds from the grant to the end of the command. The client records it when its
 command ends, so a run whose client is gone leaves none, and a client that cannot record one says so
 (see "Lines on stderr") and leaves the command's status as the run's.
+
+### The places, `state/places.json`
+
+One JSON object, written whole under the gate by the client that keeps a place and by the one that takes
+it, and read under the gate by every client that makes a ticket (see "A kept place"). A file that is not
+JSON, or not of this form, is read as no places, and the next write replaces it whole. A file that cannot
+be read or written at all, as a directory in its place cannot be, makes the client that meets it exit 78,
+naming the file.
+
+| Field | Value |
+|---|---|
+| `places` | the places kept, in the order they were kept, each an object of `session`, `project`, `class`, `kind`, `arrived` (the arrival of the ticket whose call gave up) and `until` (the epoch second the place is kept to) |
 
 ### The deletion log, `state/deletions.log`
 

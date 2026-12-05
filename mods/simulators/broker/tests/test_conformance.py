@@ -248,6 +248,23 @@ class Docs:
         assert found is not None, "the ticket's identifier is not described"
         return int(found.group(1))
 
+    @staticmethod
+    def place_text() -> str:
+        """The prose of the kept place's section, on one line."""
+        return flat(section(CLIENT_TEXT, "A kept place"))
+
+    @staticmethod
+    def place_grace_seconds() -> int:
+        """How long a place is kept from the second its call gave up, as the file gives it."""
+        found = re.search(r"(\d+) seconds after the second the call gave up", Docs.place_text())
+        assert found is not None, "the kept place's section gives no seconds"
+        return int(found.group(1))
+
+    @staticmethod
+    def place_fields() -> List[str]:
+        """The fields of a place, in the order the places' section lists them."""
+        return Docs.values("The places", protocol.PLACES)
+
     DEVICES = "The name and the scratch directory"
 
     @staticmethod
@@ -862,7 +879,7 @@ CLIENT_CHANGES = (
     ("a history field", "| `runs` |", "| `lengths` |", "history fields"),
     ("the grants kept", "the latest 200 grants", "the latest 100 grants", "history kept"),
     ("the runs kept", "its latest 20 runs", "its latest 10 runs", "history kept"),
-    ("a grant's field", "`session` and `arrived` (the epoch second its ticket was made)", "`session` and `came` (the epoch second its ticket was made)", "a grant is listed"),
+    ("a grant's field", "`session` and `arrived` (the arrival of its ticket)", "`session` and `came` (the arrival of its ticket)", "a grant is listed"),
     ("a field of the status object", "| `last_decision` |", "| `decision` |", "status object"),
     ("a field of a slot", "| `holder` |", "| `owner_kind` |", "status slot"),
     ("a holder", "or `sim-lock.sh` for any other slot that is held", "or `script` for any other slot that is held", "status holder"),
@@ -1290,6 +1307,51 @@ CLIENT_CHANGES = (
     ("where the marks of the repeats are taken from", "taken from the first attempt of each wait.", "taken from the first attempt of the call.", "the marks of the repeats are those of the lock protocol, taken from the first attempt of each wait"),
     ("whose marks the repeats have", "are those of `LOCK-PROTOCOL.md` section 5.1,", "are those of `PROTOCOL.md` section 5.1,", "the marks of the repeats are those of the lock protocol, taken from the first attempt of each wait"),
     ("what the stderr lines say of the waiting lines of a call that has a wait limit", "seconds of the last two counted as \"Verbs\" says for a call that has a wait limit.", "seconds of the last two counted as \"Verbs\" says for a call that has no wait limit.", "how a wait limit counts the seconds of the waiting lines"),
+    ("a path that joined version 3", "`state/places.json`, which the kept places keep", "`state/place.json`, which the kept places keep", "joined in version 3"),
+    ("a path lost from those that joined version 3", "`state/places.json`, which the kept places keep.", "which the kept places keep.", "joined in version 3"),
+    ("whether the kept place keeps the version", "keeps the version and is an addition.", "raises the version and is an addition.", "the kept place keeps the version and is an addition"),
+    ("whether the kept place is an addition", "keeps the version and is an addition.", "keeps the version and is a breaking change.", "the kept place keeps the version and is an addition"),
+    ("whether the file of the kept place is one that no earlier client reads or writes", "is a file that no earlier client reads or writes,", "is a file that an earlier client reads or writes,", "its file is one that no earlier client reads or writes"),
+    ("what the kept place leaves of the records of an earlier client", "and it leaves every record an earlier client does read", "and it changes every record an earlier client does read", "it leaves every record an earlier client reads or writes as it was"),
+    ("what a ticket that takes a place has", "has the fields of any ticket and", "has a field more than any ticket and", "a ticket that takes a place has the fields of any ticket"),
+    ("how an earlier client reads the arrival of a ticket that took a place", "which an earlier client reads as the arrival of any other ticket.", "which an earlier client cannot read.", "which an earlier client reads as the arrival of any other ticket"),
+    ("whether the kept place needs a migration or a drain", "So it needs no migration or drain.", "So it needs a migration or a drain.", "it needs no migration or drain"),
+    ("what a client that predates the kept place does with the file", "A client that predates it keeps no place, takes none and leaves the", "A client that predates it keeps no place, takes none and removes the", "a client that predates it keeps no place"),
+    ("what a client that has the kept place reads a root with no file as", "and a client that has it reads a root with no such file as a root with no places.", "and a client that has it refuses a root with no such file.", "a client that has it reads a root with no such file as a root with no places"),
+    ("the path of the places in the root", "| `state/places.json` |", "| `state/place.json` |", "root path"),
+    ("what the verbs' section says a call that gives up keeps", "A call that gives up keeps the place of its ticket for a call that is run again to take", "A call that gives up keeps the place of its ticket for ever", "a call that gives up keeps the place of its ticket"),
+    ("what a call that gives up keeps", "therefore keeps the place of its ticket,", "therefore keeps nothing of its ticket,", "a call that gives up keeps the place of its ticket, and the ticket of a call that is run again takes it"),
+    ("which ends of a wait keep a place", "the timeout or the bound of an attach ended the wait,", "the timeout ended the wait,", "a call keeps the place of its ticket when it prints the line of giving up"),
+    ("whether a call keeps a place in any other case", "and in no other case:", "and in every other case:", "a call keeps the place of its ticket when it prints the line of giving up"),
+    ("whether a granted ticket keeps a place", "granted a slot or cleared keeps none,", "granted a slot or cleared keeps one,", "a ticket that is granted a slot or cleared keeps no place"),
+    ("whether a ticket that is ended by a signal keeps a place", "or cleared keeps none, and neither does one whose client", "or cleared keeps none, and so does one whose client", "a ticket that is granted a slot or cleared keeps no place"),
+    ("what a place has of its ticket", "A place has the session, the project, the class and the kind of the ticket,", "A place has the session, the class and the kind of the ticket,", "a place has the session, the project, the class, the kind and the arrival of the ticket"),
+    ("how long a place is kept", "120 seconds after the second the call gave up", "180 seconds after the second the call gave up", "a place has the session, the project, the class, the kind and the arrival of the ticket"),
+    ("when a place is not live", "is not live at it or after it.", "is live at it or after it.", "a place is live before its end and is not live at it or after it"),
+    ("what a ticket takes of a place", "takes the `arrived` of", "takes the `polled` of", "a ticket that is made while a live place has its session, project, class and kind takes the arrival of the place as its own"),
+    ("whether a place is gone once it is taken", "and the place is gone, so a place serves one ticket.", "and the place stays, so a place serves every ticket.", "a ticket that is made while a live place has its session, project, class and kind takes the arrival of the place as its own"),
+    ("whether a place of another project is taken", "the four is not taken, and the project is one of them,", "the four is taken, and the project is one of them,", "a place that differs in the session, the project, the class or the kind is not taken"),
+    ("which place a ticket takes of several", "takes the one with the earliest", "takes the one with the latest", "of several live places that have the four, the ticket takes the earliest arrival"),
+    ("which place a ticket takes of two that arrived in the same second", "and the one kept first when two have the same.", "and the one kept last when two have the same.", "of several live places that have the four, the ticket takes the earliest arrival"),
+    ("what the polled field of a ticket that took a place is", "The ticket's `polled` is the second it was made,", "The ticket's `polled` is the `arrived` of the place,", "the polled field of a ticket that took a place is the second it was made"),
+    ("what reads the arrival a ticket took", "is the one that the order and the history read,", "is the one that the history reads,", "the arrival that a ticket took is the one that the order and the history read"),
+    ("what a call that gives up again keeps", "the one that the place of a call that gives up again keeps,", "not the one that the place of a call that gives up again keeps,", "the arrival that a ticket took is the one that the order and the history read"),
+    ("how a run that is run again ages and ranks", "and ranks as its first ticket would have.", "and ranks as a new ticket would.", "the arrival that a ticket took is the one that the order and the history read"),
+    ("what the places are read and written under", "The places are read and written under the gate,", "The places are read and written with no lock,", "the places are read and written under the gate"),
+    ("where a ticket takes its place", "takes its place in the same hold of the gate", "takes its place in a hold of the gate before", "the places are read and written under the gate"),
+    ("what a write of the places leaves out", "A write leaves out the places that are not live,", "A write keeps the places that are not live,", "a write leaves out the places that are not live"),
+    ("whether a place that is not live is taken", "no ticket whether or not it has been left out.", "no ticket until it has been left out.", "a place that is not live is taken by no ticket whether or not it was left out"),
+    ("what a sweep does with a place", "No sweep reads or removes a place,", "A sweep removes a place,", "no sweep reads or removes a place"),
+    ("the variable of the session of a place", "When `CLAUDE_CODE_SESSION_ID` is unset the session is the client's parent process", "When `SESSION_ID` is unset the session is the client's parent process", "when the session variable is unset"),
+    ("what a place is taken by when the session is the parent process", "of one that gave up only when both calls have the", "of one that gave up whatever the", "when the session variable is unset"),
+    ("how the places are written", "One JSON object, written whole under the gate by the client that keeps a place", "One JSON object, written in place under the gate by the client that keeps a place", "the places are one JSON object"),
+    ("how the places are read", "and read under the gate by every client that makes a ticket", "and read with no lock by every client that makes a ticket", "the places are one JSON object"),
+    ("what a file that is not a record of places is read as", "is read as no places, and the next write replaces it whole.", "is read as an error, and the next write replaces it whole.", "a file that is not JSON, or not of this form, is read as no places"),
+    ("what a file of places that cannot be read makes a client exit with", "makes the client that meets it exit 78,", "makes the client that meets it exit 1,", "a file that cannot be read or written at all"),
+    ("the field of the places", "| `places` |", "| `kept` |", "the places are listed"),
+    ("the fields of a place", "`kind`, `arrived` (the arrival of the ticket whose call gave up) and `until`", "`kind`, `arrived` (the arrival of the ticket whose call gave up) and `ends`", "a place is listed"),
+    ("what the arrival of a ticket is", "or the `arrived` of the place it took", "or the `arrived` of the ticket it followed", "may be that of a place it took"),
+    ("what the arrival of a grant is", "`arrived` (the arrival of its ticket)", "`arrived` (the second its ticket was made)", "a grant's arrival is that of its ticket"),
 )  # fmt: skip
 
 

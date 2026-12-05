@@ -20,7 +20,9 @@ The waiter holds neither the gate nor a slot while it sleeps, so a script waiter
 free slot, and its own process is the one that takes when its check passes. It holds its ticket,
 which is how the queue knows it is there, and each attempt stamps the ticket with the time of the
 poll, which is how the queue knows it is still polling: it lets the ticket go when it gives up or
-fails, and hands it on with the slot when it is admitted.
+fails, and hands it on with the slot when it is admitted. A wait that gives up, whatever ended it,
+keeps the place of its ticket first, for the ticket of the call that is run again to take (see the
+leaf); a ticket that is admitted or cleared keeps none, and nor does one that an exception ends.
 
 A ticket that names a device, and so waits for it, can be in no place of the order: it then says what it
 waits for and that it has no place, and lists no holders of slots, since it waits for no slot. A ticket that
@@ -103,13 +105,15 @@ class Waiter:
         """Waits in the queue as `applicant`, and returns the slot taken, the clearing or the giving up.
 
         An admitted run's ticket, and its slot, are the caller's to close, and so is the ticket of a
-        run that is cleared, which took no slot. A run that gives up, or is stopped by an exception,
-        lets its ticket go.
+        run that is cleared, which took no slot. A run that gives up keeps the place of its ticket and
+        lets the ticket go, and one that is stopped by an exception only lets it go.
         """
         ticket = self.leaf.enter(applicant)
         outcome: Optional[Union[Admitted, Cleared, GaveUp]] = None
         try:
             outcome = self._attempts(ticket)
+            if isinstance(outcome, GaveUp):
+                self.leaf.keep_place(ticket)
             return outcome
         finally:
             if not isinstance(outcome, (Admitted, Cleared)):

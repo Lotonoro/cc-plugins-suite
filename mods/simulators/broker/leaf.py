@@ -19,6 +19,11 @@ A ticket that needs no slot is cleared when the core admits it, and takes none: 
 last start and no owner record are written for it, since they are the slot's. The leases are read only
 when a ticket that waits names a device, so a root whose leases cannot be read still runs what names none.
 
+A call that gives up keeps the place of its ticket (`keep_place`), and a ticket that is made takes the place of a call
+that gave up, when the session, the project, the class and the kind are the same: it arrives when that ticket did, which
+is what the order and the history read. Both are done inside a hold of the gate, and a ticket takes its place in the
+hold that makes it. A leaf given no places keeps none and takes none.
+
 The records are written in this order, all inside the one hold of the gate: the ticket's grant, the
 history's, the decision, then the family's `.last-start`, then the slot's owner record, which is the
 order LOCK-PROTOCOL.md section 2.3 gives for the two the script reads. A failure after the take
@@ -41,6 +46,7 @@ from broker.family import Family
 from broker.history import History, HistoryStore
 from broker.leases import Lease, LeaseStore
 from broker.machine import MachineAdapter
+from broker.places import Place, PlaceStore
 from broker.policy import (
     Grant,
     Holder,
@@ -190,7 +196,7 @@ class TakeTimeLeaf:
 
     The family is the one source of the slot count and the window: the core's rules take both from
     it, with the two settings that are the core's alone. A leaf given no `leases` knows of no lease:
-    no device it is asked about is held by one.
+    no device it is asked about is held by one. A leaf given no `places` keeps none and takes none.
     """
 
     def __init__(
@@ -204,6 +210,7 @@ class TakeTimeLeaf:
         tickets: TicketStore,
         history: HistoryStore,
         leases: Optional[LeaseStore] = None,
+        places: Optional[PlaceStore] = None,
     ) -> None:
         self.family = family
         self.rules = Rules(
@@ -218,15 +225,47 @@ class TakeTimeLeaf:
         self.tickets = tickets
         self.history = history
         self.leases = leases
+        self.places = places
 
     def enter(self, applicant: Applicant) -> Ticket:
         """Makes the applicant's ticket, which puts it in the queue, blocking only on the gate.
+
+        The ticket arrives when it is made, unless a live place has the applicant's session, project, class and kind:
+        it then arrives when the ticket of the call that kept the place did, and the place is gone, all in the one hold
+        of the gate that makes the ticket. A place taken by a ticket that then cannot be made is lost with it, as the
+        call that fails is one its caller runs again.
 
         The caller keeps the ticket's descriptor open for as long as the run waits or runs, and
         closes it, or hands it to the run's wrapper, as the run ends.
         """
         with self.family.gate():
-            return self.tickets.create(applicant, self.clock.now())
+            now = self.clock.now()
+            arrived = None
+            if self.places is not None:
+                arrived = self.places.take(applicant.session, applicant.project, applicant.klass, applicant.kind, now)
+            return self.tickets.create(applicant, now, arrived)
+
+    def keep_place(self, ticket: Ticket) -> None:
+        """Keeps the place of the ticket of a call that gave up, blocking only on the gate.
+
+        The place has the ticket's session, project, class, kind and arrival, and is kept for `PLACE_GRACE_SECONDS`
+        from now, for the ticket of the call that is run again to take. The ticket stays as it is, and the caller lets
+        it go. A leaf given no places keeps none.
+        """
+        if self.places is None:
+            return
+        record = ticket.record
+        with self.family.gate():
+            now = self.clock.now()
+            place = Place(
+                record.session,
+                record.project,
+                record.klass,
+                record.kind,
+                record.arrived,
+                now + protocol.PLACE_GRACE_SECONDS,
+            )
+            self.places.keep(place, now)
 
     def attempt(self, ticket: Ticket) -> Attempt:
         """Makes one attempt for the ticket, blocking only on the gate.
