@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -57,6 +58,13 @@ from typing import Iterable, List, Optional, Sequence, Set, Tuple
 LEAK_CHECK = Path(__file__).resolve().with_name("leak_check.py")
 MARKETPLACE = ".claude-plugin/marketplace.json"
 README = "README.md"
+
+# The workflow pins the CLI on a line of its own, which the workflow's tests hold to this shape, and
+# the committed plugin types keep the version of the CLI that wrote them in a file of their own.
+WORKFLOW = ".github/workflows/gate.yml"
+CLI_PIN = re.compile(r'(?m)^  CLAUDE_CODE_VERSION: "(\d+\.\d+\.\d+)"$')
+PLUGIN_TYPES = ".github/plugin-types"
+VERSION_FILE = "VERSION"
 
 # The remote the checkout fetches from, and the branch a local run compares with.
 REMOTE = "origin"
@@ -121,6 +129,18 @@ def git(root: Optional[Path], *args: str) -> bytes:
 
 def repository_root() -> Path:
     return Path(os.fsdecode(git(None, "rev-parse", "--show-toplevel")).strip())
+
+
+def pinned_version(root: Path) -> str:
+    """The CLI version the workflow pins; raises ValueError, saying why, when it cannot be read."""
+    try:
+        text = (root / WORKFLOW).read_text(encoding="utf-8")
+    except OSError as err:
+        raise ValueError(f"cannot read {WORKFLOW}: {err.strerror or err}") from err
+    pins = CLI_PIN.findall(text)
+    if len(pins) != 1:
+        raise ValueError(f"{WORKFLOW} has {len(pins)} lines that pin CLAUDE_CODE_VERSION, not one")
+    return pins[0]
 
 
 def tracked_files(root: Path) -> List[str]:
