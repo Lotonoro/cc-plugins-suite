@@ -291,8 +291,8 @@ delivers a tone was not measured.
   every exit, a failed step's included, and exits 0 only when the instrumentation's result is OK for at least one test.
   `am instrument -w` exits 0 when a test fails, so its status alone is no result.
   `test-run.sh` grants the app under test its microphone when the app requests it, after the install
-  and before the instrumentation, as a drive does (§ Audio-file tests). A grant the device refuses
-  stops the run there. Run it as loop step 2 runs the startup, the reruns included, when the suite
+  and before the instrumentation, as a drive does (§ Audio-file tests). Run it as loop step 2 runs the
+  startup, the reruns included, when the suite
   took 300 s or less in an earlier run's log or the project's own notes: the command's worst case is
   those 300 s and 100 s for the startup and the rest of the command (a limit this skill sets), which
   leaves a wait limit of 180 s:
