@@ -314,6 +314,7 @@ issue #76).
   echo "UDID $u"
   set +e
   xcrun simctl boot "$u" && xcrun simctl bootstatus "$u" -b &&
+    xcrun simctl privacy "$u" grant microphone <bundle-id> &&
     xcodebuild test <project and scheme> -destination "id=$u" -collect-test-diagnostics never
   rc=$?
   set -e

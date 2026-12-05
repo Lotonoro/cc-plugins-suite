@@ -139,8 +139,17 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
     simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
     simulator and what it answers, the slot of a record, the narrowest iPad window, what a thumb-sized press fires,
     the option that a screenshot of the iPhone Duo needs, and the launch and the live-only list of an Allocations
-    table. The numbers and messages are those measured (Q35 to Q39).
+    table. For the emulator, they are the grant a test run gives its app, the input WAV it takes, and the near silence
+    its microphone delivers without one (M5, M17). The numbers and messages are those measured (Q35 to Q39, M5, M17).
     """
+    if name == SCRATCH_SKILL:
+        return (
+            ("the grant a test run gives its app", "`test-run.sh` grants the app under test its microphone"),
+            ("the input WAV a test run takes", "With `--input-wav <wav>` before the image"),
+            ("the near silence without an input",
+             "Without an input WAV, the emulator's microphone delivers near silence"),
+            ("the gRPC route a test run does not take", "The gRPC injection of M17 is not used"),
+        )
     if name != "ios-simulator":
         return ()
     return (
@@ -259,9 +268,36 @@ def measured_commands(name: str) -> Tuple[Tuple[str, str], ...]:
 
     The export of an Allocations record names the list detail its rows are read from (Q39).
     """
+    if name == SCRATCH_SKILL:
+        return (("the WAV option of a test run", 'scripts/test-run.sh" --input-wav <path/to/tone.wav>'),)
     if name != "ios-simulator":
         return ()
-    return (("the export's Allocations List detail", 'detail[@name="Allocations List"]'),)
+    return (
+        ("the export's Allocations List detail", 'detail[@name="Allocations List"]'),
+        ("the microphone grant a test run gives its app", 'xcrun simctl privacy "$u" grant microphone <bundle-id>'),
+    )
+
+
+def script_commands(name: str) -> Tuple[Tuple[str, str, str], ...]:
+    """What a script of skill `name` must run, as (path, what, rule): each rule is a command's words, normalised as
+    the text is.
+
+    The test run's grant and its input are the device's state a drive gives the app before an audio check, so a
+    script that drops one runs the app's audio with the microphone denied or with silence, and passes all the same.
+    """
+    if name != SCRATCH_SKILL:
+        return ()
+    run = "scripts/test-run.sh"
+    return (
+        (run, "the microphone grant a test run gives its app", 'shell pm grant "$APP" android.permission.RECORD_AUDIO'),
+        (run, "the grant only to an app that requests the microphone",
+         "grep -q 'android.permission.RECORD_AUDIO' <<< \"$DUMP\""),
+        (run, "the input WAV pushed to the device",
+         '"$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/$NAME"'),
+        (run, "the input WAV copied into the app's files directory",
+         'shell run-as "$APP" cp "/data/local/tmp/$NAME" "files/$NAME"'),
+        (run, "the input WAV named to the instrumentation as input_wav", 'INPUT_ARGS=(-e input_wav "$NAME")'),
+    )
 
 
 def read_skill(name: str) -> Files:
@@ -527,6 +563,9 @@ def problems(name: str, files: Files) -> List[str]:
     for what, rule in measured_commands(name):
         if rule not in joined_code:
             found.append(f"{name} lacks {what}: {rule!r}")
+    for path, what, rule in script_commands(name):
+        if rule not in " ".join(files.get(path, "").split()):
+            found.append(f"{name}'s {path} lacks {what}: {rule!r}")
     found.extend(record_problems(name, skill))
     found.extend(presence_problems(name, skill))
     return found
@@ -845,6 +884,28 @@ CHANGES = (
      "a rerun later than that keeps its arrival", "lacks the rerun at once"),
     ("android-emulator", "SKILL.md", "a rerun later than that gets a new arrival",
      "a rerun later than that keeps its arrival", "lacks the rerun at once"),
+    ("android-emulator", "scripts/test-run.sh", 'shell pm grant "$APP" android.permission.RECORD_AUDIO',
+     'shell pm revoke "$APP" android.permission.RECORD_AUDIO', "lacks the microphone grant a test run gives its app"),
+    ("android-emulator", "scripts/test-run.sh", "grep -q 'android.permission.RECORD_AUDIO' <<< \"$DUMP\"", "true",
+     "lacks the grant only to an app that requests the microphone"),
+    ("android-emulator", "scripts/test-run.sh",
+     '"$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/$NAME"',
+     '"$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/input.wav"',
+     "lacks the input WAV pushed to the device"),
+    ("android-emulator", "scripts/test-run.sh", 'shell run-as "$APP" cp "/data/local/tmp/$NAME" "files/$NAME"',
+     'shell run-as "$APP" true', "lacks the input WAV copied into the app's files directory"),
+    ("android-emulator", "scripts/test-run.sh", 'INPUT_ARGS=(-e input_wav "$NAME")',
+     'INPUT_ARGS=(-e input_name "$NAME")', "lacks the input WAV named to the instrumentation as input_wav"),
+    ("android-emulator", "SKILL.md", "`test-run.sh` grants the app under test its microphone",
+     "`test-run.sh` leaves the app's permissions as installed", "lacks the grant a test run gives its app"),
+    ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",
+     "lacks the input WAV a test run takes"),
+    ("android-emulator", "SKILL.md", "Without an input WAV, the emulator's microphone delivers near silence",
+     "Without an input WAV, the emulator's microphone delivers a tone", "lacks the near silence without an input"),
+    ("ios-simulator", "SKILL.md", 'xcrun simctl privacy "$u" grant microphone <bundle-id> &&', "",
+     "lacks the microphone grant a test run gives its app"),
+    ("ios-simulator", "SKILL.md", 'simctl privacy "$u" grant microphone <bundle-id>',
+     'simctl privacy "$u" grant camera <bundle-id>', "lacks the microphone grant a test run gives its app"),
 )  # fmt: skip
 
 
