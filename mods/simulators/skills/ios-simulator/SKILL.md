@@ -325,6 +325,13 @@ issue #76).
 
   A simulator the command leaves, after a cut or a failure, goes at the next sweep: delete none by
   hand.
+- A test run that takes an input WAV names its paths for the UI test:
+  `TEST_RUNNER_<name>=<value>` before `xcodebuild test` reaches the UI test as `<name>`, and the test
+  sets it in the app's `launchEnvironment`. The paths are absolute paths on the Mac, which the app
+  reads and writes in place (Q40).
+- The block's grant comes before the install that `xcodebuild test` makes:
+  a grant made before the install holds at the app's first launch.
+  On a fresh simulator the app reads `undetermined` without the grant, not `denied` (Q40).
 
 - A run whose build and suite together took longer than 300 s, or that the tool cut after the
   suite started, does not fit in one call: one app's UI tests took 358 to 395 s of testing alone
