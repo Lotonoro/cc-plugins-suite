@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import errno
+import io
 import os
 import unittest
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -55,6 +56,13 @@ def close_quietly(fd: int) -> None:
         os.close(fd)
     except OSError:
         pass  # the test closed it already
+
+
+class StreamWithNoReader(io.StringIO):
+    """A stderr that nobody reads: every line written to it fails, as a write to a closed pipe does."""
+
+    def write(self, text: str) -> int:
+        raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
 
 
 class PlacedLeafCase(unittest.TestCase):
@@ -490,6 +498,13 @@ class GivingUpTest(WaiterCase):
             [f"sim-lock: gave up after 30s: {ALL_HELD}", f"sim-lock: the place of the ticket was not kept: {reason}"],
         )
         self.assertEqual(sum(line.startswith("sim-lock: no place was taken") for line in self.lines()), 1)
+        self.assertEqual(self.ticket_lives(), [False])
+
+    def test_a_line_that_cannot_be_said_when_the_ticket_is_made_lets_the_ticket_go(self) -> None:
+        os.makedirs(self.places.path)  # a directory where the file goes, so that no place can be taken
+        self.err = StreamWithNoReader()
+        with self.assertRaises(BrokenPipeError):
+            self.waiter().wait(APPLICANT)
         self.assertEqual(self.ticket_lives(), [False])
 
     def test_the_calls_that_follow_a_giving_up_take_the_arrival_of_the_first_and_each_keeps_it(self) -> None:
