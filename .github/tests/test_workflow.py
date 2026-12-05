@@ -85,8 +85,9 @@ class WorkflowTest(unittest.TestCase):
                 pattern = rf"(?<![\w-]){re.escape(name)}(?![\w-])"
                 self.assertIsNone(re.search(pattern, text))
 
-    def test_workflow_runs_on_every_pull_request_to_main_and_on_nothing_else(self) -> None:
-        self.assertEqual(block("on:"), ["  pull_request:", "    branches: [main]"])
+    def test_workflow_runs_on_every_pull_request_to_any_branch_and_on_nothing_else(self) -> None:
+        # A branch filter would skip a pull request stacked on another branch, and the gate with it.
+        self.assertEqual(block("on:"), ["  pull_request:"])
 
     def test_workflow_evaluates_no_expression_and_only_reads_the_repository(self) -> None:
         text = workflow_text()
