@@ -66,7 +66,7 @@ const stampOf = (at: number): string => {
 
 const reviewWords = (review: OpenReview | undefined, now: number | undefined): string => {
   if (review === undefined) return 'none'
-  return `${review.number}, ${now === undefined ? 'age unread' : `${ageOf(now - review.dispatchedAt)} old`}`
+  return `${review.number}, ${now === undefined ? 'age unread' : `${ageOf(Math.max(0, now - review.dispatchedAt))} old`}`
 }
 
 const failingWords = (c: Conversation): string => {
