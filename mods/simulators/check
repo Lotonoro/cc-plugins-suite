@@ -4,8 +4,8 @@
 # simulator and no emulator, and its lock families are scratch ones under /tmp.
 #
 # The tests are unittests, since the Python on this Mac, /usr/bin/python3, is 3.9 and has no pytest.
-# The wrapper's process tests watch a process by kqueue, which only macOS has, so elsewhere unittest
-# skips them and prints the reason.
+# The tests that watch a process by kqueue, which only macOS has, are skipped elsewhere, and unittest
+# prints the reason.
 #
 # unittest passes a run that found no tests, as one does when its start directory holds none, so
 # the check reads the run's output too: every test file on disk must have run a test of its own.

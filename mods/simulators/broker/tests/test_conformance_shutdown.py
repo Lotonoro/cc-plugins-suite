@@ -21,7 +21,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
-import sys
 import unittest
 from typing import Any, Dict, List, Optional
 from unittest import mock
@@ -37,14 +36,13 @@ from broker.sweep import Outcome, Sweep
 from broker.tests import stand_ins
 from broker.tests.conformance import REASONS_OF_ACTION, log_line_problems
 from broker.tests.fake_devices import BOOTED_AGAIN_AT
-from broker.tests.process_case import ONLY_ON_MACOS, wait_until
+from broker.tests.process_case import wait_until
 from broker.tests.support import hold_in_another_process, process_exists
 from broker.tests.test_conformance import Docs
 from broker.tests.test_conformance_attach import UDID, a_client_of_version_2, attached, kept_boot_time, release_record
 from broker.tests.test_leases import record_text
 from broker.tests.test_sweep import NOW, SweepCase
 
-ON_MACOS = unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 OTHER_UDID = "8A4E1D07-5B3C-4F96-A2D8-0C7B9E6F3A15"
 NAME = "my-device"
 DELETIONS = "The deletion log"
@@ -674,7 +672,6 @@ class StandInCase(SweepCase):
         assert hasattr(got, "devices")
         self.assertEqual([(device.name, device.state) for device in got.devices], [("a", "Booted"), ("b", "Shutdown")])
 
-    @ON_MACOS
     def test_a_shutdown_that_outlasts_its_time_is_killed_with_its_process_group_and_reaped(self) -> None:
         self.xcrun.add(NAME, UDID, protocol.STATE_BOOTED)
         self.xcrun.make("shutdown.hang")
@@ -703,7 +700,6 @@ class StandInCase(SweepCase):
             "shutdown.fail", Simctl(), protocol.RESULT_FAILED, "exit status 70: stand-in xcrun: shutdown failed"
         )
 
-    @ON_MACOS
     def test_a_shutdown_that_times_out_leaves_the_simulator_booted_and_the_next_sweep_tries_it_again(self) -> None:
         self.check_the_shutdown_is_tried_again(
             "shutdown.hang", Simctl(shutdown_seconds=1), protocol.RESULT_TIMED_OUT, "timed out after 1s"

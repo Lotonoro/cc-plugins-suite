@@ -10,13 +10,15 @@ carries over from `sim-lock.sh`.
   `FileFamilyAndRecordsCase`, `SharedLockProtocolCase` and `SharedSlotRuleCase`. A case expects the
   texts and numbers that the protocol files give, read out of them, and drives the broker's own
   classes on a scratch family with fakes for the clock and the machine, so a code that drifts from
-  its file fails the case that drives it. `RunningCase` runs the real wrapper, on macOS only.
+  its file fails the case that drives it. `RunningCase` runs the real wrapper; a test that reaches its
+  kqueue is run on macOS only.
 - The queue adds three: `OrderAmongWaitersCase` drives each constraint of `LOCK-PROTOCOL.md`
   section 5.6 and the order, the aging and the estimates `PROTOCOL.md` describes, `RecordsCase`
   checks the ticket and the history the code writes against the fields the file lists, and
   `StatusObjectCase` does the same for the object `status --json` prints.
 - The devices add `ScratchDirectoryCase`, for what needs no process, and `DevicesCase`, which runs
-  the real client and wrapper on macOS and reads what the command was handed.
+  the real client and wrapper and reads what the command was handed; a test that reaches the
+  wrapper's kqueue is run on macOS only.
 - The sweep's cases are in `test_conformance_sweep`, which reads the same two files through `Docs`.
   The leases' cases are in `test_conformance_leases` and the drive verbs' in `test_conformance_drive`.
   The lease of a shutdown, its release record and the move to version 3 have `test_conformance_attach` and
@@ -1775,7 +1777,6 @@ class WaitingCase(ConformanceCase):
         self.assertFalse(os.path.exists(mark))
 
 
-@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 class RunningCase(ClientCase):
     """Item "Running": the real wrapper on a scratch family, through the stand-in client."""
 
@@ -1786,6 +1787,7 @@ class RunningCase(ClientCase):
         child = self.start(*self.python(programs.WAIT_FOR_RELEASE, self.path("command-pid"), self.path("release")))
         return child, self.read_pid("command-pid")
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_exit_status_is_the_commands_own(self) -> None:
         code, out, err = self.run_client(*self.python(programs.EXIT_WITH, "3"))
         self.assertEqual((code, out, err), (3, "", ""))
@@ -1801,10 +1803,12 @@ class RunningCase(ClientCase):
         code, _, _ = self.run_client(plain)
         self.assertEqual(code, Docs.exit_code("any other operating-system error"))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_killed_by_a_signal_exits_with_the_files_base_plus_the_signal(self) -> None:
         code, _, _ = self.run_client("/bin/sh", "-c", "kill -TERM $$")
         self.assertEqual(code, Docs.signal_base() + int(signal.SIGTERM))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_command_leads_its_own_group_and_session_and_keeps_the_clients_stdin(self) -> None:
         source = (
             "import os, sys\n"
@@ -1814,6 +1818,7 @@ class RunningCase(ClientCase):
         code, out, _ = self.finish(child, stdin="from the caller\n")
         self.assertEqual((code, out), (0, "True from the caller\n"))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_daemon_the_command_leaves_running_holds_no_slot(self) -> None:
         child = self.start(*self.python(programs.LEAVE_A_DAEMON, self.path("daemon-pid")))
         daemon = self.read_pid("daemon-pid")
@@ -1821,6 +1826,7 @@ class RunningCase(ClientCase):
         self.assertTrue(pid_is_alive(daemon))
         self.assertFalse(self.slot_is_held(0))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_killing_the_client_leaves_the_slot_held_until_the_command_ends(self) -> None:
         child, command = self.running_command()
         (wrapper,) = children_of(child.pid)
@@ -1833,6 +1839,7 @@ class RunningCase(ClientCase):
         self.assertTrue(wait_until(lambda: not pid_is_alive(command)))
         self.assertTrue(wait_until(lambda: not self.slot_is_held(0)), "the slot outlived its command")
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_term_hup_and_int_reach_the_command(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signal=sig.name):
@@ -1844,6 +1851,7 @@ class RunningCase(ClientCase):
                 with open(self.path(mark_name), encoding="utf-8") as handle:
                     self.assertEqual(int(handle.read()), int(sig))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_past_the_run_limit_gets_term_then_kill_and_the_run_exits_with_the_files_code(self) -> None:
         child = self.start(
             *self.python(
@@ -2580,7 +2588,6 @@ class ScratchDirectoryCase(unittest.TestCase):
         self.assertIn(protocol.MESSAGE_PREFIX + "cannot make the scratch directory", err.getvalue())
 
 
-@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 class DevicesCase(ClientCase):
     """Item "Devices": what the command of a run is handed, through the real client and wrapper."""
 
@@ -2593,6 +2600,7 @@ class DevicesCase(ClientCase):
             data: Dict[str, Any] = json.load(handle)
         return data
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_name_is_the_files_prefix_and_the_identifier_of_the_runs_ticket(self) -> None:
         got = self.report()["environment"]
         (record,) = os.listdir(os.path.join(self.state, protocol.TICKETS_DIRECTORY))
@@ -2602,12 +2610,14 @@ class DevicesCase(ClientCase):
         self.assertEqual(got[protocol.VARIABLE_DEVICE], Docs.device_prefix() + identifier)
         self.assertEqual(got[protocol.VARIABLE_DEVICE_PREFIX], Docs.device_prefix())
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_nothing_is_written_to_the_tickets_record_for_the_device(self) -> None:
         self.report()
         (record,) = os.listdir(os.path.join(self.state, protocol.TICKETS_DIRECTORY))
         with open(os.path.join(self.state, protocol.TICKETS_DIRECTORY, record), encoding="utf-8") as handle:
             self.assertIsNone(json.load(handle)[protocol.TICKET_DEVICE])
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_command_is_handed_the_files_variables_over_any_of_the_same_names_in_the_clients_environment(self) -> None:
         handed = Docs.handed_variables()
         client = {**{name: "stale" for name in handed}, "KEPT": "yes"}
@@ -2624,6 +2634,7 @@ class DevicesCase(ClientCase):
         # The interpreter that runs the command adds a locale and a text encoding of its own on macOS.
         self.assertLessEqual(set(rest) - set(started_in), {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"})
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_directory_is_there_when_the_command_starts_and_is_left_when_the_run_ends(self) -> None:
         reported = self.report()
         directory = reported["environment"][protocol.VARIABLE_SCRATCH]

@@ -26,7 +26,7 @@ from typing import Dict, Optional
 from broker import protocol
 from broker.stateroot import open_root
 from broker.tests.support import sweeps_started_in, wait_for_the_sweeps_of
-from broker.tests.test_sweep_process import ON_MACOS, SweepProcessCase
+from broker.tests.test_sweep_process import SweepProcessCase
 
 # A command that leaves a mark, by which a test sees that it ran. `$MARKS` is the test's directory.
 LEAVES_A_MARK = ': > "$MARKS/ran"'
@@ -35,7 +35,6 @@ LEAVES_A_MARK = ': > "$MARKS/ran"'
 BOUND = 60
 
 
-@ON_MACOS
 class WaitLimitProcessTest(SweepProcessCase):
     def make_the_cpu_too_busy_for_any_run(self) -> None:
         """Configures the root so that a run needs 999 percent of idle CPU, which no machine has."""

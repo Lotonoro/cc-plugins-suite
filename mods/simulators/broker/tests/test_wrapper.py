@@ -1,8 +1,8 @@
 """Tests for the wrapper: the process that starts the command, watches it and stops it at the limit.
 
-The status mapping runs everywhere. The rest starts the real wrapper as a process and is run on
-macOS only, since the wrapper watches the command's group leader by kqueue, as `sim-lock.sh`'s
-does; elsewhere those tests are skipped with the reason printed.
+The status mapping runs everywhere. A test that starts the real wrapper as a process and reaches its kqueue,
+which watches the command's group leader as `sim-lock.sh`'s does, is skipped elsewhere with the reason printed; the
+rest run everywhere.
 """
 
 from __future__ import annotations
@@ -123,7 +123,6 @@ class PendingSignalTest(unittest.TestCase):
         self.assertEqual(events, ["handler", "handler", "handler", "started"])
 
 
-@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 class WrapperProcessTest(ClientCase):
     def run_wrapper(
         self,
@@ -157,12 +156,14 @@ class WrapperProcessTest(ClientCase):
 
     # The command's status.
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_wrapper_exits_with_the_commands_own_status(self) -> None:
         for status in (0, 1, 7, 42):
             with self.subTest(status=status):
                 done = self.run_wrapper(*self.python(programs.EXIT_WITH, str(status)))
                 self.assertEqual(done.returncode, status)
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_that_itself_exits_with_a_code_the_broker_uses_leaves_that_status(self) -> None:
         for status in (protocol.EXIT_TIMEOUT, protocol.EXIT_RUN_LIMIT, protocol.EXIT_CANNOT_EXECUTE, protocol.EXIT_NOT_FOUND):
             with self.subTest(status=status):
@@ -170,6 +171,7 @@ class WrapperProcessTest(ClientCase):
                 self.assertEqual(done.returncode, status)
                 self.assertEqual(done.stderr, "")  # the run's own line is what tells a kill from this
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_killed_by_a_signal_exits_128_plus_the_signal(self) -> None:
         source = "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\nimport time\ntime.sleep(5)\n"
         self.assertEqual(self.run_wrapper(*self.python(source)).returncode, 143)
@@ -200,11 +202,13 @@ class WrapperProcessTest(ClientCase):
 
     # What the command sees.
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_command_keeps_the_stdin_of_the_wrapper(self) -> None:
         done = self.run_wrapper("/bin/cat", stdin="from the caller\n")
         self.assertEqual(done.returncode, 0)
         self.assertEqual(done.stdout, "from the caller\n")
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_command_leads_its_own_session_and_process_group(self) -> None:
         source = (
             "import os, sys\n"
@@ -215,12 +219,14 @@ class WrapperProcessTest(ClientCase):
         pid, group, session = (int(word) for word in done.stdout.split())
         self.assertEqual((group, session), (pid, pid))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_with_no_output_of_its_own_leaves_stdout_and_stderr_empty(self) -> None:
         done = self.run_wrapper(*self.python(programs.EXIT_WITH, "0"))
         self.assertEqual((done.stdout, done.stderr), ("", ""))
 
     # Signals.
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_signal_to_the_wrapper_reaches_the_command_and_the_wrapper_waits_for_it(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signal=sig.name):
@@ -237,6 +243,7 @@ class WrapperProcessTest(ClientCase):
 
     # The run limit.
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_past_the_limit_gets_term_then_kill_and_the_wrapper_exits_124(self) -> None:
         started = time.monotonic()
         child = self.spawn_wrapper(
@@ -259,6 +266,7 @@ class WrapperProcessTest(ClientCase):
         self.assertLess(time.monotonic() - started, 15)
         self.assertIn("ran over the run limit of 2s and was killed", err)
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_limit_message_is_the_brokers_text_and_names_the_limit(self) -> None:
         child = self.spawn_wrapper(*self.python(programs.IGNORE_TERM, self.path("pid")), limit=2, grace=1)
         self.read_pid("pid")
@@ -269,6 +277,7 @@ class WrapperProcessTest(ClientCase):
             "be booted, so delete it\n",
         )
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_limit_message_is_the_line_the_caller_gave_with_the_limit_in_it(self) -> None:
         child = self.spawn_wrapper(
             *self.python(programs.IGNORE_TERM, self.path("pid")), limit=2, grace=1, line=protocol.LINE_BOOT_LIMIT
@@ -279,6 +288,7 @@ class WrapperProcessTest(ClientCase):
         self.assertEqual(err, protocol.LINE_BOOT_LIMIT.format(limit=2) + "\n")
         self.assertNotIn("delete", err)
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_leader_that_ignores_term_is_killed_when_the_grace_period_ends(self) -> None:
         started = time.monotonic()
         child = self.spawn_wrapper(*self.python(programs.IGNORE_TERM, self.path("pid")), limit=2, grace=2)
@@ -289,16 +299,19 @@ class WrapperProcessTest(ClientCase):
         self.assertGreaterEqual(elapsed, 3.5)  # the limit, then the whole grace, then KILL
         self.assertTrue(wait_until(lambda: not pid_is_alive(leader)))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_that_ends_before_the_limit_exits_with_its_own_status(self) -> None:
         done = self.run_wrapper(*self.python(programs.EXIT_WITH, "9"), limit=30)
         self.assertEqual(done.returncode, 9)
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_limit_of_zero_sets_no_limit(self) -> None:
         # The command runs a second and a half, which any limit of a second would have cut short.
         source = "import time\ntime.sleep(1.5)\n"
         done = self.run_wrapper(*self.python(source), limit=0)
         self.assertEqual(done.returncode, 0)
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_wrapper_exits_only_when_the_commands_leader_has_exited(self) -> None:
         child = self.spawn_wrapper(
             *self.python(programs.WAIT_FOR_RELEASE, self.path("pid"), self.path("release"))
@@ -330,6 +343,7 @@ class WrapperProcessTest(ClientCase):
         self.addCleanup(stop_process, child)
         return child
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_past_the_limit_is_still_killed_and_the_status_124_kept_when_stderr_has_no_reader(
         self,
     ) -> None:
