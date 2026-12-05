@@ -361,8 +361,8 @@ test('a session.end that is not a /clear empties nothing when its hook fails', a
 test('an add whose id counter cannot be saved is logged, and the reply still says the item was added', async () => {
   reset()
   const { hooks } = wire()
-  // The pane flag outlives the test before this one, which leaves its pane open; a session's end clears it, as a fresh session starts closed.
-  await (hooks['session.end'] as Handler)({} as never, { reason: 'exit' } as never, next(false) as never)
+  // The pane flag outlives the test before this one, which leaves its pane open; a session's end clears it, as a fresh session starts closed, and asks for the band to draw again.
+  await (hooks['session.end'] as Handler)({ ui: { invalidate: () => {} } } as never, { reason: 'exit' } as never, next(false) as never)
   const logs: string[] = []
   const $ = {
     ...broken(logs, []),
@@ -436,6 +436,7 @@ test('a press on the shown item\'s title opens the pane when it is shut, shuts i
     clock: { now: async () => 0 },
     ui: {
       resolve: () => table,
+      invalidate: () => {},
       open: async ({ id }: { id: string }) => {
         open.push(id)
         return { isPlaced: true }
@@ -594,6 +595,7 @@ const paneEnv = (open: string[]) => {
     clock: { now: async () => 0 },
     ui: {
       resolve: () => table,
+      invalidate: () => {},
       open: async ({ id }: { id: string }) => {
         open.push(id)
         return { isPlaced: true }
@@ -621,6 +623,7 @@ test('the pane opens with a usable height and asks for the keyboard', async () =
     clock: { now: async () => 0 },
     ui: {
       resolve: () => table,
+      invalidate: () => {},
       open: async (args: object) => {
         opened.push(args)
         return { isPlaced: true }
@@ -3771,10 +3774,10 @@ const columnDrawn = async (hooks: Record<string, Handler>, env: unknown, surface
   expect(flat(await bandAt(hooks, env, 56, {}, surface)).includes('Agent TODO'), `a band of 56 columns on ${surface} agrees with one of 52`).toBe(at52)
   return at52
 }
-// The session's end that starts a test. The module keeps the pane's records from one test to the next, and a session's end closes a pane that shows the Claude list, so the last
-// test's session ends first, on a `$` of its own, and the close it makes is not asked of this test's.
+// The session's end that starts a test. The module keeps the pane's records from one test to the next, and a session's end closes a pane that shows the Claude list and asks for the band
+// to draw again, so the last test's session ends first, on a `$` of its own, and the close and the redraw it asks are not asked of this test's.
 const endSession = async (hooks: Record<string, Handler>, env: unknown) => {
-  const last = { ui: { close: async () => {}, log: () => {} } }
+  const last = { ui: { close: async () => {}, invalidate: () => {}, log: () => {} } }
   await (hooks['session.end'] as Handler)(last as never, { reason: 'exit' } as never, next(false) as never)
   await settle()
   return (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
@@ -3900,13 +3903,15 @@ test('two clients of one surface kind whose pane draws report dock and inline in
   findButton(await bandAt(hooks, $, 52), 'title-1')?.onPress()
   await settle()
   expect(open).toEqual(['human-items'])
+  // The open asked for the band once it had settled, for the mark of the item shown; the dock's one redraw is the second ask.
+  expect(asked).toEqual(['ui.render'])
   const drawsOf = async (sequence: ('dock' | 'inline')[]): Promise<void> => {
     for (const placement of sequence) await paneAt(hooks, $, placement)
   }
   await drawsOf(['inline', 'inline'])
-  expect(asked).toEqual([])
-  await drawsOf(['dock', 'inline', 'dock', 'inline', 'inline', 'dock', 'inline'])
   expect(asked).toEqual(['ui.render'])
+  await drawsOf(['dock', 'inline', 'dock', 'inline', 'inline', 'dock', 'inline'])
+  expect(asked).toEqual(['ui.render', 'ui.render'])
   expect(await columnDrawn(hooks, $)).toBe(true)
 })
 
@@ -4063,7 +4068,7 @@ test('a close another plugin refuses leaves the pane open and docked: the band d
   expect(await columnDrawn(hooks, $)).toBe(true)
 })
 
-test('a close another plugin refuses asks for no redraw when the pane was never drawn as a dock: the band had no dock to lose', async () => {
+test('a close another plugin refuses asks for the band to draw again once when the pane was never drawn as a dock too: the ask is the mark\'s, which no dock is needed for', async () => {
   reset()
   const { hooks } = wire()
   const open: string[] = []
@@ -4074,6 +4079,8 @@ test('a close another plugin refuses asks for no redraw when the pane was never 
   findButton(await bandAt(hooks, $, 52), 'title-1')?.onPress()
   await settle()
   await paneAt(hooks, $, 'inline')
+  // The open asked for the band once it had settled, for the mark of the item shown; the refusal's ask is the second.
+  expect(asked).toEqual(['ui.render'])
   const tree = await bandAt(hooks, $, 52)
   state.refuse = true
   state.during = async () => {
@@ -4083,7 +4090,10 @@ test('a close another plugin refuses asks for no redraw when the pane was never 
   await settle()
   await settle()
   expect(open).toEqual(['human-items'])
-  expect(asked).toEqual([])
+  expect(asked).toEqual(['ui.render', 'ui.render'])
+  // The band drawn again reads the pane open on the item: its row is marked, with no dock beside it.
+  expect(markedIds(await bandAt(hooks, $, 52))).toEqual([1])
+  expect(await columnDrawn(hooks, $)).toBe(false)
 })
 
 test('switching the pane to another item, and an item the agent removes from under it, leave the band docked with nothing asked, before the pane draws again', async () => {
@@ -5250,12 +5260,518 @@ test('the backlog\'s draw reported as a dock records that placement when the pan
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
   expect(await columnDrawn(hooks, $)).toBe(false)
-  expect(asked).toEqual([])
-  await paneAt(hooks, $, 'dock')
+  // The open of the item asked for the band once it had settled, for the mark; the switch to the backlog asks for nothing.
   expect(asked).toEqual(['ui.render'])
+  await paneAt(hooks, $, 'dock')
+  expect(asked).toEqual(['ui.render', 'ui.render'])
   expect(await columnDrawn(hooks, $)).toBe(true)
   await paneAt(hooks, $, 'dock')
-  expect(asked).toEqual(['ui.render'])
+  expect(asked).toEqual(['ui.render', 'ui.render'])
+})
+
+// The band's mark of the item the pane is open on, against the press under it. One run of a scenario is a world: the in-memory `$` over a list, the selection and the pane, with every open and
+// close the mod asks for and every redraw it asks recorded, and the faults the engine can bring set by the scenario: an open refused or held, a close refused, kept open by a hook beneath or
+// held, a selection write refused or held. `release` lets what is held go.
+type World = Awaited<ReturnType<typeof markWorld>>
+const markWorld = async (items: unknown[], { todo = [], columns = 80, props = {} }: { todo?: object[]; columns?: number; props?: Record<string, unknown> } = {}) => {
+  reset()
+  const { hooks } = wire()
+  const open: string[] = []
+  const timers: Timer[] = []
+  const { env, values, clock } = memEnv(items, open, null, [], timers)
+  values.todo = todo
+  const opens: OpenAsked[] = []
+  const closes: string[] = []
+  const asked: string[] = []
+  const faults = {
+    open: 'accept' as 'accept' | 'refuse' | 'hold',
+    close: 'accept' as 'accept' | 'refuse' | 'keep' | 'hold',
+    selection: 'accept' as 'accept' | 'refuse' | 'hold',
+  }
+  const held: (() => void)[] = []
+  const hold = (): Promise<void> => new Promise<void>(done => held.push(() => done()))
+  const writeState = env.state.set
+  env.state.set = (ref, value) => {
+    if (ref.key !== 'selection' || faults.selection === 'accept') return writeState(ref, value)
+    if (faults.selection === 'refuse') return Promise.reject(new Error('selection write refused'))
+    return new Promise<{ isSet: boolean; version: number }>(done => held.push(() => done(writeState(ref, value))))
+  }
+  const $ = {
+    ...env,
+    // The sound a blocking addition plays.
+    process: { run: async () => ({ exitCode: 0 }) },
+    ui: {
+      ...env.ui,
+      invalidate: (event: string) => void asked.push(event),
+      open: async (args: OpenAsked) => {
+        opens.push(args)
+        if (faults.open === 'refuse') throw new Error('open refused')
+        const placed = await env.ui.open(args)
+        if (faults.open === 'hold') await hold()
+        return placed
+      },
+      close: async (args: { id: string }) => {
+        closes.push(args.id)
+        if (faults.close === 'refuse') throw new Error('close refused')
+        if (faults.close === 'keep') return
+        await env.ui.close(args)
+        if (faults.close === 'hold') await hold()
+      },
+    },
+  }
+  // A session's end starts the world with the pane's records clear, and the redraw it asks is not the scenario's.
+  await endSession(hooks, $)
+  asked.length = 0
+  return { hooks, $, values, clock, timers, open, opens, closes, asked, faults, columns, props, release: () => held.splice(0).forEach(go => go()) }
+}
+// The worlds a test has made: each lets what it holds go when the test ends, since an open that never settles leaves the pane's open-in-flight mark set for the next test.
+const worlds: World[] = []
+const worldOf = async (items: unknown[], options?: Parameters<typeof markWorld>[1]): Promise<World> => {
+  const world = await markWorld(items, options)
+  worlds.push(world)
+  return world
+}
+const releaseWorlds = async (): Promise<void> => {
+  for (const world of worlds.splice(0)) world.release()
+  await settle()
+}
+const bandOf = (w: World): Promise<Tree> => bandAt(w.hooks, w.$, w.columns, w.props)
+const pressOn = async (w: World, key: string): Promise<void> => {
+  pressKey(await bandOf(w), key)
+  await settle()
+}
+const pressTitle = (w: World, id: number): Promise<void> => pressOn(w, `title-${id}`)
+
+// The band's rows by item number, and which draw the open mark: a text of that glyph in the suggestion colour.
+const OPEN_MARK = '▸'
+const itemRows = (node: unknown): { id: number; row: Tree }[] => {
+  if (typeof node !== 'object' || node === null) return []
+  const n = node as Tree
+  const own = typeof n.key === 'string' && /^item-\d+$/.test(n.key) ? [{ id: Number(n.key.slice('item-'.length)), row: n }] : []
+  return [...own, ...(n.children ?? []).flatMap(itemRows)]
+}
+const hasOpenMark = (node: unknown): boolean => {
+  if (typeof node !== 'object' || node === null) return false
+  const n = node as Tree
+  return (n.type === 'Text' && n.color === 'suggestion' && textOf(n) === OPEN_MARK) || (n.children ?? []).some(hasOpenMark)
+}
+const markedIds = (tree: unknown): number[] => itemRows(tree).filter(({ row }) => hasOpenMark(row)).map(({ id }) => id)
+
+type Scenario = {
+  name: string
+  items?: unknown[]
+  todo?: object[]
+  columns?: number
+  props?: Record<string, unknown>
+  run: (w: World) => Promise<void>
+  // The items whose rows draw the mark once the scenario has settled.
+  marked: number[]
+}
+const SCENARIOS: Scenario[] = [
+  { name: 'a pane shut', run: async () => {}, marked: [] },
+  { name: 'a title press that opens the pane from closed', run: w => pressTitle(w, 2), marked: [2] },
+  {
+    name: 'a title press that switches the open pane',
+    run: async w => {
+      await pressTitle(w, 1)
+      await pressTitle(w, 2)
+    },
+    marked: [2],
+  },
+  {
+    name: 'a title press that closes the pane',
+    run: async w => {
+      await pressTitle(w, 2)
+      await pressTitle(w, 2)
+    },
+    marked: [],
+  },
+  {
+    name: 'the summary row\'s press, which opens the pane on the first item the band folds',
+    items: [1, 2, 3, 4, 5].map(id => made(id)),
+    props: { maxRows: 4 },
+    run: w => pressOn(w, 'band-more'),
+    marked: [],
+  },
+  {
+    name: 'the person\'s close',
+    run: async w => {
+      await pressTitle(w, 1)
+      await personCloses(w.hooks, w.$, w.open)
+    },
+    marked: [],
+  },
+  {
+    name: 'the person\'s close followed by a press that reopens',
+    run: async w => {
+      await pressTitle(w, 1)
+      await personCloses(w.hooks, w.$, w.open)
+      await pressTitle(w, 2)
+    },
+    marked: [2],
+  },
+  {
+    name: 'the person\'s close that a hook beneath keeps open',
+    run: async w => {
+      await pressTitle(w, 1)
+      await (w.hooks['ui.close'] as Handler)(w.$ as never, { id: 'human-items', origin: { kind: 'person' } } as never, next(false) as never)
+    },
+    marked: [1],
+  },
+  {
+    name: 'a close another plugin refuses',
+    run: async w => {
+      await pressTitle(w, 1)
+      w.faults.close = 'refuse'
+      await pressTitle(w, 1)
+    },
+    marked: [1],
+  },
+  {
+    name: 'a close another plugin\'s hook keeps open without refusing it',
+    run: async w => {
+      await pressTitle(w, 1)
+      w.faults.close = 'keep'
+      await pressTitle(w, 1)
+    },
+    marked: [1],
+  },
+  {
+    name: 'a second press made before the open settles',
+    run: async w => {
+      w.faults.open = 'hold'
+      await pressTitle(w, 1)
+      // The press counts the pane open the moment it is made, so a band drawn before the open settles marks the row, and nothing has asked for a redraw yet.
+      expect(markedIds(await bandOf(w))).toEqual([1])
+      expect(w.asked).toEqual([])
+      await pressTitle(w, 1)
+    },
+    marked: [],
+  },
+  {
+    name: 'a press while a selection write is in flight',
+    run: async w => {
+      await pressTitle(w, 1)
+      w.faults.selection = 'hold'
+      await pressTitle(w, 2)
+      // The stored selection still names the first item, and the pane's own record says the pressed one is shown.
+      expect(w.values.selection).toBe(1)
+      expect(markedIds(await bandOf(w))).toEqual([2])
+    },
+    marked: [2],
+  },
+  {
+    name: 'a refused selection write, which leaves the pane drawing the stored selection',
+    run: async w => {
+      await pressTitle(w, 1)
+      w.faults.selection = 'refuse'
+      await pressTitle(w, 2)
+    },
+    marked: [1],
+  },
+  {
+    name: 'a refused open, which leaves the pane the engine does not list',
+    run: async w => {
+      w.faults.open = 'refuse'
+      await pressTitle(w, 1)
+    },
+    marked: [],
+  },
+  {
+    name: 'a removal that moves the pane on',
+    run: async w => {
+      await pressTitle(w, 1)
+      await runTool(w.hooks, w.$, { action: 'remove', id: 1 })
+    },
+    marked: [2],
+  },
+  {
+    name: 'a removal of the last item, which closes the pane',
+    items: [made(1)],
+    run: async w => {
+      await pressTitle(w, 1)
+      await runTool(w.hooks, w.$, { action: 'remove', id: 1 })
+      await settle()
+      // The list has an item again, for the band to draw.
+      await runTool(w.hooks, w.$, { action: 'add', title: 'Later' })
+    },
+    marked: [],
+  },
+  {
+    name: 'a removal that leaves no open item to move the pane on to, which closes it',
+    items: [made(1), made(2, { state: 'done-pending', answer: 'yes' })],
+    run: async w => {
+      await pressTitle(w, 1)
+      await runTool(w.hooks, w.$, { action: 'remove', id: 1 })
+    },
+    marked: [],
+  },
+  {
+    name: 'a window\'s end that moves the pane on',
+    run: async w => {
+      await pressTitle(w, 1)
+      await pressOn(w, 'done-1')
+      await tickAt(w.timers, w.clock, 3000)
+    },
+    marked: [2],
+  },
+  {
+    name: 'a /clear with the pane open',
+    run: async w => {
+      await pressTitle(w, 1)
+      await (w.hooks['session.end'] as Handler)(w.$ as never, { reason: 'clear' } as never, next(false) as never)
+      await settle()
+      // The new session's list has items again.
+      w.values.list = { items: [made(1), made(2)], next: 3 }
+    },
+    marked: [],
+  },
+  {
+    name: 'a pane the engine dropped with no close the mod heard',
+    run: async w => {
+      await pressTitle(w, 1)
+      w.open.length = 0
+    },
+    marked: [],
+  },
+  {
+    name: 'a press on the next title while the emptied list\'s close is in flight',
+    items: [made(1)],
+    run: async w => {
+      await pressTitle(w, 1)
+      w.faults.close = 'hold'
+      await runTool(w.hooks, w.$, { action: 'remove', id: 1 })
+      await settle()
+      await runTool(w.hooks, w.$, { action: 'add', title: 'Later' })
+      await pressTitle(w, 2)
+      // The close settles later, and the pane the press opened stays open.
+      w.release()
+      await settle()
+    },
+    marked: [2],
+  },
+  {
+    name: 'the open pane with no selection stored, which shows the first item in the ranking',
+    items: [made(1), made(2), made(3, { blocking: true })],
+    run: async w => {
+      w.open.push('human-items')
+      await bandOf(w)
+    },
+    marked: [3],
+  },
+  {
+    name: 'an addition that reorders the ranking while the pane is open with no selection stored',
+    items: [made(1), made(2)],
+    run: async w => {
+      w.open.push('human-items')
+      expect(markedIds(await bandOf(w))).toEqual([1])
+      await runTool(w.hooks, w.$, { action: 'add', title: 'Urgent', blocking: true })
+    },
+    marked: [3],
+  },
+  {
+    name: 'the pane open on the Claude list',
+    todo: [entry('Running', 'in_flight')],
+    columns: 120,
+    run: w => pressOn(w, 'claude-header'),
+    marked: [],
+  },
+  {
+    name: 'the pane open on an item the list no longer holds',
+    run: async w => {
+      await pressTitle(w, 2)
+      w.values.list = { items: [made(1), made(3)], next: 4 }
+    },
+    marked: [],
+  },
+]
+
+const ranOf = async (scenario: Scenario): Promise<World> => {
+  const w = await worldOf(scenario.items ?? [made(1), made(2), made(3)], scenario)
+  await scenario.run(w)
+  await settle()
+  return w
+}
+for (const scenario of SCENARIOS) {
+  test(`${scenario.name}: the band marks the row whose title press closes the pane and no other, and a press on any other row's title opens or switches it`, async () => {
+    try {
+      const tree = await bandOf(await ranOf(scenario))
+      const rows = itemRows(tree).map(({ id }) => id)
+      expect(markedIds(tree)).toEqual(scenario.marked)
+      // The scenario ends with items drawn, so a press under each is tried; a press changes what the next one decides on, so each is made on a run of its own.
+      expect(rows.length).toBeGreaterThan(0)
+      for (const id of rows) {
+        const w = await ranOf(scenario)
+        w.opens.length = 0
+        w.closes.length = 0
+        await pressTitle(w, id)
+        expect(w.closes.length > 0, `a press on #${id}'s title closes the pane`).toBe(scenario.marked.includes(id))
+        expect(w.opens.length > 0, `a press on #${id}'s title opens the pane`).toBe(!scenario.marked.includes(id))
+      }
+      // The summary row's press shows an item and never closes the pane.
+      if (findButton(tree, 'band-more') !== undefined) {
+        const w = await ranOf(scenario)
+        w.opens.length = 0
+        w.closes.length = 0
+        await pressOn(w, 'band-more')
+        expect(w.closes, 'a press on the summary row').toEqual([])
+        expect(w.opens.length, 'a press on the summary row').toBe(1)
+      }
+    } finally {
+      await releaseWorlds()
+    }
+  })
+}
+
+// Each change of whether the pane is open asks for the band to draw again, once and after it has settled; a switch and a move on that keeps the pane open ask for nothing.
+type Step = (w: World) => unknown
+const sessionEnds = (reason: 'exit' | 'clear'): Step => w => (w.hooks['session.end'] as Handler)(w.$ as never, { reason } as never, next(false) as never)
+// The person's close, with a hook beneath that refuses it: the mod passes the refusal on, unchanged.
+const refusedByHook: Step = async w => {
+  const refusal = new Error('a hook beneath refused the close')
+  const refuse = Object.assign(async (): Promise<never> => Promise.reject(refusal), { called: false, error: { kind: 'throw', message: 'unused', budget: 1000 } })
+  const thrown = await Promise.resolve((w.hooks['ui.close'] as Handler)(w.$ as never, { id: 'human-items', origin: { kind: 'person' } } as never, refuse as never)).then(() => null, (err: Error) => err)
+  expect(thrown).toBe(refusal)
+}
+const EVENTS: { name: string; items?: unknown[]; todo?: object[]; columns?: number; before?: Step; event: Step; asks: number }[] = [
+  { name: 'a title press that opens the pane from closed', event: w => pressTitle(w, 1), asks: 1 },
+  {
+    name: 'a title press whose open the pane refuses',
+    event: async w => {
+      w.faults.open = 'refuse'
+      await pressTitle(w, 1)
+    },
+    asks: 1,
+  },
+  { name: 'a title press that closes the pane', before: w => pressTitle(w, 1), event: w => pressTitle(w, 1), asks: 1 },
+  {
+    name: 'a close another plugin refuses',
+    before: w => pressTitle(w, 1),
+    event: async w => {
+      w.faults.close = 'refuse'
+      await pressTitle(w, 1)
+    },
+    asks: 1,
+  },
+  {
+    name: 'a close another plugin\'s hook keeps open without refusing it',
+    before: w => pressTitle(w, 1),
+    event: async w => {
+      w.faults.close = 'keep'
+      await pressTitle(w, 1)
+    },
+    asks: 1,
+  },
+  { name: 'the person\'s close, which the hooks beneath pass on', before: w => pressTitle(w, 1), event: w => personCloses(w.hooks, w.$, w.open), asks: 1 },
+  { name: 'the person\'s close, which a hook beneath refuses', before: w => pressTitle(w, 1), event: refusedByHook, asks: 1 },
+  {
+    name: 'a removal that closes the pane, the list being empty',
+    items: [made(1)],
+    before: w => pressTitle(w, 1),
+    event: w => runTool(w.hooks, w.$, { action: 'remove', id: 1 }),
+    asks: 1,
+  },
+  {
+    name: 'a removal that leaves no open item to move the pane on to, which closes it',
+    items: [made(1), made(2, { state: 'done-pending', answer: 'yes' })],
+    before: w => pressTitle(w, 1),
+    event: w => runTool(w.hooks, w.$, { action: 'remove', id: 1 }),
+    asks: 1,
+  },
+  { name: 'a session\'s end that leaves the pane open on an item', before: w => pressTitle(w, 1), event: sessionEnds('exit'), asks: 1 },
+  { name: 'a session\'s end with the pane shut', event: sessionEnds('exit'), asks: 1 },
+  { name: 'a /clear with the pane open, which closes it', before: w => pressTitle(w, 1), event: sessionEnds('clear'), asks: 1 },
+  { name: 'a session\'s end with the pane open on the Claude list, which closes it', todo: [entry('Running', 'in_flight')], columns: 120, before: w => pressOn(w, 'claude-header'), event: sessionEnds('exit'), asks: 1 },
+  {
+    name: 'a refused selection write, which drops the press\'s view',
+    before: w => pressTitle(w, 1),
+    event: async w => {
+      w.faults.selection = 'refuse'
+      await pressTitle(w, 2)
+    },
+    asks: 1,
+  },
+  { name: 'a title press that switches the open pane', before: w => pressTitle(w, 1), event: w => pressTitle(w, 2), asks: 0 },
+  { name: 'a removal that moves the pane on to the next item', before: w => pressTitle(w, 1), event: w => runTool(w.hooks, w.$, { action: 'remove', id: 1 }), asks: 0 },
+]
+for (const { name, items, todo, columns, before, event, asks } of EVENTS) {
+  test(`${name} asks for the band to draw again ${asks === 0 ? 'never' : 'exactly once, with the ui.render event alone'}`, async () => {
+    try {
+      const w = await worldOf(items ?? [made(1), made(2), made(3)], { todo, columns })
+      await before?.(w)
+      await settle()
+      w.asked.length = 0
+      await event(w)
+      await settle()
+      expect(w.asked).toEqual(Array.from({ length: asks }, () => 'ui.render'))
+    } finally {
+      await releaseWorlds()
+    }
+  })
+}
+
+test('an open or a close asks for the band to draw again once it has settled, not when the press is made: the draw it brings reads the engine\'s record as it then stands', async () => {
+  try {
+    const w = await worldOf([made(1), made(2)])
+    w.faults.open = 'hold'
+    await pressTitle(w, 1)
+    expect(w.asked).toEqual([])
+    w.release()
+    await settle()
+    expect(w.asked).toEqual(['ui.render'])
+    expect(w.open).toEqual(['human-items'])
+    w.asked.length = 0
+    w.faults.open = 'accept'
+    w.faults.close = 'hold'
+    await pressTitle(w, 1)
+    // The pane is gone from the engine's list, and the close has not settled.
+    expect(w.open).toEqual([])
+    expect(w.asked).toEqual([])
+    w.release()
+    await settle()
+    expect(w.asked).toEqual(['ui.render'])
+  } finally {
+    await releaseWorlds()
+  }
+})
+
+// A `next` for the ui.close hook that records when it runs, then settles with `answer` or rejects with `refusal`.
+const beneath = (order: string[], answer: unknown, refusal?: Error): Next =>
+  Object.assign(
+    async (): Promise<unknown> => {
+      order.push('hooks beneath')
+      if (refusal !== undefined) throw refusal
+      return answer
+    },
+    { called: false, error: { kind: 'throw', message: 'unused', budget: 1000 } },
+  )
+
+test('the person\'s close is passed on to the hooks beneath before the band is asked to draw again, whatever they answer, and their answer is returned as it is; a close the mod made, and one of another pane, are passed on and ask for nothing', async () => {
+  try {
+    const w = await worldOf([made(1)])
+    const order: string[] = []
+    const $ = { ...w.$, ui: { ...w.$.ui, invalidate: (event: string) => void order.push(`asked ${event}`) } }
+    const hook = w.hooks['ui.close'] as Handler
+    const person = { id: 'human-items', origin: { kind: 'person' } }
+    // The two answers a close has: it went through, and a hook beneath answered `{ deny }` for it, which leaves the pane open.
+    const through = { value: undefined }
+    for (const answer of [through, { deny: 'a hook beneath kept the pane open' }]) {
+      expect(await hook($ as never, person as never, beneath(order, answer) as never), JSON.stringify(answer)).toBe(answer)
+      expect(order, JSON.stringify(answer)).toEqual(['hooks beneath', 'asked ui.render'])
+      order.length = 0
+    }
+    const refusal = new Error('a hook beneath refused the close')
+    const thrown = await Promise.resolve(hook($ as never, person as never, beneath(order, undefined, refusal) as never)).then(() => null, (err: Error) => err)
+    expect(thrown).toBe(refusal)
+    expect(order).toEqual(['hooks beneath', 'asked ui.render'])
+    order.length = 0
+    for (const other of [{ id: 'human-items', origin: { kind: 'plugin' } }, { id: 'another-pane', origin: { kind: 'person' } }]) {
+      expect(await hook($ as never, other as never, beneath(order, through) as never), JSON.stringify(other)).toBe(through)
+    }
+    expect(order).toEqual(['hooks beneath', 'hooks beneath'])
+  } finally {
+    await releaseWorlds()
+  }
 })
 
 // `/todo answer` through the hooks: the command, the AskUserQuestion hook that sees the walk's dialogs, and the session's end. The walk's own behaviour is
