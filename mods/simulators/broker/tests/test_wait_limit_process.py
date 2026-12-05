@@ -35,7 +35,6 @@ LEAVES_A_MARK = ': > "$MARKS/ran"'
 BOUND = 60
 
 
-@ON_MACOS
 class WaitLimitProcessTest(SweepProcessCase):
     def make_the_cpu_too_busy_for_any_run(self) -> None:
         """Configures the root so that a run needs 999 percent of idle CPU, which no machine has."""
@@ -49,6 +48,9 @@ class WaitLimitProcessTest(SweepProcessCase):
         except subprocess.TimeoutExpired:
             self.fail(f"the client was still waiting after {BOUND} seconds: its wait limit did not end its wait")
 
+    # The run's CPU sample is the real macOS iostat's. Elsewhere the run is not refused, so it starts and reaches the
+    # wrapper's kqueue, which only macOS has.
+    @ON_MACOS
     def test_a_run_gives_up_at_its_wait_limit_with_75_and_the_line_and_runs_nothing_and_leaves_no_live_ticket(
         self,
     ) -> None:
@@ -79,6 +81,7 @@ class WaitLimitProcessTest(SweepProcessCase):
         assert waited is not None, done.stderr
         return int(waited.group(1))
 
+    @ON_MACOS
     def test_a_run_that_gave_up_keeps_a_place_that_the_run_that_follows_it_takes_with_its_arrival(self) -> None:
         self.make_the_cpu_too_busy_for_any_run()
         waited = self.a_run_that_gives_up()

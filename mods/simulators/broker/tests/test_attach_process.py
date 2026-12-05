@@ -89,7 +89,6 @@ class AttachProcessCase(DriveProcessCase):
         )
 
 
-@ON_MACOS
 class BootedProcessTest(AttachProcessCase):
     def setUp(self) -> None:
         super().setUp()
@@ -234,12 +233,12 @@ class BootProcessTest(AttachProcessCase):
         self.assertEqual((self.xcrun.shut_down(), self.xcrun.deleted()), ([], []))
 
 
-@ON_MACOS
 class HolderProcessTest(AttachProcessCase):
     def setUp(self) -> None:
         super().setUp()
         self.xcrun.add(NAME, UDID, "Booted")
 
+    @ON_MACOS
     def test_an_attach_waits_for_the_holder_with_no_place_while_a_run_behind_it_goes_and_takes_the_device_when_it_ends(
         self,
     ) -> None:
@@ -272,7 +271,6 @@ class HolderProcessTest(AttachProcessCase):
         self.assertTrue(self.log(protocol.SWEEP_LOG_FILE), "the attach started no sweep")
 
 
-@ON_MACOS
 class ReleaseProcessTest(AttachProcessCase):
     def setUp(self) -> None:
         super().setUp()

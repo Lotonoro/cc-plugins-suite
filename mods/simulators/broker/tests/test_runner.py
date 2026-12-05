@@ -1,9 +1,9 @@
 """Tests for the metered runner: the client that holds the slot and starts the wrapper.
 
 The signal forwarding and the 75 for a wait that gave up run everywhere. The runs themselves start
-the real wrapper and are run on macOS only, through a stand-in client on a scratch family: the
-status of the run, the slot held through it and after the client is killed, what a daemon holds,
-and the run limit.
+the real wrapper, and a run that reaches the wrapper's kqueue is run on macOS only, through a stand-in
+client on a scratch family: the status of the run, the slot held through it and after the client is killed,
+what a daemon holds, and the run limit.
 """
 
 from __future__ import annotations
@@ -267,7 +267,6 @@ class AfterHookTest(unittest.TestCase):
         self.assertTrue(is_closed(self.admitted.fd) and is_closed(self.admitted.ticket.fd))
 
 
-@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 class HandoffTest(unittest.TestCase):
     """What the command of a run is handed: its ticket's device name, prefix and identifier, and a directory."""
 
@@ -293,6 +292,7 @@ class HandoffTest(unittest.TestCase):
     def handoff(self, parent: Optional[str] = None) -> Handoff:
         return Handoff(self.client_environment, Scratch(self.parent if parent is None else parent))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_command_is_handed_the_device_name_the_prefix_the_ticket_and_its_directory(self) -> None:
         ticket = self.run_with(self.handoff()).ticket.record.id
         environment = self.reported()["environment"]
@@ -306,11 +306,13 @@ class HandoffTest(unittest.TestCase):
             },
         )
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_directory_is_there_while_the_command_runs_and_after_it_for_the_sweep_to_remove(self) -> None:
         ticket = self.run_with(self.handoff()).ticket.record.id
         self.assertTrue(self.reported()["directory"])
         self.assertTrue(os.path.isdir(os.path.join(self.parent, protocol.DEVICE_PREFIX + ticket)))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_environment_is_the_one_the_client_was_given_and_nothing_of_the_process_s_own(self) -> None:
         with mock.patch.dict(os.environ, {"ONLY_IN_THE_PROCESS": "leaks"}):
             self.run_with(self.handoff())
@@ -322,6 +324,7 @@ class HandoffTest(unittest.TestCase):
         added = set(environment) - set(self.client_environment) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
         self.assertEqual(added, set(protocol.HANDED_VARIABLES))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_with_no_handoff_the_command_runs_in_the_process_s_environment_and_no_directory_is_made(self) -> None:
         with mock.patch.dict(os.environ, {"ONLY_IN_THE_PROCESS": "seen"}):
             self.run_with(None)
@@ -351,14 +354,15 @@ class HandoffTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.parent))
 
 
-@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 class RunStatusTest(ClientCase):
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_run_exits_with_the_commands_status_and_prints_nothing_of_its_own(self) -> None:
         for status in (0, 7):
             with self.subTest(status=status):
                 code, out, err = self.finish(self.start(*self.python(programs.EXIT_WITH, str(status))))
                 self.assertEqual((code, out, err), (status, "", ""))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_killed_by_a_signal_gives_128_plus_the_signal(self) -> None:
         source = "import os, signal, time\nos.kill(os.getpid(), signal.SIGTERM)\ntime.sleep(5)\n"
         code, _, _ = self.finish(self.start(*self.python(source)))
@@ -374,12 +378,14 @@ class RunStatusTest(ClientCase):
         code, _, err = self.finish(self.start(plain))
         self.assertEqual((code, err), (protocol.EXIT_CANNOT_EXECUTE, f"sim-lock: {plain}: Permission denied\n"))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_that_exits_with_a_code_the_broker_uses_leaves_that_status(self) -> None:
         for status in (protocol.EXIT_TIMEOUT, protocol.EXIT_RUN_LIMIT, protocol.EXIT_CANNOT_EXECUTE, protocol.EXIT_NOT_FOUND):
             with self.subTest(status=status):
                 code, _, err = self.finish(self.start(*self.python(programs.EXIT_WITH, str(status))))
                 self.assertEqual((code, err), (status, ""))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_the_command_keeps_the_clients_stdin_and_its_output_is_its_own(self) -> None:
         child = self.start("/bin/cat", pipe_stdin=True)
         code, out, err = self.finish(child, stdin="from the caller\n")
@@ -540,7 +546,6 @@ class SlotHoldingTest(ClientCase):
         self.assertRegex(lines[1], rf"^  pid={first.pid} slot=0 ")
 
 
-@unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
 class SignalsAndLimitTest(ClientCase):
     def end_a_waiting_run_with(self, sig: signal.Signals) -> None:
         """Before admission nothing handles INT, TERM or HUP: the run dies of the signal."""
@@ -567,6 +572,7 @@ class SignalsAndLimitTest(ClientCase):
     def test_a_hangup_ends_a_run_still_waiting(self) -> None:
         self.end_a_waiting_run_with(signal.SIGHUP)
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_signal_to_the_client_reaches_the_command_and_the_run_ends_with_its_status(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signal=sig.name):
@@ -580,6 +586,7 @@ class SignalsAndLimitTest(ClientCase):
                     self.assertEqual(int(handle.read()), int(sig))
                 self.assertFalse(self.slot_is_held(0))
 
+    @unittest.skipUnless(sys.platform == "darwin", ONLY_ON_MACOS)
     def test_a_command_past_the_run_limit_gets_term_then_kill_and_the_run_exits_124(self) -> None:
         child = self.start(
             *self.python(
