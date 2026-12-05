@@ -5,14 +5,15 @@
 Run it from anywhere inside the repository, with no argument. It runs every step below even
 when an earlier one fails, so one run names every failure, and it exits 1 when any step failed.
 
-1. `claude plugin validate .`, on the marketplace.
-2. For every mod `.claude-plugin/marketplace.json` lists, found by its `source` directory:
+1. `claude --version`, first, so that the log shows which CLI the run used.
+2. `claude plugin validate .`, on the marketplace.
+3. For every mod `.claude-plugin/marketplace.json` lists, found by its `source` directory:
    `claude plugin validate <mod>`, and `claude plugin test <mod>` when the mod has a `hooks/`
    directory.
-3. For every directory under `mods/`, listed or not, and for every listed mod: the mod's own
+4. For every directory under `mods/`, listed or not, and for every listed mod: the mod's own
    check, when it has one. A mod's pull request thus runs its suite before the pull request that
    lists it, and a new mod or a new suite edits nothing here.
-4. The leak check, `leak_check.py` beside this file, over every tracked file under a mod's
+5. The leak check, `leak_check.py` beside this file, over every tracked file under a mod's
    directory (`mods/<name>/...`, as `git ls-files` lists them, since a mod's directory is what an
    install copies) and over `README.md` and `.claude-plugin/marketplace.json`, which the
    marketplace's page shows. A path among them that holds CR or LF fails the gate by name and is
@@ -231,7 +232,10 @@ def plan(root: Path, tracked: Sequence[str], base_branch: str) -> Tuple[List[Ste
     listed_set: Set[str] = set(listed)
     had_check, base_problems = checks_on_base(root, listed, base_branch)
     problems.extend(base_problems)
-    steps = [claude_step(root, "marketplace", "validate", ".")]
+    steps = [
+        Step("claude --version", ("claude", "--version"), root),
+        claude_step(root, "marketplace", "validate", "."),
+    ]
     for mod in sorted(listed_set | set(mod_directories(root))):
         if mod in listed_set:
             steps.append(claude_step(root, mod, "validate", mod))
