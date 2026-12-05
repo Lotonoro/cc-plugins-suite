@@ -11,6 +11,8 @@ permissions:
 env:
   # The CLI's own validate and test give the verdict, so a new release is a reviewed edit here.
   CLAUDE_CODE_VERSION: "2.1.332"
+  # The TypeScript mods' checks type-check with this compiler, so a new release is a reviewed edit.
+  TYPESCRIPT_VERSION: "7.0.2"
   # The CLI must not update itself during the run and undo the pin.
   DISABLE_UPDATES: "1"
 
@@ -45,5 +47,15 @@ jobs:
           node "$prefix/lib/node_modules/@anthropic-ai/claude-code/install.cjs"
           echo "$prefix/bin" >> "$GITHUB_PATH"
           "$prefix/bin/claude" --version
+      - name: Install TypeScript
+        # The mods' checks run `tsc` from the PATH. The compiler has no install script: its binary
+        # comes in a package of its own for each platform, which npm installs with it.
+        run: |
+          prefix="$RUNNER_TEMP/typescript"
+          mkdir -p "$prefix"
+          npm install --global --ignore-scripts --prefix "$prefix" \
+            "typescript@$TYPESCRIPT_VERSION"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          "$prefix/bin/tsc" --version
       - name: Run the gate
         run: python3 .github/gate.py
