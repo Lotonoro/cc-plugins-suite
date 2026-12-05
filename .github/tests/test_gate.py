@@ -10,16 +10,15 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from support import Result, run
+from support import GIT_ENV, Result, run, scratch_git
 
-GATE = Path(__file__).resolve().parents[1] / "gate.py"
+GATE =Path(__file__).resolve().parents[1] / "gate.py"
 
 FAKE_VERSION = "9.9.9 (fake claude)"
 
@@ -81,12 +80,7 @@ class GateTest(unittest.TestCase):
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "FAKE_CLAUDE_LOG": str(self.log),
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_AUTHOR_NAME": "scratch",
-            "GIT_AUTHOR_EMAIL": "scratch@example.invalid",
-            "GIT_COMMITTER_NAME": "scratch",
-            "GIT_COMMITTER_EMAIL": "scratch@example.invalid",
+            **GIT_ENV,
         }
         self.env.pop("FAKE_CLAUDE_FAIL", None)
         # The workflow runs these tests on a pull request, where the runner sets this; a scratch
@@ -97,10 +91,7 @@ class GateTest(unittest.TestCase):
         self.marketplace([])
 
     def git(self, *args: str) -> str:
-        done = subprocess.run(
-            ["git", *args], cwd=self.root, env=self.env, check=True, capture_output=True
-        )
-        return done.stdout.decode("utf-8").strip()
+        return scratch_git(self.root, self.env, *args)
 
     def commit(self, message: str) -> str:
         """Commits what is staged and returns the new commit."""
