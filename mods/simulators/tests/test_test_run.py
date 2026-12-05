@@ -181,11 +181,14 @@ class ScriptTest(unittest.TestCase):
             result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks("-e", "class", "x.Y")])
         self.assertEqual(result.status, 0, result.stderr)
         push = f"push {wav} /data/local/tmp/tone.wav"
+        files = f"shell run-as {APP} mkdir -p files"
         copy = f"shell run-as {APP} cp /data/local/tmp/tone.wav files/tone.wav"
         instrument = f"shell am instrument -w -e input_wav tone.wav -e class x.Y {COMPONENT}"
         self.assertIn(push, result.calls)
+        self.assertIn(files, result.calls)
         self.assertIn(copy, result.calls)
         self.assertIn(instrument, result.calls)
+        self.assertLess(result.calls.index(files), result.calls.index(copy), result.calls)
         self.assertLess(result.calls.index(copy), result.calls.index(instrument), result.calls)
         self.assertTrue(granted_before_instrumentation(result), result.calls)
 
