@@ -43,7 +43,8 @@ elif call.startswith("shell dumpsys package "):
 elif call.startswith("shell pm grant "):
     sys.stdout.write(os.environ["FAKE_GRANT_OUTPUT"])
 elif call.startswith("shell am instrument "):
-    sys.stdout.write("OK (1 test)\\n")
+    sys.stdout.write(os.environ["FAKE_INSTRUMENT_OUTPUT"])
+    sys.exit(int(os.environ["FAKE_INSTRUMENT_STATUS"]))
 """
 
 # Stands in for startup.sh: records that it ran, and writes the state file the script reads, starting nothing.
@@ -82,6 +83,8 @@ def run_script(
     requested: str = RECORD_AUDIO,
     instrumentation: str = INSTRUMENTATION,
     grant_output: str = "",
+    instrument_output: str = "OK (1 test)\n",
+    instrument_status: int = 0,
 ) -> Result:
     """Runs `script` as test-run.sh, beside its stubs, with `args`, and returns what it did."""
     with tempfile.TemporaryDirectory() as root:
@@ -108,6 +111,8 @@ def run_script(
             "FAKE_INSTRUMENTATION": instrumentation,
             "FAKE_REQUESTED": requested,
             "FAKE_GRANT_OUTPUT": grant_output,
+            "FAKE_INSTRUMENT_OUTPUT": instrument_output,
+            "FAKE_INSTRUMENT_STATUS": str(instrument_status),
         }
         run = subprocess.run(
             ["bash", os.path.join(scripts, "test-run.sh"), *args],
@@ -197,6 +202,27 @@ class ScriptTest(unittest.TestCase):
         self.assertNotEqual(result.status, 0)
         self.assertIn(TEST_PACKAGE, result.stderr)
         self.assertFalse(any(call.startswith("shell am instrument ") for call in result.calls), result.calls)
+
+    def test_an_instrumentation_that_fails_a_test_is_a_failed_run(self) -> None:
+        # am instrument -w exits 0 when a test fails, so the run's status has to come from its result line.
+        result = run_script(
+            self.script,
+            with_app_and_test_apks(),
+            instrument_output="INSTRUMENTATION_STATUS_CODE: 2\nFAILURES!!!\nTests run: 1,  Failures: 1\n",
+        )
+        self.assertNotEqual(result.status, 0, result.calls)
+
+    def test_an_instrumentation_that_runs_no_test_is_a_failed_run(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrument_output="OK (0 tests)\n")
+        self.assertNotEqual(result.status, 0, result.calls)
+
+    def test_an_instrumentation_with_no_result_line_is_a_failed_run(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrument_output="INSTRUMENTATION_FAILED: x\n")
+        self.assertNotEqual(result.status, 0, result.calls)
+
+    def test_an_instrumentation_that_exits_non_zero_is_a_failed_run(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrument_status=1)
+        self.assertNotEqual(result.status, 0, result.calls)
 
     def test_an_input_wav_that_is_not_a_file_stops_the_run_before_startup(self) -> None:
         result = run_script(self.script, ["--input-wav", "/no/such/tone.wav", *with_app_and_test_apks()])

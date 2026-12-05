@@ -6,13 +6,13 @@
 #
 # It runs startup.sh, installs the test APK, and grants the app under test RECORD_AUDIO when the app
 # requests it, as a drive grants it before an audio check. It runs `am instrument -w` with the options
-# given, then asks the emulator to end by its console, without waiting for it to exit, and exits with
-# the instrumentation's status. With --input-wav it first copies the WAV into the app's files directory
-# under its own name, and passes that name as the instrumentation argument input_wav, which a test reads
-# to launch the app's audio route in place of the microphone. On every exit, a failed step's included,
-# it stops the adb server startup.sh started, by stop-adb.sh: the broker's sweep stops no adb server.
-# What else it leaves, the emulator, the AVD and the scratch directory, the sweep removes once the run
-# has ended.
+# given, then asks the emulator to end by its console, without waiting for it to exit. It exits 0 only
+# when the instrumentation reports OK for at least one test. With --input-wav it first copies the WAV
+# into the app's files directory under its own name, and passes that name as the instrumentation
+# argument input_wav, which a test reads to launch the app's audio route in place of the microphone. On
+# every exit, a failed step's included, it stops the adb server startup.sh started, by stop-adb.sh: the
+# broker's sweep stops no adb server. What else it leaves, the emulator, the AVD and the scratch
+# directory, the sweep removes once the run has ended.
 set -euo pipefail
 usage() {
     echo "usage: test-run.sh [--input-wav <wav>] <image> <apk> <test apk> <test package>/<runner> [am instrument option...]" >&2
@@ -90,11 +90,20 @@ if [ -n "$WAV" ]; then
     INPUT_ARGS=(-e input_wav "$NAME")
 fi
 set +e
-"$ADB" -P "$ADB_PORT" -s "$SERIAL" shell am instrument -w ${INPUT_ARGS[@]+"${INPUT_ARGS[@]}"} "$@" "$COMPONENT"
-RC=$?
-# The console's kill goes on past a failed step, so the run's status stays the instrumentation's.
+"$ADB" -P "$ADB_PORT" -s "$SERIAL" shell am instrument -w ${INPUT_ARGS[@]+"${INPUT_ARGS[@]}"} "$@" \
+    "$COMPONENT" | tee "$D/instrument.out"
+RC=${PIPESTATUS[0]}
+# The console's kill goes on past a failed step, so the run's status stays the instrumentation's result.
 printf 'auth %s\navd name\nquit\n' "$(cat ~/.emulator_console_auth_token)" | nc -w 10 127.0.0.1 "$CONSOLE_PORT" | tr -d '\r' | tee "$D/name"
 if grep -qx "$AVD_NAME" "$D/name"; then
     printf 'auth %s\nkill\n' "$(cat ~/.emulator_console_auth_token)" | nc -w 10 127.0.0.1 "$CONSOLE_PORT" | tr -d '\r'
 fi
-exit "$RC"
+# am instrument -w exits 0 when a test fails, so the run passes only with an OK result for at least one test.
+if [ "$RC" -ne 0 ]; then
+    exit "$RC"
+fi
+if grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"; then
+    exit 0
+fi
+echo "test-run.sh: the instrumentation printed no OK result for a test" >&2
+exit 1

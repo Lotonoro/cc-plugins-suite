@@ -149,7 +149,10 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             ("the near silence without an input",
              "Without an input WAV, the emulator's microphone delivers near silence"),
             ("the gRPC route a test run does not take", "The gRPC injection of M17 is not used"),
-            ("the files directory a fresh install lacks", "Before the app's first launch its `files` directory does not exist"),
+            ("the files directory a fresh install lacks",
+             "Before the app's first launch its `files` directory does not exist"),
+            ("the status a failed test does not give",
+             "`am instrument -w` exits 0 when a test fails, so its status alone is no result."),
         )
     if name != "ios-simulator":
         return ()
@@ -299,6 +302,8 @@ def script_commands(name: str) -> Tuple[Tuple[str, str, str], ...]:
         (run, "the input WAV copied into the app's files directory",
          'shell run-as "$APP" cp "/data/local/tmp/$NAME" "files/$NAME"'),
         (run, "the input WAV named to the instrumentation as input_wav", 'INPUT_ARGS=(-e input_wav "$NAME")'),
+        (run, "the result line that sets the run's status",
+         r'''grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"'''),
     )
 
 
@@ -902,6 +907,14 @@ CHANGES = (
      "lacks the files directory made before the copy"),
     ("android-emulator", "SKILL.md", "Before the app's first launch its `files` directory does not exist",
      "After the app's first launch its `files` directory exists", "lacks the files directory a fresh install lacks"),
+    ("android-emulator", "scripts/test-run.sh",
+     r'''grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"''',
+     r'''grep -Eq '^OK \([0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"''',
+     "lacks the result line that sets the run's status"),
+    ("android-emulator", "SKILL.md",
+     "`am instrument -w` exits 0 when a test fails, so its status alone is no result.",
+     "`am instrument -w` exits 0 when a test passes, so its status is the result.",
+     "lacks the status a failed test does not give"),
     ("android-emulator", "SKILL.md", "`test-run.sh` grants the app under test its microphone",
      "`test-run.sh` leaves the app's permissions as installed", "lacks the grant a test run gives its app"),
     ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",
