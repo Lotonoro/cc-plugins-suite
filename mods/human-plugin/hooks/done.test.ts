@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { answerOf, answerShown, doneNotice, expire, findOpen, formsOf, isNumbered, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
-import { act, parseInput } from './items'
+import { TOOL, act, parseInput } from './items'
+import { replay, rowsOf, type Source } from './replay'
 import type { Item, Store, Turn } from '../types'
 
 const item: Item = {
@@ -125,7 +126,7 @@ test('a press that cancels a reply clears its text and its replied flag', () => 
 test('the notice of a reply quotes it on its own line after the title, and names the reply', () => {
   const text = doneNotice({ ...item, answer: 'Use sqlite, not postgres', replied: true, state: 'done-pending' })
   expect(text).toBe(
-    '#3 is done: Pick a db\nThe human replied on #3: Use sqlite, not postgres\nIf that reply settles the ask, act on it, then remove the item; if you need more from the human, or they asked you something, append what you have to say to #3; the item is then open for their next reply. Your own follow-up work never stays on the list.',
+    '#3 is done: Pick a db\nThe human replied on #3: Use sqlite, not postgres\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #3. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
   )
 })
 
@@ -154,7 +155,7 @@ test('a reply on a labelled to-do is still a reply: its text is sent, and the la
   const sent = expire(reply(labelled, 3, 1000, 'Use postgres instead'), 3, 1000).sent
   expect(sent).toMatchObject({ state: 'done-pending', answer: 'Use postgres instead', replied: true })
   expect(doneNotice(sent as Item)).toBe(
-    '#3 is done: Pick a db\nThe human replied on #3: Use postgres instead\nIf that reply settles the ask, act on it, then remove the item; if you need more from the human, or they asked you something, append what you have to say to #3; the item is then open for their next reply. Your own follow-up work never stays on the list.',
+    '#3 is done: Pick a db\nThe human replied on #3: Use postgres instead\nIf that reply settles the ask, act on it, then remove the item. If the ask stands and you need more from the human, or they asked you something, append what you have to say to #3. If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. After an append, or an update that sets something, the item is open for their next reply. Your own follow-up work never stays on the list.',
   )
 })
 
@@ -162,6 +163,22 @@ test('a reply of no to a yes or no is still a reply: its notice names no answer'
   const text = doneNotice({ ...item, yesno: true, answer: 'no', replied: true, state: 'done-pending' })
   expect(text).toContain('The human replied on #3: no\n')
   expect(text).not.toContain('answered')
+})
+
+const stamp = (second: number): string => `2026-10-20T10:00:${String(second).padStart(2, '0')}.000Z`
+async function* piecesOf(text: string): AsyncGenerator<string> {
+  yield text
+}
+const transcriptOf = (...rows: unknown[]): Source[] => [{ rows: rowsOf(piecesOf(rows.map(row => `${JSON.stringify(row)}\n`).join(''))), agent: null }]
+
+// The replay reads the notice's first two lines, the marker and the reply; the sentences after them are the agent's to read and change freely.
+test('a transcript holding the notice of a reply replays it as the reply the human typed', async () => {
+  const sent = expire(reply(store, 3, 1000, 'Use  sqlite,\tnot postgres'), 3, 1000).sent as Item
+  const add = { type: 'assistant', timestamp: stamp(0), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: TOOL, input: { action: 'add', title: 'Pick a db' } }] } }
+  const added = { type: 'user', timestamp: stamp(1), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'added #3' }] } }
+  const notice = { type: 'user', timestamp: stamp(2), message: { role: 'user', content: doneNotice(sent) }, origin: { kind: 'plugin', name: 'human-plugin' } }
+  const rebuilt = await replay(transcriptOf(add, added, notice))
+  expect(rebuilt.store.items[0]).toMatchObject({ id: 3, state: 'done-pending', answer: 'Use  sqlite,\tnot postgres', replied: true })
 })
 
 test('a line break of any kind in a reply is drawn as a space, carriage returns and the Unicode separators too', () => {
