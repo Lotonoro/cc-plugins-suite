@@ -69,6 +69,10 @@ type Opts = {
   // Every conversation write whose value satisfies this is refused.
   writeRefusedWhen?: (c: any) => boolean
   writeFails?: string
+  // Each fs.exists call whose path contains this is refused, as the engine refuses a check it cannot make.
+  existsFails?: string
+  // Each fs.exists call whose path contains `path` calls reached, then waits for `until` before the engine answers it.
+  existsHold?: { path: string; until: Promise<void>; reached?: () => void }
   clockFails?: boolean
   // The clock read with this number (1 for the first) rejects, and the rest answer.
   clockFailsAt?: number
@@ -310,6 +314,15 @@ const engine = (on: any, opts: Opts = {}) => {
     seen.writes.push({ path: e.path, text: e.text })
     files[e.path] = e.text
     return { value: undefined }
+  })
+  // What exists is what was written: a check answers from the files map, as a read does.
+  on('fs.exists', async (_$: any, e: any) => {
+    if (opts.existsHold !== undefined && e.path.includes(opts.existsHold.path)) {
+      opts.existsHold.reached?.()
+      await opts.existsHold.until
+    }
+    if (opts.existsFails !== undefined && e.path.includes(opts.existsFails)) return { deny: 'exists refused' }
+    return { value: e.path in files }
   })
   // Every append is recorded, so a test can show the plugin appends no row.
   on('session.append', async (_$: any, e: any, next: any) => {
@@ -2029,6 +2042,62 @@ describe('auditor', () => {
     await workerTurn($, 'Second.')
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(logOf(seen, LOG_2)).toMatchObject({ status: 'complete', claude_code_version: '2.1.293' })
+  })
+
+  // A restart empties the conversation, so the run after it numbers its reviews from 1 again under the session id the earlier run logged under.
+  for (const [label, held, name] of [
+    ['no log holds the name', [], '0003.json'],
+    ['0003.json is taken', ['0003.json'], '0003-2.json'],
+    ['0003.json and 0003-2.json are taken', ['0003.json', '0003-2.json'], '0003-3.json'],
+  ] as const) {
+    test(`review 3's log is written as ${name} where ${label}, and the files already there are left as they were`, ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { dispatches: 2 } })
+      for (const file of held) seen.files[`${DIR}/${file}`] = `the log of an earlier run: ${file}`
+      await workerTurn($)
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(logOf(seen, `${DIR}/${name}`)).toMatchObject({ status: 'complete', number: 3 })
+      for (const file of held) expect(seen.files[`${DIR}/${file}`]).toBe(`the log of an earlier run: ${file}`)
+      expect(Object.keys(seen.files).filter(path => path.startsWith(DIR)).sort()).toEqual([...held, name].map(file => `${DIR}/${file}`).sort())
+    })
+  }
+
+  test('a restart that numbers the reviews from 1 again leaves the earlier run\'s log as it was', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    const earlier = seen.files[LOG_1]
+    emptyConversation(seen)
+    await workerTurn($, 'Second.')
+    await reviewed($, HANDBACK('a.ts:4 swallows it.'), 'ag1')
+    expect(seen.files[LOG_1]).toBe(earlier)
+    expect(logOf(seen, `${DIR}/0001-2.json`)).toMatchObject({ status: 'complete', number: 1, note: 'a.ts:4 swallows it.' })
+  })
+
+  test('a log whose existence check fails is still written under its plain name, and the failure is logged', ON, async ($, on) => {
+    const seen = engine(on, { existsFails: DIR })
+    await workerTurn($)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete', number: 1 })
+    expect(debugLines(seen, 'auditor: review log existence check failed')).toHaveLength(1)
+    expect(seen.toasts).toEqual([])
+  })
+
+  test('a log whose existence check does not answer within a second is still written under its plain name, and the late check is logged', ON, async ($, on) => {
+    const held = gate()
+    const reached = gate()
+    const seen = engine(on, { existsHold: { path: DIR, until: held.until, reached: reached.open } })
+    await workerTurn($)
+    const before = seen.timers.length
+    const settling = reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    await reached.until
+    await drained()
+    expect(logOf(seen, LOG_1)).toBeUndefined()
+    for (const bound of seen.timers.slice(before).filter(timer => timer.ms === 1000)) bound.fire()
+    await settling
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete', number: 1 })
+    expect(debugLines(seen, 'auditor: review log existence check failed: Error: no answer within 1000 ms')).toHaveLength(1)
+    held.open()
+    await drained()
   })
 
   test('a subagent spawn whose bookkeeping fails still spawns, and the failure is logged', ON, async ($, on) => {
@@ -9645,7 +9714,7 @@ describe('an idle reviewer', () => {
     await $.classic.Stop(stop)
     await drained()
     expect(reaps(seen).length).toBe(1)
-    expect(seen.timers.filter((t: any) => t.ms !== 90_000).at(-1)?.ms).toBe(0)
+    expect(seen.timers.filter((t: any) => t.ms !== 1000 && t.ms !== 90_000).at(-1)?.ms).toBe(0)
   })
 
   test('a given-back review whose reviewer has had no turn end is timed from the give-back: the whole cache life', ON, async ($, on) => {
