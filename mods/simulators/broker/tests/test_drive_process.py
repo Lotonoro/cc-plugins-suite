@@ -94,8 +94,8 @@ class DriveProcessCase(SweepProcessCase):
         return [self.slot_is_held(slot) for slot in range(3)]
 
 
-@ON_MACOS
 class StartProcessTest(DriveProcessCase):
+    @ON_MACOS
     def test_a_start_leaves_the_device_leased_with_the_lines_printed_and_no_sweep_takes_it(self) -> None:
         lines = self.started()
         self.assertEqual(list(lines), LINE_NAMES)
@@ -126,6 +126,7 @@ class StartProcessTest(DriveProcessCase):
         self.assertFalse(os.path.exists(self.path("device")), "the command ran")
         self.assertEqual(self.log(protocol.SWEEP_LOG_FILE), [], "a sweep ran")
 
+    @ON_MACOS
     def test_a_start_whose_command_fails_exits_with_its_status_leaves_no_lease_and_the_next_sweep_deletes_the_device(
         self,
     ) -> None:
@@ -139,6 +140,7 @@ class StartProcessTest(DriveProcessCase):
         (line,) = self.deletions()
         self.assertEqual((line["device"], line["reason"], line["result"]), (device, "dead ticket", "deleted"))
 
+    @ON_MACOS
     def test_a_start_killed_while_its_command_runs_leaves_no_lease_and_its_device_goes_with_the_next_sweep(self) -> None:
         client = self.spawn("drive", "start", "--", "/bin/sh", "-c", MAKES_A_DEVICE, self.dir)
         self.assertTrue(wait_until(lambda: os.path.exists(self.path("made")), within=60.0), "the command never made its device")
@@ -156,6 +158,7 @@ class StartProcessTest(DriveProcessCase):
         (line,) = self.deletions()
         self.assertEqual(line["reason"], "dead ticket")
 
+    @ON_MACOS
     def test_a_startup_holds_a_slot_as_an_interactive_run_while_its_command_runs_and_its_lease_holds_none(self) -> None:
         client = self.spawn("drive", "start", "--", "/bin/sh", "-c", WAITS, self.dir)
         self.assertTrue(wait_until(lambda: os.path.exists(self.path("started")), within=60.0), "the command never ran")

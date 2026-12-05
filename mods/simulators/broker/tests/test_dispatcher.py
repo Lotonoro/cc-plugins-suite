@@ -1,8 +1,8 @@
 """Tests for the dispatcher: the one entry point, and the one reader of the client's environment.
 
 The dispatcher is handed the environment as a mapping, so a test sets it without touching the
-process's, which every test here empties to show that nothing else is read. A `run` runs the real
-wrapper and so is run on macOS only; the rest runs anywhere.
+process's, which every test here empties to show that nothing else is read. A `run` that reaches
+the real wrapper's kqueue is run on macOS only; the rest runs anywhere.
 """
 
 from __future__ import annotations
@@ -791,7 +791,6 @@ class SweepStartTest(DispatcherCase):
         self.assertTrue(os.path.exists(mark))
         self.assertEqual(self.err.getvalue(), "")
 
-    @ON_MACOS
     def test_a_run_whose_command_cannot_be_started_still_started_its_sweep_once(self) -> None:
         self.assertEqual(self.main("run", "--", "/nonexistent/command"), protocol.EXIT_NOT_FOUND)
         self.assertEqual(len(self.starter.starts), 1)

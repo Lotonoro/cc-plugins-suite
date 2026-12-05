@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 import unittest
 
 from broker.clock import SystemClock, epoch_of_stamp, local_stamp
-from broker.tests.support import EPOCH
+from broker.tests.support import EPOCH, scratch_dir
 
 
 class SystemClockTest(unittest.TestCase):
@@ -54,10 +53,14 @@ class LocalStampTest(unittest.TestCase):
         self.at_zone("UTC0")
         self.assertEqual(local_stamp(86400 * 31 + 3600 * 4 + 60 * 5 + 6), "1970-02-01T04:05:06")
 
-    @unittest.skipUnless(sys.platform == "darwin", "date -r takes an epoch second on macOS only")
     def test_the_stamp_is_what_the_date_command_prints_for_the_same_second(self) -> None:
+        # `date -r` takes an epoch second on macOS only, but a file on both, and prints its modification time.
+        stamped = os.path.join(scratch_dir(self), "stamped")
+        with open(stamped, "w", encoding="utf-8"):
+            pass
+        os.utime(stamped, (EPOCH, EPOCH))
         printed = subprocess.run(
-            ["/bin/date", "-r", str(EPOCH), "+%Y-%m-%dT%H:%M:%S"],
+            ["/bin/date", "-r", stamped, "+%Y-%m-%dT%H:%M:%S"],
             capture_output=True,
             text=True,
             check=True,
