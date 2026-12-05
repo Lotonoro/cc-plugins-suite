@@ -214,6 +214,11 @@ Scratch scripts, fixtures and probe apps you write live under `mktemp -d`, never
   never `axe screenshot`.** `axe screenshot` shifted the sRGB colour #E8590C to #FB4B00, and both
   PNGs carry the same sRGB profile, so no profile check shows the shift. That rests on one colour
   off the gray axis, in light mode, on an iPhone 17. Use `axe screenshot` for layout only.
+- **On the iPhone Duo, `simctl io screenshot` needs `--display=<n>` before the file**, and exits 22
+  with a listing of the displays without it. The names do not say which is which: the larger is
+  the inner screen, live while the hinge is open (`axe hinge set open`), and the smaller is the
+  cover screen, live while it is closed; the other one screenshots all black with exit 0. Take
+  the inner number from that listing (`measurements.md`, Q38).
 - **Measure colour with `scripts/pixelprobe.swift` beside this file:**
   `swift "${CLAUDE_SKILL_DIR}/scripts/pixelprobe.swift" <command> …`. Rectangles are in
   points, with `--scale` the screenshot's pixels per point (3 on an iPhone 17); every command's
