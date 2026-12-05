@@ -1808,7 +1808,8 @@ def check_client_history(text: str) -> List[str]:
 
 
 # What the queue's section says of a kept place, in the words it says it in: the rule, and the words. The seconds a
-# place is kept for are the code's, in the words. A case in `test_conformance_places` drives each.
+# place is kept for, the timeout that bounds the age of an arrival taken and the exit codes of a call that cannot keep
+# a place are the code's, in the words. A case in `test_conformance_places` drives each.
 PLACE_RULES = {
     "a call that gives up keeps the place of its ticket, and the ticket of a call that is run again takes it": (
         "A call that gives up therefore keeps the place of its ticket, and the ticket of a call that is run again "
@@ -1822,9 +1823,10 @@ PLACE_RULES = {
         "a ticket that is granted a slot or cleared keeps none, and neither does one whose client is ended by a "
         "signal or by an error."
     ),
-    "a place has the session, the project, the class, the kind and the arrival of the ticket, and an end that comes the grace seconds after the call gave up": (
+    "a place has the session, the project, the class, the kind and the arrival of the ticket, and an end that comes the grace seconds after the second it is kept, which the call reads once it holds the gate": (
         "A place has the session, the project, the class and the kind of the ticket, its `arrived` and an `until`, "
-        f"which is {protocol.PLACE_GRACE_SECONDS} seconds after the second the call gave up."
+        f"which is {protocol.PLACE_GRACE_SECONDS} seconds after the second the place is kept, which the call reads "
+        "once it holds the gate."
     ),
     "a place is live before its end and is not live at it or after it": (
         "A place is live before its `until` and is not live at it or after it."
@@ -1849,6 +1851,12 @@ PLACE_RULES = {
         "of a call that gives up again keeps, so a run that is run again at each limit ages and ranks as its first "
         "ticket would have."
     ),
+    "a ticket takes no arrival older than a wait can be: the later of the arrival of the place and the second the timeout before it is made": (
+        "A ticket takes no `arrived` that is older than a wait can be: it takes the later of the `arrived` of the "
+        f"place and the second {protocol.TIMEOUT_SECONDS} seconds before it is made, {protocol.TIMEOUT_SECONDS} "
+        "seconds being the timeout, so a run that is run again at once, for hours, carries its first `arrived` for "
+        "the timeout and no longer."
+    ),
     "the places are read and written under the gate, and a ticket takes its place in the hold of the gate that makes it": (
         "The places are read and written under the gate, and a ticket takes its place in the same hold of the gate "
         "that makes it."
@@ -1865,6 +1873,23 @@ PLACE_RULES = {
         "project\"), so a call that is run again takes the place of one that gave up only when both calls have the "
         "same parent process."
     ),
+    "a place that a ticket takes is out of the file before the ticket is made, so a ticket that cannot then be made takes the place with it": (
+        "A place that a ticket takes is out of the file before the ticket is made, so a ticket that cannot then be "
+        "made, as when the directory of the tickets cannot be written, takes the place with it: the call exits "
+        f"{protocol.EXIT_CONFIG}, and the call that is run again arrives when its own ticket is made."
+    ),
+    "the places only advise, and a file of them that cannot be used stops no call": (
+        "The places only advise, and a file of them that cannot be used stops no call."
+    ),
+    "a call that cannot keep the place of its ticket prints one line after the line of giving up and exits as it would have if it had kept it": (
+        "A call that cannot keep the place of its ticket, because the file cannot be read or written, prints one line "
+        '(see "Lines on stderr") after the line of giving up, and exits as it would have if it had kept it: '
+        f"{protocol.EXIT_TIMEOUT}, or {protocol.EXIT_ATTACH_HELD} for an attach."
+    ),
+    "a ticket that cannot take a place prints one line when it is made and arrives when it is made, as it would with no place": (
+        "A ticket that cannot take a place, for the same reason, prints one line when it is made and arrives when it "
+        "is made, as it would with no place."
+    ),
 }
 
 # What the verbs' section, the places' section and the cells of the ticket's and the history's tables say of a kept
@@ -1880,11 +1905,13 @@ PLACE_RECORD_RULES = {
     "a file that is not JSON, or not of this form, is read as no places, and the next write replaces it whole": (
         "A file that is not JSON, or not of this form, is read as no places, and the next write replaces it whole."
     ),
-    "a file that cannot be read or written at all makes the client that meets it exit with the code of a record that cannot be used, naming the file": (
-        "A file that cannot be read or written at all, as a directory in its place cannot be, makes the client that "
-        f"meets it exit {protocol.EXIT_CONFIG}, naming the file."
+    "a file that cannot be read or written at all stops no client, which says so in a line that names the file and goes on": (
+        "A file that cannot be read or written at all, as a directory in its place cannot be, stops no client: the "
+        'client that meets it says so in a line that names the file (see "Lines on stderr") and goes on, as "A kept '
+        'place" says.'
     ),
 }
+PLACE_LINES_WORDS = "`{reason}` of the two lines about the places names the file and says what the system said of it."
 PLACE_ARRIVED_WORDS = 'or the `arrived` of the place it took (see "A kept place")'
 PLACE_GRANT_WORDS = "`arrived` (the arrival of its ticket)"
 
@@ -2400,7 +2427,7 @@ def check_client_stdout(text: str) -> List[str]:
 def check_client_lines(text: str) -> List[str]:
     found: List[str] = []
     block = section(text, "Lines on stderr")
-    rows = first_table(block, 12)
+    rows = first_table(block, 14)
     phrases = {
         "SIM_LOCK_*": "ignored",
         "has no configuration": "unconfigured",
@@ -2411,6 +2438,8 @@ def check_client_lines(text: str) -> List[str]:
         "ran over the run limit": "run limit",
         "ran over its limit": "boot limit",
         "could not be put in the history": "not recorded",
+        "could not take a place": "place not taken",
+        "could not keep the place": "place not kept",
         "found no live lease": "not live",
         "is still there after its sweep": "not ended",
         "does not name": "cap not named",
@@ -2426,12 +2455,16 @@ def check_client_lines(text: str) -> List[str]:
         "run limit": protocol.LINE_RUN_LIMIT,
         "boot limit": protocol.LINE_BOOT_LIMIT,
         "not recorded": protocol.LINE_NOT_RECORDED,
+        "place not taken": protocol.LINE_PLACE_NOT_TAKEN,
+        "place not kept": protocol.LINE_PLACE_NOT_KEPT,
         "not live": protocol.LINE_NOT_LIVE,
         "not ended": protocol.LINE_NOT_ENDED,
         "cap not named": protocol.LINE_LEASE_CAP_NOT_NAMED,
     }
     compare(found, "line", doc, code)
     prose = flat(block)
+    if PLACE_LINES_WORDS not in prose:
+        found.append(f"the lines do not say what the reason of the lines about the places is: {PLACE_LINES_WORDS!r}")
     reasons = re.search(
         r"`\{reason\}` of the last line is `([^`]+)` when no sweep took the lock, where `\{seconds\}` is .*? "
         r"and `([^`]+)` when a sweep ran",

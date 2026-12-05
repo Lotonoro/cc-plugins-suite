@@ -10,12 +10,13 @@ its file fails the case that drives it. A wait that is given up takes no real ti
 started: the wrapper is a spy, as in `test_dispatcher_wait_limit`.
 
 - `KeepingCase`: when a call keeps the place of its ticket, what the place is, and what keeps none.
-- `RunAgainCase`: that the ticket of the call that is run again takes the arrival, as the verbs' section says.
-- `TakingCase`: what a ticket that is made takes of the places, which one, when a place is live, and under which hold
-  of the gate.
+- `RunAgainCase`: that the ticket of the call that is run again takes the arrival, as the verbs' section says, and
+  that a ticket that cannot be made takes its place with it.
+- `TakingCase`: what a ticket that is made takes of the places, which one, how old an arrival it can take, when a place
+  is live, and under which hold of the gate.
 - `OrderCase`: what the order and the history read of the arrival that a ticket took.
-- `FileCase`: how the places are written and read, what a file that cannot be used does, and what no sweep or status
-  does with it.
+- `FileCase`: how the places are written and read, what a file that cannot be used costs a call, which is a line and
+  nothing else, and what no sweep or status does with it.
 - `SessionCase`: the session of a call that is given none.
 - `VersionCase`: that the kept place is an addition, and what a client that predates it does.
 """
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import json
 import os
 import re
@@ -77,6 +79,21 @@ class PlaceCase(ConformanceWaitLimitCase):
     def limited(self, *words: str) -> int:
         """A call of the verb `words` with a wait limit of `LIMIT` seconds."""
         return self.call(words, self.option(), LIMIT)
+
+    def said(self, template: str) -> List[str]:
+        """The lines that the last call printed in the form of the file's `template`, whatever its `{reason}` was."""
+        prefix = template.split("{reason}")[0]
+        return [line for line in self.err_lines() if line.startswith(prefix)]
+
+    def assert_said_naming_the_file(self, line: str, error: int) -> None:
+        """That `line`, a line of the places that could not be used, names the file and says the error `error`."""
+        self.assertIn(self.places_path(), line)
+        self.assertIn(os.strerror(error), line)
+
+    def assert_said_right_after_the_line_of_giving_up(self, line: str) -> None:
+        lines = self.err_lines()
+        (gave_up,) = [at for at, found in enumerate(lines) if found.startswith(Docs.gave_up_line().split("{waited}")[0])]
+        self.assertEqual(lines[gave_up + 1 :], [line])
 
     def run_gives_up(self) -> None:
         """A `run` that gives up at its wait limit, every slot being held, and the line of giving up it prints."""
@@ -213,6 +230,20 @@ class RunAgainCase(PlaceCase):
         self.assertEqual(second.arrived, first.arrived + ENDS_AT + RETRY_AFTER)
         self.assertEqual([found["kind"] for found in self.kept()], [protocol.KIND_TEST, protocol.KIND_STARTUP])
 
+    def test_a_place_that_a_ticket_took_is_gone_when_the_ticket_cannot_be_made_and_the_next_call_arrives_when_it_is_made(
+        self,
+    ) -> None:
+        self.hold_every_slot_here()
+        self.run_gives_up()
+        self.clock.advance(RETRY_AFTER)
+        with mock.patch.object(TicketStore, "create", side_effect=StateError("a ticket cannot be written")):
+            self.assertEqual(self.limited("run"), Docs.client_exit_code("cannot be read, written or used"))
+        self.assertEqual(self.kept(), [])
+        self.clock.advance(RETRY_AFTER)
+        self.run_gives_up()
+        first, second = self.made()
+        self.assertEqual((first.arrived, second.arrived), (EPOCH, EPOCH + ENDS_AT + 2 * RETRY_AFTER))
+
 
 class LeafCase(ConformanceCase):
     """A state root on a scratch directory, whose leaf is the one a client makes: it keeps places and takes them."""
@@ -284,7 +315,7 @@ class TakingCase(LeafCase):
             [self.enter(leaf, there).record.arrived, self.enter(leaf, here).record.arrived], [arrived_there, arrived_here]
         )
 
-    def test_a_place_is_live_before_its_end_the_files_seconds_after_the_call_gave_up_and_not_at_it_or_after(self) -> None:
+    def test_a_place_is_live_before_its_end_the_files_seconds_after_it_is_kept_and_not_at_it_or_after(self) -> None:
         grace = Docs.place_grace_seconds()
         leaf = self.root_leaf()
         for delay, taken in ((grace - 1, True), (grace, False), (grace + 1, False)):
@@ -293,6 +324,44 @@ class TakingCase(LeafCase):
                 arrived = self.gave_up(leaf, applicant)
                 self.clock.advance(delay)
                 self.assertEqual(self.enter(leaf, applicant).record.arrived, arrived if taken else self.clock.now())
+
+    def test_the_end_of_a_place_is_the_files_seconds_after_the_second_it_is_kept_which_the_call_reads_once_it_holds_the_gate(
+        self,
+    ) -> None:
+        leaf = self.root_leaf()
+        ticket = self.enter(leaf)
+        real_gate = leaf.family.gate
+
+        @contextlib.contextmanager
+        def gate_after_a_wait() -> Iterator[None]:
+            self.clock.advance(7)  # the call waits for the gate, and holds it 7 seconds on
+            with real_gate():
+                yield
+
+        with mock.patch.object(leaf.family, "gate", gate_after_a_wait):
+            leaf.keep_place(ticket)
+        (kept,) = self.kept()
+        self.assertEqual(kept["until"], EPOCH + 7 + Docs.place_grace_seconds())
+
+    def test_calls_that_give_up_at_once_and_are_run_again_carry_their_first_arrival_for_the_files_seconds_and_no_longer(
+        self,
+    ) -> None:
+        cap, stride = Docs.place_age_cap_seconds(), 100
+        self.assertLess(stride, Docs.place_grace_seconds())  # each call is run again while the place of the one before is live
+        leaf = self.root_leaf()
+        made: List[Tuple[int, int]] = []  # the second each ticket was made, and the arrival it took, from the first second
+        for _ in range(cap // stride + 4):
+            ticket = self.enter(leaf)
+            made.append((self.clock.now() - EPOCH, ticket.record.arrived - EPOCH))
+            self.clock.advance(1)  # the wait of the call, which gives up at once
+            leaf.keep_place(ticket)
+            self.clock.advance(stride - 1)
+        carried = [arrived for at, arrived in made if at <= cap]
+        capped = [(at, arrived) for at, arrived in made if at > cap]
+        self.assertEqual(carried, [0] * len(carried))
+        self.assertGreater(len(carried), 1)
+        self.assertEqual([arrived for _, arrived in capped], [at - cap for at, _ in capped])  # the later of the two seconds
+        self.assertGreater(len(capped), 1)
 
     def test_of_several_live_places_that_have_the_four_the_earliest_arrival_is_taken_first(self) -> None:
         leaf = self.root_leaf()
@@ -459,22 +528,76 @@ class FileCase(PlaceCase):
                 self.run_gives_up()
                 self.assertEqual([found["arrived"] for found in self.kept()], [begun])  # the file was replaced whole
 
-    def test_a_file_that_cannot_be_read_or_written_at_all_makes_the_client_that_meets_it_exit_with_the_code_the_file_gives_naming_it(
+    def test_a_file_that_cannot_be_read_or_written_at_all_stops_no_call_and_costs_a_call_that_is_granted_one_line_naming_it(
         self,
     ) -> None:
         os.makedirs(self.places_path())  # a directory in the place of the file
-        spy = WrapperSpy()
-        with mock.patch.object(runner, "run_in_wrapper", spy):
-            self.assertEqual(self.limited("run"), Docs.client_exit_code("cannot be read, written or used"))
-        self.assertIn(self.places_path(), self.err_lines()[-1])
-        self.assertEqual((spy.runs, self.live()), ([], []))  # no ticket was made, and nothing ran
+        for verb in ("run", "drive start"):
+            with self.subTest(verb=verb):
+                spy = WrapperSpy()
+                before, begun = len(self.made()), self.clock.now()
+                with mock.patch.object(runner, "run_in_wrapper", spy):
+                    self.assertEqual(self.limited(*verb.split()), 0)
+                self.assertEqual(len(spy.runs), 1)  # the command ran
+                (taken,) = self.said(Docs.place_not_taken_line())
+                self.assert_said_naming_the_file(taken, errno.EISDIR)
+                self.assertEqual(self.err_lines(), [taken])  # and the call printed nothing else
+                self.assertEqual(self.said(Docs.place_not_kept_line()), [])
+                self.assertEqual(len(self.made()) - before, 1)  # its ticket was made
+                self.assertEqual(self.made()[-1].arrived, begun)  # with its own arrival
 
-    def test_a_file_that_cannot_be_written_when_a_call_gives_up_makes_the_client_exit_with_that_code_too(self) -> None:
+    def test_a_file_that_cannot_be_read_or_written_at_all_stops_no_call_and_costs_a_call_that_gives_up_a_line_at_each_end(
+        self,
+    ) -> None:
+        os.makedirs(self.places_path())
         self.hold_every_slot_here()
-        with mock.patch("broker.places.write_whole", side_effect=OSError(28, "No space left on device")):
-            self.assertEqual(self.limited("run"), Docs.client_exit_code("cannot be read, written or used"))
-        self.assertIn(self.places_path(), self.err_lines()[-1])
+        self.assertEqual(self.limited("run"), self.timeout_code())  # the code it would have had
+        (taken,) = self.said(Docs.place_not_taken_line())
+        (kept,) = self.said(Docs.place_not_kept_line())
+        self.assert_said_naming_the_file(taken, errno.EISDIR)
+        self.assert_said_naming_the_file(kept, errno.EISDIR)
+        self.assertEqual(self.err_lines()[0], taken)  # when the ticket is made
+        self.assert_said_right_after_the_line_of_giving_up(kept)
         self.assertEqual(self.live(), [False])  # the ticket is let go all the same
+
+    def test_a_place_that_cannot_be_written_when_a_run_gives_up_is_said_after_the_line_of_giving_up_and_the_run_exits_as_it_would_have(
+        self,
+    ) -> None:
+        self.hold_every_slot_here()
+        with mock.patch("broker.places.write_whole", side_effect=OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))):
+            self.assertEqual(self.limited("run"), self.timeout_code())
+        (kept,) = self.said(Docs.place_not_kept_line())
+        self.assert_said_naming_the_file(kept, errno.ENOSPC)
+        self.assertEqual(self.said(Docs.place_not_taken_line()), [])  # there was no place to take
+        self.assert_said_right_after_the_line_of_giving_up(kept)
+        self.assertEqual(self.live(), [False])  # the ticket is let go all the same
+        self.assertFalse(os.path.exists(self.places_path()))
+
+    def test_a_place_that_cannot_be_written_when_an_attach_gives_up_is_said_and_the_attach_exits_as_it_would_have(
+        self,
+    ) -> None:
+        bound, deadline = Docs.attach_bound_seconds(), 100
+        self.hold_the_device(seconds=deadline)
+        with mock.patch("broker.places.write_whole", side_effect=OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))):
+            self.assertEqual(self.attach_within(deadline + bound + 500), self.held_code())
+        (kept,) = self.said(Docs.place_not_kept_line())
+        self.assert_said_naming_the_file(kept, errno.ENOSPC)
+        self.assert_said_right_after_the_line_of_giving_up(kept)
+        self.assertEqual(self.live(), [False])
+        self.assertFalse(os.path.exists(self.places_path()))
+
+    def test_a_place_that_cannot_be_taken_out_of_the_file_is_said_when_the_ticket_is_made_and_the_ticket_arrives_when_it_is_made(
+        self,
+    ) -> None:
+        self.hold_every_slot_here()
+        self.run_gives_up()
+        self.clock.advance(RETRY_AFTER)
+        with mock.patch("broker.places.write_whole", side_effect=OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))):
+            self.assertEqual(self.limited("run"), self.timeout_code())  # takes no place, and keeps none
+        (taken,) = self.said(Docs.place_not_taken_line())
+        self.assert_said_naming_the_file(taken, errno.ENOSPC)
+        first, second = self.made()
+        self.assertEqual((first.arrived, second.arrived), (EPOCH, EPOCH + ENDS_AT + RETRY_AFTER))
 
     def test_no_sweep_reads_or_removes_a_place_and_the_status_lists_none(self) -> None:
         live = {"session": "kept-session", "project": "/p/.git", "class": "batch", "kind": "test", "arrived": EPOCH, "until": EPOCH + 100}
