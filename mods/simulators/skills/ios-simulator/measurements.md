@@ -581,11 +581,16 @@ evidence folders, and no investigation measured them.
 Investigations of gaps sessions reported in this skill, with Xcode 27.2 (27B52), `xctrace` 27.2, AXe
 2.0.4 and macOS 27.2.1 (26B131), on `com.apple.CoreSimulator.SimRuntime.iOS-27-2` (build 24B8117).
 
+- **The metronome session's**, 2026-12-04 to 2026-12-05, raw notes, disassembly, a probe app and logs
+  in `2026-12-04-metronome-sim-gaps/` (`README.md`, `gap1/`, `gap2/`,
+  `udids.txt`). An iPad mini (A20 Pro) and an iPhone 17, each created and deleted by the run. Q36
+  rests on it, and on Q1.
 - **The xctrace run's**, 2026-12-05, raw logs, traces, scripts and the scratch app in
   `2026-12-05-ios-xctrace-recipe/` (`README.md`). Three iPhone 17s, two created
-  under `sim-lock.sh` and one by the simulators plugin's broker (`drive start`), each deleted by the
-  run; the scratch app `com.pangoscale.scratchapp`. The 1-minute load average read 130 to 432 on 12
-  cores at the nine readings taken; its source was not measured.
+  under `sim-lock.sh` and one by the simulators plugin's broker (`drive start`), and an iPad mini (A20
+  Pro) by the broker, each deleted by the run; the scratch app `com.pangoscale.scratchapp`. The
+  1-minute load average read 130 to 432 on 12 cores at the nine readings taken; its source was not
+  measured.
 
 ### Q35: Instruments traces on a simulator (`README.md` of the xctrace run's folder)
 
@@ -639,6 +644,40 @@ Logging trace with exit 0.
 Not covered: why the first record fails and why one hung, SIGINT on a record that hung, a Debug build,
 templates other than Logging and Time Profiler, `--launch`, `--all-processes`, a physical device, and
 an idle Mac (the load average read 130 or more every time it was read).
+
+### Q36: the narrowest iPad window on iPadOS 26 and later (`README.md` of the metronome session's folder, `gap1/`)
+
+The metronome session read the minimum window width from the 27.2 runtime's SpringBoard, disassembled
+in `gap1/springboard-*.s` from `-[SBSwitcherWindowingSettings windowingConfigurationForContainerBounds:…]`:
+`containerWidth > 1920 ? 414 : (isFlexibleWindowingEnabled ? 375 : 320)`, with a minimum height of
+486. `isFlexibleWindowingEnabled` is true in Windowed Apps and Stage Manager and false in Full Screen
+Apps, which has no side-by-side window, Slide Over or Split View. A `prototypingMinimumWindowWidth`
+above 0 overrides the result, from an internal prototyping setting whose default is 0 and which no
+`defaults` key, `simctl` option or public API sets. The 320 pt widths of Slide Over and Split View
+belong to iPadOS 18 and earlier, as a developer's post of 2025-10-11 says; `simctl runtime list` shows
+26.5, 27.1 and 27.2, so no runtime with them is installed, and whether Xcode 27.2 accepts one was not
+checked.
+
+The xctrace run measured it on an iPad mini (A20 Pro), 756x1158 pt, in Windowed Apps, with the scratch
+app, which prints its horizontal size class. Each Application frame is from `axe describe-ui --udid
+<udid>` after the step; the taps' points are screen points read from a screenshot (`80-` to `100-` in
+the folder):
+
+| Step | Application frame | Size class the app printed |
+|---|---|---|
+| Launch | `{{0, 0}, {756, 1158}}` | regular |
+| `axe drag --start-x 738 --start-y 1140 --end-x 200 --end-y 300 --duration 1.0`, from the bottom-right corner grabber | `{{0, 0}, {375, 486}}` | compact |
+| A tap on the three dots at the window's top-left, which became the red, yellow and green buttons, then a tap on the green one | `{{0, 0}, {756, 1158}}`; the window grew to fill the screen and no menu opened | regular |
+| The drag again, a tap on the dots, then `axe tap -x 296 -y 311 --hold 1.2` on the green button | a menu of Move & Resize, Fill & Arrange and Enter Slide Over | |
+| A tap on Enter Slide Over | `{{0, 0}, {375, 979}}` | compact |
+| In Slide Over, a tap on the dots, then on the green button | `{{0, 0}, {756, 1158}}` | regular |
+
+The metronome session dragged Slide Over's grip: the height went from 979 to 676 and the width stayed
+375. Q1 has the floor on two more iPad types, thirds and halves, and compact width at 375 and 511 pt;
+a window of 320 pt, narrower, is compact too, which was not measured. Not covered: a window at 320 pt
+or at a width from 321 to 374 pt, which no route here makes; layout that depends on width at 320 pt
+(fixed-width rows, `ViewThatFits`, `GeometryReader` and `containerRelativeFrame` breakpoints,
+truncation, adaptive grid columns); the Application frame on another iPad type; an iPadOS 18 runtime.
 
 ## Limits
 
@@ -787,7 +826,8 @@ conditions, numbers and evidence):
   another session reported 9 min 4 s with no holder.
 - **No iPad window is narrower than 375 pt, and Display Zoom stops AXe's input** (Q1, on two iPad
   types for the floor, the Pro 13-inch M5 on iOS 27.2 and the mini 5th generation on iOS 26.5, and
-  on the Pro only for Display Zoom).
+  on the Pro only for Display Zoom). On iPadOS 26 and later 375 pt is SpringBoard's minimum in
+  Windowed Apps and Stage Manager, and 320 pt only in Full Screen Apps (Q36).
 - **In a window not at the screen's origin, `displayChanged` and `targetCovered` do not mean what
   they say, and legacy selector taps hit the wrong place with exit 0** (Q2).
 - **A second `touch --down` moves the touch; a `UISwitch` toggles on any release; `touchCancel`
