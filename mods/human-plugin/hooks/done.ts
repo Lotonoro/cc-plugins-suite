@@ -66,6 +66,10 @@ export const labelOf = (turn: Turn): string => (turn.speaker === 'human' ? 'you'
 // A decision's options in the order the pane draws them and `/todo` numbers them: the recommended one first, the rest in their own order.
 export const orderedOptions = (item: Item): ItemOption[] => [...item.options].sort((a, b) => Number(b.recommended) - Number(a.recommended))
 
+// An option as the pane's button shows it inside its brackets, and as `list` prints it: its label, then ` (recommended)` on the recommended one. Its description is
+// no part of it. `/todo <n>` and the `/do` walk (commands.ts) write the mark themselves, after cutting the label to the label limit.
+export const optionText = (option: ItemOption): string => `${option.label}${option.recommended ? ' (recommended)' : ''}`
+
 // Whether the human has answered the item, so an agent addition is a turn and not a change to the brief: a human turn is in the thread, or an
 // answer is out (in its undo window, or sent).
 export const answered = (item: Item): boolean => item.state !== 'open' || item.thread.some(turn => turn.speaker === 'human')
