@@ -128,7 +128,8 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
 
     Each is a fact that a session cannot work out for itself, and the gap it closed: the path of a Release build for a
     simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
-    simulator and what it answers, and the slot of a record. The numbers and messages are those measured (Q35).
+    simulator and what it answers, the slot of a record, the narrowest iPad window and what a thumb-sized press
+    fires. The numbers and messages are those measured (Q35 to Q37).
     """
     if name != "ios-simulator":
         return ()
@@ -176,6 +177,33 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         (
             "the window's size from the Application frame",
             "Read the window's size from the Application element's frame in `axe describe-ui --udid <UDID>`",
+        ),
+        (
+            "the radius of every touch",
+            "Every touch AXe sends arrives with a major radius of 20 pt, which SwiftUI hit-tests as a cloud of points",
+        ),
+        (
+            "how far a SwiftUI Button fires outside its frame",
+            "a `Button` fired up to 11 pt outside its frame on one control and 15 pt on another",
+        ),
+        ("the nearer of two SwiftUI targets firing", "between two SwiftUI targets the nearer one fired"),
+        ("a UIKit button firing only inside its bounds", "a UIKit `UIButton` fired only inside its bounds"),
+        (
+            "the recipe for the gap between two controls",
+            "tap a 1 pt grid across the gap at the control's vertical centre, about 0.8 s apart, "
+            "record which target fires at each point, and report each as a 20 pt contact",
+        ),
+        (
+            "what a thumb-sized press does not cover",
+            "A light fingertip under about 13 pt, and the release and a drag off the control, are not covered",
+        ),
+        (
+            "the hook that sets a smaller radius",
+            "a smaller radius needs a test-only hook in the app that sets the UITouch's radius",
+        ),
+        (
+            "the contact patch among the limits",
+            "every touch has a major radius of 20 pt and no force, and at most two contacts.",
         ),
     )
 
@@ -603,6 +631,22 @@ CHANGES = (
      "Layout that depends on width is covered", "lacks width-dependent layout as not covered"),
     ("ios-simulator", "SKILL.md", "the Application element's frame in", "a screenshot's size in",
      "lacks the window's size from the Application frame"),
+    ("ios-simulator", "SKILL.md", "major radius of 20 pt, which SwiftUI", "major radius of 10 pt, which SwiftUI",
+     "lacks the radius of every touch"),
+    ("ios-simulator", "SKILL.md", "a `Button` fired up to 11 pt", "a `Button` fired up to 16 pt",
+     "lacks how far a SwiftUI Button fires outside its frame"),
+    ("ios-simulator", "SKILL.md", "and between two SwiftUI targets the nearer", "and between two SwiftUI targets the first",
+     "lacks the nearer of two SwiftUI targets firing"),
+    ("ios-simulator", "SKILL.md", "while a UIKit `UIButton` fired only inside its bounds",
+     "while a UIKit `UIButton` fired outside its bounds too", "lacks a UIKit button firing only inside its bounds"),
+    ("ios-simulator", "SKILL.md", "tap a 1 pt grid across the gap", "tap the middle of the gap",
+     "lacks the recipe for the gap between two controls"),
+    ("ios-simulator", "SKILL.md", "A light fingertip under about 13 pt, and the release and a drag off the control, are",
+     "A light fingertip, the release and a drag off the control are", "lacks what a thumb-sized press does not cover"),
+    ("ios-simulator", "SKILL.md", "a smaller radius needs a test-only hook in the app that sets the UITouch's radius",
+     "a smaller radius is set with an `axe touch` option", "lacks the hook that sets a smaller radius"),
+    ("ios-simulator", "SKILL.md", "every touch has a major radius of 20 pt and no force,", "a touch has no radius or force,",
+     "lacks the contact patch among the limits"),
 )  # fmt: skip
 
 
