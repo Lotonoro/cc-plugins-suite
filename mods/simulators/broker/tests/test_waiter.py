@@ -23,6 +23,7 @@ from broker.family import Family
 from broker.history import HistoryStore
 from broker.leaf import Admitted, Cleared, TakeTimeLeaf, Waiting
 from broker.leases import Lease, LeaseStore
+from broker.places import PlaceStore
 from broker.policy import Holding, Measured, Sample
 from broker.tests.support import (
     EPOCH,
@@ -79,12 +80,13 @@ class WaiterCase(unittest.TestCase):
         leases: Optional[LeaseStore] = None,
         keep_waiting: Optional[Callable[[Waiting], bool]] = None,
         wait_limit: Optional[int] = None,
+        places: Optional[PlaceStore] = None,
     ) -> Waiter:
         if cpu is not None:
             self.machine.cpu = tuple(cpu)
         family = SpyFamily(self.lock, slots=slots, window=slots, refuse_takes=refuse_takes)
         leaf = TakeTimeLeaf(
-            family, 90, 50, self.machine, self.clock, self.decisions, self.tickets, self.history, leases
+            family, 90, 50, self.machine, self.clock, self.decisions, self.tickets, self.history, leases, places
         )
         return Waiter(leaf, self.clock, self.err, timing, notice, after_first_attempt, keep_waiting, wait_limit)
 

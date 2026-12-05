@@ -10,6 +10,10 @@ client gave up at its second attempt would take ten. The wait given up here is o
 passes the limit: a root whose configuration asks for more idle CPU than there is, so that the run's first attempt takes
 the CPU sample, which the real `iostat` takes a second over, and the reading after it is past a limit of one second.
 How the limit ends a wait at each of the readings, and in each verb, is in `test_dispatcher_wait_limit`.
+
+A run that gives up keeps the place of its ticket, and the run that follows it takes the place: one test shows that on
+real clients, on the real clock. What a place is, and when a ticket takes one, is in `test_keep_place` and in
+`test_conformance_places`.
 """
 
 from __future__ import annotations
@@ -17,7 +21,9 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from typing import Dict, Optional
 
+from broker import protocol
 from broker.stateroot import open_root
 from broker.tests.support import sweeps_started_in, wait_for_the_sweeps_of
 from broker.tests.test_sweep_process import ON_MACOS, SweepProcessCase
@@ -36,10 +42,10 @@ class WaitLimitProcessTest(SweepProcessCase):
         done = self.client("configure", "--slots", "3", "--min-idle-percent", "999", "--settle-seconds", "0")
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 
-    def client_that_ends(self, *argv: str) -> "subprocess.CompletedProcess[str]":
+    def client_that_ends(self, *argv: str, env: Optional[Dict[str, str]] = None) -> "subprocess.CompletedProcess[str]":
         """The client's end, or a failure of the test when it has not ended in `BOUND` seconds."""
         try:
-            return self.client(*argv, timeout=BOUND)
+            return self.client(*argv, env=env, timeout=BOUND)
         except subprocess.TimeoutExpired:
             self.fail(f"the client was still waiting after {BOUND} seconds: its wait limit did not end its wait")
 
@@ -61,6 +67,31 @@ class WaitLimitProcessTest(SweepProcessCase):
         self.assertFalse(os.path.exists(self.path("ran")), "the command ran")
         self.assertEqual([seen for seen in open_root(self.root, 12).tickets().scan() if seen.alive], [])
         self.assertEqual([self.slot_is_held(slot) for slot in range(3)], [False, False, False])
+
+    def a_run_that_gives_up(self) -> int:
+        """A run of the session `a-session` that gives up at a wait limit of a second: the seconds it says it waited."""
+        done = self.client_that_ends(
+            "run", "--wait-limit", "1", "--", "/bin/sh", "-c", LEAVES_A_MARK, self.dir, env={protocol.SESSION_VARIABLE: "a-session"}
+        )
+        wait_for_the_sweeps_of(self, self.root, within=30.0)
+        self.assertEqual(done.returncode, 75, done.stderr)
+        waited = re.fullmatch(r"sim-lock: gave up after ([0-9]+)s: .*", done.stderr.splitlines()[-1])
+        assert waited is not None, done.stderr
+        return int(waited.group(1))
+
+    def test_a_run_that_gave_up_keeps_a_place_that_the_run_that_follows_it_takes_with_its_arrival(self) -> None:
+        self.make_the_cpu_too_busy_for_any_run()
+        waited = self.a_run_that_gives_up()
+        (kept,) = open_root(self.root, 12).places().read()
+        self.assertEqual((kept.session, kept.klass, kept.kind), ("a-session", "batch", "test"))
+        # It is kept for 120 seconds from the second the call gave up: the seconds it waited after its ticket was made,
+        # give or take the second that the ticket was made in.
+        self.assertIn(kept.until - kept.arrived, (waited + 120, waited + 121))
+        self.a_run_that_gives_up()
+        (again,) = open_root(self.root, 12).places().read()
+        self.assertEqual(again.arrived, kept.arrived, "the ticket of the second call did not take the arrival of the place")
+        self.assertGreater(again.until, kept.until)
+        self.assertFalse(os.path.exists(self.path("ran")), "the command ran")
 
     def test_a_limit_out_of_range_is_refused_with_64_before_a_ticket_or_a_sweep_is_made(self) -> None:
         for value in ("0", "3601"):
