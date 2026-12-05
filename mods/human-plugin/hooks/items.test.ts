@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { DONE_MAX, EMPTY, LINE_BREAK, act, carryNext, clearAll, listText, mergeRestored, nextItem, normalizeItem, normalizeStore, openRanked, parseInput, poseItem, rankOrder, selectedItem, type Ctx, type ToolInput } from './items'
 import { openOf } from './commands'
-import { expire, press, reply, turnsOf } from './done'
+import { doneNotice, expire, press, reply, turnsOf } from './done'
 import type { Item, Store } from '../types'
 
 // Code points written as numbers, so no editor or encoding changes a joiner or a variation selector that draws as nothing.
@@ -16,7 +16,7 @@ const MAIN: Ctx = { agent: null, now: 1000 }
 const SUB: Ctx = { agent: 'sub-1', now: 1000 }
 const withState = (id: number, state: Item['state']): Item => ({
   id, title: `Item ${id}`, detail: '', blocking: false, createdAt: 0, state, pressedAt: null, note: null, agent: null, unread: false, posed: false,
-  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false,
+  options: [], answer: null, yesno: false, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false, reasks: 0,
 })
 const blockingItem = (id: number, state: Item['state'] = 'open'): Item => ({ ...withState(id, state), blocking: true })
 // An item a walk has shown the person: the same item, posed.
@@ -616,7 +616,7 @@ const legacy = { id: 1, title: 'Pick a db', detail: 'Which store?', blocking: tr
 test('an item an older release wrote is filled with the defaults of every field added since', () => {
   expect(normalizeItem(legacy)).toEqual({
     id: 1, title: 'Pick a db', detail: 'Which store?', blocking: true, createdAt: 5, state: 'open', pressedAt: null, note: null,
-    agent: null, unread: false, posed: false, options: [], yesno: false, answer: null, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false,
+    agent: null, unread: false, posed: false, options: [], yesno: false, answer: null, replied: false, doneLabel: null, thread: [], windowTurns: [], windowChanged: false, reasks: 0,
   })
 })
 
@@ -1155,7 +1155,7 @@ test('a list an older release wrote loads with empty threads, and a stored threa
 })
 
 // The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
-const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
+const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item\'s earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange.'
 const SQLITE_OR_POSTGRES = [{ label: 'Use sqlite' }, { label: 'Use postgres', recommended: true }]
 // The note a call that leaves a sent decision's buttons as they were ends its outcome with, for SQLITE_OR_POSTGRES: the buttons in the pane's order, each as the pane's
 // button writes it, then the re-ask sentence.
@@ -1282,4 +1282,140 @@ test('the note writes a line break in a label as a space, a CRLF pair as one, so
     next: 2,
   })
   expect(applied(stored, { action: 'append', id: 1, text: 'It needs a file.' }).reply).toBe(`appended to #1 (its buttons are still [Use postgres (recommended)] [Use a file]. ${REASK})`)
+})
+
+// The decision the re-ask tests are set on: `Pick a db`, `Which store?`, and the options `Use sqlite` and `Use postgres`, neither recommended, so the pane's order is the filed one.
+const DB_OPTIONS = [{ label: 'Use sqlite' }, { label: 'Use postgres' }]
+const filedDb = (extra: Record<string, unknown> = {}): Store => applied(EMPTY, { action: 'add', title: 'Pick a db', detail: 'Which store?', options: DB_OPTIONS, ...extra }).store
+// What a re-ask of it gives: a new title and a new detail, both differing from the filed ones.
+const NEW_ASK = { title: 'Pick a store at scale', detail: 'Which store holds up at ten times the load?' }
+// The buttons note the re-ask of a sent DB_OPTIONS decision ends its outcome with, when it leaves the buttons as they were.
+const DB_NOTE = ` (its buttons are still [Use sqlite] [Use postgres]. ${REASK})`
+// The same list with every item read, as the pane leaves it once the person has looked.
+const readOf = (store: Store): Store => ({ ...store, items: store.items.map(it => ({ ...it, unread: false })) })
+
+test('a re-ask, an update that changes the title and the detail, of a sent decision leaves it open and unread with no answer, an empty thread and window, one re-ask more and its filing time as it was, and reports it reopened', () => {
+  const sent = sentReply(filedDb(), 'Use sqlite')
+  const before = sent.items[0] as Item
+  expect(before).toMatchObject({ state: 'done-pending', answer: 'Use sqlite', reasks: 0, createdAt: MAIN.now })
+  const out = applied(sent, { action: 'update', id: 1, ...NEW_ASK }, { agent: null, now: 5000 })
+  expect(out.store.items[0]).toMatchObject({
+    ...NEW_ASK, state: 'open', unread: true, pressedAt: null, answer: null, replied: false, thread: [], windowTurns: [], windowChanged: false, reasks: 1, createdAt: before.createdAt,
+  })
+  expect(out.changed).toEqual({ id: 1, reopened: true, promoted: false })
+  expect(out.reply).toBe(`updated #1${DB_NOTE}`)
+  const withOptions = applied(sent, { action: 'update', id: 1, ...NEW_ASK, options: [{ label: 'Sharded' }, { label: 'Replicated' }] })
+  expect(withOptions.reply).toBe('updated #1')
+  expect(withOptions.store.items[0]).toMatchObject({ state: 'open', thread: [], reasks: 1 })
+})
+
+test('a re-ask of an open item that holds an exchange empties its thread and marks it unread, though the person had read it; an open item with no exchange is marked unread too', () => {
+  const answered = changed(sentReply(filedDb(), 'Use sqlite'), { action: 'append', text: 'It needs a file.' }).store
+  const read = readOf(answered)
+  expect(read.items[0]).toMatchObject({ state: 'open', unread: false, reasks: 0, thread: [{ speaker: 'human', words: 'Use sqlite' }, { speaker: 'agent', words: 'It needs a file.' }] })
+  const out = changed(read, { action: 'update', ...NEW_ASK })
+  expect(out.store.items[0]).toMatchObject({ ...NEW_ASK, state: 'open', unread: true, thread: [], reasks: 1 })
+  expect(out.changed).toEqual({ id: 1, reopened: false, promoted: false })
+  expect(changed(readOf(filedDb()), { action: 'update', ...NEW_ASK }).store.items[0]).toMatchObject({ state: 'open', unread: true, thread: [], reasks: 1 })
+})
+
+test('after a re-ask the next append adds a section to the brief and no turn, and the human\'s next reply, once sent and followed by an append, gives a thread of that reply and that append only', () => {
+  const reasked = changed(sentReply(filedDb(), 'Use sqlite'), { action: 'update', ...NEW_ASK }).store
+  const appended = changed(reasked, { action: 'append', text: 'Ten times the load, one writer.' })
+  expect(appended.reply).toBe('appended to #1')
+  expect(appended.store.items[0]).toMatchObject({ detail: `${NEW_ASK.detail}\n\nTen times the load, one writer.`, thread: [], reasks: 1 })
+  const next = changed(sentReply(appended.store, 'Sharded'), { action: 'append', text: 'Sharded it is.' })
+  expect(next.store.items[0]).toMatchObject({ state: 'open', thread: [{ speaker: 'human', words: 'Sharded' }, { speaker: 'agent', words: 'Sharded it is.' }], reasks: 1 })
+})
+
+test('a re-ask in a reply\'s undo window empties the thread and the window\'s agent turns and keeps the reply in the window: at the window\'s end the notice carries the reply and the item opens with it as its one turn; an undo press leaves it open with an empty thread', () => {
+  const answered = changed(sentReply(filedDb(), 'Use sqlite'), { action: 'append', text: 'It needs a file.' }).store
+  const waiting = readOf(changed(reply(answered, 1, 2000, 'What about scale?'), { action: 'append', text: 'Scale needs a server.' }).store)
+  expect(waiting.items[0]).toMatchObject({
+    state: 'done-waiting',
+    pressedAt: 2000,
+    unread: false,
+    reasks: 0,
+    thread: [{ speaker: 'human', words: 'Use sqlite' }, { speaker: 'agent', words: 'It needs a file.' }],
+    windowTurns: [{ speaker: 'agent', words: 'Scale needs a server.' }],
+  })
+  const reasked = changed(waiting, { action: 'update', ...NEW_ASK })
+  expect(reasked.changed).toEqual({ id: 1, reopened: false, promoted: false })
+  expect(reasked.store.items[0]).toMatchObject({
+    ...NEW_ASK, state: 'done-waiting', pressedAt: 2000, answer: 'What about scale?', replied: true, thread: [], windowTurns: [], windowChanged: true, unread: true, reasks: 1,
+  })
+  const ended = expire(reasked.store, 1, 2000)
+  expect(doneNotice(ended.sent as Item)).toContain('The human replied on #1: What about scale?')
+  expect(ended.reopened).toBe(true)
+  expect(ended.store.items[0]).toMatchObject({
+    ...NEW_ASK, state: 'open', unread: true, answer: null, thread: [{ speaker: 'human', words: 'What about scale?' }], windowTurns: [], windowChanged: false, reasks: 1,
+  })
+  const undone = press(reasked.store, 1, 3000, null)
+  expect(undone.items[0]).toMatchObject({ ...NEW_ASK, state: 'open', answer: null, thread: [], windowTurns: [], windowChanged: false, unread: true, reasks: 1 })
+  expect(expire(undone, 1, 2000).sent).toBe(null)
+})
+
+test('an agent append made in a reply\'s undo window after a re-ask waits in the window: at the window\'s end it follows the reply in the thread, and after an undo press it is a section of the brief', () => {
+  const reasked = changed(reply(filedDb(), 1, 2000, 'What about scale?'), { action: 'update', ...NEW_ASK }).store
+  const appended = changed(reasked, { action: 'append', text: 'Ten times the load.' })
+  expect(appended.reply).toBe('appended to #1')
+  expect(appended.store.items[0]).toMatchObject({ state: 'done-waiting', thread: [], windowTurns: [{ speaker: 'agent', words: 'Ten times the load.' }], reasks: 1 })
+  expect(expire(appended.store, 1, 2000).store.items[0]).toMatchObject({
+    state: 'open', thread: [{ speaker: 'human', words: 'What about scale?' }, { speaker: 'agent', words: 'Ten times the load.' }], windowTurns: [], reasks: 1,
+  })
+  expect(press(appended.store, 1, 3000, null).items[0]).toMatchObject({ state: 'open', thread: [], windowTurns: [], detail: `${NEW_ASK.detail}\n\nTen times the load.`, reasks: 1 })
+})
+
+test('after a sent reply, an update that changes only the title, only the detail, or a new title with the detail cleared or edited by spaces, or that gives the title and the detail as stored beside blocking, a note or new options, keeps the exchange and the re-ask count', () => {
+  const sent = sentReply(filedDb(), 'Use sqlite')
+  const stored = { title: 'Pick a db', detail: 'Which store?' }
+  for (const raw of [
+    { title: 'Pick a cache' },
+    { detail: 'Which store for the cache?' },
+    { ...stored, blocking: true },
+    { ...stored, note: 'recheck' },
+    { ...stored, options: [{ label: 'Sharded' }, { label: 'Replicated' }] },
+    { title: 'Pick a cache', detail: '' },
+    { title: 'Pick a cache', detail: ' Which store?  ' },
+  ]) {
+    const out = changed(sent, { action: 'update', ...raw })
+    expect(out.store.items[0], JSON.stringify(raw)).toMatchObject({ state: 'open', unread: true, answer: null, thread: [{ speaker: 'human', words: 'Use sqlite' }], reasks: 0 })
+    expect(out.changed, JSON.stringify(raw)).toEqual({ id: 1, reopened: true, promoted: false })
+  }
+})
+
+test('a re-ask of an open blocking item reports it neither reopened nor promoted, the outcome that starts no push; one of a sent blocking item reports it reopened, the outcome that starts one', () => {
+  const blocking = filedDb({ blocking: true })
+  expect(changed(blocking, { action: 'update', ...NEW_ASK }).changed).toEqual({ id: 1, reopened: false, promoted: false })
+  expect(changed(sentReply(blocking, 'Use sqlite'), { action: 'update', ...NEW_ASK }).changed).toEqual({ id: 1, reopened: true, promoted: false })
+})
+
+test('an item stored without a re-ask count normalizes to 0, a stored count is kept in every item state, and a value that is no whole number from 0 takes 0', () => {
+  expect(normalizeItem(legacy)?.reasks).toBe(0)
+  for (const state of ['open', 'done-waiting', 'done-pending']) expect([state, normalizeItem({ ...legacy, state, pressedAt: 7, reasks: 2 })?.reasks]).toEqual([state, 2])
+  // A window with no press time is cancelled as the item loads, and the count is not part of what that undoes.
+  expect(normalizeItem({ ...legacy, state: 'done-waiting', answer: 'Use sqlite', reasks: 2 })).toMatchObject({ state: 'open', reasks: 2 })
+  for (const stored of ['2', -1, 1.5, null, undefined, NaN, Infinity, true, {}, []]) expect([stored, normalizeItem({ ...legacy, reasks: stored })?.reasks]).toEqual([stored, 0])
+  expect(normalizeStore({ items: [{ ...legacy, reasks: 2 }, { ...legacy, id: 2 }], next: 3 }).items.map(it => it.reasks)).toEqual([2, 0])
+})
+
+test('an item as an add builds it, and as a re-ask leaves it, has the keys in the order normalizeItem gives, so the same item normalized reads as the same JSON text', () => {
+  const made = added(EMPTY, 'Pick a db').added as Item
+  expect(JSON.stringify(normalizeItem(made))).toBe(JSON.stringify(made))
+  const reasked = changed(sentReply(filedDb(), 'Use sqlite'), { action: 'update', ...NEW_ASK }).store.items[0] as Item
+  expect(JSON.stringify(normalizeItem(reasked))).toBe(JSON.stringify(reasked))
+})
+
+test('after a re-ask, list prints the item\'s header line and its option lines and no turn, so the archived answer is not in it', () => {
+  const reasked = changed(sentReply(filedDb(), 'Use sqlite'), { action: 'update', ...NEW_ASK }).store
+  expect(listText(reasked.items)).toBe('#1 non-blocking, open: Pick a store at scale - Which store holds up at ten times the load?\n  option: Use sqlite\n  option: Use postgres')
+})
+
+test('a to-do whose bare done press was sent shows the press as a turn until it is re-asked with a new title and a new detail, and then shows none, in its turns or in list', () => {
+  const pressed = expire(press(added(EMPTY, 'Pick a db').store, 1, 1000, null), 1, 1000).store
+  expect(turnsOf(pressed.items[0] as Item)).toEqual([{ speaker: 'human', words: 'pressed done' }])
+  const reasked = changed(pressed, { action: 'update', title: 'Install the db', detail: 'Install postgres 16.' }).store
+  expect(reasked.items[0]).toMatchObject({ state: 'open', thread: [], reasks: 1 })
+  expect(turnsOf(reasked.items[0] as Item)).toEqual([])
+  expect(listText(reasked.items)).toBe('#1 non-blocking, open: Install the db - Install postgres 16.')
 })

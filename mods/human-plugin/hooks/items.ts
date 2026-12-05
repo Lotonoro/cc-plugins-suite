@@ -61,6 +61,7 @@ export const normalizeItem = (raw: unknown): Item | null => {
     thread: turnsStored(r.thread),
     windowTurns: stored === 'done-waiting' ? turnsStored(r.windowTurns) : [],
     windowChanged: stored === 'done-waiting' && r.windowChanged === true,
+    reasks: typeof r.reasks === 'number' && Number.isInteger(r.reasks) && r.reasks >= 0 ? r.reasks : 0,
   }
   // An undo window with no press time cannot end, so the item was never pressed: it is open, and its window's turns are given to it as a
   // cancelled window gives them (cancelWindow).
@@ -263,32 +264,55 @@ export type Outcome =
 type Applied = Extract<Outcome, { store: Store }>
 
 // The fields an agent's change writes, each as the text it compares by: the detail, the note and each option's description by their
-// trimmed text, so a whitespace-only edit is no change, and a field a change empties as ''. `unchanged` is every field equal. `asks` is a
-// field that differs and is not emptied, which sets a title, a blocking mark, options, or text in the detail, note or done label. Both read
-// this one list, so a field added to it is compared by both.
-const FIELDS: readonly ((it: Item) => string)[] = [
-  it => it.title,
-  it => it.detail.trim(),
+// trimmed text, so a whitespace-only edit is no change, and a field a change empties as ''. `unchanged` is every field equal. A change `sets` a field that differs
+// and is not emptied, and `asks` when it sets any: a title, a blocking mark, options, or text in the detail, note or done label. All three read
+// this one list, so a field added to it is compared by every reader.
+type Field = (it: Item) => string
+const TITLE: Field = it => it.title
+const DETAIL: Field = it => it.detail.trim()
+const FIELDS: readonly Field[] = [
+  TITLE,
+  DETAIL,
   it => String(it.blocking),
   it => (it.note ?? '').trim(),
   it => JSON.stringify(it.options.map(o => ({ ...o, description: o.description.trim() }))),
   it => it.doneLabel ?? '',
 ]
 const unchanged = (before: Item, after: Item): boolean => FIELDS.every(field => field(before) === field(after))
-const asks = (before: Item, after: Item): boolean => FIELDS.some(field => field(after) !== field(before) && field(after) !== '')
+const sets = (field: Field, before: Item, after: Item): boolean => field(after) !== field(before) && field(after) !== ''
+const asks = (before: Item, after: Item): boolean => FIELDS.some(field => sets(field, before, after))
+
+// What a change from `before` to `after` sets in the title and in the detail, and in no other field: the one reading of it, for the buttons note, which asks whether either is set, and for a
+// re-ask, which is a change that sets both. The rule above applies to each, so a whitespace-only edit of the detail, and a detail the change clears, are no change to it.
+const titleAndDetail = (before: Item, after: Item): { title: boolean; detail: boolean } => ({
+  title: sets(TITLE, before, after),
+  detail: sets(DETAIL, before, after),
+})
+
+// A re-ask's step on the item it lands on, after the reopen and the window mark any asking change makes: the item reads as a freshly filed one with its new title and detail. The thread and the turns an
+// undo window took go, and an answer in the window stays there (its notice is still owed); the item is unread, as a filing is, in whatever state it was; and the count the walk's guard reads
+// (done.ts) goes up by one. Its filing time stays.
+const asReasked = (store: Store, id: number): Store => ({
+  ...store,
+  items: store.items.map(it => (it.id === id ? { ...it, thread: [], windowTurns: [], unread: true, reasks: it.reasks + 1 } : it)),
+})
 
 // An agent's change to `target`, written as `after`. One that leaves the item as it was is no change. One that asks the human something
 // (asks) puts a sent item back to open, with its reply field (done.ts); an item in its undo window keeps the window, and reopens when it ends. Whatever it changes,
-// and whatever the item's state, it leaves the item unposed: its new content is new to the person.
+// and whatever the item's state, it leaves the item unposed: its new content is new to the person. A re-ask, a change that sets both the title and the detail (titleAndDetail), then
+// starts the item's exchange over (asReasked), the same in every state and after the reopen, so the outcome says what the reopen said. A change that sets one of the two, or none, or
+// clears the detail, keeps the exchange.
 const change = (store: Store, target: Item, after: Item, reply: string): Applied => {
   if (unchanged(target, after)) return { store, reply: `no change to #${target.id}`, added: null, changed: null }
   const asked = asks(target, after)
+  const set = titleAndDetail(target, after)
   const unposed = { ...after, posed: false }
   const marked = asked && target.state === 'done-waiting' ? { ...unposed, windowChanged: true } : unposed
   const written = { ...store, items: store.items.map(it => (it.id === target.id ? marked : it)) }
   const out = asked ? reopen(written, target.id) : { store: written, reopened: false }
   const promoted = target.state === 'open' && !target.blocking && after.blocking
-  return { store: out.store, reply, added: null, changed: { id: target.id, reopened: out.reopened, promoted } }
+  const settled = set.title && set.detail ? asReasked(out.store, target.id) : out.store
+  return { store: settled, reply, added: null, changed: { id: target.id, reopened: out.reopened, promoted } }
 }
 
 // A note a reply ends with, after the item's outcome: the buttons note, then the term note. An outcome holds no opening parenthesis, so outcomeOf can cut every note off.
@@ -300,14 +324,15 @@ const buttonOf = (option: ItemOption): string => `[${optionText(option).split(LI
 // The note a call to a sent decision ends its outcome with when it leaves the buttons as they were: the buttons in the pane's order, then the re-ask sentence (done.ts). The agent that
 // has just reframed the ask learns, in the result of that call, that the human still sees the old buttons. A sent item is one the agent has not responded to, so this is its first
 // call after the human's answer, and the call leaves the item open (reopen, appendTurn): no later call finds it sent until the human answers again. An append leaves the buttons as
-// they were; an update does when it asks through the title or the detail and its options are the stored ones. Each reads the rule above (asks, unchanged) over the item with only
+// they were; an update does when it asks through the title or the detail and its options are the stored ones. Each reads the rule above (titleAndDetail, unchanged) over the item with only
 // those fields applied, so the trim and clear conventions stay in FIELDS. The note informs and refuses nothing: the call is applied as it was made. The empty text is no note.
 const buttonsNote = (target: Item, input: Extract<ToolInput, { action: 'append' | 'update' }>): string => {
   if (target.state !== 'done-pending' || target.options.length === 0) return ''
   if (input.action === 'update') {
     const withTitleAndDetail = { ...target, title: input.title ?? target.title, detail: input.detail ?? target.detail }
     const withOptions = { ...target, options: input.options ?? target.options }
-    if (!asks(target, withTitleAndDetail) || !unchanged(target, withOptions)) return ''
+    const set = titleAndDetail(target, withTitleAndDetail)
+    if (!(set.title || set.detail) || !unchanged(target, withOptions)) return ''
   }
   return replyNote(`its buttons are still ${orderedOptions(target).map(buttonOf).join(' ')}. ${REASK}`)
 }
@@ -349,6 +374,7 @@ export const outcomeOf = (reply: string): string => {
 export const act = (store: Store, input: ToolInput, ctx: Ctx): Outcome => {
   if (input.action === 'list') return { store, reply: listText(store.items), added: null, changed: null }
   if (input.action === 'add') {
+    // The keys come in the order normalizeItem writes them, since the pane compares whole items as JSON text (sameContent, pane.ts).
     const item: Item = {
       id: store.next,
       title: input.title,
@@ -362,13 +388,14 @@ export const act = (store: Store, input: ToolInput, ctx: Ctx): Outcome => {
       unread: true,
       posed: false,
       options: input.options,
+      yesno: input.yesno,
       answer: null,
       replied: false,
-      yesno: input.yesno,
       doneLabel: input.doneLabel,
       thread: [],
       windowTurns: [],
       windowChanged: false,
+      reasks: 0,
     }
     return withTerm({ store: { items: [...store.items, item], next: store.next + 1, term: store.term }, reply: `added #${item.id}`, added: item, changed: null }, input.term, ctx)
   }
