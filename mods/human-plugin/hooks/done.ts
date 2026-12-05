@@ -9,7 +9,7 @@ import { oneLine } from './cut'
 // the reply settles the ask: the agent removes the item, appends to it, or re-asks it with update, after which it is open for their next reply.
 const THEN = 'then remove it. Keep it only if the human still has a step of their own to take, updated to name that step; your own follow-up work does not stay on the list.'
 
-// How the agent re-asks an item whose ask has changed. A reply's notice, the steering and the tool description say it in these words, so it is defined
+// How the agent re-asks an item whose ask has changed. A reply's notice, the steering, the tool description and the buttons note say it in these words, so it is defined
 // here and steering.ts imports it: this module cannot import steering.ts, which reaches it through todo.ts and items.ts.
 export const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
 
