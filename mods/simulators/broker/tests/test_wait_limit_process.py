@@ -26,7 +26,7 @@ from typing import Dict, Optional
 from broker import protocol
 from broker.stateroot import open_root
 from broker.tests.support import sweeps_started_in, wait_for_the_sweeps_of
-from broker.tests.test_sweep_process import SweepProcessCase
+from broker.tests.test_sweep_process import ON_MACOS, SweepProcessCase
 
 # A command that leaves a mark, by which a test sees that it ran. `$MARKS` is the test's directory.
 LEAVES_A_MARK = ': > "$MARKS/ran"'
@@ -48,6 +48,9 @@ class WaitLimitProcessTest(SweepProcessCase):
         except subprocess.TimeoutExpired:
             self.fail(f"the client was still waiting after {BOUND} seconds: its wait limit did not end its wait")
 
+    # The run's CPU sample is the real macOS iostat's. Elsewhere the run is not refused, so it starts and reaches the
+    # wrapper's kqueue, which only macOS has.
+    @ON_MACOS
     def test_a_run_gives_up_at_its_wait_limit_with_75_and_the_line_and_runs_nothing_and_leaves_no_live_ticket(
         self,
     ) -> None:
@@ -78,6 +81,7 @@ class WaitLimitProcessTest(SweepProcessCase):
         assert waited is not None, done.stderr
         return int(waited.group(1))
 
+    @ON_MACOS
     def test_a_run_that_gave_up_keeps_a_place_that_the_run_that_follows_it_takes_with_its_arrival(self) -> None:
         self.make_the_cpu_too_busy_for_any_run()
         waited = self.a_run_that_gives_up()
