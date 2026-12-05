@@ -3,7 +3,7 @@ import { STEERING, TODO_SPEC, TOOL_NAME, TOOL_SPEC } from './steering'
 import { TOOL } from './items'
 import { ETA_MAX, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL } from './todo'
 
-// The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering and the tool description say it in these words.
+// The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
 const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole.'
 
 test('the steering section is a session section that names the tool and its rules', () => {
