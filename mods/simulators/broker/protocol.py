@@ -21,7 +21,10 @@ from typing import Optional
 # as one that cannot be read: version 3 added the lease's DISPOSITION_SHUTDOWN. A field that only the
 # records of that new value have, as LEASE_BOOTED_AT, is a part of the form version 3 gave them and
 # adds nothing to it. An option of a command line that no record carries, WAIT_LIMIT_OPTION, changes none
-# of this state, and keeps the version.
+# of this state, and keeps the version. A file that no earlier client reads or writes is an addition even
+# when a record that an earlier client reads takes a value from it, so long as that record keeps its form
+# and its place: PLACES_FILE is one, and a ticket that takes the arrival of a place has the fields of any
+# ticket and an arrival that is an epoch second. JOINED_VERSION_3 below lists it.
 PROTOCOL_VERSION = 3
 
 # The exit codes of a client command. 75, 124, 126 and 127 are the script's, and
@@ -108,8 +111,8 @@ TICKET_CWD = "cwd"
 TICKET_COMMAND = "command"
 TICKET_DEVICE = "device"  # the device the ticket targets, or null
 TICKET_NEEDS_SLOT = "needs_slot"
-TICKET_ARRIVED = "arrived"  # the epoch second the ticket was made
-TICKET_POLLED = "polled"  # the epoch second of its client's latest poll: its arrival until the first
+TICKET_ARRIVED = "arrived"  # the epoch second the ticket was made, or the arrival of the place it took
+TICKET_POLLED = "polled"  # the epoch second of its client's latest poll: the second it was made until the first
 TICKET_SLOT = "slot"  # the slot the ticket was granted, or null while it waits
 TICKET_GRANTED = "granted"  # the epoch second of the grant, or null while it waits
 TICKET_KEYS = (
@@ -139,8 +142,21 @@ GRANT_AT = "at"
 GRANT_CLASS = "class"
 GRANT_PROJECT = "project"
 GRANT_SESSION = "session"
-GRANT_ARRIVED = "arrived"  # when the ticket that was granted arrived
+GRANT_ARRIVED = "arrived"  # when the ticket that was granted arrived: its `arrived`, a place's if it took one
 GRANT_KEYS = (GRANT_AT, GRANT_CLASS, GRANT_PROJECT, GRANT_SESSION, GRANT_ARRIVED)
+# The places, one JSON object in the state directory: the places that the calls which gave up keep for the calls
+# that are run again, each of which a ticket of the same session, project, class and kind takes while it is live
+# (`PROTOCOL.md`'s "A kept place"). A place is live before its end and not at it or after it.
+PLACES_FILE = "places.json"
+PLACES = "places"
+PLACE_SESSION = "session"
+PLACE_PROJECT = "project"
+PLACE_CLASS = "class"
+PLACE_KIND = "kind"
+PLACE_ARRIVED = "arrived"  # the arrival of the ticket whose call gave up
+PLACE_UNTIL = "until"  # the epoch second the place is kept to
+PLACE_KEYS = (PLACE_SESSION, PLACE_PROJECT, PLACE_CLASS, PLACE_KIND, PLACE_ARRIVED, PLACE_UNTIL)
+PLACE_GRACE_SECONDS = 120  # how long a place is kept, from the second it is kept
 # A batch ticket that has waited this many seconds, and has seen an interactive ticket that arrived
 # after it granted a slot, goes ahead of every ticket that has not.
 AGING_SECONDS = 600
@@ -321,6 +337,9 @@ JOINED_VERSION_2 = (
     f"{STATE_DIRECTORY}/{LEASES_DIRECTORY}",
     f"{STATE_DIRECTORY}/{LEASE_LOCK_FILE}",
 )
+# The path in the state root that joined version 3 as an addition: the places a call that gave up keeps, which no
+# earlier client reads or writes.
+JOINED_VERSION_3 = (f"{STATE_DIRECTORY}/{PLACES_FILE}",)
 # A line of the deletion log: when the broker started the deletion or the shutdown, what it did, how that
 # ended, to which device of which tool, why, and, for one that did not end well, what the tool said.
 LOG_AT = "at"  # the epoch second
@@ -413,6 +432,10 @@ ESTIMATE_KNOWN = "about {duration} to wait"
 # What a run says, once, when it ends and the length of the run could not be put in the history: the
 # command's status is the run's, whatever this line says.
 LINE_NOT_RECORDED = MESSAGE_PREFIX + "the length of the run was not recorded: {reason}"
+# What a call says, once each, when the places that only advise could not be used: a ticket that could not take a place
+# is made with its own arrival, and a call that could not keep the place of its ticket gives up as it would have.
+LINE_PLACE_NOT_TAKEN = MESSAGE_PREFIX + "no place was taken, and the ticket arrives now: {reason}"
+LINE_PLACE_NOT_KEPT = MESSAGE_PREFIX + "the place of the ticket was not kept: {reason}"
 
 # What a state root with no configuration says, once, before its first waiting line: it runs on the
 # broker's own defaults, its own family included. The plan says that such a root says so; the text

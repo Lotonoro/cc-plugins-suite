@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The human-plugin mod's declared check. The CI gate runs it from this directory, and a developer
+# runs it by hand: the mod's strict validation, which fails on any warning, a type error in the
+# hooks among them.
+#
+# The gate's own `claude plugin validate` of the mod runs without --strict, so it reports a type
+# error as a warning and passes. The gate runs `claude plugin test` on the mod as well, so this
+# check does not run the suite.
+#
+# The verdict is the engine's own and varies with its version, so the version is printed first, for
+# the log to show which engine gave it.
+set -euo pipefail
+
+main() {
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+    claude --version
+    claude plugin validate --strict .
+}
+
+main "$@"
