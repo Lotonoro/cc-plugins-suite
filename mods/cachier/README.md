@@ -106,3 +106,12 @@ from the repository root.
 For implementation details, see [refresh scheduling](hooks/keepalive.ts),
 [setup recommendations](hooks/advice.ts), [overnight behavior](hooks/nightstep.ts),
 and the [plugin settings](.claude-plugin/plugin.json).
+
+## Developing
+
+Run the tests with `claude plugin test mods/cachier`. A test that runs past bun’s
+5-second default fails with “timed out after 5000 ms”, and the CI runner is about
+3.3 times slower than a quiet Mac, so a test that takes 1.5 seconds or more
+locally can pass here and fail there. Give it the kit’s per-test option,
+`test(name, { timeoutMs: 60000 }, body)`, or `{ options, timeoutMs: 60000 }` where
+the test already passes options.
