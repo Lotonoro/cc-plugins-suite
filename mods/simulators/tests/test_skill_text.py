@@ -9,10 +9,13 @@ names a machine, a script the text runs that is not there, a file name in the sc
 too long for the room the broker leaves, an exit code that neither the broker's exit table in
 `PROTOCOL.md` nor the skill's own scripts have, a call that waits for a slot inside another command or
 without its wait limit as the first word after its verb, a wait limit outside the range the broker takes
-or too large for the wait, its overrun and the command to fit in the Bash tool's limit, and a rule of
+or too large for the wait, its overrun and the command to fit in the Bash tool's limit, a rule of
 the broker's contract missing from the text: the configure prohibition, the no-hand-deletion rule, the
 cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's budget and the renew
-rule. `SkillTextTest` shows that each skill as it stands has none.
+rule, a fact the skill states from this mod's own measurements that a session cannot work out for itself
+(`measured_rules`), a command that records an Instruments trace without naming its device or inside a
+call of the broker, and a presence check whose one block would stop a session that drives nothing for want
+of AXe. `SkillTextTest` shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
 that no check passes whatever the text says.
 """
@@ -33,6 +36,8 @@ SKILLS = os.path.join(MOD, "skills")
 # The skills a mod ships, and which of them leases a device the user keeps.
 SKILL_NAMES = ("ios-simulator", "android-emulator")
 ATTACHING_SKILLS = ("ios-simulator",)
+# The skills that teach AXe, whose presence only a step that runs `axe` needs.
+AXE_SKILLS = ("ios-simulator",)
 # The skill whose files live in the scratch directory, where a Unix socket path must fit.
 SCRATCH_SKILL = "android-emulator"
 SCRATCH_NAME_ROOM = protocol.SOCKET_PATH_LIMIT - protocol.SCRATCH_PATH_LIMIT
@@ -73,6 +78,10 @@ SCRIPT_EXIT = re.compile(r"\bexit (\d+)\b")
 # Codes a skill names that are another tool's, neither the broker's nor a script's, and what each is.
 OTHER_TOOLS_CODES = {
     0: "a tool's success, such as a dump that got no tree or a legacy tap that hit the wrong place",
+    2: "`xctrace record` failing to record on a simulator, as Activity Monitor and Power Profiler do (Q35)",
+    10: "`xctrace export` refusing the trace of a record that failed (Q35)",
+    21: "`xctrace record` finding no process of the pid it was given, on a fresh simulator (Q35)",
+    33: "`xctrace record` finding no template of the name it was given (Q35)",
     255: "`adb shell input text` refusing a character that is not ASCII (M3)",
 }
 
@@ -114,6 +123,49 @@ def contract_rules(name: str) -> Tuple[Tuple[str, str], ...]:
     )
 
 
+def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
+    """What skill `name` states from this mod's own measurements, each word for word with its lines joined.
+
+    Each is a fact that a session cannot work out for itself, and the gap it closed: the path of a Release build for a
+    simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
+    simulator and what it answers, and the slot of a record. The numbers and messages are those measured (Q35).
+    """
+    if name != "ios-simulator":
+        return ()
+    return (
+        ("the Release product path", "or `Release-iphonesimulator/` with `-configuration Release`"),
+        ("the pid that launch prints", "which prints `<bundle-id>: <pid>`"),
+        ("what a failed check of AXe stops", "If one fails, run no `axe` command"),
+        ("what goes on without AXe", "A build, a test run and a trace go on without AXe."),
+        ("the exit of a first record that finds no process", "Exit 21 with `Cannot find process for provided pid`"),
+        (
+            "the rerun of a first record",
+            "run the same call again, once, and report its log to the user if it fails too",
+        ),
+        (
+            "the instruments that are not templates",
+            "`os_signpost` and `Thermal State` are instruments, not templates",
+        ),
+        (
+            "the exit of a template that does not exist",
+            "A `--template` of either name exits 33 with `Cannot find template matching name`.",
+        ),
+        (
+            "Activity Monitor failing on a simulator",
+            "exits 2 with `Activity monitoring service not available on this device.`",
+        ),
+        (
+            "Power Profiler failing on a simulator",
+            "exits 2 with `The Power Profiler instrument is not supported on the Simulator.`",
+        ),
+        (
+            "the export of a Power Profiler trace failing",
+            "`export --toc` of its trace exits 10 with `Trace is malformed`",
+        ),
+        ("the slot of a record", "A record takes no slot and never goes through `run`."),
+    )
+
+
 def read_skill(name: str) -> Files:
     """Every file of the skill's directory, by its path in the directory."""
     root = os.path.join(SKILLS, name)
@@ -150,6 +202,20 @@ def split_fences(text: str) -> Tuple[str, str]:
     return "\n".join(prose), "\n".join(code)
 
 
+def fenced_blocks(text: str) -> List[str]:
+    """Each fenced block of code of the text, its lines in order."""
+    blocks: List[List[str]] = []
+    inside = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            if not inside:
+                blocks.append([])
+            inside = not inside
+        elif inside:
+            blocks[-1].append(line)
+    return ["\n".join(block) for block in blocks]
+
+
 def frontmatter(text: str) -> Dict[str, str]:
     """The `key: value` lines between the opening `---` and the next."""
     lines = text.splitlines()
@@ -178,6 +244,49 @@ UDID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4
 MACHINE = re.compile(r"\bMac\b|\bmachine\b|\bcomputer\b", re.IGNORECASE)
 SCRIPT_RUN = re.compile(r"\$\{CLAUDE_SKILL_DIR\}/(scripts/[A-Za-z0-9._-]+)")
 SCRATCH_NAME = re.compile(r"(?:\$D|\$CLAUDE_SIMULATORS_SCRATCH|<scratch>)/([^\s\"'`/)]+)")
+# A command that records an Instruments trace, and the option that names the device it records.
+RECORD = "xctrace record"
+RECORD_DEVICE = re.compile(r"--device \S+")
+# The presence check's section, and what its blocks hold: the checks every session runs, and those of AXe.
+PRESENCE_HEADING = "\n## Presence check, first\n"
+EVERY_SESSION_CHECK = re.compile(r"simulators-broker|xcodebuild")
+AXE_CHECK = re.compile(r"\baxe\b|\$AXE\b")
+
+
+def record_problems(name: str, skill: str) -> List[str]:
+    """What is wrong with a command of the skill that records an Instruments trace.
+
+    It names no device, so that `xctrace` records the host's, or it sits in a block that calls the broker, which would
+    take the record for a run of its own and file its length among the test runs that other sessions' waits are
+    estimated from.
+    """
+    found: List[str] = []
+    for block in fenced_blocks(skill):
+        if RECORD not in block:
+            continue
+        for line in block.splitlines():
+            if RECORD in line and not RECORD_DEVICE.search(line):
+                found.append(f"{name} records a trace without naming its device: {line.strip()!r}")
+        if CLIENT_NAMED.search(block):
+            found.append(f"{name} records a trace inside a call of the broker, which takes it for a run")
+    return found
+
+
+def presence_problems(name: str, skill: str) -> List[str]:
+    """What is wrong with the skill's presence check: a block holds a check of AXe and one every session runs.
+
+    A failed check of the block stops the session, so a session that runs no `axe` would stop for want of AXe.
+    """
+    if name not in AXE_SKILLS:
+        return []
+    parts = skill.split(PRESENCE_HEADING, 1)
+    if len(parts) != 2:
+        return [f"{name} has no section {PRESENCE_HEADING.strip()!r}"]
+    found: List[str] = []
+    for block in fenced_blocks(parts[1].split("\n## ", 1)[0]):
+        if AXE_CHECK.search(block) and EVERY_SESSION_CHECK.search(block):
+            found.append(f"{name}'s presence check holds a check of AXe and one every session runs in a block: {block!r}")
+    return found
 
 
 def problems(name: str, files: Files) -> List[str]:
@@ -273,9 +382,11 @@ def problems(name: str, files: Files) -> List[str]:
             found.extend(waiting_call_problems(name, path, text, match))
 
     joined = " ".join(prose.split())
-    for what, rule in contract_rules(name):
+    for what, rule in contract_rules(name) + measured_rules(name):
         if rule not in joined:
             found.append(f"{name} lacks {what}: {rule!r}")
+    found.extend(record_problems(name, skill))
+    found.extend(presence_problems(name, skill))
     return found
 
 
@@ -438,6 +549,36 @@ CHANGES = (
      "lacks the cut-call rule"),
     ("ios-simulator", "SKILL.md", "deadline; within 600 s of it", "deadline; within 60 s of it",
      "lacks the renew rule"),
+    ("ios-simulator", "SKILL.md", "or `Release-iphonesimulator/` with `-configuration Release`",
+     "or `Release-iphoneos/` with `-configuration Release`", "lacks the Release product path"),
+    ("ios-simulator", "SKILL.md", "which prints `<bundle-id>: <pid>`", "which prints `<bundle-id>`",
+     "lacks the pid that launch prints"),
+    ("ios-simulator", "SKILL.md", "If one fails, run no `axe` command:", "If one fails, stop:",
+     "lacks what a failed check of AXe stops"),
+    ("ios-simulator", "SKILL.md", "A build, a test run and a trace go on without AXe.", "",
+     "lacks what goes on without AXe"),
+    ("ios-simulator", "SKILL.md", "xcodebuild -version\n```", "xcodebuild -version\naxe --version\n```",
+     "holds a check of AXe and one every session runs"),
+    ("ios-simulator", "SKILL.md", "Exit 21 with `Cannot find process", "Exit 22 with `Cannot find process",
+     "lacks the exit of a first record that finds no process"),
+    ("ios-simulator", "SKILL.md", "run the same call again, once, and report", "stop and report",
+     "lacks the rerun of a first record"),
+    ("ios-simulator", "SKILL.md", "are instruments, not templates:", "are templates, not instruments:",
+     "lacks the instruments that are not templates"),
+    ("ios-simulator", "SKILL.md", "exits 33 with", "exits 3 with", "lacks the exit of a template that does not exist"),
+    ("ios-simulator", "SKILL.md", "exits 33 with", "exits 34 with", "names exit code 34"),
+    ("ios-simulator", "SKILL.md", "and exits 2 with `Activity", "and exits 0 with `Activity",
+     "lacks Activity Monitor failing on a simulator"),
+    ("ios-simulator", "SKILL.md", "Power Profiler exits 2 with", "Power Profiler exits 0 with",
+     "lacks Power Profiler failing on a simulator"),
+    ("ios-simulator", "SKILL.md", "exits 10 with", "exits 0 with", "lacks the export of a Power Profiler trace failing"),
+    ("ios-simulator", "SKILL.md", "A record takes no slot and never goes through `run`.", "A record goes through `run`.",
+     "lacks the slot of a record"),
+    ("ios-simulator", "SKILL.md", "--device <UDID> --attach <pid>", "--attach <pid>",
+     "records a trace without naming its device"),
+    ("ios-simulator", "SKILL.md", "xcrun xctrace record --template Logging",
+     "\"${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker\" run --wait-limit 180 -- xcrun xctrace record --template Logging",
+     "records a trace inside a call of the broker"),
 )  # fmt: skip
 
 

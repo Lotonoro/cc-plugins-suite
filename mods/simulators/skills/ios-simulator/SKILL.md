@@ -24,18 +24,25 @@ this skill adds. Every other fact has one home, read in place:
 ## Presence check, first
 
 ```bash
+ls -d "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
+xcodebuild -version
+```
+
+If either fails, stop: report each check's output to the user. Only a step that runs `axe` needs AXe,
+so a session that will run one also runs these, before loop step 2 creates a simulator:
+
+```bash
 AXE=$(realpath "$(command -v axe)")
 echo "AXE_SKILL=$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
 ls "$(dirname "$AXE")/../libexec/AXe_AXe.bundle/Contents/Resources/skills/axe/SKILL.md"
 axe describe-ui --help | grep -- --agent
-ls -d "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker"
 axe --version
-xcodebuild -version
 ```
 
-If any check fails, stop: report each check's output, with `axe --version`'s, to the user. Only
-Homebrew's layout of AXe was measured. A version other than `measurements.md`'s (Xcode 27.2 `27B52`,
-AXe 2.0.4) is reported to the user as unverified, and you go on.
+If one fails, run no `axe` command: report each check's output, with `axe --version`'s, to the user.
+A build, a test run and a trace go on without AXe. Only Homebrew's layout of AXe was measured. A
+version other than `measurements.md`'s (Xcode 27.2 `27B52`, AXe 2.0.4) is reported to the user as
+unverified, and you go on.
 
 ## Where this file overrides the bundled skill
 
@@ -101,7 +108,8 @@ what a run or a drive leaves behind once nobody owns it.
 ## The loop
 
 1. **Build** with `xcodebuild build`, `-destination 'generic/platform=iOS Simulator'` and a
-   `-derivedDataPath` of your own. The `.app` is under that path's `Build/Products/Debug-iphonesimulator/`.
+   `-derivedDataPath` of your own. The `.app` is under that path's `Build/Products/Debug-iphonesimulator/`,
+   or `Release-iphonesimulator/` with `-configuration Release`.
 2. **Create, boot and install through the broker, in one call as § The broker says,** that echoes the
    UDID `simctl create` returned and sends the boot's progress to a log of its own:
 
@@ -136,9 +144,10 @@ what a run or a drive leaves behind once nobody owns it.
    `UDID` line, it made no lease, and the sweep deletes that simulator: run the call again, once. If
    the second call fails too, report its output and the boot's progress to the user and stop. The
    boot's progress is in the file its `BOOTLOG` line names.
-3. **Launch** with `xcrun simctl launch <UDID> <bundle-id>`, passing launch arguments after the
-   bundle id, or child environment as `SIMCTL_CHILD_<NAME>=<value>` before the command, when the app
-   has a test mode (`xcrun simctl help launch`). § App state says how to start in a known state.
+3. **Launch** with `xcrun simctl launch <UDID> <bundle-id>`, which prints `<bundle-id>: <pid>`,
+   passing launch arguments after the bundle id, or child environment as
+   `SIMCTL_CHILD_<NAME>=<value>` before the command, when the app has a test mode
+   (`xcrun simctl help launch`). § App state says how to start in a known state.
 4. **Drive** as the bundled `SKILL.md` teaches. Every command that reads or acts on a device names
    your UDID: `--udid <UDID>` for `axe`, `--device <UDID>` for `devicectl`, the device argument for
    `simctl`.
@@ -309,6 +318,42 @@ issue #76).
 - A drive holds a slot for create, boot and install only.
 - Never shut down or delete a simulator you did not create, never run `xcrun simctl shutdown all`,
   and never kill `axe hid-broker`, which exits by itself 30 to 60 s after the last command.
+
+## Instruments traces
+
+Trace a Release build: step 1 with `-configuration Release`. A record's default output is a uniquely
+named file in the working directory, so name a path in a `mktemp -d` directory of your own. A record
+ends by itself 5 to 18 s after its time limit, and one hung for over 4 minutes, so this call
+interrupts a record still running at 70 s, its 10 s limit plus 60 s (a bound this skill sets; use the
+limit plus 60 for another limit). An interrupt ends a working record and keeps its trace:
+
+```bash
+D=$(mktemp -d)
+xcrun xctrace record --template Logging --device <UDID> --attach <pid> --time-limit 10s --output "$D/run.trace" --no-prompt > "$D/record.log" 2>&1 &
+rec=$!
+n=0; while kill -0 "$rec" 2>/dev/null && [ "$n" -lt 70 ]; do sleep 1; n=$((n + 1)); done
+kill -0 "$rec" 2>/dev/null && { kill -INT "$rec"; sleep 5; kill "$rec" 2>/dev/null; }
+wait "$rec"; echo "RECORD EXIT $?"
+cat "$D/record.log"
+echo "TRACE $D/run.trace"
+```
+
+- **Exit 21 with `Cannot find process for provided pid`** while the app is still running was the
+  first record on each of three fresh simulators: run the same call again, once, and report its log
+  to the user if it fails too (`measurements.md`, Q35).
+- **`os_signpost` and `Thermal State` are instruments, not templates:** record them with
+  `--instrument os_signpost` or `--instrument 'Thermal State'` in place of `--template`. A
+  `--template` of either name exits 33 with `Cannot find template matching name`.
+- **Activity Monitor and Power Profiler do not record on a simulator.** With `--device` naming it,
+  Activity Monitor records the Mac, its trace's platform being `macOS`, and exits 2 with `Activity
+  monitoring service not available on this device.` Power Profiler exits 2 with `The Power Profiler
+  instrument is not supported on the Simulator.`, and `export --toc` of its trace exits 10 with
+  `Trace is malformed`. Take no number from either: report each as not recorded.
+- **A record takes no slot and never goes through `run`.** It is part of the drive (§ Test runs).
+  `run` files its command's length as a test run, and the estimate of every session waiting behind a
+  test run is made from the median of those lengths, which a record of seconds would shorten. A slot
+  held through a record would not steady it either: two more runs can start beside it, and the CPU
+  is checked only when a run starts.
 
 ## A persistent device the user keeps
 
