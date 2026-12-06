@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# The type gate: `tsc` over the mod's hooks and types against the engine's shared types.
+#
+# The gate runs this with FLEA_PLUGIN_TYPES set to the shared copy of the
+# engine's types for the pinned CLI (claude-code/ and claude-code-tools/). The engine writes the mod's
+# own .claude-plugin/types when it loads the mod, which a runner cannot do, so this lays nothing in
+# the mod: a temporary tsconfig names the shared types as its typeRoots, and nothing is copied. The
+# MCP types the engine writes (the tools connected at the last save) are left out, as in the shared copy.
+# TSC names the compiler when it is not `tsc` on PATH.
+set -euo pipefail
+
+mod="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+types="${FLEA_PLUGIN_TYPES:?FLEA_PLUGIN_TYPES is not set: the gate names the shared engine types there}"
+types="$(cd "$types" && pwd -P)"
+tsc="${TSC:-tsc}"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+cat >"$work/tsconfig.json" <<JSON
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react",
+    "jsxFactory": "h",
+    "jsxFragmentFactory": "Fragment",
+    "typeRoots": ["$types"],
+    "types": ["claude-code", "claude-code-tools"]
+  },
+  "include": ["$mod/hooks", "$mod/types"]
+}
+JSON
+
+"$tsc" -p "$work/tsconfig.json"
