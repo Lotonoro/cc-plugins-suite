@@ -76,16 +76,18 @@ from the repository root.
 - **Check the cache.** The footer pie shows how much time is left. Hover over the
   countdown to compare the cost of a refresh with the cost of a rebuild. Click
   the countdown or status to open the details pane.
-- **Read the advice.** Open the pane or run `/keepalive` to see session totals,
-  cache misses, and any recommended setup. Message timestamps give you a quick
-  sense of how long each phase took.
+- **Read the advice.** Open the pane or run `/cachier status` to see session
+  totals, cache misses, and any recommended setup. Message timestamps give you a
+  quick sense of how long each phase took.
 - **Control refreshes.** Click the pie to toggle keepalive for this session. Run
-  `/keepalive on <lead_s> [count]` to choose how early to refresh and optionally
-  pin a refresh count. Use `/keepalive off` to stop it or
-  `/keepalive default on|off` to set the default for future sessions. When a
-  pause uses up its refresh budget, keepalive waits for your next prompt. If a
-  refresh fails, keepalive stops, the status line says why, and your next
+  `/cachier keepalive on <lead_s> [count]` to choose how early to refresh and
+  optionally pin a refresh count. Use `/cachier keepalive off` to stop it or
+  `/cachier keepalive default on|off` to set the default for future sessions.
+  When a pause uses up its refresh budget, keepalive waits for your next prompt.
+  If a refresh fails, keepalive stops, the status line says why, and your next
   prompt restarts it.
+- **List the commands.** Run `/cachier` with nothing after it to see what is
+  available and what each command does.
 
 ## Settings and limits
 
@@ -102,7 +104,8 @@ from the repository root.
   prompt doesn’t undo that. On a one-hour cache it stops only when that saves
   money. Set the plugin’s `overnight` option to `off` to disable both.
 - **Surfaces.** The footer and pane are designed for the terminal. With Remote
-  Control, keepalive continues in the host session.
+  Control, keepalive continues in the host session. The pane does not draw
+  there, so `/cachier status` gives its figures.
 
 For implementation details, see [refresh scheduling](hooks/keepalive.ts),
 [setup recommendations](hooks/advice.ts), [overnight behavior](hooks/nightstep.ts),

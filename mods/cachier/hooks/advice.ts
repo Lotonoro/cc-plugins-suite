@@ -17,7 +17,7 @@ import { labelled } from './countdown'
 import type { PauseRecord } from './history'
 import { pausesCost, priceable, ttlAdviceOf, ttlSwitchOf, type TtlRates } from './learn'
 import { dollars, DOLLARS_ONLY, pricedSpeed, ratesFor, TTL_MS, tierOf, type Money } from './prices'
-import { printRequest } from './keepalive'
+import { printRequest } from './command'
 import { spanOf, type Line } from './sections'
 import { refreshIntervalMs, setupToken, type Setup } from './setup'
 

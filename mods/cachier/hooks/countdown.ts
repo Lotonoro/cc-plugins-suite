@@ -139,7 +139,7 @@ export const pieOf = (reading: Reading | null, on: boolean, refresh: string | nu
   return { footer, state: refreshingOf(on, reading, refresh) || (empty && !stopped) ? 'on' : 'paused', colour }
 }
 
-// Whether the warmth line draws the rebuild figure: a reading that is not warm, with a figure to draw. The bare command gives the figure's
+// Whether the warmth line draws the rebuild figure: a reading that is not warm, with a figure to draw. The status answer gives the figure's
 // reason only where this holds, so the two cannot disagree.
 export const rebuildDrawnOf = (reading: Reading | null, rebuild: string): boolean => reading !== null && reading.state !== 'warm' && rebuild !== ''
 

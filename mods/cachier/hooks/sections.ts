@@ -1,5 +1,5 @@
-// The five sections bare `/keepalive` answers with: Cache, Keepalive, This session, Advice and Settings. A pure builder: the command gathers the figures
-// and sentences into a snapshot, and this turns them into sections, laid out unwrapped with its size for the pane and wrapped at 48 columns for the command. It
+// The five sections `/cachier status` answers with: Cache, Keepalive, This session, Advice and Settings. A pure builder: the command gathers the figures
+// and sentences into a snapshot, and this turns them into sections, laid out unwrapped with its size for the pane and wrapped at 48 columns for the status answer. It
 // takes no engine handle, so it is tested without one. It knows no state's words: the Keepalive part brings its state as a string beside the
 // tone to draw it in, and the other parts bring finished lines, the This session fallback included, each as plain text or as the pieces to draw in tones.
 // It imports the pie's tone and piece types, and the constructor of a labelled line, which forms each Settings row's label, and nothing else.
@@ -8,7 +8,7 @@ import { labelled, type Run, type Tone } from './countdown'
 // The width a line is wrapped at, counting its indent.
 export const WRAP = 48
 
-// A setting the command names: its value, where the value came from when that is knowable, and what changes it.
+// A setting the status answer names: its value, where the value came from when that is knowable, and what changes it.
 export type Setting = { name: string; value: string; source: string | null; change: string }
 
 // A line of a section: plain text, or the pieces of its text, each drawn in a tone in the pane. The producer of a line gives the pieces, and decides
@@ -29,7 +29,7 @@ export type Snapshot = {
 // section that carries a state is never left out.
 export type Section = { title: 'Cache' | 'Keepalive' | 'This session' | 'Advice' | 'Settings'; state: Run | null; lines: Line[] }
 
-// One row of the command's 48-column layout. A section's heading row carries the heading mark, so a drawing bolds it without reading its
+// One row of the status answer's 48-column layout. A section's heading row carries the heading mark, so a drawing bolds it without reading its
 // text; no other row is marked. Each row's indent is in its text, and `wrapped` is the field only this layout's rows have, so a pane row is
 // not accepted where an answer row is expected.
 export type AnswerRow = { text: string; heading?: boolean; wrapped: true }
@@ -95,7 +95,7 @@ const headingOf = (section: Section): string => headingRunsOf(section).map((run)
 // read a labelled line through it.
 export const plainOf = (line: Line): string => (typeof line === 'string' ? line : line.map((run) => run.text).join(''))
 
-// The sections as the command's rows: each section's heading row, its lines wrapped beneath it, and one blank row between sections.
+// The sections as the status answer's rows: each section's heading row, its lines wrapped beneath it, and one blank row between sections.
 const answerRowsOf = (sections: Section[]): AnswerRow[] =>
   sections.flatMap((section, i) => [
     ...(i === 0 ? [] : [{ text: '', wrapped: true as const }]),

@@ -1,4 +1,4 @@
-// Keepalive's decisions, pure: what the toggle accepts, the gap and turn bookkeeping, what one tick does with the state
+// Keepalive's decisions, pure: the gap and turn bookkeeping, what one tick does with the state
 // and the reader's TTL and touch, the status line's and the footer line's words, how a ping's outcome is
 // judged, and the debug line of a ping. register.ts holds the state, writes it, and makes the fork; nothing here reads the engine.
 import type { ModelApiError, ModelForkResult, ModelUsage, PluginOptions } from 'claude-code'
@@ -75,46 +75,9 @@ export const off = (k: KeepaliveState): KeepaliveState => ({
   generation: k.generation + 1,
 })
 
-export type Request =
-  | { kind: 'status' }
-  | { kind: 'off' }
-  | { kind: 'on'; leadMs: number; count: number | null }
-  | { kind: 'default'; mode: Mode }
-  | { kind: 'usage' }
-
 // The mode a session starts in: the `keepalive_default` option, off unless it says on.
 export type Mode = 'on' | 'off'
 export const modeOf = (option: unknown): Mode => (option === 'on' ? 'on' : 'off')
-
-const SECONDS = /^\d+(\.\d+)?$/
-const WHOLE = /^\d+$/
-
-// The toggle's arguments: `` shows the state, `off` turns it off, `on <lead seconds> [pings]` turns it on, and `default on|off`
-// sets the mode new sessions start in. The lead is required; the pings pin the count, and without them each run sends the
-// break-even count.
-export const parseRequest = (args: string): Request => {
-  const parts = args.split(/\s+/).filter((p) => p !== '')
-  if (parts.length === 0) return { kind: 'status' }
-  if (parts.length === 1 && parts[0] === 'off') return { kind: 'off' }
-  if (parts.length === 2 && parts[0] === 'default' && (parts[1] === 'on' || parts[1] === 'off')) return { kind: 'default', mode: parts[1] }
-  if ((parts.length === 2 || parts.length === 3) && parts[0] === 'on') {
-    const [, lead = '', count] = parts
-    const pinned = count === undefined || (WHOLE.test(count) && Number(count) > 0)
-    if (SECONDS.test(lead) && Number(lead) > 0 && pinned) {
-      return { kind: 'on', leadMs: Number(lead) * 1000, count: count === undefined ? null : Number(count) }
-    }
-  }
-  return { kind: 'usage' }
-}
-
-// The text of an `on`, `off` or `default` request, as parseRequest reads it back: the lead is the milliseconds over the parser's 1000,
-// printed as JavaScript prints the number, which reads back to the same milliseconds for any lead that is a number of seconds times 1000.
-export const printRequest = (request: Extract<Request, { kind: 'on' | 'off' | 'default' }>): string =>
-  request.kind === 'off'
-    ? '/keepalive off'
-    : request.kind === 'default'
-      ? `/keepalive default ${request.mode}`
-      : `/keepalive on ${request.leadMs / 1000}${request.count === null ? '' : ` ${request.count}`}`
 
 // A round trip to one decimal, rounded up: never shorter than it was measured.
 const secsUp = (ms: number) => `${(Math.ceil(ms / 100) / 10).toFixed(1)}${SECONDS_SUFFIX}`
@@ -235,7 +198,7 @@ export const enable = (
   generation: k.generation + 1,
 })
 
-// The word the bare command's Keepalive heading carries: keepalive's state, one of five.
+// The word the status answer's Keepalive heading carries: keepalive's state, one of five.
 export type Heading = 'off' | 'on, refreshing' | 'on, no count' | 'paused' | 'stopped'
 
 // The tone the pane draws each heading word in, from the pie's vocabulary. It follows keepalive's state, which the pie's tone tells only as on or off: with
@@ -249,7 +212,7 @@ export const HEADING_TONE: Record<Heading, Tone> = {
   stopped: 'alarm',
 }
 
-// What the bare command says about the state, and what the tick does with it. The heading word, the reason line (why keepalive is
+// What the status answer says about the state, and what the tick does with it. The heading word, the reason line (why keepalive is
 // paused or stopped, when it is) and the lines beneath it are what the command shows; the kind and a stop's reason are what the tick
 // reads. A `ping` is the only way a fork starts, and only while the idle gap is open, a count is left and nothing has stopped it.
 type Shown = { heading: Heading; why: string | null; lines: Line[] }
@@ -273,7 +236,7 @@ const intervalOf = (ms: number): string => {
   return seconds === 0 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 60)}:${String(seconds).padStart(2, '0')}`
 }
 
-// The running lines the bare command's Keepalive section names: the context each ping reads, how often, and while the cache is warm
+// The running lines the status answer's Keepalive section names: the context each ping reads, how often, and while the cache is warm
 // what its rebuild would cost. Null where there is no known TTL with a lead below it, so no figure is real.
 const figuresOf = (view: CacheView, leadMs: number, money: Money, pair: Pair): Line[] | null => {
   if (view.kind !== 'known') return null
@@ -293,7 +256,7 @@ const COUNT_USED = 'count used'
 // Paused by design: keepalive is on and waits for the next user prompt, because its count, the cache's expiry or the user's rest ended it.
 export const armedOf = (k: KeepaliveState): boolean => k.config !== null && k.stop !== null && ENDED_BY_DESIGN.includes(k.stop)
 
-// Why a stop reads as a clause in the `/keepalive on` answer: the design stops in words, any other stop as it was given.
+// Why a stop reads as a clause in the `/cachier keepalive on` answer: the design stops in words, any other stop as it was given.
 const WHY: Record<string, string> = {
   [COUNT_USED]: 'its refreshes for this pause are used up',
   'cache expired': 'the cache expired',
@@ -310,7 +273,7 @@ const failureSentence = (stop: string): string => `${stop}; your next prompt res
 const byDesignTerse = (reason: string): string => `${reason} · resumes on next prompt`
 const failureTerse = (stop: string): string => `${stop} · restarts on next prompt`
 
-// The figure of one refresh of a warm cache, which `/keepalive on` and the section each wrap: dollars first where it has them, and the cached tokens.
+// The figure of one refresh of a warm cache, which `/cachier keepalive on` and the section each wrap: dollars first where it has them, and the cached tokens.
 const cachedParts = (view: KnownView, money: Money): { usd: string | null; cached: string } => {
   const usd = pingUsd(view, money)
   return { usd: usd === null ? null : dollars(usd), cached: cachedOf(view.promptTokens) }
@@ -421,7 +384,7 @@ const capital = (text: string): string => text.charAt(0).toUpperCase() + text.sl
 export type Pair = { warm: boolean; rebuild: Spend | null }
 
 // The pair of prices a warm cache states, each half worded once: the hover's label, the rebuild half of it alone as `bare`, the warm
-// refresh's figure, and the rebuild's, null where no rebuild is priced. The figures are bare: the section and the `/keepalive on` answer each
+// refresh's figure, and the rebuild's, null where no rebuild is priced. The figures are bare: the section and the `/cachier keepalive on` answer each
 // wrap them. Null for an expired cache or a view with no figures, which keep the refresh's price alone.
 const pairing = (view: CacheView, money: Money, pair: Pair): { label: string; bare: string | null; figure: string; rebuilt: string | null } | null => {
   if (view.kind !== 'known' || !pair.warm) return null
@@ -511,7 +474,7 @@ export const failureOf = (k: KeepaliveState, view: CacheView): string | null => 
   return view.kind === 'known' && refreshIntervalMs(k.config.leadMs, view.ttlMs) === null ? `keepalive paused: ${notBelowTtl(k.config.leadMs, view.ttlMs)}` : null
 }
 
-// The pie's click: keepalive on turns it off, as `/keepalive off` does; off turns it on with the lead and count last used this
+// The pie's click: keepalive on turns it off, as `/cachier keepalive off` does; off turns it on with the lead and count last used this
 // session, else the plugin's values.
 export type Press = { kind: 'off' } | { kind: 'on'; leadMs: number; count: number | null }
 
@@ -619,13 +582,13 @@ export const SLOW_REFRESH = 'slow refresh'
 // The details pane's row for a raised lead.
 export const raiseNote = (leadMs: number): string => `lead raised to ${secsTerse(leadMs)} (${SLOW_REFRESH})`
 
-// The `/keepalive on` answer's lead-in to the rebuild figure.
+// The `/cachier keepalive on` answer's lead-in to the rebuild figure.
 const REBUILD_LEAD = 'if it goes cold, your next prompt rebuilds it: '
 
 // A count of refreshes, singular for one.
 const refreshesOf = (count: number): string => (count === 1 ? '1 refresh' : `${count} refreshes`)
 
-// The cost `/keepalive on` answers with: the context each refresh reads, how often, while the cache is warm what its rebuild would cost,
+// The cost `/cachier keepalive on` answers with: the context each refresh reads, how often, while the cache is warm what its rebuild would cost,
 // and that the first refresh after a turn can write.
 export const costText = (view: KnownView, leadMs: number, intervalMs: number, count: number, money: Money, pair: Pair): string => {
   const stated = pairing(view, money, pair)
