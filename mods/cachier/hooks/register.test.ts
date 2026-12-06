@@ -4063,6 +4063,12 @@ const wordsOf = (rows: string[]) => rows.join(' ').split(/\s+/).filter(Boolean).
 // lines after its heading. The pane's rows are whole lines already, so they are joined as they are.
 const flatOf = (rows: string[]) => rows.join(' ')
 const drawnPane = async ($: any): Promise<string> => flatOf(await paneRows($))
+// The pane's Advice rows: those under its heading up to the blank row that ends the section.
+const drawnAdvice = async ($: any): Promise<string[]> => {
+  const rows = await paneRows($)
+  const from = rows.indexOf('Advice') + 1
+  return rows.slice(from, rows.indexOf('', from))
+}
 // A mounted pane whose state reads of `key` (the tally unless another is named) are refused while `failing.on` is set; `redraw` runs the
 // render chain again. `startFailing` refuses them from the mount's own draw on, so the first draw fails; the session start reads normally.
 // `reads` lists every key the hook is asked for, in order.
@@ -5293,6 +5299,20 @@ const opusCached = () => ({
     assistant({ uuid: 'a1', parent: 'u1', ts: iso(T0), write: 18551, tags: FIVE, model: 'claude-opus-5-5', speed: 'standard' }),
   ]),
 })
+
+// A session's next reply, a request on from the last: `model` answers at `speed`, reading `read` tokens of the cache and writing 500 more at the 5 m TTL. It is the newest write, so the cache is read from it: the model and
+// speed it names are the ones the rates are looked up by (the pricing page's for a model it lists, which in these worlds is Opus 5.5 alone, else the built-in table's), and the tokens it reads and writes size the prompt that picks
+// their tier. It makes no pause. The turn's end reads the transcript again, and a second on lets the read settle.
+const replied = async ($: any, doc: any, clock: any, reply: { model: string; speed?: string; read?: number }) => {
+  const at = clock.now()
+  doc.text += lines([
+    user({ uuid: `u${at}`, parent: 'a1', ts: iso(at) }),
+    assistant({ uuid: `a${at}`, parent: `u${at}`, ts: iso(at), read: reply.read ?? 18551, write: 500, tags: { five: 500, one: 0 }, msg: `m${at}`, model: reply.model, speed: reply.speed ?? 'standard' }),
+  ])
+  await mainStep($)
+  await turnEnd($)
+  await clock.advance(1000)
+}
 
 // The shared price record a session finds in the store, with Opus 5.5's read price and write rates doubled from the built-in
 // table's, so a figure priced from it is distinguishable from one priced at the built-in table.
@@ -6548,6 +6568,39 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
     expect(noticesOf(rec)).toEqual([])
     expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
     expect(await autoRowOf($)).toBe('auto: no numbers · no price for this model')
+  })
+
+  // Ten pauses of ten minutes on a context of 40,000 tokens, none grown. At the 5 m TTL keepalive on holds each with two refreshes where off pays the rewrite, so on saves twenty-two refreshes of the context (the rewrite's 24, less the two)
+  // ten times over, at the prices of the model that answered: $1.76 at Opus 5.5's, $0.88 at Sonnet 5.5's, which are half of them. Haiku 5.5 charges a twentieth of Opus 5.5's for a refresh, and a rewrite 11.5 refreshes more, not 24: on saves
+  // $0.038 for a prompt of up to 100,000 tokens, and over it, at five times the prices, $0.19.
+  const PRICED = Array.from({ length: 10 }, (_, i) => record(1000 + i, 10 * MIN, 40000))
+  const comparing = (saved: string) => `auto: off · on saves ${saved} vs off (10 recent pauses) · next prompt decides`
+
+  for (const [name, answeredBy, reply, before, after] of [
+    ['a reply of another model', 'claude-opus-5-5', { model: 'claude-sonnet-5-5' }, '$1.76', '$0.88'],
+    ["a prompt grown past the model's threshold for its higher prices", 'claude-haiku-5-5', { model: 'claude-haiku-5-5', read: 120000 }, '$0.038', '$0.19'],
+  ] as const) {
+    test(`${name} changes the rates and makes no pause: the auto row states the comparison at the new rates`, AUTO, async ($, on) => {
+      const doc: any = { text: opusCached().text.replace('claude-opus-5-5', answeredBy), store: { 'pauses/old': PRICED } }
+      const { clock } = await resumed($, on, doc)
+      expect(await autoRowOf($)).toBe(comparing(before))
+      expect(await drawnPane($)).toContain(comparing(before))
+      await replied($, doc, clock, reply)
+      expect(await autoRowOf($)).toBe(comparing(after))
+      expect(await drawnPane($)).toContain(comparing(after))
+    })
+  }
+
+  test("a reply in fast mode leaves the auto row with no numbers, and the next reply at standard speed, of another model, gives it that model's comparison", AUTO, async ($, on) => {
+    const doc: any = { ...opusCached(), store: { 'pauses/old': PRICED } }
+    const { clock } = await resumed($, on, doc)
+    expect(await autoRowOf($)).toBe(comparing('$1.76'))
+    await replied($, doc, clock, { model: 'claude-opus-5-5', speed: 'fast' })
+    expect(await autoRowOf($)).toBe('auto: no numbers · no price for this model')
+    expect(await drawnPane($)).toContain('auto: no numbers · no price for this model')
+    await replied($, doc, clock, { model: 'claude-sonnet-5-5' })
+    expect(await autoRowOf($)).toBe(comparing('$0.88'))
+    expect(await drawnPane($)).toContain(comparing('$0.88'))
   })
 
   test('a session with five pauses of its own in the store decides on them at its first prompt, the history read having landed', AUTO, async ($, on) => {
@@ -8745,26 +8798,20 @@ describe("the TTL advice: the status answer names the other TTL once the recorde
       'other TTL: 1h/off · would have saved $2.37 (5 priced pauses, all sessions)',
       step,
     ]
-    // The pane's Advice rows: those under the heading up to the blank row that ends the section.
-    const drawn = async () => {
-      const rows = await paneRows($)
-      const from = rows.indexOf('Advice') + 1
-      return rows.slice(from, rows.indexOf('', from))
-    }
     expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(alone)
-    expect(await drawn()).toEqual(alone)
+    expect(await drawnAdvice($)).toEqual(alone)
     // A fifth pause, another session's, read on a resume: the best-setup block appears with the one setup row, and the TTL block loses its own.
     rec.store.set('pauses/other', [{ ...SIZED['pauses/old'][0]!, startMs: 5000 }])
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
     expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(both)
-    expect(await drawn()).toEqual(both)
+    expect(await drawnAdvice($)).toEqual(both)
     // The store drops it and the next load reads without it: the best-setup block goes, and the TTL block has its setup row again.
     rec.store.set('pauses/other', [])
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
     expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(alone)
-    expect(await drawn()).toEqual(alone)
+    expect(await drawnAdvice($)).toEqual(alone)
   })
 
   test('a 1-hour session whose new sessions start keepalive on at a 300 s lead is told to go back to a 5-minute cache that sends nothing', { options: { keepalive_default: 'on', keepalive_lead_s: 300 } }, async ($, on) => {
@@ -8869,9 +8916,9 @@ describe("the Advice section under auto: the start a new session reaches, and a 
   const SET_1H = 'set "promptCacheTtl": "1h" in settings.json'
   const TURNS_ON = '(new sessions start auto: keepalive_default, which turns keepalive on)'
   const LEAVES_OFF = '(new sessions start auto: keepalive_default, which leaves keepalive off)'
-  // Stored pauses on a 100k context that wrote `grownTokens` more in the turn before. At Opus 5.5's prices a refresh of that context costs $0.02, a 5 m rewrite $0.48 and a 1 h rewrite $0.78.
-  const stored = (n: number, from: number, pausedMs: number, grownTokens = 0) =>
-    Array.from({ length: n }, (_, i) => ({ startMs: from + i, pausedMs, hour: 10, weekday: 2, ratio: 24, ttlMs: 300000, contextTokens: 100000, grownTokens }))
+  // Stored pauses on a context of `contextTokens` (100k unless given) that wrote `grownTokens` more in the turn before. At Opus 5.5's prices a refresh of a 100k context costs $0.02, a 5 m rewrite $0.48 and a 1 h rewrite $0.78.
+  const stored = (n: number, from: number, pausedMs: number, grownTokens = 0, contextTokens = 100000) =>
+    Array.from({ length: n }, (_, i) => ({ startMs: from + i, pausedMs, hour: 10, weekday: 2, ratio: 24, ttlMs: 300000, contextTokens, grownTokens }))
   const advice = async ($: any) => sectionLines(await commandText($, 'status'), 'Advice')
 
   test('pauses that favour keepalive on at the other TTL: both blocks word a new session as starting auto, which turns keepalive on, and the other TTL is priced with it on', AUTO, async ($, on) => {
@@ -8973,6 +9020,52 @@ describe("the Advice section under auto: the start a new session reaches, and a 
       step,
     ])
   })
+
+  // The Advice rows where auto starts a new session on, each block stating the saving `saved`: the best-setup block's three rows, then the TTL block's two.
+  const rowsStartingOn = (saved: string) => [
+    'setup: 5m/off',
+    `best: 1h/on · would have saved ${saved} (10 recent pauses)`,
+    `do: ${SET_1H} ${TURNS_ON}`,
+    `other TTL: 1h/on · would have saved ${saved} (10 priced pauses, all sessions)`,
+    `do: ${SET_1H} ${TURNS_ON}`,
+  ]
+  // Ten 150-minute pauses on a context of 4,000 tokens, none grown: a 1 h cache holds each with two refreshes, where keepalive off pays its rewrite. At Opus 5.5's prices on saves $0.30 of $0.31 at 1 h, over the cent and the twentieth
+  // of the cost that auto wants, so it starts a new session on. Haiku 5.5 charges a prompt of up to 100,000 tokens a twentieth of Opus 5.5's for a refresh, and a 1 h rewrite 19 refreshes more, not 39: on saves $0.0068, under the cent, so
+  // auto starts the new session off. Over 100,000 tokens Haiku 5.5 charges five times as much, and on saves $0.034. With the new session off the 1 h cache costs more than the 5 m one, so there is no TTL block, and the best setup,
+  // 1 h with keepalive on, would save $0.004, too little to change to.
+  const SMALL = stored(10, 1000, 150 * MIN, 0, 4000)
+  const ROWS_STARTING_OFF = ['setup: 5m/off', 'saves ~$0.003 vs 1h/off (10 recent pauses)', 'next best: 1h/on · would have saved $0.004, too little to change']
+
+  for (const [name, answeredBy, reply, before, after] of [
+    ['a reply of another model', 'claude-opus-5-5', { model: 'claude-haiku-5-5' }, rowsStartingOn('$0.18'), ROWS_STARTING_OFF],
+    ["a prompt grown past the model's threshold for its higher prices", 'claude-haiku-5-5', { model: 'claude-haiku-5-5', read: 120000 }, ROWS_STARTING_OFF, rowsStartingOn('$0.019')],
+  ] as const) {
+    test(`${name} changes the rates and makes no pause: the Advice section words the start a new session reaches at the new rates`, AUTO, async ($, on) => {
+      const doc: any = { text: opusCached().text.replace('claude-opus-5-5', answeredBy), store: { 'pauses/old': SMALL } }
+      const clock = await startedWorld($, on, doc)
+      expect(await advice($)).toEqual(before)
+      expect(await drawnAdvice($)).toEqual(before)
+      await replied($, doc, clock, reply)
+      expect(await advice($)).toEqual(after)
+      expect(await drawnAdvice($)).toEqual(after)
+    })
+  }
+
+  // The ten 150-minute pauses on a context of 100,000 tokens, at Sonnet 5.5's prices: half of Opus 5.5's, with the same ratios, so each saving halves and on still clears the bar over off at 1 h, which leaves the new session started on.
+  for (const [block, part] of [
+    ['best-setup', (rows: string[]) => rows.slice(0, 3)],
+    ['TTL', (rows: string[]) => rows.slice(3)],
+  ] as const) {
+    test(`a reply of a model that charges half as much changes the rates and makes no pause: the ${block} block's saving halves`, AUTO, async ($, on) => {
+      const doc: any = { ...opusCached(), store: { 'pauses/old': stored(10, 1000, 150 * MIN) } }
+      const clock = await startedWorld($, on, doc)
+      expect(part((await advice($)) ?? [])).toEqual(part(rowsStartingOn('$4.40')))
+      expect(part(await drawnAdvice($))).toEqual(part(rowsStartingOn('$4.40')))
+      await replied($, doc, clock, { model: 'claude-sonnet-5-5' })
+      expect(part((await advice($)) ?? [])).toEqual(part(rowsStartingOn('$2.20')))
+      expect(part(await drawnAdvice($))).toEqual(part(rowsStartingOn('$2.20')))
+    })
+  }
 })
 
 describe('the status answer has five sections, in order: Cache, Keepalive, This session, Advice, Settings', () => {
