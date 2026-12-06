@@ -92,15 +92,20 @@ export const nameListed = (c: Conversation, name: string, listed: readonly Agent
   return listed.some(a => a.name === name && standingOf(c, a.id) !== 'neither') ? 'learn' : 'other'
 }
 
-// A reviewer's hand-back, by its own frame alone: the hand-back marker opening the first line, which names the reviewer, or opening the line right after a reviewer's agent-message envelope. A note's first line is the envelope and its second the review line, so no note matches, whatever it quotes. A plain subagent's final report reaches prompt submission opening with this marker.
+// The hand-back marker, which a plain subagent's final report reaches prompt submission opening with.
 const HAND_BACK = '[Subagent hand-back]'
 // The envelope an agent message arrives in, naming its sender.
 const ENVELOPE = '<agent-message from='
+// Whether a peer's prompt text has the frame of a hand-back, whichever agent's: the marker opening the first line, or opening the line right after an agent-message envelope. A note's first line is the envelope and its second the review line, so no note has it, whatever it quotes.
+export const hasHandBackFrame = (text: string): boolean => {
+  const [first = '', second = ''] = text.split('\n', 2)
+  return first.startsWith(HAND_BACK) || (first.startsWith(ENVELOPE) && second.startsWith(HAND_BACK))
+}
+// A reviewer's hand-back, by its own frame alone: a hand-back frame whose first line names the reviewer.
 export const isHandBack = (id: Identity, e: { text: string; origin: { kind: string } }): boolean => {
   if (e.origin.kind !== 'peer') return false
-  const [first = '', second = ''] = e.text.split('\n', 2)
-  if (!nameWithin(id).test(first)) return false
-  return first.startsWith(HAND_BACK) || (first.startsWith(ENVELOPE) && second.startsWith(HAND_BACK))
+  const [first = ''] = e.text.split('\n', 1)
+  return nameWithin(id).test(first) && hasHandBackFrame(e.text)
 }
 
 // A teammate's end-of-run status notice, as the team mailbox carries it: a JSON object whose type is `idle_notification`.

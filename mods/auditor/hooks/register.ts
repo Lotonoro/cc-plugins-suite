@@ -1,6 +1,6 @@
 import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, TurnUsage } from 'claude-code'
 import { update } from 'claude-code'
-import type { BriefTo, Conversation, FailCause, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
+import type { BriefTo, Conversation, FailCause, GapLine, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
 import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf } from './gate'
@@ -14,7 +14,7 @@ import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
 import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
 import type { Beneath } from './ping'
 import { REVIEWER_PROMPT } from './prompt'
-import { clip, editedLines, isUserKind, pageFrom, pageOf, promptEntry, renumberBlock, toolLine, withEntry } from './record'
+import { clip, editedLines, isUserKind, pageFrom, pageOf, promptEntry, renumberBlock, shipLines, toolLine, withEntry, withGapLines } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
 import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
@@ -85,12 +85,12 @@ type Finished = { answer: string; reason: string; isAborted: boolean; durationMs
 // `epoch`: the epoch at the plan; `at`: the clock's time at the plan.
 type Plan = { number: number; brief: string; send: string | undefined; epoch: number; at: number }
 
-const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0 })
+const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0, gapLines: [] })
 
-// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`), so off shows no figures and on starts them from zero, and clears the stall guard. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
+// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
 const switched = (c: Conversation, off: boolean): Release => {
   if (c.off === off) return { next: c, released: undefined }
-  const moved = { ...c, epoch: c.epoch + 1, nudged: false, dispatchesAtPrompt: c.dispatches }
+  const moved = { ...c, epoch: c.epoch + 1, nudged: false, dispatchesAtPrompt: c.dispatches, gapLines: [] }
   if (!off) return { next: { ...purged(moved), off: false, record: EMPTY_RECORD, memory: [], failing: undefined, interrupted: false }, released: undefined }
   const { next, released } = letGo(moved, 'switch off', moved.reviewer?.id)
   return { next: { ...purged(next), off: true, review: undefined, pendingNotes: [] }, released }
@@ -725,7 +725,8 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
     if (outcome.logAnswer && !unsent) $.ui.log(`${PLUGIN}: review ${review.number} sent no note, and its final answer was: ${done.answer}`, { to: 'debug' })
     await logReview($, sessionId, log, closed, { status: 'complete', note: outcome.note })
     // The failure clears under the take's epoch (`epoch`), and a moved epoch dispatches nothing.
-    const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(c, turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined })))
+    // The review's gap lines join the list kept for later records here, and nowhere earlier: a review that fails, or is given back, hands its entries back to the record, and the review that carries them adds their lines once.
+    const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(withGapLines(c, review.number, review.record), turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined })))
     if (after.epoch !== epoch) return
     await leftIdle($, after, released)
     // An idle worker gets the next brief at once; a busy one's turn end dispatches. midTurn is read through a change (currentConversation), since a plain get answers the dispatch's starting moment and misses a prompt that entered while this settle ran, a note's own among them.
@@ -790,13 +791,14 @@ const asksUser = (tool: string, input: Record<string, unknown>): boolean => tool
 // The addresses a worker tool call messages, appended to those the turn already named: a SendMessage's `to`. A refused or failed send woke no one, so it names none.
 const sentTo = (messaged: readonly string[], tool: string, input: Record<string, unknown>, failed: boolean): string[] => (tool === 'SendMessage' && !failed && typeof input['to'] === 'string' ? [...messaged, input['to']] : [...messaged])
 
-// What the review is told: the reviewer's memory first when it holds any (`renderMemory`), the same for every reviewer, then its number, the entries its record covers, how to fetch them and the entries recorded since, the paths the record edits when it edits any, the wake-up line, and the worker's last message.
-const briefOf = (number: number, blocks: readonly string[], lastMessage: string, wake: Wake | null, memory: string): string => [
+// What the review is told: the reviewer's memory first when it holds any (`renderMemory`), the same for every reviewer, then its number, the entries its record covers, how to fetch them and the entries recorded since, the paths the record edits when it edits any, the section on its ship entries and gap lines (`shipLines`, with the lines `gaps` keeps from earlier records) when it ships, the wake-up line, and the worker's last message.
+const briefOf = (number: number, blocks: readonly string[], lastMessage: string, wake: Wake | null, memory: string, gaps: readonly GapLine[]): string => [
   ...(memory === '' ? [] : [memory, '']),
   'The worker finished a turn.',
   `Review ${number}. Its record holds entries 1-${blocks.length}, everything recorded since the previous review was dispatched. Fetch it with the ${ENTRIES} tool, which: 'record', page by page as each page's header says.`,
   `The worker may have kept working since this dispatch. Its later entries come from the same tool, which: 'live', read as they are at each call.`,
   ...editedLines(blocks),
+  ...shipLines(blocks, gaps),
   ...wakeLines(wake),
   'Worker last message:',
   lastMessage === '' ? '(none)' : lastMessage,
@@ -889,7 +891,7 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     // The memory is bounded in the dispatch's own change, before the brief is built, so the brief carries it as it stands after the bound.
     const { memory, aged, evicted } = bounded(d.memory, number)
     planned.bound = { aged, evicted }
-    planned.plan = { number, brief: briefOf(number, blocks, d.lastMessage, d.wake, renderMemory(memory)), send: d.reviewer?.id, epoch: d.epoch, at: now }
+    planned.plan = { number, brief: briefOf(number, blocks, d.lastMessage, d.wake, renderMemory(memory), d.gapLines), send: d.reviewer?.id, epoch: d.epoch, at: now }
     return { ...d, ...attempt?.kept, memory, dispatches: number, review: blankReview(number, now, blocks, wakesNothing(d.wake)), record: EMPTY_RECORD }
   })
   const { plan, lapsed, bound } = planned

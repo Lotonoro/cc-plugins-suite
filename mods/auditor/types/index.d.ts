@@ -61,6 +61,9 @@ export type PendingNote = { number: number; text: string }
 // The worker's record since the reviewer's last dispatch: one numbered block per entry, in order.
 export type TurnRecord = { blocks: string[] }
 
+// A gap line kept from a completed review's record: a line of a tool result or of a subagent's hand-back that says a check was denied, skipped or not covered, with the number of the review whose record held it.
+export type GapLine = { review: number; line: string }
+
 // A stall fact: what is in flight at the worker's Stop that will wake it. Each is spelled `type "description"`: a working agent or a teammate the worker messaged, from the agent list, then Stop's other tasks; the reviewer's own agents are left out.
 export type Wake = { tasks: string[]; crons: number }
 
@@ -150,6 +153,8 @@ export type Conversation = {
   last?: LastReview
   // The models pricing.ts has no rate for, which a response or a compaction was made at since the tally started: each once, in the order met, in the form `canonicalOf` (models.ts) gives it, or as reported where it has none (an alias, or `an unknown model` for a compaction whose model is not known). Empty while every figure was priced. It restarts with the tally, and later priced spend is still added to `spent`. A state stored before the field was a list holds one name or null, which the stored-state defaults step in register.ts (`withDefaults`) reads as a list.
   unpriced: string[]
+  // The gap lines the records of completed reviews held, newest last, so that the brief of a review whose record ships (`shipLines` in record.ts) lists what an earlier record held too: each line once, as its newest copy, cut to 200 characters, the newest 10 at most. A review adds its record's lines when it completes, never at its dispatch, so entries a failed review gave back are added once, by the review that carries them. A /clear starts it empty, and a switch of the toggle, either way, empties it. A state stored before the list existed reads it empty.
+  gapLines: GapLine[]
   // The worker's record since the reviewer's last dispatch.
   record: TurnRecord
   // What each of the worker's own subagents is labelled as, by agent id.

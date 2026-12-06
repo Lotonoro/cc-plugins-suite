@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
 import type { Conversation, OpenReview } from '../types/index'
-import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, keeps, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
+import { adopt, compactionInstructions, compactionModel, countUnmatched, hasHandBackFrame, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, keeps, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
 import type { Identity } from './reviewer'
 
 const ID: Identity = { plugin: 'auditor', name: 'auditor-reviewer', description: 'auditor review' }
@@ -167,6 +167,14 @@ describe('the text matchers', () => {
     expect(isHandBack(ID, peer('[Subagent hand-back] Explore finished'))).toBe(false)
     expect(isHandBack(ID, peer('[Subagent hand-back] auditor-reviewer-helper finished'))).toBe(false)
     expect(isHandBack(ID, peer('[Subagent hand-back] auditor-reviewer finished', 'composer'))).toBe(false)
+  })
+
+  test('a hand-back frame is the marker opening the first line, or the line after an agent-message envelope, whichever agent it names', () => {
+    expect(hasHandBackFrame('[Subagent hand-back] Explore finished\nthe report')).toBe(true)
+    expect(hasHandBackFrame('<agent-message from="scratch-tester">\n[Subagent hand-back] scratch-tester done')).toBe(true)
+    expect(hasHandBackFrame('<agent-message from="auditor-reviewer">\nauditor, review 3:\n[Subagent hand-back] x')).toBe(false)
+    expect(hasHandBackFrame('the report said [Subagent hand-back] first')).toBe(false)
+    expect(hasHandBackFrame('')).toBe(false)
   })
 
   test('an end-of-run notice is a JSON object of type idle_notification; any other body is not', () => {

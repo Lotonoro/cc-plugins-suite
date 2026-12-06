@@ -20,7 +20,14 @@ inspect files on disk for evidence.
 The review covers both the agent’s process and the code it changes. For
 example, it can flag an agent that says it will write tests first, then
 starts with the implementation, or reports that all checks passed when only
-some ran.
+some ran. A check whose own output shows it measured nothing, such as a test
+that prints “permission denied” or “skipped” beside its pass, has not passed,
+and the reviewer flags a merge, a push or a done claim that moves past it
+unfixed. When the record holds a `gh pr merge`, `git push` or `git merge`,
+the brief lists the gap lines Auditor saw, the lines of tool results and
+subagent reports that say a check was denied, skipped or left uncovered,
+from that record and up to 10 kept from earlier records, for the reviewer to
+judge before it stays quiet.
 
 Reviews run alongside the session, so feedback can reach the main agent
 within a turn or two, while the work is still fresh. The reviewer sends one
