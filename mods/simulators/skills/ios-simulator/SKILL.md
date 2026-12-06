@@ -318,7 +318,7 @@ issue #76).
     xcrun simctl privacy "$u" grant microphone <bundle-id> &&
     xcodebuild test <project and scheme> -destination "id=$u" -collect-test-diagnostics never 2>&1 | tee "$log"
   rc=${PIPESTATUS[0]}
-  if [ "$rc" -eq 0 ] && grep -q "\*\* TEST SUCCEEDED \*\*" "$log" && { grep -Eq "Executed [1-9][0-9]* tests?, " "$log" || grep -Eq "✔ Test run with [1-9][0-9]* tests?" "$log"; }; then rc=0; else rc=1; fi
+  if [ "$rc" -eq 0 ] && ! { grep -q "\*\* TEST SUCCEEDED \*\*" "$log" && { grep -Eq "Executed [1-9][0-9]* tests?, " "$log" || grep -Eq "✔ Test run with [1-9][0-9]* tests?" "$log"; }; }; then rc=1; fi
   set -e
   xcrun simctl shutdown "$u"
   xcrun simctl delete "$u"
