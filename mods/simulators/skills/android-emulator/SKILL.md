@@ -302,7 +302,9 @@ Audio is validated through files. Without an input WAV, the emulator's microphon
 
   That command takes an input WAV. With `--input-wav <wav>` before the image, `test-run.sh` pushes the
   WAV to the device and copies it into the app's private storage under its own name, and it passes that
-  name to the instrumentation as the `input_wav` argument. A suite that takes no input leaves out
+  name to the instrumentation as the `input_wav` argument. A WAV whose name holds a character outside
+  `A-Za-z0-9._-` (a semicolon or a comma, for one) stops the run with exit 64 before the emulator starts.
+  A suite that takes no input leaves out
   `--input-wav <path/to/tone.wav>`.
 
   A suite that took longer, or that the tool cut after the suite started, runs by the same
