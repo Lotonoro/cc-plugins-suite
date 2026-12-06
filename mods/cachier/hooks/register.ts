@@ -480,44 +480,53 @@ const learnPath = async ($: Dollar, path: string) => {
   if (await learnTranscript($, path)) refresh($)
 }
 
-// `adds` says, once pings are paused and before the mark is written, whether the mark's time joins the reset times the miss
-// classifier reads. Compaction and /clear always add.
-const setCold = async ($: Dollar, reason: ColdMark['reason'], adds: (atMs: number) => Promise<boolean> = async () => true) => {
-  // Pings wait from the start of the mark until it lands, so no tick can read the cache as warm across the switch.
+// What a cold event records: no mark, the mark alone, or the mark with its time added to the reset times the miss classifier reads.
+type Marking = 'none' | 'mark' | 'mark and add'
+
+// `marking` says, once pings are paused and before anything is written, what the event records. Compaction and /clear replace any
+// mark standing, and always add. A model switch leaves a mark standing and adds nothing; with none standing it marks a cache
+// read as warm and adds, marks a cache it cannot read without adding, and writes no mark on a cache already expired or absent,
+// which it could not have forfeited. Pings wait for the whole of the event, whether or not it writes a mark.
+const setCold = async ($: Dollar, reason: ColdMark['reason'], marking: (atMs: number) => Promise<Marking> = async () => 'mark and add') => {
+  // Pings wait from the start of the event until it lands, so no tick can read the cache as warm across the switch.
   await editKeepalive($, coldBegun)
   const atMs = await $.clock.now()
-  const add = await adds(atMs)
-  await $.state.set(COLD, { reason, atMs })
-  if (add) await statsWrite($, (s) => ({ ...s, coldSince: [...s.coldSince, atMs] }))
+  const recorded = await marking(atMs)
+  if (recorded !== 'none') await $.state.set(COLD, { reason, atMs })
+  if (recorded === 'mark and add') await statsWrite($, (s) => ({ ...s, coldSince: [...s.coldSince, atMs] }))
   await editKeepalive($, coldLanded)
   await settleColdMark($)
 }
 
-// A cold mark from a hook the engine awaits. A failure is reported under the `cold mark` budget and fails closed, so no ping forks on a cache the mod could
+// A cold event from a hook the engine awaits. A failure is reported under the `cold mark` budget and fails closed, so no ping forks on a cache the mod could
 // not mark cold; it never reaches the engine.
-const markCold = async ($: Dollar, reason: ColdMark['reason'], adds?: (atMs: number) => Promise<boolean>): Promise<void> => {
+const markCold = async ($: Dollar, reason: ColdMark['reason'], marking?: (atMs: number) => Promise<Marking>): Promise<void> => {
   try {
-    await setCold($, reason, adds)
+    await setCold($, reason, marking)
   } catch (err) {
     faultReport($, 'cold mark', err)
     gapBroken = true
   }
 }
 
-// Whether a switch forfeits a cache cachier reads as warm now, the footer's own reading with the cache view and the standing mark
-// as they stand. A reading that cannot be taken is not warm, and its failure is reported under the `cold mark` budget. The engine's flag and the reading go to the debug log to compare.
-const switchForfeits = async ($: Dollar, engineWarm: boolean, nowMs: number): Promise<boolean> => {
+// What a model switch records, by the rule `setCold` states: the mark standing and the footer's own reading, over the cache view and
+// the live touch as they stand, decide it. A read that fails is reported under the `cold mark` budget and leaves the cache one the
+// switch cannot read. The engine's flag and the reading go to the debug log to compare.
+const switchMarking = async ($: Dollar, engineWarm: boolean, nowMs: number): Promise<Marking> => {
   let state = 'unread'
+  let marking: Marking = 'mark'
   try {
     const view = (await $.state.get(VIEW)).value ?? NO_CACHE
     const live = (await $.state.get(TOUCH)).value ?? null
-    const cold = (await $.state.get(COLD)).value ?? null
-    state = readingOf(view, live, cold, nowMs, '')?.state ?? 'none'
+    const standing = (await $.state.get(COLD)).value ?? null
+    state = readingOf(view, live, standing, nowMs, '')?.state ?? 'none'
+    if (standing !== null || view.kind === 'no-cache' || state === 'expired') marking = 'none'
+    else if (state === 'warm') marking = 'mark and add'
   } catch (err) {
     faultReport($, 'cold mark', err)
   }
   debugLine($, 'cachier switch', { prompt_cache_warm: engineWarm, reading: state })
-  return state === 'warm'
+  return marking
 }
 
 const liveTouch = async ($: Dollar) => {
@@ -1822,11 +1831,11 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  // The cold mark starts before the downstream hooks run, so no tick can commit on the new model's cache while they do.
-  // A resume restores the model the session's cache was written by, and a switch to the model in use changes nothing: neither
-  // forfeits the cache.
+  // The switch's cold event, its mark where it writes one, is done before the downstream hooks run, so no tick can commit on the
+  // new model's cache while they do. A resume restores the model the session's cache was written by, and a switch to the model in
+  // use changes nothing: neither forfeits the cache.
   on('classic.PostModelSwitch', async ($, e, next) => {
-    if (e.source !== 'resume' && e.from_model !== e.to_model) await markCold($, 'model switch', (atMs) => switchForfeits($, e.prompt_cache_warm, atMs))
+    if (e.source !== 'resume' && e.from_model !== e.to_model) await markCold($, 'model switch', (atMs) => switchMarking($, e.prompt_cache_warm, atMs))
     return next(e)
   })
 
