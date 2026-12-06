@@ -8864,6 +8864,117 @@ describe("the TTL advice: the status answer names the other TTL once the recorde
   })
 })
 
+describe("the Advice section under auto: the start a new session reaches, and a change of keepalive that is auto's next act", () => {
+  const AUTO = { options: { keepalive_default: 'auto' } }
+  const SET_1H = 'set "promptCacheTtl": "1h" in settings.json'
+  const TURNS_ON = '(new sessions start auto: keepalive_default, which turns keepalive on)'
+  const LEAVES_OFF = '(new sessions start auto: keepalive_default, which leaves keepalive off)'
+  // Stored pauses on a 100k context that wrote `grownTokens` more in the turn before. At Opus 5.5's prices a refresh of that context costs $0.02, a 5 m rewrite $0.48 and a 1 h rewrite $0.78.
+  const stored = (n: number, from: number, pausedMs: number, grownTokens = 0) =>
+    Array.from({ length: n }, (_, i) => ({ startMs: from + i, pausedMs, hour: 10, weekday: 2, ratio: 24, ttlMs: 300000, contextTokens: 100000, grownTokens }))
+  const advice = async ($: any) => sectionLines(await commandText($, 'status'), 'Advice')
+
+  test('pauses that favour keepalive on at the other TTL: both blocks word a new session as starting auto, which turns keepalive on, and the other TTL is priced with it on', AUTO, async ($, on) => {
+    // Ten 150-minute pauses: a 1 h cache holds each for two refreshes ($0.04) where keepalive off pays its rewrite ($0.78), so on saves $7.40 of $7.80 there and auto reaches on.
+    await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': stored(10, 1000, 150 * MIN) } })
+    const step = `do: ${SET_1H} ${TURNS_ON}`
+    expect(await advice($)).toEqual([
+      'setup: 5m/off',
+      'best: 1h/on · would have saved $4.40 (10 recent pauses)',
+      step,
+      'other TTL: 1h/on · would have saved $4.40 (10 priced pauses, all sessions)',
+      step,
+    ])
+    expect(await paneRows($)).toContain(step)
+  })
+
+  test('pauses that favour neither state at the other TTL: both blocks word a new session as starting auto, which leaves keepalive off, and the other TTL is priced with it off', AUTO, async ($, on) => {
+    // Ten 20-minute pauses that wrote 2k each: a 1 h cache holds each with nothing sent, so keepalive on is no cheaper there than off.
+    await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': stored(10, 1000, 20 * MIN, 2000) } })
+    const step = `do: ${SET_1H} ${LEAVES_OFF}`
+    expect(await advice($)).toEqual([
+      'setup: 5m/off',
+      'best: 1h/off · would have saved $4.74 (10 recent pauses)',
+      step,
+      'other TTL: 1h/off · would have saved $4.74 (10 priced pauses, all sessions)',
+      step,
+    ])
+  })
+
+  test('too few priced pauses for auto to decide on: the new session is worded as starting auto, which leaves keepalive off, and the TTL block, which prices every pause there is, still shows', AUTO, async ($, on) => {
+    // Four priced pauses are too few for auto and for the best-setup block (five are needed) but enough for the TTL block.
+    await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': stored(4, 1000, 20 * MIN, 2000) } })
+    expect(await advice($)).toEqual(['setup: 5m/off', 'other TTL: 1h/off · would have saved $1.90 (4 priced pauses, all sessions)', `do: ${SET_1H} ${LEAVES_OFF}`])
+  })
+
+  test("the new session's state follows the history: pauses that arrive and favour keepalive on turn the wording from off to on", AUTO, async ($, on) => {
+    // Four 20-minute pauses give no decision, so a new session is worded off. Six 150-minute pauses of another session, read on a resume, bring the newest 50 to ten, which favour on at 1 h.
+    const rec = kaWorld(on, { ...opusCached(), store: { 'pauses/old': stored(4, 1000, 20 * MIN, 2000) } })
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    expect((await advice($))?.at(-1)).toBe(`do: ${SET_1H} ${LEAVES_OFF}`)
+    rec.store.set('pauses/other', stored(6, 5000, 150 * MIN))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+    await clock.advance(1000)
+    expect((await advice($))?.at(-1)).toBe(`do: ${SET_1H} ${TURNS_ON}`)
+  })
+
+  test("the best setup is 1 h with keepalive on over this session's pauses, and the newest 50 across sessions do not favour on at 1 h: the step offers the click in the new session, which takes it off auto", AUTO, async ($, on) => {
+    // This session's own five pauses are 150 minutes: 1 h with keepalive on costs $0.20 over them where 5 m costs $2.40, so the block names it. The 45 pauses of other sessions are two minutes that wrote 300k each:
+    // with this session's five they make the 50, over which keepalive on saves $3.70 of $111.90 at 1 h, under a twentieth, so auto starts the new session off.
+    await startedWorld($, on, { ...opusCached(), store: { 'pauses/s1': stored(5, 1000, 150 * MIN), 'pauses/old': stored(45, 2000, 2 * MIN, 300000) } })
+    expect(await advice($)).toEqual([
+      'setup: 5m/off',
+      'best: 1h/on · would have saved $2.20 (5 pauses this session)',
+      `do: ${SET_1H} ${LEAVES_OFF}; in it /cachier keepalive on 15 or click pie on, which takes it off auto`,
+    ])
+  })
+
+  test("the best setup is 1 h with keepalive off over this session's pauses, and the newest 50 across sessions favour on at 1 h: the step offers the click off in the new session, and a manual takeover leaves that wording as it is", AUTO, async ($, on) => {
+    // This session's own five pauses are 30 minutes: they cost nothing at 1 h in either state, so the block names 1 h with keepalive off. The 45 pauses of other sessions are 150 minutes: with this session's five
+    // they make the 50, over which keepalive on saves $33.30 of $35.10 at 1 h, so auto starts the new session on.
+    await startedWorld($, on, { ...opusCached(), store: { 'pauses/s1': stored(5, 1000, 30 * MIN), 'pauses/old': stored(45, 2000, 150 * MIN) } })
+    const rows = [
+      'setup: 5m/off',
+      'best: 1h/off · would have saved $2.40 (5 pauses this session)',
+      `do: ${SET_1H} ${TURNS_ON}; in it /cachier keepalive off or click pie off, which takes it off auto`,
+      'other TTL: 1h/on · would have saved $22.20 (50 priced pauses, all sessions)',
+      `do: ${SET_1H} ${TURNS_ON}`,
+    ]
+    expect(await advice($)).toEqual(rows)
+    // A manual toggle takes this session over, and the start mode is still auto, so the new session is worded as before.
+    await commandText($, 'keepalive off')
+    expect(await advice($)).toEqual(rows)
+  })
+
+  test("with auto governing the session, a change of keepalive at this TTL is auto's next act; after a manual toggle it is the click", AUTO, async ($, on) => {
+    // Ten ten-minute pauses that wrote a million tokens each: on 5 m keepalive on saves $4.40, a change the decision at the next prompt would make.
+    await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': stored(10, 1000, 10 * MIN, 1000000) } })
+    const best = ['setup: 5m/off', 'best: 5m/on · would have saved $4.40 (10 recent pauses)']
+    expect(await advice($)).toEqual([...best, 'do: auto may switch keepalive on at your next prompt'])
+    expect(await paneRows($)).toContain('do: auto may switch keepalive on at your next prompt')
+    // The toggle takes the session over, so the next prompt will not switch it: the click is the way.
+    await commandText($, 'keepalive off')
+    expect(await advice($)).toEqual([...best, 'do: /cachier keepalive on 15 or click pie on'])
+  })
+
+  test('a lead that sends nothing at the other TTL starts the new session off under auto, so no step runs a paused setup', { options: { keepalive_default: 'auto', keepalive_lead_s: 300 } }, async ($, on) => {
+    // A 1-hour session and ten 2-minute pauses that wrote 50k each: the 5 m cache holds every pause and costs less than the 1 h write. New sessions run a 300 s lead, which at 5 m sends nothing, so keepalive on costs
+    // what off does and auto leaves the new session off; a start mode on there would name the 5 m setup paused and tell the user to run it.
+    const oneHour = { text: lines([user({ uuid: 'u1', parent: null, ts: iso(T0) }), assistant({ uuid: 'a1', parent: 'u1', ts: iso(T0), write: 18551, tags: ONE_HOUR, model: 'claude-opus-5-5', speed: 'standard' })]) }
+    await startedWorld($, on, { ...oneHour, store: { 'pauses/old': stored(10, 1000, 2 * MIN, 50000) } })
+    const step = `do: set "promptCacheTtl": "5m" in settings.json ${LEAVES_OFF}`
+    expect(await advice($)).toEqual([
+      'setup: 1h/off',
+      'best: 5m/off · would have saved $1.50 (10 recent pauses)',
+      step,
+      'other TTL: 5m/off · would have saved $1.50 (10 priced pauses, all sessions)',
+      step,
+    ])
+  })
+})
+
 describe('the status answer has five sections, in order: Cache, Keepalive, This session, Advice, Settings', () => {
   test('the sections come in that order, each headed by its name on a line of its own, and the cache line comes first', async ($, on) => {
     kaWorld(on, cached())
