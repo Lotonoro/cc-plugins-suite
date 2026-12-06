@@ -11,13 +11,13 @@ too long for the room the broker leaves, an exit code that neither the broker's 
 without its wait limit as the first word after its verb, a wait limit outside the range the broker takes
 or too large for the wait, its overrun and the command to fit in the Bash tool's limit, a rule of
 the broker's contract missing from the text: the configure prohibition, the no-hand-deletion rule, the
-cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's budget and the renew
-rule, a fact the skill states from this mod's own measurements that a session cannot work out for itself
-(`measured_rules`, and `measured_commands` for its code blocks), a place that runs a command in the Bash tool's
-background mode that the check does not list or that lacks what a session does with the run (`background_rules`),
-a prohibition that the skill no longer states, such as the one on a device chosen by `booted` or `all`
-(`prohibition_rules`), a command that records an Instruments trace without naming its device or inside a call of
-the broker, a presence check whose block lets a failed check pass for a success (`masking_problems`),
+cut-call rule, which never says that a call timed out, the rerun and its exit codes, the countable cap, the wait
+limit's budget and the renew rule, a fact the skill states from this mod's own measurements that a session cannot
+work out for itself (`measured_rules`, and `measured_commands` for its code blocks), a place that runs a command in
+the Bash tool's background mode that the check does not list or that lacks what a session does with the run
+(`background_rules`), a prohibition that the skill no longer states, such as the one on a device chosen by `booted`
+or `all` (`prohibition_rules`), a command that records an Instruments trace without naming its device or inside a
+call of the broker, a presence check whose block lets a failed check pass for a success (`masking_problems`),
 and a presence check whose one block would stop a session that drives nothing for want of AXe. `SkillTextTest`
 shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
@@ -103,6 +103,11 @@ BACKGROUND_TIMEOUT_MS = (protocol.TIMEOUT_SECONDS + protocol.RUN_LIMIT_SECONDS) 
 # skill has that one and the script of a managed-device test.
 BACKGROUND_PLACES = {"ios-simulator": 1, "android-emulator": 2}
 BACKGROUND_MODE = "in the Bash tool's background mode"
+# The cut-call rule, from its head to its last sentence, and the words it never has. It is for a call the tool cut, and
+# a call that reached its timeout is not necessarily one the tool cut: a rule worded as for a call that "timed out"
+# would send a session to treat a call that may still run as one that left nothing leased.
+CUT_CALL_RULE = re.compile(r"\*\*A call the tool cuts at .*? Report the cut to the user\.")
+CUT_CALL_NEVER_SAYS = "timed out"
 
 Files = Dict[str, str]
 
@@ -142,6 +147,12 @@ def contract_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         ),
         ("the no-hand-deletion rule", "goes at the next sweep, so stop and delete nothing by hand."),
         ("the cut-call rule", "Use nothing the cut call printed: no device, UDID, scratch directory or lease."),
+        (
+            "the call the tool cuts",
+            f"**A call the tool cuts at {TOOL_TIMEOUT_MS} ms,** because its command outran that worst case, leaves"
+            " nothing leased",
+        ),
+        ("the report of a cut call", "Report the cut to the user."),
         ("the suite a call can hold", f"took {SUITE_SECONDS} s or less"),
         ("the wait of a run in the background", "the same command less its `--wait-limit`"),
         ("the renew rule", f"within 600 s of it, run `\"{CLIENT}\" drive renew <lease>`"),
@@ -776,6 +787,12 @@ def problems(name: str, files: Files) -> List[str]:
         have = joined.count(rule)
         if have != times:
             found.append(f"{name} states {what} {have} times, not {times}: {rule!r}")
+    cut_call = CUT_CALL_RULE.search(joined)
+    if cut_call is not None and CUT_CALL_NEVER_SAYS in cut_call.group(0):
+        found.append(
+            f"{name}'s cut-call rule says {CUT_CALL_NEVER_SAYS!r}, the words of a call at its timeout, and not that the"
+            " tool cut the call"
+        )
     places = BACKGROUND_PLACES.get(name, 0)
     if joined.count(BACKGROUND_MODE) != places:
         found.append(
@@ -1275,6 +1292,22 @@ CHANGES = (
      "- Type into a sign-in page or enter credentials.", "the prohibition to type into a sign-in page"),
     ("ios-simulator", "SKILL.md", "so never install a loopback device", "so install a loopback device",
      "the prohibition to install a loopback device"),
+    ("ios-simulator", "SKILL.md", "because its command outran that worst case, leaves nothing",
+     "because its command ran long, leaves nothing", "lacks the call the tool cuts"),
+    ("android-emulator", "SKILL.md", "because its command outran that worst case, leaves nothing",
+     "because its command ran long, leaves nothing", "lacks the call the tool cuts"),
+    ("ios-simulator", "SKILL.md", "leaves nothing\n  leased,", "leaves its lease\n  held,",
+     "lacks the call the tool cuts"),
+    ("android-emulator", "SKILL.md", "leaves nothing\n  leased,", "leaves its lease\n  held,",
+     "lacks the call the tool cuts"),
+    ("ios-simulator", "SKILL.md", "Report the\n  cut to the user.", "Say nothing\n  of it.",
+     "lacks the report of a cut call"),
+    ("android-emulator", "SKILL.md", "Report the cut to\n  the user.", "Say nothing of\n  it.",
+     "lacks the report of a cut call"),
+    ("ios-simulator", "SKILL.md", "or lease. Report the", "or lease. A call that timed out is not cut. Report the",
+     "cut-call rule says 'timed out'"),
+    ("android-emulator", "SKILL.md", "or lease. Report the cut to",
+     "or lease. A call that timed out is not cut. Report the cut to", "cut-call rule says 'timed out'"),
 )  # fmt: skip
 
 
