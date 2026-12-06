@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
+import { PAGE_BYTES, pageFrom } from './record'
 import { digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, renderSearch, searchCommand } from './transcript'
 
 describe('searchCommand', () => {
@@ -168,8 +169,34 @@ describe('digestOf', () => {
 })
 
 describe('digestBlocks', () => {
-  test('a digest is cut into entries of 10,000 characters, a surrogate pair never split', () => {
-    const blocks = digestBlocks('😀'.repeat(10001))
-    expect(blocks).toEqual([`[1] ${'😀'.repeat(10000)}\n\n`, '[2] 😀\n\n'])
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+  // The widest title the lookup gives a page: a line number of twelve digits.
+  const TITLE = 'Line 999999999999 of the session transcript'
+
+  test('a digest that fits one chunk is one entry, numbered 1', () => {
+    expect(digestBlocks('USER: fix it')).toEqual(['[1] USER: fix it\n\n'])
+  })
+
+  test('a digest of 4-byte characters is cut into chunks that each fit one page whole: none is clipped, and no surrogate pair is split', () => {
+    // 16,000 four-byte characters: every chunk but the last is a full one.
+    const digest = '😀'.repeat(16_000)
+    const blocks = digestBlocks(digest)
+    expect(blocks.length).toBeGreaterThan(3)
+    const chunks: string[] = []
+    for (const [i, block] of blocks.entries()) {
+      const page = pageFrom(TITLE, blocks, i + 1)
+      expect(page).toMatchObject({ first: i + 1, last: i + 1 })
+      expect(page?.text.endsWith(block)).toBe(true)
+      expect(bytes(page?.text ?? '')).toBeLessThanOrEqual(PAGE_BYTES)
+      const chunk = block.slice(`[${i + 1}] `.length, -2)
+      expect(Array.from(chunk).every(char => char === '😀')).toBe(true)
+      chunks.push(chunk)
+    }
+    expect(chunks.join('')).toBe(digest)
+  })
+
+  test('a full chunk fills its page to within the 200 bytes kept for framing', () => {
+    const blocks = digestBlocks('😀'.repeat(16_000))
+    for (let n = 1; n < blocks.length; n++) expect(PAGE_BYTES - bytes(pageFrom(TITLE, blocks, n)?.text ?? '')).toBeLessThan(200)
   })
 })

@@ -743,6 +743,22 @@ describe('auditor', () => {
     expect(REVIEWER_PROMPT).toContain('After a compaction during a review, resume each list of the entries tool, `record` or `live`, from the `from` your summary names for it in that review; do not read again the pages before it.')
   })
 
+  test('the reviewer is told to fetch one page per call and read it before it asks for the next', () => {
+    expect(REVIEWER_PROMPT).toContain('Fetch pages until none remain, one page per call: read each page before you ask for the next.')
+  })
+
+  test('the reviewer is told never to fetch the record and the live entries in parallel', () => {
+    expect(REVIEWER_PROMPT).toContain('Never fetch `record` and `live` in parallel.')
+  })
+
+  test('the reviewer is told to read the live entries only for the disk check, starting from their newest page', () => {
+    expect(REVIEWER_PROMPT).toContain('Read `live` only for the disk check below, starting from its newest page.')
+  })
+
+  test('the reviewer reading the live entries from near their end follows each next page to the last entry before it goes back', () => {
+    expect(REVIEWER_PROMPT).toContain('ask for a `from` a little below that number, follow each next page its header names to the last entry, and go back only if the write is not on those pages.')
+  })
+
   test('the reviewer speaks only to change course or to catch a bug, and never sends a withdrawal, a confirmation or a reason for silence', () => {
     expect(REVIEWER_PROMPT).toContain('send one only when the worker needs to change course, or when staying silent would leave a bug in the code unnoticed')
     expect(REVIEWER_PROMPT).toContain('Never send a note to withdraw or concede an earlier finding')
@@ -3333,10 +3349,10 @@ describe('the entries tool', () => {
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(1, 'USER: fix'))
   })
 
-  // 'é' is two bytes in UTF-8: a 20,000-character entry is 40,000 bytes, so two of them overflow a 50,000-byte page, though their 40,000 characters would fit one.
+  // 'é' is two bytes in UTF-8: a 7,000-character entry is 14,000 bytes, so two of them overflow a 16,000-byte page, though their 14,000 characters would fit one.
   test('a record past one page splits by bytes: every entry in exactly one page, each page names the next, and the last names none', ON, async ($, on) => {
     engine(on)
-    const TEXT = 'é'.repeat(20000)
+    const TEXT = 'é'.repeat(7000)
     await $.prompt.submit(COMPOSER(TEXT))
     await $.prompt.submit(COMPOSER(TEXT))
     await $.classic.Stop(stop)
@@ -3345,22 +3361,22 @@ describe('the entries tool', () => {
       `Record of auditor review 1: entries 1-1 of 2\nnext page: from=2\n\n[1] USER: ${TEXT}\n\n`,
       `Record of auditor review 1: entries 2-2 of 2\n\n[2] USER: ${TEXT}\n\n`,
     ])
-    expect(pages.every(page => bytes(page) <= 50000)).toBe(true)
+    expect(pages.every(page => bytes(page) <= 16000)).toBe(true)
   })
 
   test('an entry over a page alone is clipped to fit a page and marked, with nothing after it', ON, async ($, on) => {
     engine(on)
-    await $.prompt.submit(COMPOSER('é'.repeat(30000)))
+    await $.prompt.submit(COMPOSER('é'.repeat(10000)))
     await $.classic.Stop(stop)
     const pages = await everyPage($, 'record', 1)
     expect(pages.length).toBe(1)
-    expect(bytes(pages[0] ?? '')).toBeLessThanOrEqual(50000)
+    expect(bytes(pages[0] ?? '')).toBeLessThanOrEqual(16000)
     expect(pages[0]).toMatch(/ …\+\d+ characters\n\n$/)
   })
 
   test('twelve one-entry pages are walked in order, each numbered truly, and the walk ends', ON, async ($, on) => {
     engine(on)
-    for (let i = 0; i < 12; i++) await $.prompt.submit(COMPOSER('é'.repeat(20000) + i))
+    for (let i = 0; i < 12; i++) await $.prompt.submit(COMPOSER('é'.repeat(7000) + i))
     await $.classic.Stop(stop)
     const pages = await everyPage($, 'record', 12)
     expect(pages.map(p => Number(/entries (\d+)-/.exec(p)?.[1]))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
@@ -3375,6 +3391,15 @@ describe('the entries tool', () => {
     expect(await entriesOf($, { which: 'live' })).toBe(NONE_SINCE(1))
     expect(await entriesOf($, { which: 'both' } as any)).toBe('which must be record or live')
     expect(await entriesOf($, { which: ['record'] } as any)).toBe('which must be record or live')
+  })
+
+  test('a from past the last live entry answers with how many entries there are, which is how the reviewer finds the newest page', ON, async ($, on) => {
+    engine(on)
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.classic.Stop(stop)
+    await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
+    await step($, 'more')
+    expect(await entriesOf($, { which: 'live', from: 1000000 })).toBe('Live entries recorded after auditor review 1 was dispatched has 2 entries; there are none from entry 1000000 on.')
   })
 
   test('a call with no agent id, or from an agent that is not a reviewer, is refused with the reason', ON, async ($, on) => {
@@ -3628,16 +3653,41 @@ describe('the transcript tool', () => {
     expect(await answer($, { line: 3 })).toBe(DIGEST_USER)
   })
 
+  // Every page of a line's whole digest, in order, each asked for from the `from` the page before it names. Bounded: a next page that does not advance fails here instead of hanging.
+  const digestPages = async ($: any, line: number): Promise<string[]> => {
+    const pages: string[] = []
+    for (let from = 1; from > 0; ) {
+      expect(pages.length).toBeLessThan(30)
+      const page: string = await answer($, { line, full: true, from })
+      pages.push(page)
+      const next = /next page: from=(\d+)/.exec(page)
+      from = next === null ? 0 : Number(next[1])
+    }
+    return pages
+  }
+
   test('a line with full returns the whole digest in pages within the page limit, each page naming the next', ON, async ($, on) => {
     const BIG = JSON.stringify({ type: 'user', message: { role: 'user', content: 'é'.repeat(25000) } })
     engine(on, { run: { stdout: `${BIG}\n` } })
     await reviewed($)
-    const first: string = await answer($, { line: 7, full: true })
-    expect(first.startsWith('Line 7 of the session transcript: entries 1-2 of 3\nnext page: from=3\n\n')).toBe(true)
-    const second: string = await answer($, { line: 7, full: true, from: 3 })
-    expect(second.startsWith('Line 7 of the session transcript: entries 3-3 of 3\n\n')).toBe(true)
-    expect(bytes(first) <= 50000 && bytes(second) <= 50000).toBe(true)
-    expect(first.split('é').length - 1 + (second.split('é').length - 1)).toBe(25000)
+    const pages = await digestPages($, 7)
+    expect(pages.length).toBeGreaterThan(1)
+    expect(pages[0]?.startsWith('Line 7 of the session transcript: entries 1-')).toBe(true)
+    expect(pages.every(page => bytes(page) <= 16000)).toBe(true)
+    expect(pages.join('').split('é').length - 1).toBe(25000)
+  })
+
+  test('a line whose digest is four-byte characters is paged under the widest title with no chunk of it clipped', ON, async ($, on) => {
+    const BIG = JSON.stringify({ type: 'user', message: { role: 'user', content: '😀'.repeat(25000) } })
+    engine(on, { run: { stdout: `${BIG}\n` } })
+    await reviewed($)
+    const pages = await digestPages($, 999999999999)
+    expect(pages.length).toBeGreaterThan(5)
+    for (const page of pages) {
+      expect(bytes(page)).toBeLessThanOrEqual(16000)
+      expect(page).not.toMatch(/ …\+\d+ characters/)
+    }
+    expect(pages.join('').split('😀').length - 1).toBe(25000)
   })
 
   test('a line past the end of the transcript is refused as empty or past its end', ON, async ($, on) => {
@@ -5062,21 +5112,21 @@ describe('reviewer rotation', () => {
     await turnEnded($, 'ag1', answer)
   }
 
-  test('a reviewer whose last request held over 80,000 tokens of context is retired when its review settles, and the next dispatch spawns a new reviewer rather than sending to it', ON, async ($, on) => {
+  test('a reviewer whose last request held over 45,000 tokens of context is retired when its review settles, and the next dispatch spawns a new reviewer rather than sending to it', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    // Input, cache-read and cache-write tokens make the context: 80,001 here.
-    await requestWith($, { ...USAGE, input_tokens: 10_000, cache_read_input_tokens: 60_000, cache_creation_input_tokens: 10_001 })
+    // Input, cache-read and cache-write tokens make the context: 45,001 here.
+    await requestWith($, { ...USAGE, input_tokens: 10_000, cache_read_input_tokens: 30_000, cache_creation_input_tokens: 5_001 })
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.spawns.map(typeOf)).toEqual(['auditor:reviewer', 'auditor:reviewer'])
     expect(seen.sends.length).toBe(0)
   })
 
-  test('a reviewer past 80,000 tokens is retired in the same state write that closes its review, and the next dispatch spawns', ON, async ($, on) => {
+  test('a reviewer past 45,000 tokens is retired in the same state write that closes its review, and the next dispatch spawns', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     // The first write that finds no open review is the one that closes it: its reviewer and context are gone with it.
     const closing = seen.conversations.find((c, i) => i > 0 && seen.conversations[i - 1].review !== undefined && c.review === undefined)
@@ -5090,10 +5140,10 @@ describe('reviewer rotation', () => {
     expect(seen.sends.length).toBe(0)
   })
 
-  test('a reviewer at exactly 80,000 tokens of context is kept: the next dispatch sends to it, and output tokens are not in its context', ON, async ($, on) => {
+  test('a reviewer at exactly 45,000 tokens of context is kept: the next dispatch sends to it, and output tokens are not in its context', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, { ...USAGE, input_tokens: 10_000, cache_read_input_tokens: 60_000, cache_creation_input_tokens: 10_000, output_tokens: 50_000 })
+    await requestWith($, { ...USAGE, input_tokens: 10_000, cache_read_input_tokens: 30_000, cache_creation_input_tokens: 5_000, output_tokens: 50_000 })
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
@@ -5120,7 +5170,7 @@ describe('reviewer rotation', () => {
   test('a reviewer that replaces a retired one, with no notes delivered, is briefed with no memory heading', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.spawns[1].prompt.split('\n')[0]).toBe(FINISHED)
@@ -5129,7 +5179,7 @@ describe('reviewer rotation', () => {
   test('a fresh reviewer is briefed with every entry of the memory, under its heading, each with its review number and text', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await reviewCycle($, 'first', 'a.ts:1 idle.')
-    await reviewCycle($, 'second', 'a.ts:2 idle.', contextOf(80_001))
+    await reviewCycle($, 'second', 'a.ts:2 idle.', contextOf(45_001))
     // The third prompt carries the second note, so both notes are in the memory before the fresh reviewer's brief is written.
     await $.prompt.submit(COMPOSER('third'))
     await $.classic.Stop(stop)
@@ -5156,7 +5206,7 @@ describe('reviewer rotation', () => {
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await mainTurnEnd($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     expect(await $.session.send({ ...SEND(1, ''), text: `${FRAMED(1, '')}\n${FRAMED(1, 'a.ts:1 idle.')}` })).toEqual({ isDelivered: true })
     await $.turn.complete(TURN_END('ag1', 'Sent.'))
     await $.prompt.submit(COMPOSER('second'))
@@ -5185,7 +5235,7 @@ describe('reviewer rotation', () => {
   test('after rotation the retired reviewer\'s entries call is refused, and the new reviewer is served the record its review was dispatched with', ON, async ($, on) => {
     engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(await $.tool.call({ tool: ENTRIES, agentId: 'ag1', which: 'record' })).toMatchObject({ deny: REFUSED })
@@ -5198,7 +5248,7 @@ describe('reviewer rotation', () => {
     const held = heldSpawn(2)
     const seen = engine(on, { spawnHold: held.hold, reviewerIds: ['ag1', 'ag2'], agents: [{ id: 'ag1', name: 'auditor-reviewer-2', type: 'auditor:reviewer', spawnedBy: 'auditor' }, { id: 'ag2', name: 'auditor-reviewer-2', type: 'auditor:reviewer', spawnedBy: 'auditor' }] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     const second = workerTurn($, 'Second.')
     await held.reached
@@ -5218,7 +5268,7 @@ describe('reviewer rotation', () => {
     const first = workerTurn($)
     await held.reached
     expect(await entriesOf($, { which: 'record' }, 'ag1')).toBe(RECORD_OF(1, 'ASSISTANT: working'))
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(seen.conversation.reviewer).toBeUndefined()
     held.land()
@@ -5230,7 +5280,7 @@ describe('reviewer rotation', () => {
   test('a retired reviewer\'s verified end-of-run notice is still consumed', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     const late = { text: END_NOTICE('auditor-reviewer'), origin: { kind: 'peer' as const, teammate: 'auditor-reviewer', isVerified: true } }
@@ -5241,7 +5291,7 @@ describe('reviewer rotation', () => {
   test('a reviewer retired when its review settles with a note is stopped once, by its agent id', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, NOTE(), 'ag1')
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
   })
@@ -5249,7 +5299,7 @@ describe('reviewer rotation', () => {
   test('a reviewer retired when its review settles with no note is stopped once, by its agent id', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
   })
@@ -5257,13 +5307,13 @@ describe('reviewer rotation', () => {
   test('a reviewer retired when its turn ends with no answer is stopped once, by its agent id', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await turnFailed($, 'ag1')
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
   })
 
   test('a reviewer retired by a failed dispatch is stopped once, by its agent id', ON, async ($, on) => {
-    const seen = engine(on, { sendThrows: 'ag1', stateSeed: { reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerContext: 80_001 } })
+    const seen = engine(on, { sendThrows: 'ag1', stateSeed: { reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerContext: 45_001 } })
     await workerTurn($)
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
   })
@@ -5271,7 +5321,7 @@ describe('reviewer rotation', () => {
   test('a reviewer at or under the threshold is not stopped when its review settles', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_000))
+    await requestWith($, contextOf(45_000))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(seen.stops).toEqual([])
   })
@@ -5279,7 +5329,7 @@ describe('reviewer rotation', () => {
   test('a stop the engine refuses is logged, and the next dispatch still spawns the fresh reviewer', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], stopRefuses: 'no such task' })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.spawns.length).toBe(2)
@@ -5289,7 +5339,7 @@ describe('reviewer rotation', () => {
   test('a stop that returns an error is logged, and the next dispatch still spawns the fresh reviewer', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], tools: { TaskStop: { text: 'no such task', isError: true } } })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.spawns.length).toBe(2)
@@ -5299,7 +5349,7 @@ describe('reviewer rotation', () => {
   test('a stop that throws is logged, and the next dispatch still spawns the fresh reviewer', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], toolThrows: 'TaskStop' })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.spawns.length).toBe(2)
@@ -5313,7 +5363,7 @@ describe('reviewer rotation', () => {
     // A worker entry after the dispatch gives the settle's own dispatch a record to brief.
     await $.tool.call({ tool: 'Read', file_path: 'a.ts' } as any)
     await mainTurnEnd($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(seen.spawns.length).toBe(2)
     expect(seen.stops).toEqual([{ task_id: 'ag1', spawns: 2 }])
@@ -5326,7 +5376,7 @@ describe('reviewer rotation', () => {
 
   test('the stop reaches no worker record and starts no worker turn', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
-    await reviewCycle($, 'first', 'Nothing to note.', contextOf(80_001))
+    await reviewCycle($, 'first', 'Nothing to note.', contextOf(45_001))
     expect(seen.stops.length).toBe(1)
     expect(JSON.stringify(seen.conversations)).not.toContain('TaskStop')
     // Only the user's own prompt is submitted: the stop starts no worker turn.
@@ -5336,7 +5386,7 @@ describe('reviewer rotation', () => {
   test('a fresh reviewer whose agent id equals a retired one\'s gets the reviewer\'s tools and its reviews', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag1'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.spawns.length).toBe(2)
@@ -5351,7 +5401,7 @@ describe('reviewer rotation', () => {
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'Read', file_path: 'a.ts' } as any)
     await mainTurnEnd($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(seen.spawns.length).toBe(2)
     expect(seen.stops).toEqual([])
@@ -5362,7 +5412,7 @@ describe('reviewer rotation', () => {
     const answer = gate()
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], toolHolds: { tool: 'TaskStop', untils: [answer.until] } })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.spawns.length).toBe(2)
@@ -5377,7 +5427,7 @@ describe('reviewer rotation', () => {
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'Read', file_path: 'a.ts' } as any)
     await mainTurnEnd($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(JSON.stringify(seen.logs)).toContain('review settlement failed')
     expect(seen.stops).toEqual([{ task_id: 'ag1', spawns: 1 }])
@@ -5388,7 +5438,7 @@ describe('reviewer rotation', () => {
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'Read', file_path: 'a.ts' } as any)
     await mainTurnEnd($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(seen.spawns.length).toBe(2)
     expect(seen.stops).toEqual([])
@@ -5438,7 +5488,7 @@ describe('a reviewer stop is checked against the agent list and retried once', (
   // A rotation: the reviewer's context passes the threshold, its review settles, and the settle stops it.
   const rotated = async ($: any): Promise<void> => {
     await workerTurn($)
-    STEP_USAGE = { ...USAGE, input_tokens: 80_001 }
+    STEP_USAGE = { ...USAGE, input_tokens: 45_001 }
     try {
       await step($, '', 'ag1')
     } finally {
@@ -5825,12 +5875,12 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
   const KEEPS = 'You are the auditor reviewer. Keep: every instruction, rule and preference of the user you have found, with where it was given. Drop: the details of reviews that found nothing to note.'
   const CARRY = 'Carry the findings you have so far in this review, with their evidence, in the summary.'
   const block = (n: number, body: string) => `[${n}] ${body}\n\n`
-  // Review 11 as the reviewer meets it: a record of 150 entries of 690 characters, of which a page holds 71, then 71 more, then the last 8, and three live entries.
+  // Review 11 as the reviewer meets it: a record of 150 entries of 216 characters, of which a page holds 71, then 71 more, then the last 8, and three live entries.
   const REVIEW_11 = {
     dispatches: 11,
     reviewer: { id: 'ag1', model: 'm' },
     reviewerIds: ['ag1'],
-    review: { number: 11, record: Array.from({ length: 150 }, (_, i) => block(i + 1, 'x'.repeat(690))), dispatchedAt: 1, nothingWakes: false, briefTo: 'stored', briefedId: 'ag1' },
+    review: { number: 11, record: Array.from({ length: 150 }, (_, i) => block(i + 1, 'x'.repeat(216))), dispatchedAt: 1, nothingWakes: false, briefTo: 'stored', briefedId: 'ag1' },
     record: { blocks: [block(1, 'ASSISTANT: one'), block(2, 'ASSISTANT: two'), block(3, 'ASSISTANT: three')] },
   }
   // The `from` a page's header names for the page after it.
@@ -5956,7 +6006,7 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
 
   test('the place goes with its review: the review that settles leaves none, and the next review starts with none', ON, async ($, on) => {
     const seen = engine(on)
-    for (let i = 0; i < 3; i++) await $.prompt.submit(COMPOSER('é'.repeat(20000) + i))
+    for (let i = 0; i < 3; i++) await $.prompt.submit(COMPOSER('é'.repeat(7000) + i))
     await $.classic.Stop(stop)
     await entriesOf($, { which: 'record' })
     await entriesOf($, { which: 'record', from: 2 })
@@ -6353,7 +6403,7 @@ describe('the follow-up to a note written as the answer', () => {
   // The sends that reached the bottom of the chain to a reviewer, as their address and text.
   const sentTo = (seen: { sends: { to: string; text: string }[] }) => seen.sends.map(s => ({ to: s.to, text: s.text }))
   const ONE_FOLLOW_UP = [{ to: 'ag1', text: followUpText(1) }]
-  const pastRotation = { ...USAGE, input_tokens: 80_001 }
+  const pastRotation = { ...USAGE, input_tokens: 45_001 }
   const requestPast = async ($: any): Promise<void> => {
     STEP_USAGE = pastRotation
     try {
@@ -7892,7 +7942,7 @@ describe('the auditor\'s cost', () => {
   test('a late response of a reviewer retired before it landed adds to the tally and leaves the current reviewer\'s tracked context alone', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], spawn: undefined })
     await workerTurn($)
-    await request($, billed({ input_tokens: 80_001 }))
+    await request($, billed({ input_tokens: 45_001 }))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
     expect(seen.conversation.reviewer.id).toBe('ag2')
@@ -8516,14 +8566,14 @@ describe('the reason the last reviewer was let go', () => {
   test('a rotation at a settle notes rotation and stops the retired id', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(seen.conversation.lastLetGo).toBe('rotation')
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
   })
 
   test('a rotation by a failed dispatch notes rotation too', ON, async ($, on) => {
-    const seen = engine(on, { sendThrows: 'ag1', stateSeed: { reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerContext: 80_001 } })
+    const seen = engine(on, { sendThrows: 'ag1', stateSeed: { reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerContext: 45_001 } })
     await workerTurn($)
     expect(seen.conversation.lastLetGo).toBe('rotation')
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
@@ -8532,7 +8582,7 @@ describe('the reason the last reviewer was let go', () => {
   test('a reviewer under the rotation limit leaves no reason', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
-    await requestWith($, contextOf(80_000))
+    await requestWith($, contextOf(45_000))
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(seen.conversation.lastLetGo).toBeUndefined()
   })
@@ -8622,7 +8672,7 @@ describe('the reason the last reviewer was let go', () => {
   test('the reason reads the same after a /clear that lets no reviewer go', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    await requestWith($, contextOf(80_001))
+    await requestWith($, contextOf(45_001))
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(seen.conversation.lastLetGo).toBe('rotation')
     await cleared($, seen)
@@ -8635,7 +8685,7 @@ describe('the reason the last reviewer was let go', () => {
 describe('the fields of the review log that audit the brief', () => {
   const SHELL = { id: 'sh1', type: 'shell', status: 'running', description: 'npm test' }
   const requestPast = async ($: any): Promise<void> => {
-    STEP_USAGE = { ...USAGE, input_tokens: 80_001 }
+    STEP_USAGE = { ...USAGE, input_tokens: 45_001 }
     try {
       await step($, '', 'ag1')
     } finally {
@@ -8805,7 +8855,7 @@ describe('the reviewer turn ends that closed no review', () => {
   const NONE_COUNTED = { unmatched_former: 0, unmatched_let_go: 0 }
   // The reviewer ag1's request reports a context past the rotation limit, so the take of its review lets it go.
   const pastLimit = async ($: any): Promise<void> => {
-    STEP_USAGE = { ...USAGE, input_tokens: 80_001 }
+    STEP_USAGE = { ...USAGE, input_tokens: 45_001 }
     try {
       await step($, '', 'ag1')
     } finally {
@@ -9120,7 +9170,7 @@ describe('the reviewer a review\'s brief reached', () => {
   test('a spawn that replaced a reviewer let go for a rotation is the reviewer the next review logs, not the one let go', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await workerTurn($)
-    STEP_USAGE = { ...USAGE, input_tokens: 80_001 }
+    STEP_USAGE = { ...USAGE, input_tokens: 45_001 }
     try {
       await step($, '', 'ag1')
     } finally {
@@ -9418,7 +9468,7 @@ describe('a failed or incomplete review', () => {
   })
 
   test('whose reviewer is past the rotation limit is let go as a rotation, once', ON, async ($, on) => {
-    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], stateSeed: { reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerContext: 80_001 } })
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], stateSeed: { reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerContext: 45_001 } })
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await turnFailed($, 'ag1')
@@ -10373,7 +10423,7 @@ describe('an idle reviewer', () => {
     await mainTurnEnd($)
     await $.prompt.submit(COMPOSER('second'))
     await $.classic.Stop(stop)
-    await requestWith($, { ...USAGE, input_tokens: 80_001 })
+    await requestWith($, { ...USAGE, input_tokens: 45_001 })
     await turnEnded($, 'ag1', 'Nothing to note.')
     await drained()
     expect(stopped(seen)).toEqual(['ag1'])
@@ -10514,7 +10564,7 @@ describe('an idle reviewer the state does not store is swept', () => {
   test('a reviewer the rotation stops is not stopped a second time by the settle\'s own sweep', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], agents: [entry('ag1')] })
     await workerTurn($)
-    STEP_USAGE = { ...USAGE, input_tokens: 80_001 }
+    STEP_USAGE = { ...USAGE, input_tokens: 45_001 }
     try {
       await step($, '', 'ag1')
     } finally {

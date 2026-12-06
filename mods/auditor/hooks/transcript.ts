@@ -1,5 +1,5 @@
 // The reviewers' lookup into the session transcript: pure parts only, the host commands run in register.ts.
-import { entryBlock } from './record'
+import { PAGE_BYTES, entryBlock } from './record'
 
 // The longest search term, in characters: it is one argument of a host command, and a longer one is not a detail to look up.
 export const SEARCH_TERM_CHARS = 200
@@ -10,8 +10,10 @@ const LEAD_CHARS = 100
 const TAIL_CHARS = 100
 // The characters of a line's digest a bounded read keeps: enough for a typical reply or tool result, small for the reviewer's context.
 export const DIGEST_CHARS = 2000
-// Page entries are runs of this many characters: at most 4 UTF-8 bytes each, so 10,000 fit a 50,000-byte page with the entry's header.
-const CHUNK_CHARS = 10_000
+// The bytes a page keeps for what is not the chunk: its header, which names a line number of up to 12 digits, and the chunk's entry number and blank line, entry numbers being up to 8 digits.
+const FRAMING_BYTES = 200
+// Page entries are runs of this many characters: the most that fit one page whole at 4 UTF-8 bytes each beside that framing, so no chunk of a digest is clipped.
+const CHUNK_CHARS = Math.floor((PAGE_BYTES - FRAMING_BYTES) / 4)
 
 // Prints each matching user or assistant line's number, the characters cut before and after its window and the window as a JSON string, then the count of matching lines in all. A line matches on the text digestOf reads from it, labels and tool calls included and metadata left out. The helpers mirror digestOf's pieces in this file; JSON::PP keeps no key order, so tool inputs are sorted here, as canonicalJson sorts them.
 const SEARCH_SCRIPT = `use strict; use warnings;
