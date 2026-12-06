@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { PauseRecord } from './history'
 import type { Run } from './countdown'
-import { adviceLine as adviceLineRaw, adviceOf as adviceOfRaw, bestSetupOf, newSessionClause, pricedOf, ratesOfView, ttlLine as ttlLineRaw, ttlLineOf as ttlLineOfRaw, type Inputs } from './advice'
+import { adviceLine as adviceLineRaw, adviceOf as adviceOfRaw, bestSetupOf, compareOnOff, newSessionClause, pricedCount, pricedOf, ratesOfView, ttlLine as ttlLineRaw, ttlLineOf as ttlLineOfRaw, type Comparison, type Inputs } from './advice'
 import { pieces } from './fixture'
+import { pausesCost, ttlAdviceOf } from './learn'
 import { parseRequest } from './command'
 import { PRICES } from './prices'
 import { plainOf, SPAN_SPACE, wrapLine, type Line } from './sections'
@@ -183,6 +184,173 @@ describe('bestSetupOf: the cheapest of the four setups, against the current one'
 
   test('no price for the model gives no result', () => {
     expect(bestSetupOf(inputs({ rates: { read: 0, write5m: 0, write1h: 0 }, history: pauses(10, 30 * MIN) }))).toBeNull()
+  })
+})
+
+describe('compareOnOff: keepalive on against off at one TTL, run and set of pauses, under the best-setup block\'s bar', () => {
+  const RUN = { leadMs: 15 * S, pinned: null as number | null }
+  // Ten ten-minute pauses with a million tokens written each: at 5 m, keepalive on costs $5.04 a pause and off $5.48.
+  const TEN = pauses(10, 10 * MIN, 1000000)
+  const numbers = (c: Comparison) => {
+    if (c.kind !== 'priced') throw new Error(`no numbers: ${c.kind}`)
+    return c
+  }
+  const apart = (a: number, b: number) => Math.abs(a - b)
+  // The advice's own pricing of the pauses, which these rates and this TTL can always give.
+  const costed = (...args: Parameters<typeof pausesCost>): number => pausesCost(...args)!
+  // The advice's bar applied to a pair: the saving over the state switched from is at least a cent and at least a twentieth of what that state cost.
+  const clears = (savedUsd: number, fromUsd: number) => savedUsd >= 0.01 && savedUsd >= 0.05 * fromUsd
+
+  test('its costs for on and off are the advice\'s costs for those two setups, at the current TTL and at the other one', () => {
+    // Thirty-minute pauses: on at 5 m fires six pings a pause ($0.12) where off pays a rewrite ($0.48); the 1 h cache holds each pause with nothing sent.
+    const history = pauses(10, 30 * MIN)
+    const now = numbers(compareOnOff(inputs({ history }), '5m', RUN))
+    const other = numbers(compareOnOff(inputs({ history }), '1h', RUN))
+    for (const [c, ttl] of [[now, '5m'], [other, '1h']] as const) {
+      expect(apart(c.onUsd, costed(history, history, ttl, OPUS, RUN.leadMs, null, { on: true, pinned: null }))).toBeLessThan(1e-9)
+      expect(apart(c.offUsd, costed(history, history, ttl, OPUS, RUN.leadMs, null, { on: false, pinned: null }))).toBeLessThan(1e-9)
+    }
+    expect([now.onUsd, now.offUsd, other.onUsd, other.offUsd].map((usd) => Math.round(usd * 1e6) / 1e6)).toEqual([1.2, 4.8, 0, 0])
+    // The TTL block states the same two on-costs as its saving: a 5 m session with keepalive on against a new 1 h one started on.
+    const block = ttlAdviceOf(history, OPUS, RUN.leadMs, null, '5m', { on: true, pinned: null }, { on: true, ...RUN })
+    expect(block).toMatchObject({ better: '1h', of: 10 })
+    expect(apart(block!.savedUsd, now.onUsd - other.onUsd)).toBeLessThan(1e-9)
+  })
+
+  test('the best-setup block states the same saving of on over off where on is its current and cheapest setup', () => {
+    const block = bestSetupOf(inputs({ history: TEN }))
+    const c = numbers(compareOnOff(inputs({ history: TEN }), '5m', RUN))
+    expect(block).toMatchObject({ kind: 'best', setup: { ttl: '5m', keepalive: true }, of: 10, source: 'recent' })
+    expect(block?.kind === 'best' && apart(block.savedUsd, c.offUsd - c.onUsd)).toBeLessThan(1e-9)
+    expect(c).toMatchObject({ favours: 'on', of: 10, source: 'recent' })
+  })
+
+  test('a run other than the session\'s is priced at its own lead and pin, since the TTL and the run are inputs', () => {
+    const history = pauses(10, 150 * MIN)
+    const run = { leadMs: 60 * S, pinned: 2 }
+    const c = numbers(compareOnOff(inputs({ history, leadMs: 15 * S, pinned: null }), '1h', run))
+    expect(apart(c.onUsd, costed(history, history, '1h', OPUS, run.leadMs, null, { on: true, pinned: 2 }))).toBeLessThan(1e-9)
+    // A 60 s lead pinned at two refreshes holds a 150-minute pause on 1 h for two reads ($0.04) where off pays the $0.78 rewrite.
+    expect([c.onUsd, c.offUsd].map((usd) => Math.round(usd * 1e6) / 1e6)).toEqual([0.4, 7.8])
+    expect(c.favours).toBe('on')
+  })
+
+  test('on is favoured when it saves at least a cent and a twentieth of what off cost, and the saving is its costs\' difference', () => {
+    const c = numbers(compareOnOff(inputs({ history: TEN }), '5m', RUN))
+    expect(c.favours).toBe('on')
+    expect(apart(c.offUsd - c.onUsd, 4.4)).toBeLessThan(1e-9)
+  })
+
+  test('off is favoured when it saves at least a cent and a twentieth of what on cost: a pinned run that cannot hold the pauses pays its pings for nothing', () => {
+    // 150-minute pauses with no growth and three pings pinned: on pays $0.06 of pings and the $0.48 rewrite a pause, off the rewrite alone.
+    const c = numbers(compareOnOff(inputs({ history: pauses(10, 150 * MIN) }), '5m', { leadMs: 15 * S, pinned: 3 }))
+    expect(c.favours).toBe('off')
+    expect(apart(c.onUsd - c.offUsd, 0.6)).toBeLessThan(1e-9)
+  })
+
+  test('neither is favoured under a cent, under a twentieth of the state switched from, or at the same cost, in either direction', () => {
+    // The same pauses priced at a thousandth of the rates: on saves $0.0044, under a cent.
+    const scaled = { read: OPUS.read / 1000, write5m: OPUS.write5m / 1000, write1h: OPUS.write1h / 1000 }
+    expect(numbers(compareOnOff(inputs({ rates: scaled, history: TEN }), '5m', RUN)).favours).toBeNull()
+    // Two million tokens written a pause: on saves the same $4.40 over $104.80, which is 4.2 %, under a twentieth.
+    const grown = numbers(compareOnOff(inputs({ history: pauses(10, 10 * MIN, 2000000) }), '5m', RUN))
+    expect(apart(grown.offUsd - grown.onUsd, 4.4)).toBeLessThan(1e-9)
+    expect(grown.favours).toBeNull()
+    // The other direction: off saves $0.60 over $105.40 of keepalive on's pings and rewrites, under a twentieth.
+    const wasted = numbers(compareOnOff(inputs({ history: pauses(10, 150 * MIN, 2000000) }), '5m', { leadMs: 15 * S, pinned: 3 }))
+    expect(apart(wasted.onUsd - wasted.offUsd, 0.6)).toBeLessThan(1e-9)
+    expect(wasted.favours).toBeNull()
+    // Two-minute pauses cost the same either way: a tie favours neither, off included.
+    const tie = numbers(compareOnOff(inputs({ history: pauses(10, 2 * MIN) }), '5m', RUN))
+    expect(tie).toMatchObject({ onUsd: 0, offUsd: 0, favours: null })
+  })
+
+  test('a twentieth is of the state switched from, not of the cheaper one: a saving between a twentieth of the dearer and of the cheaper favours neither', () => {
+    // 1,704,000 tokens written a pause: off costs $90.00 over the ten and on $85.60. On saves $4.40, 4.9 % of off (under a twentieth) though 5.1 % of what on cost.
+    const onSide = numbers(compareOnOff(inputs({ history: pauses(10, 10 * MIN, 1704000) }), '5m', RUN))
+    expect([onSide.offUsd, onSide.onUsd].map((usd) => Math.round(usd * 1e6) / 1e6)).toEqual([90, 85.6])
+    expect(onSide.favours).toBeNull()
+    // 138,000 tokens written a pause, three pings pinned on 150-minute pauses: on costs $12.30 and off $11.70. Off saves $0.60, 4.9 % of on's cost, though 5.1 % of its own.
+    const offSide = numbers(compareOnOff(inputs({ history: pauses(10, 150 * MIN, 138000) }), '5m', { leadMs: 15 * S, pinned: 3 }))
+    expect([offSide.onUsd, offSide.offUsd].map((usd) => Math.round(usd * 1e6) / 1e6)).toEqual([12.3, 11.7])
+    expect(offSide.favours).toBeNull()
+  })
+
+  test('its bar is the best-setup block\'s: where that block names keepalive on at this TTL a change, on is favoured, and where it calls it too little, neither is', () => {
+    // Keepalive off on 5 m, ten-minute pauses with a million tokens written each: on saves $4.40 of $54.80, a change.
+    expect(bestSetupOf(inputs({ current: { ttl: '5m', keepalive: false }, history: TEN }))).toMatchObject({ kind: 'change', from: { ttl: '5m', keepalive: false }, to: { ttl: '5m', keepalive: true } })
+    expect(numbers(compareOnOff(inputs({ history: TEN }), '5m', RUN)).favours).toBe('on')
+    // With two million tokens written a pause the same $4.40 is under a twentieth of $104.80: the block calls it too little, and neither state is favoured here.
+    const heavy = pauses(10, 10 * MIN, 2000000)
+    expect(bestSetupOf(inputs({ current: { ttl: '5m', keepalive: false }, history: heavy }))).toMatchObject({ kind: 'best', near: { setup: { ttl: '5m', keepalive: true } } })
+    expect(numbers(compareOnOff(inputs({ history: heavy }), '5m', RUN)).favours).toBeNull()
+  })
+
+  test('over any pauses it favours exactly the state that clears the bar over the other, and never both', () => {
+    const scenarios: [string, ReturnType<typeof pauses>, '5m' | '1h', { leadMs: number; pinned: number | null }][] = [
+      ['ten-minute pauses with growth', TEN, '5m', RUN],
+      ['half-hour pauses', pauses(10, 30 * MIN), '5m', RUN],
+      ['half-hour pauses on 1 h', pauses(10, 30 * MIN), '1h', RUN],
+      ['two-minute pauses', pauses(10, 2 * MIN), '5m', RUN],
+      ['long pauses, three pings pinned', pauses(10, 150 * MIN), '5m', { leadMs: 15 * S, pinned: 3 }],
+      ['long pauses, three pings pinned, with growth', pauses(10, 150 * MIN, 2000000), '5m', { leadMs: 15 * S, pinned: 3 }],
+      ['long pauses, one ping pinned, on 1 h', pauses(10, 150 * MIN), '1h', { leadMs: 60 * S, pinned: 1 }],
+      ['a lead at the TTL, which sends nothing', pauses(10, 30 * MIN), '5m', { leadMs: 300 * S, pinned: null }],
+      ['mixed lengths', [...pauses(5, 3 * MIN, 500), ...pauses(5, 40 * MIN, 500)], '5m', { leadMs: 30 * S, pinned: 2 }],
+    ]
+    for (const [name, history, ttl, run] of scenarios) {
+      const c = numbers(compareOnOff(inputs({ history }), ttl, run))
+      const onWins = clears(c.offUsd - c.onUsd, c.offUsd)
+      const offWins = clears(c.onUsd - c.offUsd, c.onUsd)
+      expect([name, onWins && offWins]).toEqual([name, false])
+      expect([name, c.favours]).toEqual([name, onWins ? 'on' : offWins ? 'off' : null])
+    }
+  })
+
+  test('fewer than five priceable pauses give no numbers, and say how many there are: unpriced pauses do not count', () => {
+    const unpriced = { startMs: 9, pausedMs: MIN, hour: 10, weekday: 2, ratio: 24, ttlMs: 300 * S }
+    expect(compareOnOff(inputs({ history: [...pauses(4, 30 * MIN), unpriced] }), '5m', RUN)).toEqual({ kind: 'waiting', have: 4 })
+    expect(compareOnOff(inputs({ session: pauses(3, 30 * MIN), history: pauses(3, 30 * MIN) }), '5m', RUN)).toEqual({ kind: 'waiting', have: 3 })
+    expect(compareOnOff(inputs({}), '5m', RUN)).toEqual({ kind: 'waiting', have: 0 })
+    expect(compareOnOff(inputs({ history: pauses(5, 30 * MIN) }), '5m', RUN)).toMatchObject({ kind: 'priced', of: 5 })
+  })
+
+  test('no price above the read, at the TTL asked for, gives no numbers', () => {
+    const history = pauses(10, 30 * MIN)
+    expect(compareOnOff(inputs({ rates: { read: 0, write5m: 0, write1h: 0 }, history }), '5m', RUN)).toEqual({ kind: 'unpriced' })
+    // A 5 m write that costs no more than the read has no rewrite to price, though the 1 h one has.
+    const flat = { read: OPUS.read, write5m: OPUS.read, write1h: OPUS.write1h }
+    expect(compareOnOff(inputs({ rates: flat, history }), '5m', RUN)).toEqual({ kind: 'unpriced' })
+    expect(compareOnOff(inputs({ rates: flat, history }), '1h', RUN).kind).toBe('priced')
+  })
+
+  test('pricedCount is the most pauses either set can price, unpriced ones left out, and the figure a waiting comparison gives', () => {
+    const unpriced = { startMs: 9, pausedMs: MIN, hour: 10, weekday: 2, ratio: 24, ttlMs: 300 * S }
+    expect(pricedCount([], [])).toBe(0)
+    expect(pricedCount(pauses(2, MIN), [...pauses(4, MIN), unpriced])).toBe(4)
+    expect(pricedCount(pauses(3, MIN), pauses(1, MIN))).toBe(3)
+    expect(pricedCount(pauses(7, MIN), [])).toBe(7)
+    expect(compareOnOff(inputs({ session: pauses(3, MIN), history: [...pauses(1, MIN), unpriced] }), '5m', RUN)).toEqual({ kind: 'waiting', have: 3 })
+  })
+
+  test('it prices the pauses the best-setup block prices: this session\'s once five can be priced, else the 50 newest across sessions', () => {
+    const history = pauses(60, 30 * MIN)
+    const recent = numbers(compareOnOff(inputs({ history }), '5m', RUN))
+    expect(recent).toMatchObject({ of: 50, source: 'recent' })
+    expect(bestSetupOf(inputs({ history }))).toMatchObject({ of: 50, source: 'recent' })
+    const own = pauses(5, 30 * MIN)
+    const session = numbers(compareOnOff(inputs({ session: own, history }), '5m', RUN))
+    expect(session).toMatchObject({ of: 5, source: 'session' })
+    expect(bestSetupOf(inputs({ session: own, history }))).toMatchObject({ of: 5, source: 'session' })
+    // Four of this session's pauses are too few: the recent set stands until the fifth is recorded.
+    expect(compareOnOff(inputs({ session: own.slice(0, 4), history }), '5m', RUN)).toMatchObject({ of: 50, source: 'recent' })
+  })
+
+  test('the count keepalive on sends is learned from the whole history, whichever pauses are priced', () => {
+    const history = pauses(10, 30 * MIN)
+    const own = compareOnOff(inputs({ session: history, history }), '5m', RUN)
+    const recent = compareOnOff(inputs({ session: [], history }), '5m', RUN)
+    expect(own).toEqual({ ...recent, source: 'session' })
   })
 })
 

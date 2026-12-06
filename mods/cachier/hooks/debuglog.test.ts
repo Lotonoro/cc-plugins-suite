@@ -36,6 +36,7 @@ const TABLE = [
   'tally write',
   'judged write',
   'prompt pause',
+  'auto switch',
   'pause store',
   'night step',
   'press',
@@ -94,13 +95,13 @@ describe('a name\'s budget: 20 reports are written, the 21st is the muted line, 
     expect(mutedOf(logs)).toEqual([muted('cache read'), muted('cache read')])
   })
 
-  test('the code names exactly the writers of the table: each spent 21 times writes one muted line naming it, and the load writes 27 × 21 lines at most', () => {
+  test('the code names exactly the writers of the table: each spent 21 times writes one muted line naming it, and the load writes 28 × 21 lines at most', () => {
     const { $, logs } = world()
     const budget = faultBudget()
-    expect(TABLE).toHaveLength(27)
+    expect(TABLE).toHaveLength(28)
     for (const writer of WRITERS) for (let n = 1; n <= LINE_BUDGET + 5; n++) report($, budget, writer, fault(n))
     expect(mutedOf(logs).map((m) => m.writer).sort()).toEqual([...TABLE].sort())
-    expect(logs).toHaveLength(27 * (LINE_BUDGET + 1))
+    expect(logs).toHaveLength(28 * (LINE_BUDGET + 1))
   })
 })
 

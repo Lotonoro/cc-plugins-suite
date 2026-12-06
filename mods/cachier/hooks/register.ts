@@ -3,6 +3,11 @@ import type { ModelForkResult, ModelUsage } from 'claude-code'
 import type { CacheView, ColdMark, HintCost, HintState, Judged, KeepaliveState, PriceCue, RestFact, Spend, StatsState, TallyState, Unit } from '../types'
 import { cacheLineOf, expiredAt, expiryOf, labelled, pieOf, readingOf, rebuildDrawnOf, settleCold, touchedAt, type PieSpan } from './countdown'
 import {
+  autoLine,
+  autoNotice,
+  autoOff,
+  autoOn,
+  autoRow,
   coldBegun,
   coldLanded,
   costOf,
@@ -39,9 +44,11 @@ import {
   restartPause,
   step,
   stopFor,
+  takenOver,
   transcriptChanged,
   turnBegun,
   turnEnded,
+  underAuto,
   modeOf,
   keptCount,
   usageOf,
@@ -49,6 +56,7 @@ import {
   offerOf,
   OVERNIGHT_STOP,
   pressOfferOf,
+  type AutoReading,
   type Figure,
   type Mode,
   type Pair,
@@ -59,7 +67,7 @@ import { singleFlight } from './guard'
 import { footerLine, paneOf } from './hint'
 import { followDraw, isPaneOpen, lastRows, paneAlarm, PANE, pressSize, readPane, recordRows, recordSize, syncPane, togglePane } from './pane'
 import { appended, HISTORY_BOUND, keyOf, KEY_PREFIX, merged, recordOf, recordsOf, staleKeys, type PauseRecord } from './history'
-import { adviceOf, ratesOfView, ttlLineOf, type Inputs } from './advice'
+import { adviceOf, compareOnOff, pricedCount, ratesOfView, ttlLineOf, type Comparison, type Inputs } from './advice'
 import { learnedLine, learnedOf, ttlSwitchOf, type Learned } from './learn'
 import { compactionDueOf, overnightOf, overnightRowOf, restFactOf, restReadingOf, scanWanted, stepNoticeOf, windowNoticeOf, windowTextOf, type RestInputs, type RestReading } from './night'
 import { nightAction, nightClean, nightCompact, nightLearn, nightNotice, nightRead, nightScan, nightState, nightStepped, noticeOpen, type Compaction } from './nightstep'
@@ -170,6 +178,8 @@ let learnedMemo: Memo<Learned | null> | null = null
 let ttlLineMemo: Memo<Line[]> | null = null
 // The best-setup block's rows, memoised on the pauses and inputs it prices.
 let sentenceMemo: Memo<Line[]> | null = null
+// Auto's comparison, memoised on the pauses it prices and the inputs it reads.
+let autoMemo: Memo<Comparison> | null = null
 // This load's reset of the state an earlier load left, from session.start; unset until it starts.
 let restoring: Promise<string | null> | undefined
 const stampTimes = new Map<string, number | null>()
@@ -502,22 +512,29 @@ const editKeepalive = async ($: Dollar, change: (k: KeepaliveState) => Keepalive
 
 // A keepalive write from a hook. A failure is reported under the `keepalive write` budget, whoever asks, the status draw's recount included, and fails closed: no ping forks on a state the mod could
 // not write. It never reaches the engine. Only a turn's first step (`landsMain`), when its write lands, clears a failure an
-// earlier write left: that write closes the gap for the turn it starts. Returns whether the change is in place.
+// earlier write left: that write closes the gap for the turn it starts. Says whether the change landed (true), or declined with nothing to write (false), or failed (null).
+const hookEdit = async (
+  $: Dollar,
+  change: (k: KeepaliveState) => KeepaliveState | undefined,
+  landsMain = false,
+): Promise<boolean | null> => {
+  try {
+    const wrote = await editKeepalive($, change)
+    if (wrote && landsMain) gapBroken = false
+    return wrote
+  } catch (err) {
+    faultReport($, 'keepalive write', err)
+    gapBroken = true
+    return null
+  }
+}
+
+// A keepalive write from a hook, for a caller that only asks whether the change is in place: a change that declined is, and one that failed is not.
 const hookWrite = async (
   $: Dollar,
   change: (k: KeepaliveState) => KeepaliveState | undefined,
   landsMain = false,
-): Promise<boolean> => {
-  try {
-    const wrote = await editKeepalive($, change)
-    if (wrote && landsMain) gapBroken = false
-    return true
-  } catch (err) {
-    faultReport($, 'keepalive write', err)
-    gapBroken = true
-    return false
-  }
-}
+): Promise<boolean> => (await hookEdit($, change, landsMain)) !== null
 
 // The session's reset. Never throws: a failed write is reported under the `session` budget and fails closed.
 const resetKeepalive = async ($: Dollar): Promise<void> => {
@@ -534,7 +551,7 @@ const resetKeepalive = async ($: Dollar): Promise<void> => {
 
 // The shape of the values this code keeps in the session's state. Bump it with any change to a value's shape in
 // types/index.d.ts: a reload under a new shape resets what the old one wrote, and one under the same shape keeps it.
-export const STATE_SHAPE = 15
+export const STATE_SHAPE = 16
 
 // The cue's writes, one after another, so a read's `started` never lands over its own end; and the timer that clears a cue that has ended.
 let cueWrites: Promise<void> = Promise.resolve()
@@ -897,14 +914,15 @@ const pieSpanOf = (k: KeepaliveState, counted: CacheView, shown: CacheView, live
   return { spanMs: runSpanMs(leadMs, shown.ttlMs, count), beyondMs: runSpanMs(leadMs, shown.ttlMs, left + (flying ? 1 : 0)) - shown.ttlMs }
 }
 
-// Turns keepalive off, as `/cachier keepalive off` does.
+// Turns keepalive off, as `/cachier keepalive off` does. The pie's press and the command both make this toggle, and it takes a session auto governs for the user, in its own edit
+// (takenOver): auto's switches make their own, with keepalive.ts's transitions, and so do not take the session over.
 const turnOff = async ($: Dollar): Promise<string> => {
-  await editKeepalive($, off)
+  await editKeepalive($, (k) => takenOver(off(k)))
   return 'keepalive off'
 }
 
-// Turns keepalive on with a lead and a count: a state change only, which the pie's click and the command both make. Returns the figures
-// the run starts with, for the command's answer.
+// Turns keepalive on with a lead and a count: a state change only, which the pie's click and the command both make, and which takes a session auto governs for the user, as turnOff does.
+// Returns the figures the run starts with, for the command's answer.
 const turnOn = async ($: Dollar, leadMs: number, count: number | null) => {
   const nowMs = await $.clock.now()
   // The user's action ends the rest's held step: noted before the edit below, which clears any stop.
@@ -913,7 +931,7 @@ const turnOn = async ($: Dollar, leadMs: number, count: number | null) => {
   const live = (await $.state.get(TOUCH)).value ?? null
   const money = moneyOf(view)
   const runCount = countNow(count, view, money, leadMs, nowMs)
-  await editKeepalive($, (k) => enable(k, leadMs, count, runCount, view, live, nowMs))
+  await editKeepalive($, (k) => takenOver(enable(k, leadMs, count, runCount, view, live, nowMs)))
   await tallyWrite($, (t) => ({ ...t, raisedMs: null }))
   // The stop enable wrote, and whether the cache is warm, both worked out from the same figures.
   return { view, money, runCount, stop: enabledStop(view, leadMs, live, nowMs), warm: !expiredAt(view, live, nowMs) }
@@ -934,12 +952,23 @@ const startOn = async ($: Dollar) => {
   }
 }
 
+// A session that starts under auto: keepalive off as the reset left it, with auto in charge of switching it. A failure is reported under the `session` budget and leaves no one in charge,
+// which is the mode that costs nothing.
+const startAuto = async ($: Dollar) => {
+  try {
+    await editKeepalive($, underAuto)
+  } catch (err) {
+    faultReport($, 'session', err)
+  }
+}
+
 // Sets the mode new sessions start in through the plugin's own option, so /config shows the same value. The engine reloads
 // the plugin with it, and a reload keeps this session's state: the session's own mode is left as it is.
 const setDefault = async ($: Dollar, mode: Mode): Promise<string> => {
   const r = await $.config.set({ key: `${PLUGIN}.keepalive_default`, value: mode })
   if (r.deny !== undefined) return `keepalive default unchanged: ${r.deny}`
-  return `keepalive default: ${mode}. Sessions started from now on start with keepalive ${mode}; this one stays as it is.`
+  const starts = mode === 'auto' ? 'switch keepalive on or off themselves when your recorded pauses show a saving' : `start with keepalive ${mode}`
+  return `keepalive default: ${mode}. Sessions started from now on ${starts}; this one stays as it is.`
 }
 
 // The words a drawing shows, in order: its strings, the labels of its buttons and links, and the text a leaf holds in its props (a
@@ -1004,7 +1033,7 @@ const settingsOf = (raw: CacheView, run: { leadMs: number; count: number | null 
       source: pinned !== null ? null : kept !== null ? KEPT_COUNT : defaultRun?.cap == null ? null : 'keepalive_count cap',
       change: `${spanOf(`${KEEPALIVE_COMMAND} on <lead_s> <count>`)} or keepalive_count`,
     },
-    { name: 'start mode', value: defaultMode, source: 'keepalive_default', change: `${spanOf(`${KEEPALIVE_COMMAND} default on|off`)} (new sessions)` },
+    { name: 'start mode', value: defaultMode, source: 'keepalive_default', change: `${spanOf(`${KEEPALIVE_COMMAND} default on|off|auto`)} (new sessions)` },
     { name: 'unit', value: money.unit, source: 'cost_unit', change: unitSwitchOf(money.unit === 'dollars' ? 'tokens' : 'dollars') },
     { name: 'night stop', value: overnightOption, source: 'overnight', change: 'overnight' },
   ]
@@ -1056,6 +1085,7 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
       state: verdict.heading,
       tone: HEADING_TONE[verdict.heading],
       lines: [
+        autoRowNow(held, view, money) ?? '',
         ...(verdict.why === null ? [] : [verdict.why]),
         ...(pie.colour === null ? [] : [pie.colour]),
         ...(offer === null ? [] : offer.lines),
@@ -1093,8 +1123,8 @@ const cachierCommand = async ($: Dollar, args: string, origin: { kind: string })
       return enableText(view, request.leadMs, runCount, stop, money, { warm, rebuild: view.kind === 'known' ? rebuildSpendOf(view, money) : null })
     }
     case 'default':
-      // As with on, only the user's own command makes keepalive start on in later sessions.
-      if (request.mode === 'on' && !isUserPrompt(origin)) return `keepalive default stays: only the user's own ${KEEPALIVE_COMMAND} sets it on.`
+      // As with on, only the user's own command makes keepalive start on in later sessions, or switch itself on there, which spends the same money.
+      if (request.mode !== 'off' && !isUserPrompt(origin)) return `keepalive default stays: only the user's own ${KEEPALIVE_COMMAND} sets it ${request.mode === 'on' ? 'on' : 'to auto'}.`
       return setDefault($, request.mode)
   }
 }
@@ -1316,9 +1346,13 @@ const loadHistory = async ($: Dollar) => {
 // The history read in flight. A process's start runs both classic.SessionStart and session.start, and the second shares the first's read
 // instead of reading every key again. A failed read is reported here under the `pause store` budget, once, for both callers.
 let historyLoading: Promise<void> | null = null
+// Whether this load of the mod has finished its first history read, a failed one included: `historyLoading` is null before a read and after a failed one alike, so it cannot say. Auto
+// decides only once it is set, and a failed read is not tried again for it. Cleared in register(), so a reload waits for its own read.
+let historyLoaded = false
 const loadHistoryOnce = ($: Dollar): Promise<void> => {
   historyLoading ??= loadHistory($).catch((err: unknown) => faultReport($, 'pause store', err)).finally(() => {
     historyLoading = null
+    historyLoaded = true
   })
   return historyLoading
 }
@@ -1403,6 +1437,25 @@ const sentenceNow = (k: KeepaliveState, view: CacheView, money: Money): Line[] =
   return sentenceMemo.value
 }
 
+// What auto reads at a prompt and the Keepalive section words: keepalive on against off at the cache's TTL, at the run keepalive is on or a click would start, over the pauses the best-setup block
+// prices (compareOnOff). `unread` while the cache is not known or the options are not loaded, with how many pauses can be priced meanwhile; with no price for the model, `unpriced`. Memoised on the
+// pauses it prices and the inputs it reads, as the best-setup block is.
+const autoReadingNow = (k: KeepaliveState, view: CacheView, money: Money): AutoReading => {
+  if (view.kind !== 'known' || defaultRun === undefined) {
+    return { kind: 'unread', have: pricedCount(sessionPauses(), history), why: view.kind !== 'known' ? 'cache' : 'options' }
+  }
+  const inputs = adviceInputs(k, view, money)
+  if (inputs === null) return { kind: 'unpriced' }
+  const run = { leadMs: inputs.leadMs, pinned: inputs.pinned }
+  const key = [JSON.stringify(inputs.rates), inputs.cap, view.ttlLabel, run.leadMs, run.pinned].join('|')
+  autoMemo = memoised(autoMemo, [inputs.session, history], key, () => compareOnOff(inputs, view.ttlLabel, run))
+  return autoMemo.value
+}
+
+// The Keepalive section's auto row: none where no one governs, else what auto says of its state (autoRow).
+const autoRowNow = (k: KeepaliveState, view: CacheView, money: Money): Line | null =>
+  k.governor === 'none' ? null : autoRow(k.governor, k.config !== null, autoReadingNow(k, view, money))
+
 // The count a run sends: a pinned count as pinned, else the learned count, else break-even.
 const countNow = (count: number | null, view: CacheView, money: Money, leadMs: number, nowMs: number): number =>
   count ?? learnedNow(view, money, leadMs, nowMs)?.count ?? runCountOf(null, view, money, defaultRun?.cap ?? null)
@@ -1413,6 +1466,43 @@ const defaultsNow = (defaults: Defaults, view: CacheView, money: Money, nowMs: n
   ...defaults,
   count: learnedNow(view, money, defaults.leadMs, nowMs)?.count ?? null,
 })
+
+// Auto's decision at a user prompt, taken once the pause the prompt ends is recorded, and only once this load's first history read has finished: with auto in charge and the comparison clearing the
+// advice's bar for the state keepalive is not in, keepalive is switched to it. The switch is its own edit, made only while auto still governs and keepalive is still in the state the decision read
+// (autoOn, autoOff), so a toggle of the user's that lands first is kept and nothing is stated. A switch on is the run a click would start, armed for the pause the prompt began, and it clears the raised
+// lead as a click does. Every switch whose edit landed is stated: a notice to the user and one `cachier auto` debug line. Never throws: a failure of its reads or its comparison is reported under
+// `auto switch`, and one of the switch's write under `keepalive write` (hookEdit).
+const autoDecide = async ($: Dollar): Promise<void> => {
+  const defaults = defaultRun
+  if (!historyLoaded || defaults === undefined) return
+  try {
+    const k = (await $.state.get(KEEPALIVE)).value ?? INITIAL
+    if (k.governor !== 'auto') return
+    const view = await effectiveView($)
+    const money = moneyOf(view)
+    const reading = autoReadingNow(k, view, money)
+    if (reading.kind !== 'priced' || reading.favours === null) return
+    const to = reading.favours
+    if ((to === 'on') === (k.config !== null)) return
+    const nowMs = await $.clock.now()
+    let landed: boolean | null
+    if (to === 'on') {
+      const run = runOf(k, defaults)
+      const runCount = countNow(run.count, view, money, run.leadMs, nowMs)
+      landed = await hookEdit($, (cur) => autoOn(cur, run.leadMs, run.count, runCount))
+      // The lead a slow refresh raised belonged to the run before, as a click clears it.
+      if (landed === true) await tallyWrite($, (t) => ({ ...t, raisedMs: null }))
+    } else {
+      landed = await hookEdit($, autoOff)
+    }
+    if (landed !== true) return
+    const savedUsd = to === 'on' ? reading.offUsd - reading.onUsd : reading.onUsd - reading.offUsd
+    $.ui.log(autoNotice(to, savedUsd, reading.of, reading.source))
+    debugLine($, 'cachier auto', autoLine({ decidedMs: nowMs, to, savedUsd, of: reading.of, source: reading.source }))
+  } catch (err) {
+    faultReport($, 'auto switch', err)
+  }
+}
 
 // Folds the pause a prompt ended into the session's net, which the status answer shows (sessionBalanceLine). A failed write is only reported, under the `judged write` budget.
 const judgedWrite = async ($: Dollar, change: (j: Judged) => Judged) => {
@@ -1652,6 +1742,7 @@ export const register: Register = (on, options) => {
   overnightOption = overnightOf(options.overnight)
   paneTickFailed = false
   paneDrawFailed = false
+  historyLoaded = false
   inFlight = null
   const defaults = defaultsOf(options)
   defaultRun = defaults
@@ -1667,6 +1758,7 @@ export const register: Register = (on, options) => {
     if (e.source !== 'compact') {
       await resetKeepalive($)
       if (defaultMode === 'on') await startOn($)
+      else if (defaultMode === 'auto') await startAuto($)
       inBackground($, 'pause store', loadHistoryOnce($))
     }
     if (path !== undefined) inBackground($, 'transcript learn', sessionStarted($, path, e.source))
@@ -1817,6 +1909,7 @@ export const register: Register = (on, options) => {
           await tallyWrite($, (t) => restartPause(t, pauseEpoch))
           await judgedWrite($, (j) => judge(j, ended))
           if (started !== null) await historyWrite($, started, promptMs)
+          await autoDecide($)
         }
       }
       return result

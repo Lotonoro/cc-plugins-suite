@@ -23,7 +23,7 @@ export const WRITERS = [
   'keepalive tick',
   // A failed keepalive write, from any hook or from the status draw's recount.
   'keepalive write',
-  // The session's keepalive reset, a default-on start, and the session end's forgets.
+  // The session's keepalive reset, a default-on start, a default-auto start, and the session end's forgets.
   'session',
   // A ping's fork that threw, a ping's settle that threw, and the runner's rejection of a late reply's apply.
   'refresh',
@@ -40,6 +40,8 @@ export const WRITERS = [
   'judged write',
   // The prompt hook's judging of the pause it ends and of the pause it starts.
   'prompt pause',
+  // The reads and the comparison of the decision auto makes at a prompt, to switch keepalive on or off; a failed keepalive write in the switch reports under `keepalive write`.
+  'auto switch',
   // The pause history's reads, writes and deletes, the session's pause read, and the runner's rejection of them.
   'pause store',
   // Every report in nightstep.ts, and the runner's rejection of the night step's learn, action, read and step.

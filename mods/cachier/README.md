@@ -60,6 +60,25 @@ learned strategy does better on pauses it held out. It also prices all
 four setups against your recorded pauses and shows what to change when the
 savings make it worth switching.
 
+### Auto: keepalive that switches itself
+
+Set the plugin’s `keepalive_default` option to `auto`, or run
+`/cachier keepalive default auto`, and new sessions start with keepalive off,
+as Claude Code behaves without Cachier. At each prompt of yours, Cachier prices
+keepalive on against keepalive off over your recorded pauses at the cache
+lifetime you are on, and switches to the state that would have cost less. It
+switches only when the saving is at least a cent and at least a twentieth of
+what the state it leaves cost, the same bar the advice uses, and it says so
+each time with a notice that names the saving and the pauses behind it.
+
+Until the pauses can be priced, auto changes nothing. It needs a reading of the
+cache, a price for the model, and five pauses that can be priced; the Keepalive
+section of the pane says which it is waiting for. It never changes the cache
+lifetime, which stays your setting. The figures come from your own past pauses,
+so a switch is an expectation, not a guarantee. Click the pie, or run
+`/cachier keepalive on` or `/cachier keepalive off`, and auto stops switching
+for the rest of that session. The next session starts under auto again.
+
 ## Get started
 
 Run this at a Claude Code prompt.
@@ -82,7 +101,7 @@ from the repository root.
 - **Control refreshes.** Click the pie to toggle keepalive for this session. Run
   `/cachier keepalive on <lead_s> [count]` to choose how early to refresh and
   optionally pin a refresh count. Use `/cachier keepalive off` to stop it or
-  `/cachier keepalive default on|off` to set the default for future sessions.
+  `/cachier keepalive default on|off|auto` to set the default for future sessions.
   When a pause uses up its refresh budget, keepalive waits for your next prompt.
   If a refresh fails, keepalive stops, the status line says why, and your next
   prompt restarts it.
@@ -97,8 +116,9 @@ from the repository root.
   `tokens` in `/config` to choose the unit. Dollar estimates use API list
   prices or the rates you supply in `~/.claude/cachier/prices.json`. A model
   with no price shows in tokens.
-- **Daily rest.** When keepalive is on, Cachier learns your daily rest from your
-  pauses. During that rest, once a day, after 30 minutes with no prompt in any
+- **Daily rest.** Cachier learns your daily rest from your pauses, whether
+  keepalive is on or off. It acts on the rest only while keepalive is on:
+  during that rest, once a day, after 30 minutes with no prompt in any
   session, it stops refreshes until your next prompt. It also compacts a
   conversation of 60,000 tokens or more, as `/compact` does, and your next
   prompt doesn’t undo that. On a one-hour cache it stops only when that saves

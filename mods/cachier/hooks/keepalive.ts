@@ -2,7 +2,8 @@
 // and the reader's TTL and touch, the status line's and the footer line's words, how a ping's outcome is
 // judged, and the debug line of a ping. register.ts holds the state, writes it, and makes the fork; nothing here reads the engine.
 import type { ModelApiError, ModelForkResult, ModelUsage, PluginOptions } from 'claude-code'
-import type { CacheView, HintCost, KeepaliveState, RestFact, Spend, Tally, TallyState } from '../types'
+import type { CacheView, Governor, HintCost, KeepaliveState, RestFact, Spend, Tally, TallyState } from '../types'
+import { EPSILON_USD, PRICED_MIN, pausesOf, type Comparison, type OnOff, type Source } from './advice'
 import { expiredAt, expiryOf, labelled, type Tone } from './countdown'
 import { addSpend, cachedOf, dollars, figureOf, NO_KINDS, NO_SPEND, readOf, spendOf, uponOf, writtenOf, type Money } from './prices'
 import type { Line } from './sections'
@@ -23,7 +24,11 @@ export const INITIAL: KeepaliveState = {
   lastUsed: null,
   pauseEpoch: 0,
   runCount: 0,
+  governor: 'none',
 }
+
+// The values the governor takes: a stored one that is none of them is not one.
+const GOVERNORS: readonly Governor[] = ['none', 'auto', 'manual']
 
 // Whether a value has the keys given, each a number: the shape of the last ping's read and write.
 const numbers = (v: unknown, keys: string[]): boolean =>
@@ -46,8 +51,8 @@ const NULLABLE: Record<string, (v: unknown) => boolean> = {
 }
 
 // Keepalive's state as an earlier load of the module left it, which may be another version's shape: each field whose kind
-// matches the default's is kept, a nullable one when it is null or holds its shape, and the rest take the default. The
-// generation moves on, so a ping the earlier load sent changes nothing.
+// matches the default's is kept, a nullable one when it is null or holds its shape, and the rest take the default; the governor is kept only as one of its
+// three values, and a string that is none of them reads as none. The generation moves on, so a ping the earlier load sent changes nothing.
 export const restored = (held: unknown): KeepaliveState => {
   const k: Record<string, unknown> = { ...INITIAL }
   if (typeof held === 'object' && held !== null) {
@@ -58,10 +63,10 @@ export const restored = (held: unknown): KeepaliveState => {
     }
   }
   const kept = k as KeepaliveState
-  return { ...kept, generation: kept.generation + 1 }
+  return { ...kept, governor: GOVERNORS.includes(kept.governor) ? kept.governor : INITIAL.governor, generation: kept.generation + 1 }
 }
 
-// Keepalive off, keeping the turn bookkeeping that the main thread's own events maintain and the lead and count last used.
+// Keepalive off, keeping the turn bookkeeping that the main thread's own events maintain, the lead and count last used and who governs the state.
 // Bumps the generation so a ping in flight changes nothing once it is off.
 export const off = (k: KeepaliveState): KeepaliveState => ({
   ...INITIAL,
@@ -72,12 +77,13 @@ export const off = (k: KeepaliveState): KeepaliveState => ({
   coldPending: k.coldPending,
   lastTurn: k.lastTurn,
   lastUsed: k.lastUsed,
+  governor: k.governor,
   generation: k.generation + 1,
 })
 
-// The mode a session starts in: the `keepalive_default` option, off unless it says on.
-export type Mode = 'on' | 'off'
-export const modeOf = (option: unknown): Mode => (option === 'on' ? 'on' : 'off')
+// The mode a session starts in: the `keepalive_default` option, off unless it says on or auto. Under auto a session starts off and switches keepalive itself.
+export type Mode = 'on' | 'off' | 'auto'
+export const modeOf = (option: unknown): Mode => (option === 'on' || option === 'auto' ? option : 'off')
 
 // A round trip to one decimal, rounded up: never shorter than it was measured.
 const secsUp = (ms: number) => `${(Math.ceil(ms / 100) / 10).toFixed(1)}${SECONDS_SUFFIX}`
@@ -176,9 +182,21 @@ export const enabledStop = (view: CacheView, leadMs: number, liveMs: number | nu
   return r.kind === 'ready' && r.expired ? 'cache expired' : null
 }
 
-// The toggle's state change: a new config, a full count, a fresh generation. `count` is the pinned count, or null for the
-// break-even one; `runCount` is the count this run sends, resolved by the caller. A run enabled on a cache that has already
-// lapsed starts paused by it, as a stop (enabledStop); otherwise it is on, and its refresh is due when the figures say.
+// A run started: a new config, a full count, the stop it starts with, a fresh generation. `count` is the pinned count, or null for the
+// break-even one; `runCount` is the count this run sends, resolved by the caller.
+const started = (k: KeepaliveState, leadMs: number, count: number | null, runCount: number, stop: string | null): KeepaliveState => ({
+  ...k,
+  config: { leadMs, count },
+  remaining: runCount,
+  runCount,
+  stop,
+  last: null,
+  lastUsed: { leadMs, count },
+  generation: k.generation + 1,
+})
+
+// The toggle's state change. A run enabled on a cache that has already lapsed starts paused by it, as a stop (enabledStop); otherwise it is on,
+// and its refresh is due when the figures say.
 export const enable = (
   k: KeepaliveState,
   leadMs: number,
@@ -187,16 +205,24 @@ export const enable = (
   view: CacheView,
   liveMs: number | null,
   nowMs: number,
-): KeepaliveState => ({
-  ...k,
-  config: { leadMs, count },
-  remaining: runCount,
-  runCount,
-  stop: enabledStop(view, leadMs, liveMs, nowMs),
-  last: null,
-  lastUsed: { leadMs, count },
-  generation: k.generation + 1,
-})
+): KeepaliveState => started(k, leadMs, count, runCount, enabledStop(view, leadMs, liveMs, nowMs))
+
+// A user's toggle takes a session that auto governs: the same state edit that makes the toggle makes the takeover, so a switch of auto's
+// that has read the state before the toggle can only be declined by it. Nothing changes where no one governs or the user already does.
+export const takenOver = (k: KeepaliveState): KeepaliveState => (k.governor === 'auto' ? { ...k, governor: 'manual' } : k)
+
+// A session that starts under auto: auto is in charge of the state the session's reset left.
+export const underAuto = (k: KeepaliveState): KeepaliveState => ({ ...k, governor: 'auto' })
+
+// Auto's switch on: the run a click would start, armed for the pause the prompt began. The prompt's re-arm has begun that pause and its tally, so
+// the run starts with no stop, though the cache has lapsed as it usually has at a prompt that ends a pause, and without a pause epoch of its own,
+// which would leave the pause's refreshes out of the tally. Undefined where auto no longer governs or keepalive is already on: the state the
+// decision read has changed since, and nothing is switched.
+export const autoOn = (k: KeepaliveState, leadMs: number, count: number | null, runCount: number): KeepaliveState | undefined =>
+  k.governor === 'auto' && k.config === null ? started(k, leadMs, count, runCount, null) : undefined
+
+// Auto's switch off: keepalive off with auto still in charge. Undefined where auto no longer governs or keepalive is already off.
+export const autoOff = (k: KeepaliveState): KeepaliveState | undefined => (k.governor === 'auto' && k.config !== null ? off(k) : undefined)
 
 // The word the status answer's Keepalive heading carries: keepalive's state, one of five.
 export type Heading = 'off' | 'on, refreshing' | 'on, no count' | 'paused' | 'stopped'
@@ -659,6 +685,59 @@ export const pingLine = (p: {
   outcome: p.outcome,
   stale: p.stale,
   retry: p.retry,
+})
+
+// What the auto row reads: the comparison behind auto's next decision, or `unread` where it has none yet, `why` saying whether the cache is not read or the options are not loaded.
+// `have` is how many pauses of the history can be priced, so the row says how far it is from the five a decision needs.
+export type AutoReading = Comparison | { kind: 'unread'; have: number; why: 'cache' | 'options' }
+
+const otherOf = (state: OnOff): OnOff => (state === 'on' ? 'off' : 'on')
+
+// How many of the pauses a decision needs can be priced.
+const havingOf = (have: number): string => `${have} of ${PRICED_MIN} priceable pauses`
+
+// The row's words where the comparison has numbers: keepalive's state, then what the cheaper state saves over the other over the pauses priced. A tail says what follows where
+// the state is not the cheaper one: the next prompt decides where the comparison clears the bar for the switch, and the saving is too little to switch where it does not.
+const comparedOf = (state: OnOff, c: Extract<Comparison, { kind: 'priced' }>): string => {
+  const behind = `(${pausesOf(c.of, c.source)})`
+  const gap = c.offUsd - c.onUsd
+  if (Math.abs(gap) < EPSILON_USD) return `${state} · on and off cost the same ${behind}`
+  const cheaper: OnOff = gap > 0 ? 'on' : 'off'
+  const tail = c.favours !== null && c.favours !== state ? ' · next prompt decides' : c.favours === null && cheaper !== state ? ' · too little to switch' : ''
+  return `${state} · ${cheaper} saves ${dollars(Math.abs(gap))} vs ${otherOf(cheaper)} ${behind}${tail}`
+}
+
+// The Keepalive section's auto row, the section's first: who governs keepalive's state and what auto reads. Null where no one governs (a session that starts on or off), the takeover
+// where a manual toggle took over, and for auto in charge, what it waits for or the comparison behind its state. Dollars in either unit, as the TTL block's figures are.
+export const autoRow = (governor: Governor, running: boolean, reading: AutoReading): Line | null => {
+  if (governor === 'none') return null
+  if (governor === 'manual') return labelled('auto:', ' a manual toggle took over')
+  const state: OnOff = running ? 'on' : 'off'
+  switch (reading.kind) {
+    case 'unread':
+      return labelled('auto:', ` waiting for numbers · ${reading.have < PRICED_MIN ? havingOf(reading.have) : reading.why === 'cache' ? 'no cache reading yet' : 'settings not loaded yet'}`)
+    case 'waiting':
+      return labelled('auto:', ` waiting for numbers · ${havingOf(reading.have)}`)
+    case 'unpriced':
+      return labelled('auto:', ' no numbers · no price for this model')
+    case 'priced':
+      return labelled('auto:', ` ${comparedOf(state, reading)}`)
+  }
+}
+
+// The notice to the user of one switch, written once its edit has landed: the state switched to, what it would have saved over the other over the pauses behind it.
+export const autoNotice = (to: OnOff, savedUsd: number, of: number, source: Source): string =>
+  `cachier: auto turned keepalive ${to}: ${to} would have saved ${dollars(savedUsd)} over ${otherOf(to)} in ${pausesOf(of, source)}.`
+
+// The debug line of one switch, with the saving as the comparison gave it.
+export type AutoLine = { time: string; to: OnOff; saved_usd: number; pauses: number; source: Source }
+
+export const autoLine = (a: { decidedMs: number; to: OnOff; savedUsd: number; of: number; source: Source }): AutoLine => ({
+  time: new Date(a.decidedMs).toISOString(),
+  to: a.to,
+  saved_usd: a.savedUsd,
+  pauses: a.of,
+  source: a.source,
 })
 
 // The tallies: every fork counts, stale ones and late ones included, and what it read and wrote is its spend. A reply with

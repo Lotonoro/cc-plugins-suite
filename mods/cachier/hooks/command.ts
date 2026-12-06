@@ -20,12 +20,12 @@ export type Request =
 const SECONDS = /^\d+(\.\d+)?$/
 const WHOLE = /^\d+$/
 
-// The keepalive arguments, after the word `keepalive`: `off` turns it off, `on <lead seconds> [count]` turns it on, and `default on|off`
+// The keepalive arguments, after the word `keepalive`: `off` turns it off, `on <lead seconds> [count]` turns it on, and `default on|off|auto`
 // sets the mode new sessions start in. The lead is required; the count pins the refreshes, and without it each run sends the count learned
 // from your pauses, else the break-even count.
 const keepaliveRequest = (parts: string[]): Request => {
   if (parts.length === 1 && parts[0] === 'off') return { kind: 'off' }
-  if (parts.length === 2 && parts[0] === 'default' && (parts[1] === 'on' || parts[1] === 'off')) return { kind: 'default', mode: parts[1] }
+  if (parts.length === 2 && parts[0] === 'default' && (parts[1] === 'on' || parts[1] === 'off' || parts[1] === 'auto')) return { kind: 'default', mode: parts[1] }
   if ((parts.length === 2 || parts.length === 3) && parts[0] === 'on') {
     const [, lead = '', count] = parts
     const pinned = count === undefined || (WHOLE.test(count) && Number(count) > 0)
@@ -62,7 +62,7 @@ const ENTRIES: readonly { form: string; does: string }[] = [
     does: 'Turn keepalive on for this session. <lead_s> is how many seconds before the cache lapses a refresh is sent; [count] pins how many refreshes a pause sends. With no count, each run sends the count learned from your pauses, else the break-even count.',
   },
   { form: `${KEEPALIVE_COMMAND} off`, does: 'Turn keepalive off for this session.' },
-  { form: `${KEEPALIVE_COMMAND} default on|off`, does: 'Set the default, the mode new sessions start in; this session stays as it is.' },
+  { form: `${KEEPALIVE_COMMAND} default on|off|auto`, does: 'Set the default, the mode new sessions start in; this session stays as it is.' },
 ]
 
 // What a call that names no command answers: each command on a row of its own with what it does beneath it, wrapped at the status answer's width.
