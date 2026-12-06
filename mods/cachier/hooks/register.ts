@@ -40,6 +40,7 @@ import {
   restartPause,
   step,
   stopFor,
+  transcriptChanged,
   turnBegun,
   turnEnded,
   modeOf,
@@ -430,6 +431,7 @@ export const learnTranscript = async ($: Dollar, path: string): Promise<boolean>
     if (named !== path) {
       await $.state.set(TRANSCRIPT, path)
       await forgetLive($)
+      await hookWrite($, transcriptChanged)
     }
     await resetStats($, path)
   })()

@@ -170,6 +170,9 @@ export const reset = (k: KeepaliveState): KeepaliveState => ({
 // is stale: no tick that read the cache before the mark can commit a fork after it.
 export const coldBegun = (k: KeepaliveState): KeepaliveState => ({ ...k, coldPending: true, generation: k.generation + 1 })
 
+// A hook carried another transcript than the state names: a ping in flight was sent for the earlier one, so it is stale.
+export const transcriptChanged = (k: KeepaliveState): KeepaliveState => ({ ...k, generation: k.generation + 1 })
+
 // The cold mark has landed; pings may consider the cache cold (the view reads it) from here.
 export const coldLanded = (k: KeepaliveState): KeepaliveState => ({ ...k, coldPending: false, generation: k.generation + 1 })
 

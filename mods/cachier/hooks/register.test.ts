@@ -2821,6 +2821,40 @@ describe('keepalive: the queue and the race', () => {
     expect(pings[pings.length - 1]).toMatchObject({ stale: true })
   })
 
+  const SAME_MODEL_AT = (path: string) => ({ from_model: 'a', to_model: 'a', requested_model: 'a', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog', transcript_path: path }) as any
+
+  for (const [kind, fork] of [
+    ['failure', { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: ZERO }],
+    ['rate-limited refusal', LIMITED()],
+  ] as const) {
+    test(`a ping in flight when a hook carries another transcript path is stale: its late ${kind} changes nothing and is logged as stale`, async ($, on) => {
+      let release: () => void = () => {}
+      const doc: any = cached()
+      doc.fork = fork
+      doc.forkHold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const rec = kaWorld(on, doc)
+      const clock = mock.clock(on, { now: T0 })
+      await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+      await clock.settle()
+      await toggle($, 'on 60 2')
+      await mainStep($)
+      await turnEnd($)
+      await clock.advance(240000)
+      expect(rec.forks.length).toBe(1)
+      // A switch to the model in use changes no keepalive state: only the path it carries is new.
+      await $.classic.PostModelSwitch(SAME_MODEL_AT(`${PATH}.next`))
+      // The learn of the new path runs in the background of the hook.
+      await clock.settle()
+      release()
+      await clock.advance(1000)
+      expect(lastStatus(rec) ?? '').not.toContain('keepalive stopped')
+      const pings = debugOf(rec, 'cachier ping')
+      expect(pings[0]).toMatchObject({ seq: 1, stale: true })
+    })
+  }
+
   test('a prompt during a ping: the ping\'s late failure is stale, changes nothing, and the re-arm stands', async ($, on) => {
     let release: () => void = () => {}
     const doc: any = cached()
