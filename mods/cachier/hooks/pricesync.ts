@@ -1,7 +1,9 @@
 // One price list for every session: the shared record's I/O. A session keeps its copy of the record, when it read it,
 // and the page read in flight; a tick re-reads a copy over a minute old, and a due read stamps the record before it
-// fetches and writes its outcome and list onto a fresh re-read.
+// fetches and writes its outcome and list onto a fresh re-read. Every failure here is reported under one of the debug-log names `price check`, `price store`, `price page`, `price overrides`
+// and `price cue`, against the load's budget the state holds.
 import type { EngineInterface, HttpResponse } from 'claude-code'
+import { faultLines, report, type FaultBudget } from './debuglog'
 import { overridesPath, parseOverrides, UNREADABLE, type Overrides, type Skip } from './overrides'
 import { parsePricing, PRICING_URL, type PriceList } from './prices'
 import {
@@ -34,10 +36,12 @@ export type PriceSink = (event: PriceEvent) => void
 // A session's copy of the record, when it was read, the overrides file as last read, and the page read in flight.
 // The fields are what make one session's copy its own.
 export type PriceSync = {
+  // The load's debug-log budget, which every report of this module spends from.
+  faults: FaultBudget
   record: PriceRecord | null
   // The overrides file as last read; null with no file.
   overrides: Overrides | null
-  // The skip list and the file's warnings last written to the debug log, as text, so a list that has not changed is not logged again.
+  // The skip list and the file's warnings last written to the debug log under the `price overrides` budget, as text, so a list that has not changed is not written again.
   loggedSkips: string
   loggedWarnings: string
   readAtMs: number
@@ -54,13 +58,8 @@ export type PriceSync = {
   sink: PriceSink | null
 }
 
-// A failure is logged with its stack; the caller carries on without it.
-export function report($: Dollar, err: unknown) {
-  $.ui.log(`cachier: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`, { to: 'debug' })
-}
-
-// Adopts a record as this session's copy: a newer state than any load still in flight. Its skips are logged again when the
-// merge changed them.
+// Adopts a record as this session's copy: a newer state than any load still in flight. Its skips are written to the debug log again, under the
+// `price overrides` budget, when the merge changed them.
 function adopt(state: PriceSync, $: Dollar, record: PriceRecord | null, atMs: number) {
   state.generation++
   state.record = record
@@ -68,33 +67,36 @@ function adopt(state: PriceSync, $: Dollar, record: PriceRecord | null, atMs: nu
   noteOverrides(state, $)
 }
 
-// Reads the overrides file with the record: none when it does not exist, an unreadable item when it exists and cannot be read.
+// Reads the overrides file with the record: none when it does not exist, an unreadable item when it exists and cannot be read. A failure is reported under the `price overrides` budget.
 // Never throws.
-async function readOverrides($: Dollar): Promise<Overrides | null> {
+async function readOverrides(state: PriceSync, $: Dollar): Promise<Overrides | null> {
   try {
     const path = overridesPath(await $.env.get('CLAUDE_CONFIG_DIR'), await $.env.get('HOME'))
     if (path === null || !(await $.fs.exists(path))) return null
     return parseOverrides(await $.fs.read(path))
   } catch (err) {
-    report($, err)
+    report($, state.faults, 'price overrides', err)
     return UNREADABLE
   }
 }
 
-// Writes each skip reason, and each warning about the file, to the debug log when its list is not the one last written.
+// Writes each skip reason, and each warning about the file, to the debug log when its list is not the one last written, as one write of the `price overrides` budget however many lines the
+// pass writes: a pass whose changed lists write no line writes and spends nothing.
 function noteOverrides(state: PriceSync, $: Dollar) {
+  const lines: string[] = []
   const skips = priceSkips(state)
   const text = JSON.stringify(skips)
   if (text !== state.loggedSkips) {
     state.loggedSkips = text
-    for (const s of skips) $.ui.log(`cachier: price overrides skipped ${s.kind}${s.id === null ? '' : ` ${s.id}`}: ${s.reason}`, { to: 'debug' })
+    for (const s of skips) lines.push(`cachier: price overrides skipped ${s.kind}${s.id === null ? '' : ` ${s.id}`}: ${s.reason}`)
   }
   const warnings = state.overrides?.warnings ?? []
   const warningText = JSON.stringify(warnings)
   if (warningText !== state.loggedWarnings) {
     state.loggedWarnings = warningText
-    for (const w of warnings) $.ui.log(`cachier: price overrides warning: ${w}`, { to: 'debug' })
+    for (const w of warnings) lines.push(`cachier: price overrides warning: ${w}`)
   }
+  faultLines($, state.faults, 'price overrides', lines)
 }
 
 // Reads the record. A failure keeps the last list in force and leaves the copy marked unreadable; the next check past
@@ -119,11 +121,11 @@ async function loadOnce(state: PriceSync, $: Dollar, generation: number): Promis
   let overrides: Overrides | null = null
   let readable = true
   try {
-    overrides = await readOverrides($)
+    overrides = await readOverrides(state, $)
     record = recordOf(await $.store.get(PRICE_KEY))
   } catch (err) {
     readable = false
-    report($, err)
+    report($, state.faults, 'price store', err)
   } finally {
     // Set once the store has answered, so a caller that finds it set never prices from a record still being read.
     state.loaded = true
@@ -176,12 +178,12 @@ async function fetchPage($: Dollar): Promise<ReadOutcome> {
   }
 }
 
-// A report never breaks the read: a sink that throws is logged and the read goes on.
+// A report never breaks the read: a sink that throws is reported under the `price cue` budget and the read goes on.
 function emit(state: PriceSync, $: Dollar, event: PriceEvent) {
   try {
     state.sink?.(event)
   } catch (err) {
-    report($, err)
+    report($, state.faults, 'price cue', err)
   }
 }
 
@@ -195,7 +197,7 @@ async function readPage(state: PriceSync, $: Dollar): Promise<void> {
       await $.store.set(PRICE_KEY, pending)
       adopt(state, $, pending, stampMs)
     } catch (err) {
-      report($, err)
+      report($, state.faults, 'price store', err)
       return
     }
   }
@@ -213,14 +215,14 @@ async function readPage(state: PriceSync, $: Dollar): Promise<void> {
 async function fetchAndWrite(state: PriceSync, $: Dollar, stampMs: number): Promise<boolean> {
   const outcome = await fetchPage($)
   const atMs = await $.clock.now()
-  if (outcome.kind !== 'success') report($, outcome.err)
+  if (outcome.kind !== 'success') report($, state.faults, 'price page', outcome.err)
   let held: PriceRecord | null
   try {
     held = recordOf(await $.store.get(PRICE_KEY))
   } catch (err) {
     // No write without a fresh re-read: this session's copy may predate a newer stamp, and a write would overwrite it.
     // The stamp already stored stands as a pending failure on the schedule.
-    report($, err)
+    report($, state.faults, 'price store', err)
     return false
   }
 
@@ -232,7 +234,7 @@ async function fetchAndWrite(state: PriceSync, $: Dollar, stampMs: number): Prom
       return true
     } catch (err) {
       // A refused list write lands nothing: the stored list stays in force, and the retry is an unreachable failure's.
-      report($, err)
+      report($, state.faults, 'price store', err)
     }
     await writeFailure(state, $, held, 'unreachable', stampMs, atMs)
     return false
@@ -243,7 +245,7 @@ async function fetchAndWrite(state: PriceSync, $: Dollar, stampMs: number): Prom
 }
 
 // Writes a read's failure onto the record as it is stored now, so every session follows one retry schedule. A write refused
-// here too is reported; the session's own copy still waits as the failure it was.
+// here too is reported under the `price store` budget; the session's own copy still waits as the failure it was.
 async function writeFailure(
   state: PriceSync,
   $: Dollar,
@@ -257,7 +259,7 @@ async function writeFailure(
     try {
       await $.store.set(PRICE_KEY, next)
     } catch (err) {
-      report($, err)
+      report($, state.faults, 'price store', err)
     }
   }
   adopt(state, $, next, atMs)
@@ -290,8 +292,9 @@ async function checkOf(state: PriceSync, $: Dollar): Promise<void> {
   await state.reading
 }
 
-// A session's price record and page read. Each load of the plugin makes a new one, so a reload starts with none of it.
-export const priceSync = (): PriceSync => ({
+// A session's price record and page read, reporting against `faults`, the load's debug-log budget. Each load of the plugin makes a new one, so a reload starts with none of it.
+export const priceSync = (faults: FaultBudget): PriceSync => ({
+  faults,
   record: null,
   overrides: null,
   loggedSkips: '[]',
@@ -326,11 +329,11 @@ export function priceSkips(sync: PriceSync): Skip[] {
   return pricesInForce(sync.record, sync.overrides).skips
 }
 
-// Never rejects: a failure is logged and the check ends, so the tick that starts it is not broken by it.
+// Never rejects: a failure is reported under the `price check` budget and the check ends, so the tick that starts it is not broken by it.
 export async function priceCheck(sync: PriceSync, $: Dollar): Promise<void> {
   try {
     await checkOf(sync, $)
   } catch (err) {
-    report($, err)
+    report($, sync.faults, 'price check', err)
   }
 }

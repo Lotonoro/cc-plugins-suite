@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { report } from './pricesync'
+import { report, type FaultBudget } from './debuglog'
 import { WRAP, type PaneRow, type PaneSize } from './sections'
 
 // The details pane: its flag, the open, close and re-open the footer's presses and the tick make, the size its draw recorded, and the note on an open that failed.
@@ -71,19 +71,20 @@ export async function syncPane($: EngineInterface): Promise<void> {
   await readPane($)
 }
 
-// The read after the mod's own open or close settles, however it settled, started once the call is counted off. A failure is reported here, through the debug log, apart from the call's own error.
-async function readAfterCall($: EngineInterface): Promise<void> {
+// The read after the mod's own open or close settles, however it settled, started once the call is counted off. A failure is reported here under the `pane read` budget of `faults`, the
+// load's, which the call that made the open or close is handed, apart from the call's own error.
+async function readAfterCall($: EngineInterface, faults: FaultBudget): Promise<void> {
   try {
     await readPane($)
   } catch (err) {
-    report($, err)
+    report($, faults, 'pane read', err)
   }
 }
 
 // The open, made at once: the flag is set before the open is awaited, so a press made while it runs is counted as an open of a pane already
 // open. A failure clears the flag and is named until an open is answered; an open answered unplaced clears the flag and names nothing. The read
 // that follows puts the flag right where the pane stays open and drawn.
-function openAt($: EngineInterface, size: PaneSize): Promise<unknown> {
+function openAt($: EngineInterface, faults: FaultBudget, size: PaneSize): Promise<unknown> {
   writes++
   inFlight++
   paneOpen = true
@@ -107,12 +108,12 @@ function openAt($: EngineInterface, size: PaneSize): Promise<unknown> {
     })
     .finally(() => {
       inFlight--
-      return readAfterCall($)
+      return readAfterCall($, faults)
     })
 }
 
 // The close: the flag clears before the close is awaited, so an open made while it runs counts as open.
-function closePane($: EngineInterface): Promise<unknown> {
+function closePane($: EngineInterface, faults: FaultBudget): Promise<unknown> {
   writes++
   inFlight++
   paneOpen = false
@@ -126,24 +127,24 @@ function closePane($: EngineInterface): Promise<unknown> {
     })
     .finally(() => {
       inFlight--
-      return readAfterCall($)
+      return readAfterCall($, faults)
     })
 }
 
-// A press on the details: a shut pane opens at `size`, an open one closes.
-export function togglePane($: EngineInterface, size: PaneSize): Promise<unknown> {
-  return paneOpen ? closePane($) : openAt($, size)
+// A press on the details: a shut pane opens at `size`, an open one closes. The read after the call reports under `faults`, the load's budget.
+export function togglePane($: EngineInterface, faults: FaultBudget, size: PaneSize): Promise<unknown> {
+  return paneOpen ? closePane($, faults) : openAt($, faults, size)
 }
 
 // An open pane is re-opened at `size` when that differs from its last size, or its size is not known; a shut one is left shut.
-export function resizePane($: EngineInterface, size: PaneSize): Promise<unknown> {
+export function resizePane($: EngineInterface, faults: FaultBudget, size: PaneSize): Promise<unknown> {
   if (!paneOpen) return Promise.resolve()
   if (paneSize !== null && paneSize.rows === size.rows && paneSize.columns === size.columns) return Promise.resolve()
-  return openAt($, size)
+  return openAt($, faults, size)
 }
 
 // The tick's re-size: an open pane is re-opened at the size its draw recorded when that differs from the size last asked, or the size last asked
 // is not known; with nothing recorded, or the pane shut, nothing is asked.
-export function followDraw($: EngineInterface): Promise<unknown> {
-  return drawn === null ? Promise.resolve() : resizePane($, drawn)
+export function followDraw($: EngineInterface, faults: FaultBudget): Promise<unknown> {
+  return drawn === null ? Promise.resolve() : resizePane($, faults, drawn)
 }

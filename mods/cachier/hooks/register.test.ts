@@ -1490,6 +1490,113 @@ const toggle = async ($: any, args: string) => (await commandText($, args)).repl
 const commandText = async ($: any, args: string): Promise<string> => (await $.command.run({ command: 'cachier', args, origin: { kind: 'composer' } } as any)).text
 const userPrompt = ($: any) => $.prompt.submit({ text: 'next', origin: { kind: 'composer' } } as any)
 
+// Each writer's failure reports are bounded by its own budget: 20 lines a load, then one `cachier faults` line naming it, then nothing. A report line carries no writer name, so a writer's reports are
+// counted by an error text only its reports carry, which each test's fault gives.
+describe('a fault that lasts: each writer\'s reports are bounded by its own budget', () => {
+  const REFUSED = 'refused-by-test-7b2d90'
+  const muted = (writer: string) => ({ writer, ended: 'muted', lines: 20 })
+  const reports = (n: number) => Array.from({ length: n }, () => 'report')
+  // The debug lines written so far that the tests tell, in order: a report carrying REFUSED as 'report', and a `cachier faults` line as its object.
+  const told = (rec: { logs: string[] }) =>
+    rec.logs
+      .map((l) => JSON.parse(l) as { text: string; to: string })
+      .filter((e) => e.to === 'debug')
+      .flatMap((e) => (e.text.startsWith('cachier faults ') ? [JSON.parse(e.text.slice('cachier faults '.length))] : e.text.includes(REFUSED) ? ['report'] : []))
+
+  test('a state read of the transcript denied on every tick writes 20 reports, one muted line for the status draw, then nothing, and the tick after the fault lifts draws the status', { timeoutMs: 60000 }, async ($, on) => {
+    const rec = world(on, cached())
+    const clock = mock.clock(on, { now: T0 })
+    let denied = false
+    on('state.get', (_$: any, e: any, next: any) => (denied && e.key === 'transcript' ? { deny: REFUSED } : next(e)))
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.settle()
+    denied = true
+    // 40 ticks: the status draw reads the transcript first and is rejected on each; the 21st rejection is the muted line.
+    for (let tick = 1; tick <= 40; tick++) await clock.advance(1000)
+    expect(told(rec)).toEqual([...reports(20), muted('status draw')])
+    const written = rec.logs.length
+    for (let tick = 1; tick <= 5; tick++) await clock.advance(1000)
+    expect(rec.logs.length).toBe(written)
+    denied = false
+    const drawn = rec.status.length
+    await clock.advance(1000)
+    expect(rec.status.length).toBeGreaterThan(drawn)
+  })
+
+  test('a keepalive write refused on every tick, by a recount that differs from the held run, writes 20 reports, one muted line for the keepalive write, then nothing, and no ping forks', { timeoutMs: 60000 }, async ($, on) => {
+    const doc: any = { text: '', exists: false }
+    const rec = kaWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    let refused = false
+    on('state.set', (_$: any, e: any, next: any) => (refused && e.key === 'keepalive' ? { deny: REFUSED } : next(e)))
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.settle()
+    // Keepalive on, its count unpinned, before the cache and the prices are known: the held run keeps the fallback count.
+    await toggle($, 'keepalive on 60')
+    // The cache and its prices are known from the next read on, with the refusal standing: the tick's recount then differs from the held run, and its write is refused on every tick.
+    refused = true
+    doc.exists = undefined
+    doc.text = opusCached().text
+    for (let tick = 1; tick <= 30; tick++) await clock.advance(1000)
+    expect(told(rec)).toEqual([...reports(20), muted('keepalive write')])
+    // 250 more ticks, past the time the first refresh would be due: nothing more is written, and none is sent.
+    await clock.advance(250000)
+    expect(told(rec)).toEqual([...reports(20), muted('keepalive write')])
+    expect(rec.forks).toEqual([])
+  })
+
+  test('a stats write refused on every read, whoever asks the read, writes 20 reports, one muted line for the stats write, then nothing', { timeoutMs: 60000 }, async ($, on) => {
+    const doc: any = cached()
+    const rec = kaWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    let refused = false
+    on('state.set', (_$: any, e: any, next: any) => (refused && e.key === 'stats' ? { deny: REFUSED } : next(e)))
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.settle()
+    refused = true
+    // Reads asked by turn steps and turn ends, then by ticks that follow growth: more than 20 in all, each with its stats write refused.
+    for (let turn = 1; turn <= 8; turn++) {
+      await mainStep($)
+      await turnEnd($)
+      await clock.settle()
+    }
+    const grow = async (n: number) => {
+      for (let pass = 1; pass <= n; pass++) {
+        doc.text += lines([user({ uuid: `grown-${doc.text.length}`, parent: null, ts: iso(T0 - 1000) })])
+        await clock.advance(1000)
+      }
+    }
+    await grow(14)
+    expect(told(rec)).toEqual([...reports(20), muted('stats write')])
+    // Six more reads, each a pass over the transcript, write nothing.
+    const reads = rec.runs
+    await grow(6)
+    expect(rec.runs - reads).toBeGreaterThanOrEqual(6)
+    expect(told(rec)).toEqual([...reports(20), muted('stats write')])
+  })
+
+  test('a learn whose transcript state read is denied once, and 25 later hooks that carry its path, write 20 reports, one muted line for the transcript learn, then nothing', { timeoutMs: 60000 }, async ($, on) => {
+    on('classic.UserPromptSubmit', () => ({}))
+    const rec = world(on, cached())
+    const clock = mock.clock(on, { now: T0 })
+    let denying = true
+    on('state.get', (_$: any, e: any, next: any) => {
+      if (denying && e.key === 'transcript') {
+        denying = false
+        return { deny: REFUSED }
+      }
+      return next(e)
+    })
+    // The first hook's learn is rejected by the denial and kept, so every later hook that carries the path waits on it and is rejected with the same error.
+    for (let hook = 1; hook <= 26; hook++) {
+      await $.classic.UserPromptSubmit({ transcript_path: PATH, prompt: 'hi' } as any)
+      await clock.settle()
+    }
+    expect(denying).toBe(false)
+    expect(told(rec)).toEqual([...reports(20), muted('transcript learn')])
+  })
+})
+
 describe('keepalive', () => {
   test('a ping served without the cache stops keepalive in one status clause, and its read and write go to the debug log', async ($, on) => {
     const doc: any = cached()
