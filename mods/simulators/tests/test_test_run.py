@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from typing import List, NamedTuple
+from typing import List, NamedTuple, Tuple
 
 SCRIPT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), os.pardir, "skills", "android-emulator", "scripts", "test-run.sh"
@@ -70,11 +70,11 @@ STUB_STOP = """echo "stop $*" >> "$FAKE_STOP_LOG"
 exit {stop_status}
 """
 
-# Stands in for nc, the emulator console's client: records its arguments and what it is sent, and answers `avd name`
-# with the name the session's emulator is given.
+# Stands in for nc, the emulator console's client: records each call as an `nc` line of its arguments, then what it is
+# sent, and answers `avd name` with the name the session's emulator is given.
 NC_STUB = """#!/bin/bash
 input=$(cat)
-echo "$*" >> "$FAKE_NC_LOG"
+echo "nc $*" >> "$FAKE_NC_LOG"
 echo "$input" >> "$FAKE_NC_LOG"
 case "$input" in
     *"avd name"*) printf '%s\\r\\nOK\\r\\n' "$FAKE_AVD_NAME" ;;
@@ -134,6 +134,9 @@ def run_script(
         write(os.path.join(scripts, "check.sh"), STUB_CHECK)
         write(os.path.join(scripts, "stop-adb.sh"), STUB_STOP.format(stop_status=stop_status), executable=True)
         env = {
+            # The name guard's ranges follow the locale (under en_US.UTF-8 `[a-z]` matches capitals), so the script
+            # runs in the C locale, where the guard is the ASCII class its rule names.
+            "LC_ALL": "C",
             "PATH": bin_dir + os.pathsep + os.environ["PATH"],
             "HOME": home,
             "CLAUDE_SIMULATORS_SCRATCH": scratch,
@@ -196,6 +199,17 @@ def without_the_grant(script: str) -> str:
     if changed == script:
         raise AssertionError("the script holds no grant of RECORD_AUDIO to change")
     return changed
+
+
+def console_calls(console: str) -> List[Tuple[str, List[str]]]:
+    """Each call the script made on the emulator console: its nc arguments, and the lines it was sent."""
+    calls: List[Tuple[str, List[str]]] = []
+    for line in console.splitlines():
+        if line.startswith("nc "):
+            calls.append((line[len("nc "):], []))
+        elif calls:
+            calls[-1][1].append(line)
+    return calls
 
 
 class ScriptTest(unittest.TestCase):
@@ -270,8 +284,20 @@ class ScriptTest(unittest.TestCase):
         result = run_script(self.script, with_app_and_test_apks(), instrument_status=1)
         self.assertNotEqual(result.status, 0, result.calls)
 
+    def test_an_instrumentation_that_exits_with_status_seven_is_the_runs_status(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), instrument_status=7)
+        self.assertEqual(result.status, 7, result.stderr)
+
     def test_an_input_wav_that_is_not_a_file_stops_the_run_before_startup(self) -> None:
         result = run_script(self.script, ["--input-wav", "/no/such/tone.wav", *with_app_and_test_apks()])
+        self.assertEqual(result.status, 64, result.stderr)
+        self.assertFalse(result.started)
+
+    def test_an_input_wav_that_is_a_directory_stops_the_run_before_startup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, "tone.wav")
+            os.mkdir(wav)
+            result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks()])
         self.assertEqual(result.status, 64, result.stderr)
         self.assertFalse(result.started)
 
@@ -333,16 +359,38 @@ class ScriptTest(unittest.TestCase):
         )
         self.assertNotEqual(result.status, 0, result.calls)
 
+    def test_failures_text_inside_a_status_line_beside_an_ok_line_is_still_a_passed_run(self) -> None:
+        result = run_script(
+            self.script,
+            with_app_and_test_apks(),
+            instrument_output="OK (1 test)\nINSTRUMENTATION_STATUS: stack=x FAILURES!!!\n",
+        )
+        self.assertEqual(result.status, 0, result.stderr)
+
+    def test_an_ok_line_in_another_form_than_the_count_in_parentheses_is_no_result(self) -> None:
+        for output in ("OK\t(3 tests)\n", "OK [3 tests)\n"):
+            with self.subTest(output=output):
+                result = run_script(self.script, with_app_and_test_apks(), instrument_output=output)
+                self.assertNotEqual(result.status, 0, result.calls)
+
     def test_the_session_emulator_is_killed_through_its_console(self) -> None:
         result = run_script(self.script, with_app_and_test_apks())
         self.assertEqual(result.status, 0, result.stderr)
-        self.assertIn(f"-w 10 127.0.0.1 {CONSOLE_PORT}", result.console.splitlines(), result.console)
-        self.assertIn("kill", result.console.splitlines(), result.console)
+        # The name is asked and the emulator killed on the same console port, with the same timeout.
+        names = [args for args, sent in console_calls(result.console) if "avd name" in sent]
+        kills = [args for args, sent in console_calls(result.console) if "kill" in sent]
+        self.assertEqual(names, [f"-w 10 127.0.0.1 {CONSOLE_PORT}"], result.console)
+        self.assertEqual(kills, names, result.console)
 
     def test_an_emulator_the_session_did_not_start_is_not_killed(self) -> None:
         result = run_script(self.script, with_app_and_test_apks(), console_name="other")
         self.assertEqual(result.status, 0, result.stderr)
         self.assertNotIn("kill", result.console.splitlines(), result.console)
+
+    def test_a_console_name_that_only_contains_the_avd_name_is_not_killed(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), console_name="stub-old")
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertEqual([args for args, sent in console_calls(result.console) if "kill" in sent], [], result.console)
 
     def test_a_grant_that_exits_non_zero_with_no_output_stops_the_run_before_the_instrumentation(self) -> None:
         result = run_script(self.script, with_app_and_test_apks(), grant_status=1)
@@ -388,8 +436,21 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(result.status, 0, result.stderr)
         self.assertIn(f"push {wav} /data/local/tmp/tone_1-2.v3.wav", result.calls)
 
+    def test_an_input_wav_whose_name_has_capitals_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, "Tone_A4.WAV")
+            write(wav, "RIFF")
+            result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks()])
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertIn(f"push {wav} /data/local/tmp/Tone_A4.WAV", result.calls)
+
     def test_three_arguments_are_a_usage_error_before_startup(self) -> None:
         result = run_script(self.script, ["image", "app.apk", "test.apk"])
+        self.assertEqual(result.status, 64, result.stderr)
+        self.assertFalse(result.started)
+
+    def test_an_input_wav_flag_with_no_value_is_a_usage_error_before_startup(self) -> None:
+        result = run_script(self.script, ["--input-wav"])
         self.assertEqual(result.status, 64, result.stderr)
         self.assertFalse(result.started)
 
