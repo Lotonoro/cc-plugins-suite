@@ -270,7 +270,7 @@ const SNAPSHOT: Snapshot = {
     labelled('best:', ' 1h/off · would have saved $1.20 (10 recent pauses)'),
     labelled('do:', ' set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default)'),
   ],
-  settings: [{ name: 'unit', value: 'dollars', source: 'cost_unit', change: '/keepalive unit tokens|dollars' }],
+  settings: [{ name: 'unit', value: 'dollars', source: 'cost_unit', change: 'set cost_unit to tokens in /config' }],
 }
 const ROWS = paneLayoutOf(SNAPSHOT).rows
 // The Keepalive heading is the one heading row of SNAPSHOT that has runs.
@@ -376,7 +376,7 @@ describe('paneOf: the pane\'s rows, one element per row, wrapped by the engine, 
       'setup: 5m/off',
       'best: 1h/off · would have saved $1.20 (10 recent pauses)',
       'do: set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default)',
-      'unit: dollars (cost_unit) · /keepalive unit tokens|dollars',
+      'unit: dollars (cost_unit) · set cost_unit to tokens in /config',
     ])
     for (const row of rows) {
       const [label, ...rest] = row.children[0].children

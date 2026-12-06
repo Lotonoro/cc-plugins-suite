@@ -4,7 +4,7 @@ import { HISTORY_BOUND, keyOf } from './history'
 import { INITIAL as INITIAL_KEEPALIVE } from './keepalive'
 import { COMPACT_FLOOR_TOKENS, stepNoticeOf, windowNoticeOf } from './night'
 import { NOTICES_KEY } from './nightstep'
-import { alarmOf, learnTranscript, pressCountdown, pressOnce, restoreState, STATE_SHAPE, unitFrom } from './register'
+import { alarmOf, learnTranscript, pressCountdown, pressOnce, restoreState, STATE_SHAPE } from './register'
 import { INITIAL_STATS } from './stats'
 
 const PATH = '/home/test/.claude/projects/p/s1.jsonl'
@@ -3967,8 +3967,8 @@ describe('the details pane draw: its state is read in its own hook, and an in-me
     reads.length = 0
     await pane.redraw()
     expect(reads).toEqual([
-      'hint', 'keepalive', 'touch', 'view', 'cold', 'unit', 'tally', 'stats', 'judged', 'cue',
-      'touch', 'keepalive', 'view', 'cold', 'unit', 'tally', 'stats', 'judged',
+      'hint', 'keepalive', 'touch', 'view', 'cold', 'tally', 'stats', 'judged', 'cue',
+      'touch', 'keepalive', 'view', 'cold', 'tally', 'stats', 'judged',
     ])
     await pane.unmount()
   })
@@ -5308,7 +5308,7 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
   })
 })
 
-describe('the cost unit: dollars at list prices, or tokens, switched by /keepalive unit', () => {
+describe('the cost unit: dollars at list prices, or tokens, as the cost_unit option sets', () => {
   test("a refresh on a priced model is shown in dollars", { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
     kaWorld(on, { ...opusCached() })
     const clock = mock.clock(on, { now: T0 })
@@ -5339,7 +5339,7 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
     await m.unmount()
   })
 
-  test('a page that fails leaves the built-in prices in force, logs why, and a switch to dollars reads it again', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
+  test('a page that fails leaves the built-in prices in force and logs why', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
     const doc: any = { ...opusCached(), pricing: 'oops', pricingStatus: 500 }
     const rec = kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
@@ -5354,66 +5354,24 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
     await m.unmount()
   })
 
-  test('/keepalive unit switches every figure on the line and the pane to the unit it names, and back',{ options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
-    kaWorld(on, { ...opusCached() })
-    const clock = mock.clock(on, { now: T0 })
-    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await clock.advance(1000)
-    const m = await mountHint($)
-    await pressPie($)
-    await clock.advance(1000)
-    const before = await toggle($, '')
-    expect(JSON.stringify(await m.drawn())).toContain('keep warm $0.004/refresh')
-    expect(await toggle($, 'unit tokens')).toBe('figures show in tokens for this session.')
-    const tokens = JSON.stringify(await m.drawn()) + (await drawnPane($))
-    expect(tokens).toContain('keep warm ~19k read/refresh')
-    expect(await toggle($, '')).toContain('5m write ≈ 25 reads (claude-opus-5-5)')
-    expect(tokens).not.toContain('$0.004/refresh')
-    expect(await toggle($, '')).toContain('refresh ~19k cached')
-    expect(await toggle($, 'unit dollars')).toBe('figures show in dollars for this session.')
-    expect(JSON.stringify(await m.drawn())).toContain('keep warm $0.004/refresh')
-    // Back in dollars, keepalive reads as it did before the switch: the unit is all that moved.
-    expect(before).toContain('unit: dollars (cost_unit)')
-    expect(await toggle($, '')).toBe(before.replace('unit: dollars (cost_unit)', 'unit: dollars (switched this session)'))
-    await m.unmount()
-  })
-
-  test('/keepalive unit dollars after a failed price read reads the page again',{ options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
-    const doc: any = { ...opusCached(), pricing: 'oops', pricingStatus: 500 }
-    const rec = kaWorld(on, doc)
-    const clock = mock.clock(on, { now: T0 })
-    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await clock.advance(1000)
-    const m = await mountHint($)
-    await pressPie($)
-    await clock.advance(1000)
-    expect(rec.fetches.length).toBe(1)
-    // The page answers again; a switch to tokens reads nothing, the switch to dollars reads it once, and a later one does not read it again.
-    doc.pricing = PRICING_PAGE.replace('$0.20 / MTok', '$0.40 / MTok')
-    doc.pricingStatus = 200
-    expect(await toggle($, 'unit tokens')).toBe('figures show in tokens for this session.')
-    expect(rec.fetches.length).toBe(1)
-    expect(await toggle($, 'unit dollars')).toBe('figures show in dollars for this session.')
-    expect(rec.fetches.length).toBe(2)
-    expect(JSON.stringify(await m.drawn())).toContain('keep warm $0.007/refresh')
-    expect(await toggle($, 'unit dollars')).toBe('figures show in dollars for this session.')
-    expect(rec.fetches.length).toBe(2)
-    await m.unmount()
-  })
-
   describe('the price cue: a read running, landed or failed, after the footer words', () => {
-    const tokensToDollars = async ($: any, on: any, extra: Record<string, unknown> = {}) => {
+    // The stored record whose next read is due at `dueMs`: its newest success is a week older.
+    const dueAt = (dueMs: number) => {
+      const successMs = dueMs - 7 * DAY_MS
+      return { ...storedPrices(), lastSuccessMs: successMs, attempt: { stampMs: successMs, outcome: 'success', failures: 0, previous: null } }
+    }
+    // A session one tick in, whose stored record is due at the second tick: that tick's scheduled check reads the page, which is held until
+    // `release`. A `store` in `extra` replaces the record.
+    const readWorld = async ($: any, on: any, extra: Record<string, unknown> = {}) => {
       let release: () => void = () => {}
       const hold = new Promise<void>((resolve) => {
         release = resolve
       })
-      // A fresh stored record: no scheduled read runs, so only the switch reads.
-      const doc: any = { ...opusCached(), store: { prices: storedPrices() }, pricingHold: hold, ...extra }
+      const doc: any = { ...opusCached(), store: { prices: dueAt(T0 + 2000) }, pricingHold: hold, ...extra }
       const rec = kaWorld(on, doc)
       const clock = mock.clock(on, { now: T0 })
       await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
       await clock.advance(1000)
-      await toggle($, 'unit tokens')
       return { rec, clock, doc, release }
     }
     const opts = { options: { keepalive_lead_s: 15, keepalive_count: 3 } }
@@ -5428,12 +5386,11 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
     }
     const cueStanding = (writes: unknown[]) => writes[writes.length - 1] ?? null
 
-    test('while a read from /keepalive unit dollars runs, a dim glyph follows the words; once it lands a check mark does, and 3 seconds later it is gone', opts, async ($, on) => {
-      const { rec, clock, release } = await tokensToDollars($, on)
+    test('while a read runs, a dim glyph follows the words; once it lands a check mark does, and 3 seconds later it is gone', opts, async ($, on) => {
+      const { rec, clock, release } = await readWorld($, on)
       const m = await mountHint($)
       expect(JSON.stringify(await m.drawn())).not.toMatch(/[⟳✓!]/)
-      const switching = toggle($, 'unit dollars')
-      await clock.advance(10)
+      await clock.advance(1000)
       expect(rec.fetches.length).toBe(1)
       const running = JSON.stringify(await m.drawn())
       expect(running).toContain('⟳')
@@ -5441,7 +5398,6 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
       // The footer's words stay dim and clickable beside the cue.
       expect(await m.find({ type: 'Button', key: 'details' })).toBeTruthy()
       release()
-      await switching
       await clock.advance(10)
       const landed = JSON.stringify(await m.drawn())
       expect(landed).toContain('✓')
@@ -5455,12 +5411,10 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
     })
 
     test('a failed read shows an amber mark and no check mark, then clears', opts, async ($, on) => {
-      const { clock, release } = await tokensToDollars($, on, { pricing: 'oops', pricingStatus: 500 })
+      const { clock, release } = await readWorld($, on, { pricing: 'oops', pricingStatus: 500 })
       const m = await mountHint($)
-      const switching = toggle($, 'unit dollars')
       release()
-      await switching
-      await clock.advance(10)
+      await clock.advance(1000)
       const failed = JSON.stringify(await m.drawn())
       expect(failed).toContain('"color":"warning"')
       expect(failed).toContain(' !')
@@ -5471,61 +5425,35 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
       await m.unmount()
     })
 
-    test('a new read while a check mark shows replaces it with the running glyph', opts, async ($, on) => {
-      const { rec, clock, doc, release } = await tokensToDollars($, on)
-      const m = await mountHint($)
-      release()
-      await toggle($, 'unit dollars')
-      await clock.advance(10)
-      expect(JSON.stringify(await m.drawn())).toContain('✓')
-      let release2: () => void = () => {}
-      doc.pricingHold = new Promise<void>((resolve) => {
-        release2 = resolve
-      })
-      await toggle($, 'unit tokens')
-      const again = toggle($, 'unit dollars')
-      await clock.advance(10)
-      expect(rec.fetches.length).toBe(2)
-      const running = JSON.stringify(await m.drawn())
-      expect(running).toContain('⟳')
-      expect(running).not.toContain('✓')
-      release2()
-      await again
-      await m.unmount()
-    })
-
     test('on a reset cache the cue follows the reset word', opts, async ($, on) => {
-      const { clock, release } = await tokensToDollars($, on)
+      const { clock, release } = await readWorld($, on)
       await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: false, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
       await clock.advance(1000)
       const m = await mountHint($)
       expect(await hintOf(m)).toBe('reset')
-      const switching = toggle($, 'unit dollars')
-      await clock.advance(10)
       expect(JSON.stringify(await m.drawn())).toContain('⟳')
       release()
-      await switching
+      await clock.advance(10)
       await m.unmount()
     })
 
     test('with no footer drawn there is no cue', async ($, on) => {
       // Keepalive off and nothing to count: the footer draws nothing, and a read draws no cue.
-      const { clock, release } = await tokensToDollars($, on, { text: '' })
+      const { rec, clock, release } = await readWorld($, on, { text: '' })
       const m = await mountHint($)
-      const switching = toggle($, 'unit dollars')
-      await clock.advance(10)
+      await clock.advance(1000)
+      expect(rec.fetches.length).toBe(1)
       expect(JSON.stringify(await m.drawn())).not.toMatch(/[⟳✓!]/)
       release()
-      await switching
+      await clock.advance(10)
       await m.unmount()
     })
 
     test('a reload during a check mark leaves no cue standing', opts, async ($, on) => {
-      const { clock, release } = await tokensToDollars($, on)
+      const { clock, release } = await readWorld($, on)
       const m = await mountHint($)
       release()
-      await toggle($, 'unit dollars')
-      await clock.advance(10)
+      await clock.advance(1000)
       expect(JSON.stringify(await m.drawn())).toContain('✓')
       await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
       await clock.advance(10)
@@ -5534,10 +5462,9 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
     })
 
     test('a session end during a check mark clears the cue and its timer', opts, async ($, on) => {
-      const { clock, release } = await tokensToDollars($, on)
+      const { clock, release } = await readWorld($, on)
       release()
-      await toggle($, 'unit dollars')
-      await clock.advance(10)
+      await clock.advance(1000)
       const m = await mountHint($)
       expect(JSON.stringify(await m.drawn())).toContain('✓')
       await $.session.end({ reason: 'exit', sessionId: 's' } as any)
@@ -5552,9 +5479,8 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
 
     test('a read still in flight when the session ends leaves no cue and arms no timer', opts, async ($, on) => {
       const writes = watchCue(on)
-      const { rec, clock, release } = await tokensToDollars($, on)
-      const switching = toggle($, 'unit dollars')
-      await clock.advance(10)
+      const { rec, clock, release } = await readWorld($, on)
+      await clock.advance(1000)
       expect(rec.fetches.length).toBe(1)
       expect(cueStanding(writes)).toBe('reading')
       await $.session.end({ reason: 'exit', sessionId: 's' } as any)
@@ -5562,7 +5488,6 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
       const writesAtEnd = writes.length
       // The page answers after the session has ended: the read's end writes no cue and arms no timer.
       release()
-      await switching
       await clock.advance(10)
       expect(cueStanding(writes)).toBe(null)
       await clock.advance(3500)
@@ -5573,9 +5498,8 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
       const writes = watchCue(on)
       let refuseHint = false
       on('state.set', { plugin: 'cachier', key: 'hint' }, (_$: any, e: any, next: any) => (refuseHint ? { deny: 'hint refused' } : next(e)))
-      const { rec, clock, release } = await tokensToDollars($, on)
-      const switching = toggle($, 'unit dollars')
-      await clock.advance(10)
+      const { rec, clock, release } = await readWorld($, on)
+      await clock.advance(1000)
       expect(cueStanding(writes)).toBe('reading')
       // The end's hint write throws; the cue the read left standing must still be cleared by the steps after it.
       refuseHint = true
@@ -5584,55 +5508,42 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
       expect(rec.logs.filter((l: string) => l.includes('hint refused')).length).toBe(1)
       expect(cueStanding(writes)).toBe(null)
       release()
-      await switching
       await clock.advance(10)
       expect(cueStanding(writes)).toBe(null)
     })
 
+    // The session's copy of the stored record is read again once it is over 60 seconds old, so a record rewritten to be due after a restart is
+    // found, and read, by the first check past that age.
     test('after a new session start, a read shows its cue again', opts, async ($, on) => {
       const writes = watchCue(on)
-      const { clock, doc } = await tokensToDollars($, on)
+      const { rec, clock, release } = await readWorld($, on, { store: { prices: storedPrices() } })
       await $.session.end({ reason: 'exit', sessionId: 's' } as any)
       await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-      // The page is held again, so the read is seen running before it lands.
-      let release: () => void = () => {}
-      doc.pricingHold = new Promise<void>((resolve) => {
-        release = resolve
-      })
-      await toggle($, 'unit tokens')
-      const reading = toggle($, 'unit dollars')
-      await clock.advance(10)
+      rec.store.set('prices', dueAt(T0))
+      await clock.advance(61000)
       expect(cueStanding(writes)).toBe('reading')
       release()
-      await reading
       await clock.advance(10)
       expect(cueStanding(writes)).toBe('landed')
     })
 
     test('after a /clear, a read in the new conversation shows its cue', opts, async ($, on) => {
       const writes = watchCue(on)
-      const { clock, doc } = await tokensToDollars($, on)
+      const { rec, clock, release } = await readWorld($, on, { store: { prices: storedPrices() } })
       // A /clear ends the conversation and starts the new one with classic.SessionStart; no session.start fires for it.
       await $.session.end({ reason: 'clear', sessionId: 's' } as any)
       await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
-      let release: () => void = () => {}
-      doc.pricingHold = new Promise<void>((resolve) => {
-        release = resolve
-      })
-      await toggle($, 'unit tokens')
-      const reading = toggle($, 'unit dollars')
-      await clock.advance(10)
+      rec.store.set('prices', dueAt(T0))
+      await clock.advance(61000)
       expect(cueStanding(writes)).toBe('reading')
       release()
-      await reading
       await clock.advance(10)
       expect(cueStanding(writes)).toBe('landed')
     })
 
     test('the pie and the words stay pressable while a cue shows', opts, async ($, on) => {
-      const { rec, clock, release } = await tokensToDollars($, on)
-      const switching = toggle($, 'unit dollars')
-      await clock.advance(10)
+      const { rec, clock, release } = await readWorld($, on)
+      await clock.advance(1000)
       const m = await mountHint($)
       expect(JSON.stringify(await m.drawn())).toContain('⟳')
       await m.press({ key: 'details' })
@@ -5640,13 +5551,23 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
       await m.press({ key: 'pie' })
       expect(await toggle($, '')).toContain('Keepalive  on')
       release()
-      await switching
+      await clock.advance(10)
       await m.unmount()
     })
   })
 
-  test('a bad /keepalive unit argument answers the usage and changes nothing', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
+  test('a unit argument answers the usage and changes nothing, and the retired unit key is neither read nor written', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
     const rec = kaWorld(on, { ...opusCached() })
+    // Nothing reads the key an older load wrote the unit under, so a state that holds one cannot change the figures; nothing writes it either.
+    const touched: string[] = []
+    on('state.get', (_$: any, e: any, next: any) => {
+      if (e.plugin === 'cachier' && e.key === 'unit') touched.push('read')
+      return next(e)
+    })
+    on('state.set', (_$: any, e: any, next: any) => {
+      if (e.plugin === 'cachier' && e.key === 'unit') touched.push('write')
+      return next(e)
+    })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
@@ -5655,10 +5576,11 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
     await clock.advance(1000)
     const before = await toggle($, '')
     const fetches = rec.fetches.length
-    for (const bad of ['unit euros', 'unit', 'unit tokens extra']) expect(await toggle($, bad)).toMatch(/^usage: /)
+    for (const unit of ['unit dollars', 'unit tokens', 'unit', 'unit euros', 'unit tokens extra']) expect(await toggle($, unit)).toMatch(/^usage: /)
     expect(await toggle($, '')).toBe(before)
     expect(JSON.stringify(await m.drawn())).toContain('keep warm $0.004/refresh')
     expect(rec.fetches.length).toBe(fetches)
+    expect(touched).toEqual([])
     await m.unmount()
   })
 
@@ -5746,7 +5668,7 @@ describe('the cost unit: dollars at list prices, or tokens, switched by /keepali
 
 describe("restoreState: a reload's session.start, over the state an earlier version left", () => {
   // The state 0.3.0 left, with no shape stamped: a hint with no marker, tallies and stats of its own shapes, keepalive on mid-turn.
-  test('under a new shape every value but the transcript, keepalive and the unit starts over, keepalive keeps what fits, and the transcript is handed back', async () => {
+  test('under a new shape every value but the transcript and keepalive starts over, keepalive keeps what fits, and the transcript is handed back', async () => {
     const values = new Map<string, unknown>([
       ['transcript', '/t.jsonl'],
       ['hint', { words: '4:41', cost: null, stats: [], armed: false, unit: 'dollars', notes: [] }],
@@ -5756,7 +5678,6 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
       ['keepalive', { config: { leadMs: 15000, count: 3 }, remaining: 3, stop: null, last: null, disclosed: true, seq: 2, active: true, gap: false, coldPending: false, lastTurn: 't3', generation: 7, lastUsed: null, pauseEpoch: 4 }],
       ['touch', 123],
       ['cold', { reason: 'cleared', atMs: 100 }],
-      ['unit', 'tokens'],
     ])
     const fake = {
       state: {
@@ -5775,8 +5696,8 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
     expect(values.get('stats')).toMatchObject({ transcript: null, cursor: null })
     expect(values.get('keepalive')).toMatchObject({ config: { leadMs: 15000, count: 3 }, active: true, gap: false, lastTurn: 't3', generation: 8 })
     expect(values.get('shape')).toBe(STATE_SHAPE)
-    // The rest starts over too: no live touch or cold mark,. The unit pressed stays.
-    expect([values.get('touch'), values.get('cold'), values.get('unit')]).toEqual([null, null, 'tokens'])
+    // The rest starts over too: no live touch or cold mark.
+    expect([values.get('touch'), values.get('cold')]).toEqual([null, null])
   })
 
   test('a keepalive on under shape 11 is still on after a reload onto this shape, with its lead, count and the lead last used; the removed fields drop', async () => {
@@ -5817,7 +5738,6 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
       ['keepalive', { ...INITIAL_KEEPALIVE, config: { leadMs: 15000, count: 3 }, generation: 7 }],
       ['touch', 123],
       ['cold', { reason: 'cleared', atMs: 100 }],
-      ['unit', 'tokens'],
     ])
     const fake = {
       state: {
@@ -5830,7 +5750,7 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
     } as any
     expect(await restoreState(fake)).toBe('/t.jsonl')
     expect([values.get('tally'), values.get('stats'), values.get('judged'), values.get('hint'), values.get('view')]).toEqual([tally, stats, judged, hint, view])
-    expect([values.get('touch'), values.get('cold'), values.get('unit')]).toEqual([123, { reason: 'cleared', atMs: 100 }, 'tokens'])
+    expect([values.get('touch'), values.get('cold')]).toEqual([123, { reason: 'cleared', atMs: 100 }])
     expect(values.get('keepalive')).toMatchObject({ config: { leadMs: 15000, count: 3 }, generation: 8 })
   })
 
@@ -5893,21 +5813,8 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
     expect(await restoreState(fake)).toBeNull()
     expect(values.get('keepalive')).toMatchObject({ config: null, generation: 1 })
     expect(values.get('shape')).toBe(STATE_SHAPE)
-    // No press, no unit: the option decides it on every load.
+    // The retired unit key is not written: the option decides the unit on every load.
     expect(values.has('unit')).toBe(false)
-  })
-})
-
-describe('unitFrom: the unit pressed, or the option\'s', () => {
-  test('a pressed unit wins over the option', () => {
-    expect(unitFrom('tokens', 'dollars')).toBe('tokens')
-    expect(unitFrom('dollars', 'tokens')).toBe('dollars')
-  })
-
-  test('no press, or a value of another shape an earlier load left, is the option', () => {
-    expect(unitFrom(undefined, 'tokens')).toBe('tokens')
-    expect(unitFrom('usd', 'tokens')).toBe('tokens')
-    expect(unitFrom({ unit: 'dollars' }, 'tokens')).toBe('tokens')
   })
 })
 
@@ -8281,7 +8188,7 @@ describe('the bare command answers five sections, in order: Cache, Keepalive, Th
     expect(text).toContain('lead: 15s · /keepalive on <lead_s>')
     expect(text).toContain('refreshes/pause: break-even · /keepalive on <lead_s> <count> or keepalive_count')
     expect(text).toContain('start mode: off (keepalive_default) · /keepalive default on|off (new sessions)')
-    expect(text).toContain('unit: dollars (cost_unit) · /keepalive unit tokens|dollars')
+    expect(text).toContain('unit: dollars (cost_unit) · set cost_unit to tokens in /config')
     expect(text).toContain('night stop: on (overnight) · overnight')
   })
 
@@ -8369,9 +8276,8 @@ describe('the This session section: the session figures, copied from the Keepali
     expect(await drawnPane($)).toContain('session: no refreshes yet')
   })
 
-  test('after one refresh read in tokens, its first line is the Keepalive section\'s session line, and Keepalive still carries that line once', async ($, on) => {
+  test('after one refresh read in tokens, its first line is the Keepalive section\'s session line, and Keepalive still carries that line once', { options: { cost_unit: 'tokens' } }, async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'unit tokens')
     await toggle($, 'on 60 2')
     await mainStep($)
     await turnEnd($)
@@ -8410,19 +8316,14 @@ describe('the This session section: the session figures, copied from the Keepali
     expect(sectionLines(text, 'Keepalive')).toContain(session)
   })
 
-  test('once a pause is judged, its second line is the Keepalive section\'s balance line, the same text, in dollars and in tokens', async ($, on) => {
+  test('once a pause is judged in tokens, its second line is the Keepalive section\'s balance line, the same text', { options: { cost_unit: 'tokens' } }, async ($, on) => {
     const clock = await startedWorld($, on)
     await clock.advance(10 * MIN)
     await userPrompt($)
     const text = await commandText($, '')
-    const balance = sectionLines(text, 'Keepalive')?.find((line) => line.startsWith('balance vs other setting'))
-    expect(balance).toMatch(/^balance vs other setting: (saved \$[\d.]+ net|\$[\d.]+ net more|even) \(1 pause\)$/)
-    expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet', balance])
-    await toggle($, 'unit tokens')
-    const tokens = await commandText($, '')
-    const pointer = 'balance vs other setting: $ only, /keepalive unit dollars (1 pause)'
-    expect(sectionLines(tokens, 'Keepalive')).toContain(pointer)
-    expect(sectionLines(tokens, 'This session')).toEqual(['session: no refreshes yet', pointer])
+    const pointer = 'balance vs other setting: $ only, set cost_unit to dollars in /config (1 pause)'
+    expect(sectionLines(text, 'Keepalive')).toContain(pointer)
+    expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet', pointer])
   })
 
   test('once a miss is counted, its last line is the Advice section\'s misses line, the same text', async ($, on) => {
@@ -8568,7 +8469,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
         '  unit: dollars (cost_unit) ·',
-        '    /keepalive unit tokens|dollars',
+        '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
@@ -8607,7 +8508,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
         '  unit: dollars (cost_unit) ·',
-        '    /keepalive unit tokens|dollars',
+        '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
@@ -8646,7 +8547,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
         '  unit: dollars (cost_unit) ·',
-        '    /keepalive unit tokens|dollars',
+        '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
@@ -8684,18 +8585,17 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
         '  unit: dollars (cost_unit) ·',
-        '    /keepalive unit tokens|dollars',
+        '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
   })
 
-  test('an expired cache: the whole answer gives the rebuild figure in tokens, with the unit switched this session', async ($, on) => {
+  test('an expired cache: the whole answer gives the rebuild figure in tokens, with the unit the cost_unit option sets', { options: { cost_unit: 'tokens' } }, async ($, on) => {
     kaWorld(on, expired())
     const clock = mock.clock(on, { now: T0 + 400000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'unit tokens')
     expect(await commandText($, '')).toBe(
       [
         'Cache',
@@ -8725,8 +8625,8 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
-        '  unit: tokens (switched this session) ·',
-        '    /keepalive unit tokens|dollars',
+        '  unit: tokens (cost_unit) ·',
+        '    set cost_unit to dollars in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
@@ -8783,7 +8683,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
           '  lead: 60s · /keepalive on <lead_s>',
           '  refreshes/pause: 2, pinned · /keepalive on <lead_s> <count> or keepalive_count',
           '  start mode: off (keepalive_default) · /keepalive default on|off (new sessions)',
-          '  unit: dollars (cost_unit) · /keepalive unit tokens|dollars',
+          '  unit: dollars (cost_unit) · set cost_unit to tokens in /config',
           '  night stop: on (overnight) · overnight',
         ].join('\n'),
       )
@@ -8861,7 +8761,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
         '  unit: dollars (cost_unit) ·',
-        '    /keepalive unit tokens|dollars',
+        '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
@@ -8894,7 +8794,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
         '  unit: dollars (cost_unit) ·',
-        '    /keepalive unit tokens|dollars',
+        '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
@@ -8936,16 +8836,14 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
         '  unit: dollars (cost_unit) ·',
-        '    /keepalive unit tokens|dollars',
+        '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
   })
 
-  test('a cold mark from a model switch held over a priced stored cache: the whole answer gives the rebuild figure in tokens', async ($, on) => {
-    const clock = await coldHeld($, on)
-    await toggle($, 'unit tokens')
-    await clock.advance(1000)
+  test('a cold mark from a model switch held over a priced stored cache: the whole answer gives the rebuild figure in tokens', { options: { cost_unit: 'tokens' } }, async ($, on) => {
+    await coldHeld($, on)
     expect(await commandText($, '')).toBe(
       [
         'Cache',
@@ -8968,8 +8866,8 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
         '    /keepalive default on|off (new sessions)',
-        '  unit: tokens (switched this session) ·',
-        '    /keepalive unit tokens|dollars',
+        '  unit: tokens (cost_unit) ·',
+        '    set cost_unit to dollars in /config',
         '  night stop: on (overnight) · overnight',
       ].join('\n'),
     )
@@ -8997,7 +8895,7 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     'lead: 15s · /keepalive on <lead_s>',
     `refreshes/pause: break-even · ${COUNT}`,
     'start mode: off (keepalive_default) · /keepalive default on|off (new sessions)',
-    'unit: dollars (cost_unit) · /keepalive unit tokens|dollars',
+    'unit: dollars (cost_unit) · set cost_unit to tokens in /config',
     'night stop: on (overnight) · overnight',
   ]
 
@@ -9036,15 +8934,7 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     { name: 'a keepalive_count cap on the break-even count', options: { keepalive_count: 6 }, rows: [`refreshes/pause: break-even (keepalive_count cap) · ${COUNT}`], run: ($, on) => startedWorld($, on) },
     { name: 'a count learned from the stored pauses', rows: [`refreshes/pause: learned · ${COUNT}`], run: ($, on) => startedWorld($, on, { ...opusCached(), store: LONG_PAUSES }) },
     { name: 'new sessions that start on', options: { keepalive_default: 'on' }, rows: ['start mode: on (keepalive_default) · /keepalive default on|off (new sessions)'], run: ($, on) => startedWorld($, on) },
-    {
-      name: 'a unit switched this session',
-      rows: ['unit: tokens (switched this session) · /keepalive unit tokens|dollars'],
-      run: async ($, on) => {
-        await startedWorld($, on)
-        await toggle($, 'unit tokens')
-      },
-    },
-    { name: 'a unit the cost_unit option sets', options: { cost_unit: 'tokens' }, rows: ['unit: tokens (cost_unit) · /keepalive unit tokens|dollars'], run: ($, on) => startedWorld($, on) },
+    { name: 'a unit the cost_unit option sets', options: { cost_unit: 'tokens' }, rows: ['unit: tokens (cost_unit) · set cost_unit to dollars in /config'], run: ($, on) => startedWorld($, on) },
     { name: 'the overnight option off', options: { overnight: 'off' }, rows: ['night stop: off (overnight) · overnight'], run: ($, on) => startedWorld($, on) },
     // Only `off` turns it off: a value the engine hands unset or another word leaves it on.
     { name: 'the overnight option unset', options: { overnight: '' }, rows: ['night stop: on (overnight) · overnight'], run: ($, on) => startedWorld($, on) },
@@ -9071,16 +8961,16 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     mock.clock(on, { now: T0 })
     await $.session.start({ cwd: '/home/test', surface: 'terminal', isInteractive: true } as any)
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    expect(rec.commands.map((c) => c.argumentHint)).toEqual(['<lead seconds> [refreshes] | off | default on|off | unit dollars|tokens'])
+    expect(rec.commands.map((c) => c.argumentHint)).toEqual(['<lead seconds> [refreshes] | off | default on|off'])
     expect(await commandText($, 'nonsense')).toBe(
-      'usage: /keepalive on <lead seconds> [refreshes], /keepalive off, /keepalive default on|off, or /keepalive unit dollars|tokens. Without refreshes, each run sends the count learned from your pauses, else the break-even count. The default is the mode new sessions start in.',
+      'usage: /keepalive on <lead seconds> [refreshes], /keepalive off, or /keepalive default on|off. Without refreshes, each run sends the count learned from your pauses, else the break-even count. The default is the mode new sessions start in.',
     )
   })
 })
 
 // The reads a status call makes of the states it states: each is read once per call, so its figures are one reading.
 describe('the bare command reads each state it states once per call', () => {
-  test('one status call reads the cache view, the cold mark and the unit once each', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
+  test('one status call reads the cache view and the cold mark once each', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
     kaWorld(on, opusCached())
     let counting = false
     const reads: string[] = []
@@ -9095,7 +8985,7 @@ describe('the bare command reads each state it states once per call', () => {
     await commandText($, '')
     counting = false
     const count = (key: string) => reads.filter((read) => read === key).length
-    expect({ view: count('view'), cold: count('cold'), unit: count('unit'), hint: count('hint') }).toEqual({ view: 1, cold: 1, unit: 1, hint: 0 })
+    expect({ view: count('view'), cold: count('cold'), hint: count('hint') }).toEqual({ view: 1, cold: 1, hint: 0 })
   })
 })
 
@@ -10170,9 +10060,8 @@ describe('the rebuild figure: one figure on the footer, the pane and the bare co
     expect(await toggle($, '')).toContain('expired · rebuild ~$0.13')
   })
 
-  test('in tokens the three give the same figure, the prefix plus the output', async ($, on) => {
+  test('in tokens the three give the same figure, the prefix plus the output', { options: { cost_unit: 'tokens' } }, async ($, on) => {
     await start($, on)
-    await toggle($, 'unit tokens')
     // 25551 tokens; the prefix alone would be ~19k.
     expect(await hint($)).toBe('~26k tokens to rebuild')
     expect(await drawnPane($)).toContain('expired · rebuild ~26k tokens')
@@ -10264,10 +10153,8 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     expect(await toggle($, '')).not.toContain('~$0.064')
   })
 
-  test('in tokens the pane and the bare answer give the token figure', async ($, on) => {
-    const clock = await held($, on, stored())
-    await toggle($, 'unit tokens')
-    await clock.advance(1000)
+  test('in tokens the pane and the bare answer give the token figure', { options: { cost_unit: 'tokens' } }, async ($, on) => {
+    await held($, on, stored())
     await surfaces($, '~26k tokens')
     expect(await toggle($, '')).not.toContain('in tokens:')
   })
