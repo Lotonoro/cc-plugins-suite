@@ -864,6 +864,25 @@ Every stream and capture began and ended between the AVD's creation and the remo
 Command log audit of the run: 0 violation(s) over 134 commands; adb calls 19, device commands 18, server launches 1, signals 1, removals 1.
 <!-- M17:end -->
 
+<!-- M18:begin -->
+## The microphone grant and the WAV input of a test run
+
+### M18, `test-run.sh` on the Android scratch app: the grant, the WAV and the result line
+
+The scratch app's test reads a WAV named by `input_wav` in place of the microphone and reports `frequency_hz` and `microphone_permission`. M18-1 and M18-3 came from the live copy's test block, which writes its own `test-run.sh`. M18-2 came from a copy of the plugin's `test-run.sh` with its grant block removed, and M18-4 from an earlier version of it.
+
+- **M18-1, granted, the 440 Hz reference:** the grant, the copy into `files/` and `am instrument -w -e input_wav`. Read: `INSTRUMENTATION_STATUS: microphone_permission=granted`, `INSTRUMENTATION_STATUS: frequency_hz=440.00`, `OK (3 tests)`, exit 0.
+- **M18-2, the grant removed:** the same script without its `pm grant` line. Read: `microphone_permission=denied` with `frequency_hz=440.00`; `FAILURES!!!` with `expected:<[grant]ed> but was:<[deni]ed>`; exit 1.
+- **M18-3, a silent WAV, granted:** Read: `error=IllegalArgumentException: 0 rising zero crossings; at least 2 are needed` and `frequency_hz=` with no value; `FAILURES!!!`; exit 1.
+- **M18-4, a 330 Hz file, granted:** before the frequency assertion, the test passed it (`microphone_permission=granted`, `frequency_hz=330.00`, `OK (1 test)`). After the assertion, `expected:<440.0> but was:<330.0>`, `FAILURES!!!`.
+
+Two things the runs showed:
+
+- A run's result is judged by its result lines, not by the instrumentation's exit status alone: the script requires `OK (<n> tests)` with n at least 1, and a `FAILURES!!!` line fails the run (M18-2 reads `FAILURES!!!`).
+- A fresh install has no `files` directory until the app first launches. Before the fix, the copy failed with `cp: files/tone.wav: No such file or directory` and the run stopped before the instrumentation. `run-as <package> mkdir -p files` before the copy fixed it.
+
+<!-- M18:end -->
+
 ## Limits
 
 From the stock-command runs of 2026-11-25, all on this Mac with emulator 37.2.12.0 (build 16428233),

@@ -312,18 +312,31 @@ issue #76).
   set -euo pipefail
   u=$(xcrun simctl create "$CLAUDE_SIMULATORS_DEVICE" <device-type> <runtime>)
   echo "UDID $u"
+  log=$(mktemp)
   set +e
   xcrun simctl boot "$u" && xcrun simctl bootstatus "$u" -b &&
-    xcodebuild test <project and scheme> -destination "id=$u" -collect-test-diagnostics never
-  rc=$?
+    xcrun simctl privacy "$u" grant microphone <bundle-id> &&
+    xcodebuild test <project and scheme> -destination "id=$u" -collect-test-diagnostics never 2>&1 | tee "$log"
+  rc=${PIPESTATUS[0]}
+  if [ "$rc" -eq 0 ] && ! { grep -q "\*\* TEST SUCCEEDED \*\*" "$log" && { grep -Eq "Executed [1-9][0-9]* tests?, " "$log" || grep -Eq "✔ Test run with [1-9][0-9]* tests?" "$log"; }; }; then rc=1; fi
   set -e
   xcrun simctl shutdown "$u"
   xcrun simctl delete "$u"
+  rm -f "$log"
   exit "$rc"'
   ```
 
+  A test run passes only when `xcodebuild` exits 0, prints `** TEST SUCCEEDED **`, and counts at least one test, by an `Executed N tests,` line with N at least 1 (XCTest) or a `✔ Test run with N tests` line with N at least 1 (Swift Testing), so a run that counts zero tests fails even at exit 0.
+
   A simulator the command leaves, after a cut or a failure, goes at the next sweep: delete none by
   hand.
+- A test run that takes an input WAV names its paths for the UI test:
+  `TEST_RUNNER_<name>=<value>` before `xcodebuild test` reaches the UI test as `<name>`, and the test
+  sets it in the app's `launchEnvironment`. The paths are absolute paths on the Mac, which the app
+  reads and writes in place (Q40).
+- The block's grant comes before the install that `xcodebuild test` makes:
+  a grant made before the install holds at the app's first launch.
+  On a fresh simulator the app reads `undetermined` without the grant, not `denied` (Q40).
 
 - A run whose build and suite together took longer than 300 s, or that the tool cut after the
   suite started, does not fit in one call: one app's UI tests took 358 to 395 s of testing alone

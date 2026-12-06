@@ -139,8 +139,30 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
     simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
     simulator and what it answers, the slot of a record, the narrowest iPad window, what a thumb-sized press fires,
     the option that a screenshot of the iPhone Duo needs, and the launch and the live-only list of an Allocations
-    table. The numbers and messages are those measured (Q35 to Q39).
+    table. For the emulator, they are the grant a test run gives its app, the input WAV it takes and the names it
+    refuses, the near silence its microphone delivers without one (M5, M17), the end marker a read-back waits for,
+    and the status a run's result sets (M18). The numbers and messages are those measured (Q35 to Q39, M5, M17, M18).
     """
+    if name == SCRATCH_SKILL:
+        return (
+            ("the grant a test run gives its app", "`test-run.sh` grants the app under test its microphone"),
+            ("the input WAV a test run takes", "With `--input-wav <wav>` before the image"),
+            ("the near silence without an input",
+             "Without an input WAV, the emulator's microphone delivers near silence"),
+            ("the files directory a fresh install lacks",
+             "Before the app's first launch its `files` directory does not exist"),
+            ("the end marker a read-back waits for",
+             "an end marker, until the marker is there, not merely the file"),
+            ("the grant a test run always makes when the app requests it",
+             "A test run always grants `RECORD_AUDIO` when the app requests it, so a suite that tests the permission"
+             " prompt or a denied flow cannot run through `test-run.sh` as it is."),
+            ("the status of a run with no FAILURES!!! line",
+             "exits 0 only when the instrumentation's result is OK for at least one test and no `FAILURES!!!` line is"
+             " printed."),
+            ("the input WAV names a run refuses, with exit 64",
+             "A WAV whose name holds a character outside `A-Za-z0-9._-` (a semicolon or a comma, for one) stops the run"
+             " with exit 64 before the emulator starts."),
+        )
     if name != "ios-simulator":
         return ()
     return (
@@ -148,6 +170,11 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         ("the pid that launch prints", "which prints `<bundle-id>: <pid>`"),
         ("what a failed check of AXe stops", "If one fails, run no `axe` command"),
         ("what goes on without AXe", "A build, a test run and a trace go on without AXe."),
+        ("the TEST_RUNNER_ route to a UI test",
+         "`TEST_RUNNER_<name>=<value>` before `xcodebuild test` reaches the UI test as `<name>`"),
+        ("the grant at the first launch", "a grant made before the install holds at the app's first launch"),
+        ("the state a fresh simulator reads without the grant",
+         "On a fresh simulator the app reads `undetermined` without the grant, not `denied`"),
         ("the exit of a first record that finds no process", "Exit 21 with `Cannot find process for provided pid`"),
         (
             "the rerun of a first record",
@@ -160,6 +187,12 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         (
             "the exit of a template that does not exist",
             "A `--template` of either name exits 33 with `Cannot find template matching name`.",
+        ),
+        (
+            "the pass rule of a test run",
+            "A test run passes only when `xcodebuild` exits 0, prints `** TEST SUCCEEDED **`, and counts at least one"
+            " test, by an `Executed N tests,` line with N at least 1 (XCTest) or a `✔ Test run with N tests` line with N"
+            " at least 1 (Swift Testing), so a run that counts zero tests fails even at exit 0.",
         ),
         (
             "Activity Monitor failing on a simulator",
@@ -259,9 +292,50 @@ def measured_commands(name: str) -> Tuple[Tuple[str, str], ...]:
 
     The export of an Allocations record names the list detail its rows are read from (Q39).
     """
+    if name == SCRATCH_SKILL:
+        return (("the WAV option of a test run", 'scripts/test-run.sh" --input-wav <path/to/tone.wav>'),)
     if name != "ios-simulator":
         return ()
-    return (("the export's Allocations List detail", 'detail[@name="Allocations List"]'),)
+    return (
+        ("the export's Allocations List detail", 'detail[@name="Allocations List"]'),
+        ("the microphone grant a test run gives its app", 'xcrun simctl privacy "$u" grant microphone <bundle-id>'),
+        ("the rc a test run takes from xcodebuild", r'rc=${PIPESTATUS[0]}'),
+        ("the log a test run keeps xcodebuild's output in", r'2>&1 | tee "$log"'),
+        ("the TEST SUCCEEDED line a test run needs", r'grep -q "\*\* TEST SUCCEEDED \*\*" "$log"'),
+        ("the count of tests a test run needs",
+         r'grep -Eq "Executed [1-9][0-9]* tests?, " "$log" || grep -Eq "✔ Test run with [1-9][0-9]* tests?" "$log"'),
+        ("the exit 0 a test run needs first", r'if [ "$rc" -eq 0 ] &&'),
+    )
+
+
+def script_commands(name: str) -> Tuple[Tuple[str, str, str], ...]:
+    """What a script of skill `name` must run, as (path, what, rule): each rule is a command's words, normalised as
+    the text is.
+
+    The test run's grant and its input are the device's state a drive gives the app before an audio check, so a
+    script that drops one runs the app's audio with the microphone denied or with silence, and passes all the same.
+    """
+    if name != SCRATCH_SKILL:
+        return ()
+    run = "scripts/test-run.sh"
+    return (
+        (run, "the microphone grant a test run gives its app", 'shell pm grant "$APP" android.permission.RECORD_AUDIO'),
+        (run, "the grant only to an app that requests the microphone",
+         "grep -q 'android.permission.RECORD_AUDIO' <<< \"$DUMP\""),
+        (run, "the input WAV pushed to the device",
+         '"$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/$NAME"'),
+        (run, "the files directory made before the copy", 'shell run-as "$APP" mkdir -p files'),
+        (run, "the input WAV copied into the app's files directory",
+         'shell run-as "$APP" cp "/data/local/tmp/$NAME" "files/$NAME"'),
+        (run, "the input WAV named to the instrumentation as input_wav", 'INPUT_ARGS=(-e input_wav "$NAME")'),
+        (run, "the result line that sets the run's status",
+         r'''grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"'''),
+        (run, "the input WAV's name held to the characters the device shell takes", "*[!A-Za-z0-9._-]*)"),
+        (run, "the adb server stopped on every exit", "trap stop_adb_server EXIT"),
+        (run, "the adb server stopped only once startup has recorded one", "grep -q '^ADB_PID=' \"$STATE_FILE\""),
+        (run, "the message when an adb server that will not stop is reported",
+         "did not stop the adb server that startup.sh started"),
+    )
 
 
 def read_skill(name: str) -> Files:
@@ -527,6 +601,9 @@ def problems(name: str, files: Files) -> List[str]:
     for what, rule in measured_commands(name):
         if rule not in joined_code:
             found.append(f"{name} lacks {what}: {rule!r}")
+    for path, what, rule in script_commands(name):
+        if rule not in " ".join(files.get(path, "").split()):
+            found.append(f"{name}'s {path} lacks {what}: {rule!r}")
     found.extend(record_problems(name, skill))
     found.extend(presence_problems(name, skill))
     return found
@@ -704,6 +781,17 @@ CHANGES = (
      "lacks what a failed check of AXe stops"),
     ("ios-simulator", "SKILL.md", "A build, a test run and a trace go on without AXe.", "",
      "lacks what goes on without AXe"),
+    ("ios-simulator", "SKILL.md",
+     "`TEST_RUNNER_<name>=<value>` before `xcodebuild test` reaches the UI test as `<name>`",
+     "`TEST_RUNNER_<name>=<value>` after `xcodebuild test` reaches the UI test as `<name>`",
+     "lacks the TEST_RUNNER_ route to a UI test"),
+    ("ios-simulator", "SKILL.md", "a grant made before the install holds at the app's first launch",
+     "a grant made after the install holds at the app's first launch",
+     "lacks the grant at the first launch"),
+    ("ios-simulator", "SKILL.md",
+     "On a fresh simulator the app reads `undetermined` without the grant, not `denied`",
+     "On a fresh simulator the app reads `denied` without the grant",
+     "lacks the state a fresh simulator reads without the grant"),
     ("ios-simulator", "SKILL.md", "xcodebuild -version || rc=1\nexit \"$rc\"",
      "xcodebuild -version || rc=1\naxe --version || rc=1\nexit \"$rc\"",
      "holds a check of AXe and one every session runs"),
@@ -845,6 +933,64 @@ CHANGES = (
      "a rerun later than that keeps its arrival", "lacks the rerun at once"),
     ("android-emulator", "SKILL.md", "a rerun later than that gets a new arrival",
      "a rerun later than that keeps its arrival", "lacks the rerun at once"),
+    ("android-emulator", "scripts/test-run.sh", 'shell pm grant "$APP" android.permission.RECORD_AUDIO',
+     'shell pm revoke "$APP" android.permission.RECORD_AUDIO', "lacks the microphone grant a test run gives its app"),
+    ("android-emulator", "scripts/test-run.sh", "grep -q 'android.permission.RECORD_AUDIO' <<< \"$DUMP\"", "true",
+     "lacks the grant only to an app that requests the microphone"),
+    ("android-emulator", "scripts/test-run.sh",
+     '"$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/$NAME"',
+     '"$ADB" -P "$ADB_PORT" -s "$SERIAL" push "$WAV" "/data/local/tmp/input.wav"',
+     "lacks the input WAV pushed to the device"),
+    ("android-emulator", "scripts/test-run.sh", 'shell run-as "$APP" cp "/data/local/tmp/$NAME" "files/$NAME"',
+     'shell run-as "$APP" true', "lacks the input WAV copied into the app's files directory"),
+    ("android-emulator", "scripts/test-run.sh", 'INPUT_ARGS=(-e input_wav "$NAME")',
+     'INPUT_ARGS=(-e input_name "$NAME")', "lacks the input WAV named to the instrumentation as input_wav"),
+    ("android-emulator", "scripts/test-run.sh", 'shell run-as "$APP" mkdir -p files', 'shell run-as "$APP" true',
+     "lacks the files directory made before the copy"),
+    ("android-emulator", "SKILL.md", "Before the app's first launch its `files` directory does not exist",
+     "After the app's first launch its `files` directory exists", "lacks the files directory a fresh install lacks"),
+    ("android-emulator", "scripts/test-run.sh",
+     r'''grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"''',
+     r'''grep -Eq '^OK \([0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"''',
+     "lacks the result line that sets the run's status"),
+    ("android-emulator", "SKILL.md", "`test-run.sh` grants the app under test its microphone",
+     "`test-run.sh` leaves the app's permissions as installed", "lacks the grant a test run gives its app"),
+    ("android-emulator", "SKILL.md", "cannot run through `test-run.sh` as it is", "can run through `test-run.sh` as it is",
+     "lacks the grant a test run always makes when the app requests it"),
+    ("android-emulator", "SKILL.md", "and no `FAILURES!!!` line is printed", "",
+     "lacks the status of a run with no FAILURES!!! line"),
+    ("android-emulator", "SKILL.md", "stops the run with exit 64 before the emulator starts",
+     "stops the run with exit 0 before the emulator starts", "lacks the input WAV names a run refuses"),
+    ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",
+     "lacks the input WAV a test run takes"),
+    ("android-emulator", "SKILL.md", "Without an input WAV, the emulator's microphone delivers near silence",
+     "Without an input WAV, the emulator's microphone delivers a tone", "lacks the near silence without an input"),
+    ("android-emulator", "SKILL.md", "until the marker is there, not merely the file", "",
+     "lacks the end marker a read-back waits for"),
+    ("ios-simulator", "SKILL.md", 'xcrun simctl privacy "$u" grant microphone <bundle-id> &&', "",
+     "lacks the microphone grant a test run gives its app"),
+    ("ios-simulator", "SKILL.md", 'simctl privacy "$u" grant microphone <bundle-id>',
+     'simctl privacy "$u" grant camera <bundle-id>', "lacks the microphone grant a test run gives its app"),
+    ("ios-simulator", "SKILL.md", "rc=${PIPESTATUS[0]}", "rc=$?", "lacks the rc a test run takes from xcodebuild"),
+    ("ios-simulator", "SKILL.md", ' 2>&1 | tee "$log"', "", "lacks the log a test run keeps xcodebuild's output in"),
+    ("ios-simulator", "SKILL.md", r'grep -q "\*\* TEST SUCCEEDED \*\*" "$log" && ', "",
+     "lacks the TEST SUCCEEDED line a test run needs"),
+    ("ios-simulator", "SKILL.md", "Executed [1-9][0-9]* tests?, ", "Executed [0-9]* tests?, ",
+     "lacks the count of tests a test run needs"),
+    ("ios-simulator", "SKILL.md", ' || grep -Eq "✔ Test run with [1-9][0-9]* tests?" "$log"', "",
+     "lacks the count of tests a test run needs"),
+    ("ios-simulator", "SKILL.md", 'if [ "$rc" -eq 0 ] && ', "if ", "lacks the exit 0 a test run needs first"),
+    ("ios-simulator", "SKILL.md", "so a run that counts zero tests fails even at exit 0",
+     "so a run that counts zero tests passes at exit 0", "lacks the pass rule of a test run"),
+    ("android-emulator", "scripts/test-run.sh", "*[!A-Za-z0-9._-]*)", "*)",
+     "lacks the input WAV's name held to the characters the device shell takes"),
+    ("android-emulator", "scripts/test-run.sh", "trap stop_adb_server EXIT", "",
+     "lacks the adb server stopped on every exit"),
+    ("android-emulator", "scripts/test-run.sh", "grep -q '^ADB_PID=' \"$STATE_FILE\"", "true",
+     "lacks the adb server stopped only once startup has recorded one"),
+    ("android-emulator", "scripts/test-run.sh",
+     '|| echo "test-run.sh: stop-adb.sh did not stop the adb server that startup.sh started" >&2', "|| true",
+     "lacks the message when an adb server that will not stop is reported"),
 )  # fmt: skip
 
 

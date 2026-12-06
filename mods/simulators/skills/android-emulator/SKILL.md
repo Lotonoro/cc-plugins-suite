@@ -252,20 +252,28 @@ Use M9's invocations, each through `-s`, and set each back before the emulator i
 
 ## Audio-file tests
 
-Audio is validated through files. The emulator's microphone and speaker are not used.
+Audio is validated through files. Without an input WAV, the emulator's microphone delivers near silence.
 
 - **The app's side.** The app takes a test-only launch setting, as intent extras, naming an input WAV
   and an output file in its private storage. Under it the app reads the WAV in place of the microphone
   and writes its result to the file. An app with no such setting needs one added first.
-- **The order**, every step after `check.sh` in its call:
+- **A test run** does steps 2 and 3 below itself (§ Tests): it grants the microphone when the app
+  requests it, and copies the WAV when `--input-wav` is given. The test reads the WAV's name from its
+  `input_wav` argument and launches the app with it as the extra `input_wav`.
+- **The order** for a drive, every step after `check.sh` in its call:
   1. Install the app (loop step 2).
   2. Grant the microphone before the launch, which M5 found ends no running app:
-     `shell pm grant <package> android.permission.RECORD_AUDIO`.
+     `shell pm grant <package> android.permission.RECORD_AUDIO`. A check reads
+     `microphone_permission` as well as the frequency, since a denied run reads the same frequency.
   3. Copy the WAV into the app's private storage: `push <wav> /data/local/tmp/<name>.wav`, then
+     `shell run-as <package> mkdir -p files`, then
      `shell run-as <package> cp /data/local/tmp/<name>.wav files/<name>.wav`.
+     Before the app's first launch its `files` directory does not exist: on a fresh install the copy
+     failed without the `mkdir`.
   4. Launch with the extras: `shell am start -S -W -n <package>/<activity> --es <key> <value> …`.
   5. Drive if the behaviour needs it. If the app exits, launch it again with the extras.
-  6. Read the output back, `shell run-as <package> cat files/<output>`, until it is there, at most 10
+  6. Read the output back, `shell run-as <package> cat files/<output>`, until it is there (for an app whose
+     own contract names an end marker, until the marker is there, not merely the file), at most 10
      reads 1 s apart (a limit this skill sets), and check it against what the WAV should produce.
 
 ## Tests
@@ -277,14 +285,27 @@ Audio is validated through files. The emulator's microphone and speaker are not 
   app and test APKs (`assembleDebug assembleDebugAndroidTest`), then run `test-run.sh`, which starts
   the emulator as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options
   you give after the component, asks the emulator to end by its console, stops its adb server on
-  every exit, a failed step's included, and exits with the instrumentation's status. Run it as loop
-  step 2 runs the startup, the reruns included, when the suite took 300 s or less in an earlier
-  run's log or the project's own notes: the command's worst case is those 300 s and 100 s for the
-  startup and the rest of the command (a limit this skill sets), which leaves a wait limit of 180 s:
+  every exit, a failed step's included, and exits 0 only when the instrumentation's result is OK for at least one test
+  and no `FAILURES!!!` line is printed.
+  `test-run.sh` grants the app under test its microphone when the app requests it, after the install
+  and before the instrumentation, as a drive does (§ Audio-file tests). A test run always grants
+  `RECORD_AUDIO` when the app requests it, so a suite that tests the permission prompt or a denied flow
+  cannot run through `test-run.sh` as it is. Run it as loop step 2 runs the
+  startup, the reruns included, when the suite
+  took 300 s or less in an earlier run's log or the project's own notes: the command's worst case is
+  those 300 s and 100 s for the startup and the rest of the command (a limit this skill sets), which
+  leaves a wait limit of 180 s:
 
   ```bash
-  "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run --wait-limit 180 -- bash "${CLAUDE_SKILL_DIR}/scripts/test-run.sh" '<image>' <path/to/app-debug.apk> <path/to/app-debug-androidTest.apk> <test-package>/<runner>
+  "${CLAUDE_PLUGIN_ROOT}/bin/simulators-broker" run --wait-limit 180 -- bash "${CLAUDE_SKILL_DIR}/scripts/test-run.sh" --input-wav <path/to/tone.wav> '<image>' <path/to/app-debug.apk> <path/to/app-debug-androidTest.apk> <test-package>/<runner>
   ```
+
+  That command takes an input WAV. With `--input-wav <wav>` before the image, `test-run.sh` pushes the
+  WAV to the device and copies it into the app's private storage under its own name, and it passes that
+  name to the instrumentation as the `input_wav` argument. A WAV whose name holds a character outside
+  `A-Za-z0-9._-` (a semicolon or a comma, for one) stops the run with exit 64 before the emulator starts.
+  A suite that takes no input leaves out
+  `--input-wav <path/to/tone.wav>`.
 
   A suite that took longer, or that the tool cut after the suite started, runs by the same
   command less its `--wait-limit`, in the Bash tool's background mode, with `timeout` 7200000;
