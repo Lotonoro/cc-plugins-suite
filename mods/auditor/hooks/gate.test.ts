@@ -1,9 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
-import type { Conversation, OpenReview } from '../types/index'
-import type { GateVerdict } from './gate'
-import { causeOf, printGate, verdictOf } from './gate'
+import type { Conversation, GateVerdict, OpenReview } from '../types/index'
+import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf } from './gate'
 
-// A conversation holding only what the gate and its printout read, with nothing holding the gate: the auditor on, entries recorded, no review open, no interrupt mark, no note held, and the turn started by the user's own prompt.
+// A conversation holding only what the gate, its printout and its events read, with nothing holding the gate: the auditor on, entries recorded, no review open, no interrupt mark, no note held, and the turn started by the user's own prompt; no attempt has been counted.
 const conversation = (over: Partial<Conversation> = {}): Conversation =>
   ({
     off: false,
@@ -14,6 +13,7 @@ const conversation = (over: Partial<Conversation> = {}): Conversation =>
     midTurn: false,
     dispatches: 4,
     epoch: 1,
+    attempts: 0,
     ...over,
   }) as unknown as Conversation
 
@@ -194,5 +194,93 @@ describe('printGate', () => {
       'last completed review: none',
       'session: s1',
     ])
+  })
+})
+
+describe('attemptOf', () => {
+  const AT = 5000
+  const DISPATCH: GateVerdict = { kind: 'dispatch' }
+  const NOTHING: GateVerdict = { kind: 'nothing recorded' }
+  const OPEN_7: GateVerdict = { kind: 'review open', number: 7 }
+
+  test('an attempt that dispatches writes a line with the time, the dispatch count it judged, the verdict and the number of the review it dispatches', () => {
+    expect(attemptOf(conversation({ dispatches: 4 }), DISPATCH, AT)).toEqual({
+      line: { at: AT, event: 'attempt', dispatches: 4, verdict: DISPATCH, review: 5, attempts: 0 },
+      kept: { lastVerdict: DISPATCH, attempts: 0 },
+    })
+  })
+
+  test('the first attempt of a conversation writes a line whatever holds the gate, with no review number', () => {
+    for (const { verdict } of HOLDS) {
+      expect(attemptOf(conversation(), verdict, AT)).toEqual({
+        line: { at: AT, event: 'attempt', dispatches: 4, verdict, review: null, attempts: 0 },
+        kept: { lastVerdict: verdict, attempts: 0 },
+      })
+    }
+  })
+
+  test('an attempt held by the verdict of the last line writes nothing, and is counted', () => {
+    expect(attemptOf(conversation({ lastVerdict: OPEN_7, attempts: 2 }), OPEN_7, AT)).toEqual({ line: undefined, kept: { lastVerdict: OPEN_7, attempts: 3 } })
+  })
+
+  test('an attempt whose verdict differs from the last line\'s writes a line that counts the attempts in between, and counts from none again', () => {
+    expect(attemptOf(conversation({ lastVerdict: OPEN_7, attempts: 3 }), NOTHING, AT)).toEqual({
+      line: { at: AT, event: 'attempt', dispatches: 4, verdict: NOTHING, review: null, attempts: 3 },
+      kept: { lastVerdict: NOTHING, attempts: 0 },
+    })
+  })
+
+  test('a verdict of the same kind with another review number or another count is a different verdict', () => {
+    const number = attemptOf(conversation({ lastVerdict: OPEN_7, attempts: 1 }), { kind: 'review open', number: 8 }, AT)
+    expect(number.line).toMatchObject({ verdict: { kind: 'review open', number: 8 }, attempts: 1 })
+    const count = attemptOf(conversation({ lastVerdict: { kind: 'held notes', count: 1 }, attempts: 1 }), { kind: 'held notes', count: 2 }, AT)
+    expect(count.line).toMatchObject({ verdict: { kind: 'held notes', count: 2 }, attempts: 1 })
+  })
+
+  test('an attempt that dispatches writes a line even where the last line was a dispatch too, and counts the attempts in between', () => {
+    expect(attemptOf(conversation({ lastVerdict: DISPATCH, attempts: 1 }), DISPATCH, AT)).toMatchObject({ line: { verdict: DISPATCH, review: 5, attempts: 1 }, kept: { lastVerdict: DISPATCH, attempts: 0 } })
+  })
+
+  test('over a run of attempts, a line is written at each change of verdict and at each dispatch, each counting the attempts since the line before', () => {
+    const held: GateVerdict = { kind: 'held notes', count: 2 }
+    const run: GateVerdict[] = [held, held, NOTHING, NOTHING, NOTHING, DISPATCH, DISPATCH, held]
+    let kept: Pick<Conversation, 'lastVerdict' | 'attempts'> = { attempts: 0 }
+    const written: { at: number; attempts: number }[] = []
+    run.forEach((verdict, i) => {
+      const attempt = attemptOf(conversation(kept), verdict, i)
+      if (attempt.line?.event === 'attempt') written.push({ at: attempt.line.at, attempts: attempt.line.attempts })
+      kept = attempt.kept
+    })
+    expect(written).toEqual([{ at: 0, attempts: 0 }, { at: 2, attempts: 1 }, { at: 5, attempts: 2 }, { at: 6, attempts: 0 }, { at: 7, attempts: 0 }])
+  })
+
+  test('a line holds the time, the count, the verdict, the review and the attempts, and nothing else', () => {
+    const { line } = attemptOf(conversation({ record: { blocks: ['[1] USER: a secret\n\n'] }, lastMessage: 'a secret too' } as Partial<Conversation>), DISPATCH, AT)
+    expect(Object.keys(line ?? {}).sort()).toEqual(['at', 'attempts', 'dispatches', 'event', 'review', 'verdict'])
+    expect(JSON.stringify(line)).not.toContain('secret')
+  })
+})
+
+describe('failedLine and errorLine', () => {
+  const AT_FAILED = 6000
+  const LONG = `${'x'.repeat(300)}${'y'.repeat(700)}`
+
+  test('a failed review\'s line holds the time, the review that failed and the reason', () => {
+    expect(failedLine(AT_FAILED, 3, 'reviewer ended its turn with an empty answer')).toEqual({ at: AT_FAILED, event: 'failed', review: 3, reason: 'reviewer ended its turn with an empty answer' })
+  })
+
+  test('a dispatch error\'s line holds the time and the message, and the time is null where the clock could not be read', () => {
+    expect(errorLine(AT_FAILED, 'spawn broke')).toEqual({ at: AT_FAILED, event: 'error', message: 'spawn broke' })
+    expect(errorLine(null, 'clock unavailable')).toEqual({ at: null, event: 'error', message: 'clock unavailable' })
+  })
+
+  test('a reason or a message of 1,000 characters is kept as its first 300, and the cut is counted', () => {
+    expect(failedLine(AT_FAILED, 1, LONG)).toMatchObject({ reason: `${'x'.repeat(300)} …+700 characters` })
+    expect(errorLine(AT_FAILED, LONG)).toMatchObject({ message: `${'x'.repeat(300)} …+700 characters` })
+  })
+
+  test('a text of exactly 300 characters is kept whole, and one of 301 is cut by one', () => {
+    expect(failedLine(AT_FAILED, 1, 'x'.repeat(300))).toMatchObject({ reason: 'x'.repeat(300) })
+    expect(errorLine(AT_FAILED, 'x'.repeat(301))).toMatchObject({ message: `${'x'.repeat(300)} …+1 characters` })
   })
 })
