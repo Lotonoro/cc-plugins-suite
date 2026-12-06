@@ -406,7 +406,7 @@ let retrying = false
 
 // The learn's state work for a path: names the transcript, forgets what the one before it left, and starts the stats. Resolves to whether it landed and never throws. A failure for the held path marks it
 // pending and is reported under the `transcript learn` budget unless the path is pending already, which makes it part of a run of failures reported once. A failure for a path no longer held is reported,
-// marks nothing and is no run, and a landing for one clears no mark.
+// marks nothing and is no run. A landing clears the pending mark when it names the path, whichever learn of the path lands: the mark names the held path alone, so a landing for a path no longer held finds nothing to clear.
 const learnState = async ($: Dollar, path: string): Promise<boolean> => {
   try {
     // A reload's module holds no path, so the transcript the state already names comes back here: its live touch and cold mark

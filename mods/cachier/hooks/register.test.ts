@@ -1854,6 +1854,43 @@ describe('a transcript learn that fails is run again by the next hook that carri
     })
   }
 
+  test('learns of a path that overlap around another path leave its learn and its stats reset both pending: the next hook that carries it runs the learn, which ends with the reset, and the hook after that runs nothing', async ($, on) => {
+    const { rec, seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    const first = heldRead()
+    const second = heldRead()
+    // The path's first learn is held at its transcript read; the other path is learned meanwhile and lands; the path returns, and its second learn's read is held and then refused.
+    seen.nextRead = { hold: first.hold }
+    await toolHook($, PATH)
+    await clock.settle()
+    await toolHook($, OTHER)
+    await clock.settle()
+    seen.nextRead = { hold: second.hold, deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(seen.held).toBe(2)
+    // The first learn goes on and its stats reset is refused: the path is held again by the second learn, so the reset is pending. Then the second learn fails, and the learn is pending too.
+    seen.refuseWrite.set('stats', DENIED_STATS)
+    first.release()
+    await clock.settle()
+    expect(reported(rec, DENIED_STATS)).toBe(1)
+    second.release()
+    await clock.settle()
+    expect(reported(rec, DENIED_A)).toBe(1)
+    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: OTHER })
+    // The next hook runs the pending learn, whose state work ends with the stats reset, so one run ends both marks.
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: PATH })
+    const reads = seen.reads
+    const runs = rec.runs
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(seen.reads).toBe(reads)
+    expect(rec.runs).toBe(runs)
+    expect(reported(rec, DENIED_A)).toBe(1)
+  })
+
   test('a /clear start whose transcript read is denied still writes the cold mark, with reason cleared', async ($, on) => {
     const { seen } = learnWorld(on)
     const clock = mock.clock(on, { now: T0 })
