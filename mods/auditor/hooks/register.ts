@@ -1,4 +1,4 @@
-import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, TurnRefusal, TurnUsage } from 'claude-code'
+import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, Timer, TurnRefusal, TurnUsage } from 'claude-code'
 import { update } from 'claude-code'
 import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
@@ -180,14 +180,16 @@ const tick = async ($: Scope, memo: () => Memo, drawn: Drawn): Promise<void> => 
   $.ui.invalidate('ui.render')
 }
 
-// Sets the minute timer, at each session start: that fires once at process start and again at an enable, a worker respawn and a reload of the auditor's changed modules, and a reload cancels the timer it set, so a start that finds one pending sets a second, whose tick finds the words the first asked for and asks for nothing. A tick that throws is recorded, and the timer goes on; a timer that cannot be set leaves the words to the next turn end or write.
-const startTick = ($: Scope, memo: () => Memo, drawn: Drawn): void => {
+// Sets the minute timer, at each session start: that fires once at process start and again at an enable, a worker respawn and a reload of the auditor's changed modules. A reload stops the timer of the load it replaces, but an enable and a respawn run the start again in the same load, so the start cancels `previous`, the timer this load's last start set, before it sets its own with its own `$`: one minute timer runs per load, and it is the latest start's. The session end does not cancel it: a /clear ends the session and no `session.start` follows, so a timer cancelled there would never be set again and the footer would stop aging. Gives the timer set, or undefined where none could be. A tick that throws is recorded, and the timer goes on; a timer that cannot be cancelled or set is recorded and leaves no timer to count on, so the words wait for the next turn end or write.
+const startTick = ($: Scope, memo: () => Memo, drawn: Drawn, previous: Timer | undefined): Timer | undefined => {
   try {
-    $.clock.every(TICK_MS, () => {
+    previous?.cancel()
+    return $.clock.every(TICK_MS, () => {
       tick($, memo, drawn).catch((err: unknown) => recordFailed($, 'minute tick', err))
     })
   } catch (err) {
     recordFailed($, 'minute tick timer', err)
+    return undefined
   }
 }
 
@@ -1446,6 +1448,8 @@ export const register: Register = (on, options) => {
   }
   // The words the footer last drew, or that the minute tick last asked it to draw (`Drawn`). It is the registering function's own, as `memo` is, so each load and each test starts with none: the first tick of a load then asks for one redraw.
   const drawn: Drawn = { words: undefined }
+  // The minute timer this load's latest session start set (`startTick`), or undefined before the first start and where that start could set none. It is the registering function's own, as `drawn` is, so each load and each test starts with none: a reload stops the timer of the load it replaces, and each later start of this load cancels this one.
+  let ticker: Timer | undefined
 
   on('session.start', async ($, e, next) => {
     // The footer button's twin for every surface: a phone draws no footer, but its typed commands run here and their answer shows there.
@@ -1505,7 +1509,7 @@ export const register: Register = (on, options) => {
     })
     void leftIdleAtLoad($)
     refreshing = refreshMemo($, refreshing, setMemo)
-    startTick($, () => memo, drawn)
+    ticker = startTick($, () => memo, drawn, ticker)
     return next(e)
   })
 

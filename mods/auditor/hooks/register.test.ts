@@ -9931,18 +9931,81 @@ describe('the silence the footer names', () => {
   })
 
   describe('the minute tick', () => {
-    // A session start, and the load it begins (`leftIdleAtLoad`, which nothing awaits) let to finish, so the writes counted after it are a tick's alone.
+    // A session start, and the load it begins (`leftIdleAtLoad`, which nothing awaits) let to finish, so the reads and writes counted after it are a tick's alone.
     const started = async ($: any): Promise<void> => {
       await $.session.start(START)
       await drained()
     }
+    // NOTES_HELD with $0.50 spent and every model priced, so each tick's judgement reads the cost ledger and a count of the ledger's reads counts the ticks.
+    const SPENDING = { ...NOTES_HELD, spent: 0.5 }
+    // What the ticks have made of the engine, which tells how many ran: each reads the conversation and, with spend to show a share of, the ledger, and one that finds the words as drawn writes nothing.
+    const worked = (seen: ReturnType<typeof engine>) => ({ conversation: seen.conversationReads, ledger: seen.ledgerReads, writes: seen.stateWriteAttempts })
 
-    test('is set at each session start, to run every 60 seconds', ON, async ($, on) => {
+    test('is set at a session start, to run every 60 seconds', ON, async ($, on) => {
       const seen = engine(on)
       await started($)
       expect(seen.ticks.map(tick => tick.ms)).toEqual([MINUTE])
+    })
+
+    test('each session start cancels the timer the start before it set: of three starts, only the last one\'s period ends in a tick', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: SPENDING })
+      otherMods(on)
+      seen.clock = MORNING + 30 * MINUTE + 30_000
+      for (let start = 0; start < 3; start++) await started($)
+      // The footer is drawn, so a tick that finds its words the same asks for no redraw, which would draw them again and read the ledger once more.
+      await mountMode($)
+      // Each start asked its own period, and nothing has ended one yet.
+      expect(seen.ticks.map(tick => tick.ms)).toEqual([MINUTE, MINUTE, MINUTE])
+      await drained()
+      const before = worked(seen)
+      // The first two starts' periods end with no tick: the later starts cancelled their timers.
+      for (const cancelled of [0, 1]) {
+        seen.clock += 5_000
+        seen.ticks[cancelled]?.fire()
+        await drained()
+        await drained()
+        expect(worked(seen)).toEqual(before)
+      }
+      // The last start's period ends in one tick's work, and the words are the ones drawn, so it asks for no redraw.
+      seen.clock += 5_000
+      seen.ticks[2]?.fire()
+      await drained()
+      await drained()
+      expect(worked(seen)).toEqual({ conversation: before.conversation + 1, ledger: before.ledger + 1, writes: before.writes })
+      expect(seen.invalidations).toEqual([])
+    })
+
+    test('a minute after two session starts costs one tick\'s work: one read of the conversation and one of the ledger, no write and no redraw while the words are the same', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: SPENDING })
+      otherMods(on)
+      seen.clock = MORNING + 30 * MINUTE + 30_000
       await started($)
-      expect(seen.ticks.map(tick => tick.ms)).toEqual([MINUTE, MINUTE])
+      await started($)
+      const ui = await mountMode($)
+      expect(await labelOf(ui)).toBe('auditor held 30m ($0.50, 0.5%)')
+      await drained()
+      const before = worked(seen)
+      await minutePasses(seen, 10_000)
+      expect(worked(seen)).toEqual({ conversation: before.conversation + 1, ledger: before.ledger + 1, writes: before.writes })
+      expect(seen.invalidations).toEqual([])
+      // One timer asks its next period; the cancelled one asks none.
+      expect(seen.ticks).toHaveLength(1)
+      // The tick that finds other words asks for the one redraw.
+      await minutePasses(seen, 30_000)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      expect(await labelOf(ui)).toBe('auditor held 31m ($0.50, 0.5%)')
+    })
+
+    test('a /clear does not stop the timer: a tick runs a minute after it', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      await started($)
+      await cleared($, seen)
+      await drained()
+      expect(seen.invalidations).toEqual([])
+      await minutePasses(seen)
+      // Nothing was drawn since the load, so the first tick asks for the redraw of the cleared session's words.
+      expect(seen.invalidations).toEqual(['ui.render'])
+      expect(seen.ticks).toHaveLength(1)
     })
 
     test('with no turn end at all, a gate that holds a note flips from on to held 30m at the tick after its 30th minute, and reads held 31m a minute later', ON, async ($, on) => {
@@ -9976,21 +10039,24 @@ describe('the silence the footer names', () => {
       await buttonReads(ui, 'failing 1h')
     })
 
-    test('two ticks running in one process leave the same label as one', ON, async ($, on) => {
+    test('after two session starts, with no turn end at all, a gate that holds a note flips from on to held 30m at the tick after its 30th minute, and reads held 31m a minute later', ON, async ($, on) => {
       const seen = engine(on, { stateSeed: NOTES_HELD })
       otherMods(on)
       seen.clock = MORNING + 28 * MINUTE + 30_000
       await started($)
       await started($)
-      expect(seen.ticks).toHaveLength(2)
       const ui = await mountMode($)
       await buttonReads(ui, 'on')
       const writes = seen.stateWriteAttempts
-      await minutePasses(seen, 2 * MINUTE)
-      await buttonReads(ui, 'held 30m')
-      expect(seen.invalidations.length).toBeGreaterThan(0)
-      expect(seen.invalidations.every(event => event === 'ui.render')).toBe(true)
       await minutePasses(seen)
+      expect(seen.invalidations).toEqual([])
+      await buttonReads(ui, 'on')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      await buttonReads(ui, 'held 30m')
+      expect(await stateRowOf(ui)).toBe('1 note held for your next prompt · since 09:30')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render', 'ui.render'])
       await buttonReads(ui, 'held 31m')
       expect(seen.stateWriteAttempts).toBe(writes)
     })
