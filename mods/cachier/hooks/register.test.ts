@@ -6180,6 +6180,18 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
   })
   const AGED_ON_NOTICE = 'cachier: auto turned keepalive on: on would have saved $4.37 over off in 14 recent pauses.'
   const AGED_OFF_NOTICE = 'cachier: auto turned keepalive off: off would have saved $0.037 over on in 5 pauses this session.'
+  // A session whose last reply is ten minutes old and whose own key already holds five of the ten-minute pauses above. The transcript does not change, so each prompt ends a pause counted from that reply,
+  // ten minutes and a little more: off pays each a rewrite where on holds the cache with two refreshes. On saves $0.44 of each stored pause and $0.0817 of each pause a prompt ends, priced over this
+  // session's own pauses alone: $2.28 over six pauses at the first prompt, $2.36 over seven at the second.
+  const owning = () => ({
+    text: lines([
+      user({ uuid: 'u1', parent: null, ts: iso(T0 - 10 * MIN) }),
+      assistant({ uuid: 'a1', parent: 'u1', ts: iso(T0 - 10 * MIN), write: 18551, tags: FIVE, model: 'claude-opus-5-5', speed: 'standard' }),
+    ]),
+    store: { 'pauses/s1': TEN.slice(0, 5) },
+  })
+  const OWN_FIRST_NOTICE = 'cachier: auto turned keepalive on: on would have saved $2.28 over off in 6 pauses this session.'
+  const OWN_SECOND_NOTICE = 'cachier: auto turned keepalive on: on would have saved $2.36 over off in 7 pauses this session.'
 
   test("/cachier keepalive default auto: the user's own command sets the option and says what auto does, this session stays as it is, and another origin is refused", async ($, on) => {
     const sets: [string, unknown][] = []
@@ -6536,6 +6548,30 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
     expect(noticesOf(rec)).toEqual([])
     expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
     expect(await autoRowOf($)).toBe('auto: no numbers · no price for this model')
+  })
+
+  test('a session with five pauses of its own in the store decides on them at its first prompt, the history read having landed', AUTO, async ($, on) => {
+    const { rec } = await resumed($, on, owning())
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([OWN_FIRST_NOTICE])
+  })
+
+  test('while the history is still being read, the first prompt decides nothing on the pauses its session already holds, and the first prompt after the read has landed decides', AUTO, async ($, on) => {
+    let release!: () => void
+    const keysHold = new Promise<void>((resolve) => (release = resolve))
+    const { rec, clock } = await resumed($, on, { ...owning(), keysHold })
+    try {
+      // Priced over its own six pauses the comparison favours on at this prompt, but the history it learns its counts from is not read yet: nothing is decided, and keepalive stays off.
+      await userPrompt($)
+      expect(noticesOf(rec)).toEqual([])
+      expect(debugOf(rec, 'cachier auto')).toEqual([])
+      expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    } finally {
+      release()
+    }
+    await clock.settle()
+    await asking($, clock, MIN)
+    expect(noticesOf(rec)).toEqual([OWN_SECOND_NOTICE])
   })
 
   test('after a failed history load auto waits while this load has fewer than 5 priceable pauses, and the prompt that ends the fifth turns keepalive on', { ...AUTO, timeoutMs: 60000 }, async ($, on) => {

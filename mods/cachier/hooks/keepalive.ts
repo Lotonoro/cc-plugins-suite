@@ -687,9 +687,9 @@ export const pingLine = (p: {
   retry: p.retry,
 })
 
-// What the auto row reads: the comparison behind auto's next decision, or `unread` where it has none yet, `why` saying whether the cache is not read or the options are not loaded.
+// What the auto row reads: the comparison behind auto's next decision, or `unread` where it has none because the cache is not known.
 // `have` is how many pauses of the history can be priced, so the row says how far it is from the five a decision needs.
-export type AutoReading = Comparison | { kind: 'unread'; have: number; why: 'cache' | 'options' }
+export type AutoReading = Comparison | { kind: 'unread'; have: number }
 
 const otherOf = (state: OnOff): OnOff => (state === 'on' ? 'off' : 'on')
 
@@ -715,7 +715,7 @@ export const autoRow = (governor: Governor, running: boolean, reading: AutoReadi
   const state: OnOff = running ? 'on' : 'off'
   switch (reading.kind) {
     case 'unread':
-      return labelled('auto:', ` waiting for numbers · ${reading.have < PRICED_MIN ? havingOf(reading.have) : reading.why === 'cache' ? 'no cache reading yet' : 'settings not loaded yet'}`)
+      return labelled('auto:', ` waiting for numbers · ${reading.have < PRICED_MIN ? havingOf(reading.have) : 'no cache reading yet'}`)
     case 'waiting':
       return labelled('auto:', ` waiting for numbers · ${havingOf(reading.have)}`)
     case 'unpriced':

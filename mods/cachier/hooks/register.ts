@@ -1438,12 +1438,10 @@ const sentenceNow = (k: KeepaliveState, view: CacheView, money: Money): Line[] =
 }
 
 // What auto reads at a prompt and the Keepalive section words: keepalive on against off at the cache's TTL, at the run keepalive is on or a click would start, over the pauses the best-setup block
-// prices (compareOnOff). `unread` while the cache is not known or the options are not loaded, with how many pauses can be priced meanwhile; with no price for the model, `unpriced`. Memoised on the
+// prices (compareOnOff). `unread` while the cache is not known, with how many pauses can be priced meanwhile; with no price for the model, `unpriced`. Memoised on the
 // pauses it prices and the inputs it reads, as the best-setup block is.
 const autoReadingNow = (k: KeepaliveState, view: CacheView, money: Money): AutoReading => {
-  if (view.kind !== 'known' || defaultRun === undefined) {
-    return { kind: 'unread', have: pricedCount(sessionPauses(), history), why: view.kind !== 'known' ? 'cache' : 'options' }
-  }
+  if (view.kind !== 'known') return { kind: 'unread', have: pricedCount(sessionPauses(), history) }
   const inputs = adviceInputs(k, view, money)
   if (inputs === null) return { kind: 'unpriced' }
   const run = { leadMs: inputs.leadMs, pinned: inputs.pinned }
