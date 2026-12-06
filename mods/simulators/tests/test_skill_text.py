@@ -11,11 +11,13 @@ too long for the room the broker leaves, an exit code that neither the broker's 
 without its wait limit as the first word after its verb, a wait limit outside the range the broker takes
 or too large for the wait, its overrun and the command to fit in the Bash tool's limit, a rule of
 the broker's contract missing from the text: the configure prohibition, the no-hand-deletion rule, the
-cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's budget and the renew
-rule, a fact the skill states from this mod's own measurements that a session cannot work out for itself
-(`measured_rules`, and `measured_commands` for its code blocks), a command that records an Instruments trace
-without naming its device or inside a call of the broker, a presence check whose block lets a failed check pass
-for a success (`masking_problems`),
+cut-call rule, which never says that a call timed out, the rerun and its exit codes, the countable cap, the wait
+limit's budget and the renew rule, a fact the skill states from this mod's own measurements that a session cannot
+work out for itself (`measured_rules`, and `measured_commands` for its code blocks), a place that runs a command in
+the Bash tool's background mode that the check does not list or that lacks what a session does with the run
+(`background_rules`), a prohibition that the skill no longer states, such as the one on a device chosen by `booted`
+or `all` (`prohibition_rules`), a command that records an Instruments trace without naming its device or inside a
+call of the broker, a presence check whose block lets a failed check pass for a success (`masking_problems`),
 and a presence check whose one block would stop a session that drives nothing for want of AXe. `SkillTextTest`
 shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
@@ -91,6 +93,21 @@ OTHER_TOOLS_CODES = {
 # The guard of test-run.sh on its input WAV's name: it lists the characters, as a range follows the locale of a bash
 # before 5.
 NAME_GUARD = "*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)"
+# The timeout, in ms, that a skill gives a command it runs in the Bash tool's background mode: the broker's wait for a
+# slot and its run limit, one after the other, so that the tool cuts a run only after the broker's own limits would
+# have ended it.
+BACKGROUND_TIMEOUT_MS = (protocol.TIMEOUT_SECONDS + protocol.RUN_LIMIT_SECONDS) * 1000
+# How many places of each skill run a command in the Bash tool's background mode. A run there leaves out the wait limit
+# that fits a foreground call into the tool's own limit and has the timeout above instead, so each place is counted and
+# has to say what a session does with the run: the iOS skill has one, a suite that does not fit a call, and the Android
+# skill has that one and the script of a managed-device test.
+BACKGROUND_PLACES = {"ios-simulator": 1, "android-emulator": 2}
+BACKGROUND_MODE = "in the Bash tool's background mode"
+# The cut-call rule, from its head to its last sentence, and the words it never has. It is for a call the tool cut, and
+# a call that reached its timeout is not necessarily one the tool cut: a rule worded as for a call that "timed out"
+# would send a session to treat a call that may still run as one that left nothing leased.
+CUT_CALL_RULE = re.compile(r"\*\*A call the tool cuts at .*? Report the cut to the user\.")
+CUT_CALL_NEVER_SAYS = "timed out"
 
 Files = Dict[str, str]
 
@@ -130,6 +147,12 @@ def contract_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         ),
         ("the no-hand-deletion rule", "goes at the next sweep, so stop and delete nothing by hand."),
         ("the cut-call rule", "Use nothing the cut call printed: no device, UDID, scratch directory or lease."),
+        (
+            "the call the tool cuts",
+            f"**A call the tool cuts at {TOOL_TIMEOUT_MS} ms,** because its command outran that worst case, leaves"
+            " nothing leased",
+        ),
+        ("the report of a cut call", "Report the cut to the user."),
         ("the suite a call can hold", f"took {SUITE_SECONDS} s or less"),
         ("the wait of a run in the background", "the same command less its `--wait-limit`"),
         ("the renew rule", f"within 600 s of it, run `\"{CLIENT}\" drive renew <lease>`"),
@@ -287,6 +310,165 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
         (
             "the log reported when the export has no row",
             "If the export has no `<row>`, report the record's log to the user",
+        ),
+    )
+
+
+def background_rules(name: str) -> Tuple[Tuple[str, str, int], ...]:
+    """What skill `name` says where it runs a command in the Bash tool's background mode, as (what, words, times).
+
+    A run that does not fit one call goes there with the timeout of `BACKGROUND_TIMEOUT_MS`. A session follows the
+    host's own message on when it ends, polls nothing, takes only the host's notice for its end and reads its output
+    after that notice: each is said in every place the skill has (`BACKGROUND_PLACES`), so that one place cannot lose
+    it while another keeps it. The exits of a run that ended, the suite that does not fit one call and the line of a
+    killed run that tells a session to delete its device are said once, where the run is a suite.
+    """
+    places = BACKGROUND_PLACES.get(name)
+    if places is None:
+        return ()
+    android = name == SCRATCH_SKILL
+    poll = "Poll nothing: not its output file, not its processes" + ("." if android else ", not its simulator.")
+    ended = "suite ran" if android else "run went"
+    rules: List[Tuple[str, str, int]] = [
+        (
+            "the Bash tool's background mode and its timeout",
+            f"{BACKGROUND_MODE}, with `timeout` {BACKGROUND_TIMEOUT_MS}",
+            places,
+        ),
+        (
+            "the host's message on when a run in the background ends",
+            "follow the host's own message on when you will hear back",
+            places,
+        ),
+        ("the prohibition to poll a run in the background", poll, places),
+        (
+            "the notice that ends a run in the background",
+            "Its end comes as a `<task-notification>` message naming its task; a completion in your own words is not"
+            " the notice, and only after the notice do you read its output.",
+            places,
+        ),
+        (
+            "the exit of a run in the background whose wait ran out",
+            f"exit {protocol.EXIT_TIMEOUT} means the broker's own wait of {protocol.TIMEOUT_SECONDS} s ran out and"
+            " nothing ran: report its reasons and stop",
+            1,
+        ),
+        (
+            "the exit of a run in the background that went over the run limit",
+            f"exit {protocol.EXIT_RUN_LIMIT} means the {ended} over the broker's run limit and was killed",
+            1,
+        ),
+    ]
+    if android:
+        rules += [
+            (
+                "the suite that does not fit one call",
+                "A suite that took longer, or that the tool cut after the suite started, runs by the same command less"
+                " its `--wait-limit`",
+                1,
+            ),
+            (
+                "the line of a killed run that says to delete the emulator",
+                "Its line says to delete the simulator, but the emulator bears the name the broker handed, so it goes"
+                " at the next sweep: stop and delete nothing by hand.",
+                1,
+            ),
+            (
+                "the output of a managed-device script kept on the call's own output",
+                "Keep its output on the call's own output, not redirected to a file",
+                1,
+            ),
+        ]
+    else:
+        rules += [
+            (
+                "the run that does not fit one call",
+                f"A run whose build and suite together took longer than {SUITE_SECONDS} s, or that the tool cut after"
+                " the suite started, does not fit in one call",
+                1,
+            ),
+            (
+                "the measured length of a suite that does not fit one call",
+                "one app's UI tests took 358 to 395 s of testing alone",
+                1,
+            ),
+            (
+                "the line of a killed run that says to delete the simulator",
+                "Its line says to delete the simulator, but the command made it under the name the broker handed, so"
+                " it goes at the next sweep: delete nothing by hand.",
+                1,
+            ),
+        ]
+    return tuple(rules)
+
+
+def prohibition_rules(name: str) -> Tuple[Tuple[str, str], ...]:
+    """What skill `name` forbids a session, each word for word with its lines joined.
+
+    The check of a device chosen by `booted` or `all` accepts the words that follow a `never` and finds nothing when
+    the prohibition is gone, so the skill has to say each of these: the devices a session may choose and the ways it
+    never chooses one, what it never ends, installs or types into, and what is never done to an attached simulator,
+    which is the user's.
+    """
+    if name == SCRATCH_SKILL:
+        return (
+            (
+                "the prohibition to install or upgrade anything",
+                "Never install or upgrade anything: no `sdkmanager` install, no `brew`, no package manager, no Maestro"
+                " or mobile-mcp.",
+            ),
+        )
+    if name != "ios-simulator":
+        return ()
+    return (
+        (
+            "the prohibition to install or upgrade anything",
+            "The presence check replaces it: never install or upgrade anything.",
+        ),
+        (
+            "the devices a session may choose and the ways it never chooses one",
+            "Use only the UDID of the simulator you created, or of the one you attached (§ A persistent device the user"
+            " keeps); never `booted`, `all`, a simulator's name, or `axe list-simulators` to choose a device.",
+        ),
+        (
+            "the prohibition of the selected input mode",
+            "It refused every input on `iOS-26-5` and `iOS-27-2`: never use it.",
+        ),
+        (
+            "the simulators and the process a session never ends",
+            "Never shut down or delete a simulator you did not create, never run `xcrun simctl shutdown all`, and never"
+            " kill `axe hid-broker`, which exits by itself 30 to 60 s after the last command.",
+        ),
+        ("the prohibition of `axe agent`", "Never `axe agent`, which sends the goal to an outside AI service."),
+        (
+            "the prohibition of the XcodeBuildMCP tools that run outside the broker",
+            "never use its tools that create or boot a simulator or run tests: they run outside the broker.",
+        ),
+        (
+            "the prohibition to create, erase or delete a persistent device",
+            "A session uses one only when the user names it, and never creates, erases or deletes it.",
+        ),
+        (
+            "the attached simulator that `drive end` lets go",
+            "`drive end` lets it go and leaves it booted; the broker shuts it down later, and never deletes it.",
+        ),
+        (
+            "the attached simulator whose settings are restored before its lease ends",
+            "An attached simulator is never deleted: restore every setting you changed on it before you end its lease.",
+        ),
+        (
+            "the attached simulator that a quarantine leaves",
+            "On an attached simulator, stop input, end its lease and tell the user.",
+        ),
+        (
+            "the attached simulator that is not ready",
+            "An attached simulator is never deleted: when it is not ready, stop input, end its lease and tell the"
+            " user.",
+        ),
+        ("the prohibition to type into a sign-in page", "Never type into a sign-in page or enter credentials."),
+        (
+            "the prohibition to install a loopback device",
+            "never install a loopback device or change the Mac's audio devices.",
         ),
     )
 
@@ -598,9 +780,25 @@ def problems(name: str, files: Files) -> List[str]:
             found.extend(waiting_call_problems(name, path, text, match))
 
     joined = " ".join(prose.split())
-    for what, rule in contract_rules(name) + measured_rules(name):
+    for what, rule in contract_rules(name) + measured_rules(name) + prohibition_rules(name):
         if rule not in joined:
             found.append(f"{name} lacks {what}: {rule!r}")
+    for what, rule, times in background_rules(name):
+        have = joined.count(rule)
+        if have != times:
+            found.append(f"{name} states {what} {have} times, not {times}: {rule!r}")
+    cut_call = CUT_CALL_RULE.search(joined)
+    if cut_call is not None and CUT_CALL_NEVER_SAYS in cut_call.group(0):
+        found.append(
+            f"{name}'s cut-call rule says {CUT_CALL_NEVER_SAYS!r}, the words of a call at its timeout, and not that the"
+            " tool cut the call"
+        )
+    places = BACKGROUND_PLACES.get(name, 0)
+    if joined.count(BACKGROUND_MODE) != places:
+        found.append(
+            f"{name} has {joined.count(BACKGROUND_MODE)} places in the Bash tool's background mode, not the {places}"
+            " of BACKGROUND_PLACES: each is one that says what a session does with the run"
+        )
     joined_code = " ".join(code.split())
     for what, rule in measured_commands(name):
         if rule not in joined_code:
@@ -995,6 +1193,121 @@ CHANGES = (
     ("android-emulator", "scripts/test-run.sh",
      '|| echo "test-run.sh: stop-adb.sh did not stop the adb server that startup.sh started" >&2', "|| true",
      "lacks the message when an adb server that will not stop is reported"),
+    ("ios-simulator", "SKILL.md", "with `timeout` 7200000, and follow the", "with `timeout` 600000, and follow the",
+     "the Bash tool's background mode and its timeout"),
+    ("ios-simulator", "SKILL.md", "in the Bash tool's background mode, with", "in the foreground, with",
+     "places in the Bash tool's background mode"),
+    ("ios-simulator", "SKILL.md", "- A drive holds a slot for create, boot and install only.",
+     "- A drive holds a slot for create, boot and install only; run a trace in the Bash tool's background mode.",
+     "places in the Bash tool's background mode"),
+    ("ios-simulator", "SKILL.md", "host's own message on when you will hear back",
+     "host's own message on when to check back", "the host's message on when a run in the background ends"),
+    ("ios-simulator", "SKILL.md", "Poll nothing: not its output file, not its", "Poll its output file, not its",
+     "the prohibition to poll a run in the background"),
+    ("ios-simulator", "SKILL.md", "processes, not its simulator.", "processes.",
+     "the prohibition to poll a run in the background"),
+    ("ios-simulator", "SKILL.md", "completion in your own words is not the notice",
+     "completion in your own words is the notice", "the notice that ends a run in the background"),
+    ("ios-simulator", "SKILL.md", "exit 75 means the broker's own wait of 3600 s ran out",
+     "exit 75 means the broker's own wait of 360 s ran out", "the exit of a run in the background whose wait ran out"),
+    ("ios-simulator", "SKILL.md", "exit 124 means the run went over the broker's run limit and was killed",
+     "exit 124 means the run went over the broker's run limit and was left alone",
+     "the exit of a run in the background that went over the run limit"),
+    ("ios-simulator", "SKILL.md", "does not fit in one call: one app's UI tests",
+     "fits in one call: one app's UI tests", "the run that does not fit one call"),
+    ("ios-simulator", "SKILL.md", "358 to 395 s of testing alone", "58 to 95 s of testing alone",
+     "the measured length of a suite that does not fit one call"),
+    ("ios-simulator", "SKILL.md", "next sweep: delete nothing by hand.", "next sweep: delete it by hand.",
+     "the line of a killed run that says to delete the simulator"),
+    ("android-emulator", "SKILL.md", "with `timeout` 7200000;", "with `timeout` 600000;",
+     "the Bash tool's background mode and its timeout"),
+    ("android-emulator", "SKILL.md", "with `timeout` 7200000, and follow the host's own message",
+     "with `timeout` 600000, and follow the host's own message", "the Bash tool's background mode and its timeout"),
+    ("android-emulator", "SKILL.md", "in the Bash tool's background mode, with `timeout` 7200000;",
+     "in the foreground, with `timeout` 7200000;", "places in the Bash tool's background mode"),
+    ("android-emulator", "SKILL.md", "so start it in the Bash tool's background mode,",
+     "so start it in the foreground,", "places in the Bash tool's background mode"),
+    ("android-emulator", "SKILL.md", "Every route in this file starts with this check.",
+     "Every route in this file starts with this check, and a long one runs in the Bash tool's background mode.",
+     "places in the Bash tool's background mode"),
+    ("android-emulator", "SKILL.md", "7200000;\n  follow the host's own message on when you will hear back",
+     "7200000;\n  follow the host's own message on when to look",
+     "the host's message on when a run in the background ends"),
+    ("android-emulator", "SKILL.md", "and follow the host's own message on when you will hear back",
+     "and follow the host's own message on when to look", "the host's message on when a run in the background ends"),
+    ("android-emulator", "SKILL.md", "Poll nothing: not its output file, not\n  its processes.",
+     "Poll its output file, not\n  its processes.", "the prohibition to poll a run in the background"),
+    ("android-emulator", "SKILL.md", "Poll nothing:\n  not its output file", "Poll it:\n  its output file",
+     "the prohibition to poll a run in the background"),
+    ("android-emulator", "SKILL.md", "a completion in\n  your own words is not the notice",
+     "a completion in\n  your own words is the notice", "the notice that ends a run in the background"),
+    ("android-emulator", "SKILL.md", "task; a completion in your own words is not the notice",
+     "task; a completion in your own words is the notice", "the notice that ends a run in the background"),
+    ("android-emulator", "SKILL.md", "means the broker's own wait of 3600 s ran out",
+     "means the broker's own wait of 360 s ran out", "the exit of a run in the background whose wait ran out"),
+    ("android-emulator", "SKILL.md", "means the suite ran over the broker's run limit and was killed",
+     "means the suite ran over the broker's run limit and was left alone",
+     "the exit of a run in the background that went over the run limit"),
+    ("android-emulator", "SKILL.md", "or that the tool cut after the suite started, runs by the same",
+     "runs by the same", "the suite that does not fit one call"),
+    ("android-emulator", "SKILL.md", "so it goes at the next sweep: stop\n  and delete nothing by hand.",
+     "so delete it by hand.", "the line of a killed run that says to delete the emulator"),
+    ("android-emulator", "SKILL.md", "not redirected to a file", "redirected to a file",
+     "the output of a managed-device script kept on the call's own output"),
+    ("ios-simulator", "SKILL.md", "replaces it: never install or", "replaces it: install or",
+     "the prohibition to install or upgrade anything"),
+    ("android-emulator", "SKILL.md", "Never install or upgrade anything: no `sdkmanager` install",
+     "Install or upgrade what is missing: no `sdkmanager` install", "the prohibition to install or upgrade anything"),
+    ("ios-simulator", "SKILL.md", "never `booted`, `all`, a simulator's name, or",
+     "never `booted`, a simulator's name, or", "the devices a session may choose and the ways it never chooses one"),
+    ("ios-simulator", "SKILL.md", "never `booted`, `all`, a simulator's name, or",
+     "never `all`, a simulator's name, or", "the devices a session may choose and the ways it never chooses one"),
+    ("ios-simulator", "SKILL.md", "`axe list-simulators` to choose a device.", "an `axe` listing to choose a device.",
+     "the devices a session may choose and the ways it never chooses one"),
+    ("ios-simulator", "SKILL.md", "`iOS-27-2`: never use it.", "`iOS-27-2`: use it when needed.",
+     "the prohibition of the selected input mode"),
+    ("ios-simulator", "SKILL.md", "- Never shut down or delete a simulator you did not create,",
+     "- Shut down or delete a simulator you did not create,", "the simulators and the process a session never ends"),
+    ("ios-simulator", "SKILL.md", "never run `xcrun simctl shutdown all`,", "run `xcrun simctl shutdown all`,",
+     "the simulators and the process a session never ends"),
+    ("ios-simulator", "SKILL.md", "and never kill `axe hid-broker`, which exits",
+     "and kill `axe hid-broker`, which exits", "the simulators and the process a session never ends"),
+    ("ios-simulator", "SKILL.md", "- Never `axe agent`, which sends", "- Use `axe agent`, which sends",
+     "the prohibition of `axe agent`"),
+    ("ios-simulator", "SKILL.md", "and never use its tools that create or boot a",
+     "and use its tools that create or boot a",
+     "the prohibition of the XcodeBuildMCP tools that run outside the broker"),
+    ("ios-simulator", "SKILL.md", "and never creates, erases or deletes it.", "and creates it when it is missing.",
+     "the prohibition to create, erase or delete a persistent device"),
+    ("ios-simulator", "SKILL.md", "later, and never deletes it.", "later, and deletes it.",
+     "the attached simulator that `drive end` lets go"),
+    ("ios-simulator", "SKILL.md", "An attached simulator is never deleted: restore every setting",
+     "An attached simulator is deleted: restore every setting",
+     "the attached simulator whose settings are restored before its lease ends"),
+    ("ios-simulator", "SKILL.md", "attached simulator, stop input, end its lease and tell the user.",
+     "attached simulator, stop input, end its lease and delete it.", "the attached simulator that a quarantine leaves"),
+    ("ios-simulator", "SKILL.md", "end its lease and tell the\nuser.", "end its lease and delete it.",
+     "the attached simulator that is not ready"),
+    ("ios-simulator", "SKILL.md", "- Never type into a sign-in page or enter credentials.",
+     "- Type into a sign-in page or enter credentials.", "the prohibition to type into a sign-in page"),
+    ("ios-simulator", "SKILL.md", "so never install a loopback device", "so install a loopback device",
+     "the prohibition to install a loopback device"),
+    ("ios-simulator", "SKILL.md", "because its command outran that worst case, leaves nothing",
+     "because its command ran long, leaves nothing", "lacks the call the tool cuts"),
+    ("android-emulator", "SKILL.md", "because its command outran that worst case, leaves nothing",
+     "because its command ran long, leaves nothing", "lacks the call the tool cuts"),
+    ("ios-simulator", "SKILL.md", "leaves nothing\n  leased,", "leaves its lease\n  held,",
+     "lacks the call the tool cuts"),
+    ("android-emulator", "SKILL.md", "leaves nothing\n  leased,", "leaves its lease\n  held,",
+     "lacks the call the tool cuts"),
+    ("ios-simulator", "SKILL.md", "Report the\n  cut to the user.", "Say nothing\n  of it.",
+     "lacks the report of a cut call"),
+    ("android-emulator", "SKILL.md", "Report the cut to\n  the user.", "Say nothing of\n  it.",
+     "lacks the report of a cut call"),
+    ("ios-simulator", "SKILL.md", "or lease. Report the", "or lease. A call that timed out is not cut. Report the",
+     "cut-call rule says 'timed out'"),
+    ("android-emulator", "SKILL.md", "or lease. Report the cut to",
+     "or lease. A call that timed out is not cut. Report the cut to", "cut-call rule says 'timed out'"),
 )  # fmt: skip
 
 
