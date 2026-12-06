@@ -15,8 +15,9 @@ cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's
 rule, a fact the skill states from this mod's own measurements that a session cannot work out for itself
 (`measured_rules`, and `measured_commands` for its code blocks), a place that runs a command in the Bash tool's
 background mode that the check does not list or that lacks what a session does with the run (`background_rules`),
-a command that records an Instruments trace without naming its device or inside a call of the broker, a presence
-check whose block lets a failed check pass for a success (`masking_problems`),
+a prohibition that the skill no longer states, such as the one on a device chosen by `booted` or `all`
+(`prohibition_rules`), a command that records an Instruments trace without naming its device or inside a call of
+the broker, a presence check whose block lets a failed check pass for a success (`masking_problems`),
 and a presence check whose one block would stop a session that drives nothing for want of AXe. `SkillTextTest`
 shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
@@ -390,6 +391,77 @@ def background_rules(name: str) -> Tuple[Tuple[str, str, int], ...]:
     return tuple(rules)
 
 
+def prohibition_rules(name: str) -> Tuple[Tuple[str, str], ...]:
+    """What skill `name` forbids a session, each word for word with its lines joined.
+
+    The check of a device chosen by `booted` or `all` accepts the words that follow a `never` and finds nothing when
+    the prohibition is gone, so the skill has to say each of these: the devices a session may choose and the ways it
+    never chooses one, what it never ends, installs or types into, and what is never done to an attached simulator,
+    which is the user's.
+    """
+    if name == SCRATCH_SKILL:
+        return (
+            (
+                "the prohibition to install or upgrade anything",
+                "Never install or upgrade anything: no `sdkmanager` install, no `brew`, no package manager, no Maestro"
+                " or mobile-mcp.",
+            ),
+        )
+    if name != "ios-simulator":
+        return ()
+    return (
+        (
+            "the prohibition to install or upgrade anything",
+            "The presence check replaces it: never install or upgrade anything.",
+        ),
+        (
+            "the devices a session may choose and the ways it never chooses one",
+            "Use only the UDID of the simulator you created, or of the one you attached (§ A persistent device the user"
+            " keeps); never `booted`, `all`, a simulator's name, or `axe list-simulators` to choose a device.",
+        ),
+        (
+            "the prohibition of the selected input mode",
+            "It refused every input on `iOS-26-5` and `iOS-27-2`: never use it.",
+        ),
+        (
+            "the simulators and the process a session never ends",
+            "Never shut down or delete a simulator you did not create, never run `xcrun simctl shutdown all`, and never"
+            " kill `axe hid-broker`, which exits by itself 30 to 60 s after the last command.",
+        ),
+        ("the prohibition of `axe agent`", "Never `axe agent`, which sends the goal to an outside AI service."),
+        (
+            "the prohibition of the XcodeBuildMCP tools that run outside the broker",
+            "never use its tools that create or boot a simulator or run tests: they run outside the broker.",
+        ),
+        (
+            "the prohibition to create, erase or delete a persistent device",
+            "A session uses one only when the user names it, and never creates, erases or deletes it.",
+        ),
+        (
+            "the attached simulator that `drive end` lets go",
+            "`drive end` lets it go and leaves it booted; the broker shuts it down later, and never deletes it.",
+        ),
+        (
+            "the attached simulator whose settings are restored before its lease ends",
+            "An attached simulator is never deleted: restore every setting you changed on it before you end its lease.",
+        ),
+        (
+            "the attached simulator that a quarantine leaves",
+            "On an attached simulator, stop input, end its lease and tell the user.",
+        ),
+        (
+            "the attached simulator that is not ready",
+            "An attached simulator is never deleted: when it is not ready, stop input, end its lease and tell the"
+            " user.",
+        ),
+        ("the prohibition to type into a sign-in page", "Never type into a sign-in page or enter credentials."),
+        (
+            "the prohibition to install a loopback device",
+            "never install a loopback device or change the Mac's audio devices.",
+        ),
+    )
+
+
 def measured_commands(name: str) -> Tuple[Tuple[str, str], ...]:
     """What skill `name` states in a command of its code blocks, each word for word with its lines joined.
 
@@ -697,7 +769,7 @@ def problems(name: str, files: Files) -> List[str]:
             found.extend(waiting_call_problems(name, path, text, match))
 
     joined = " ".join(prose.split())
-    for what, rule in contract_rules(name) + measured_rules(name):
+    for what, rule in contract_rules(name) + measured_rules(name) + prohibition_rules(name):
         if rule not in joined:
             found.append(f"{name} lacks {what}: {rule!r}")
     for what, rule, times in background_rules(name):
@@ -1165,6 +1237,44 @@ CHANGES = (
      "so delete it by hand.", "the line of a killed run that says to delete the emulator"),
     ("android-emulator", "SKILL.md", "not redirected to a file", "redirected to a file",
      "the output of a managed-device script kept on the call's own output"),
+    ("ios-simulator", "SKILL.md", "replaces it: never install or", "replaces it: install or",
+     "the prohibition to install or upgrade anything"),
+    ("android-emulator", "SKILL.md", "Never install or upgrade anything: no `sdkmanager` install",
+     "Install or upgrade what is missing: no `sdkmanager` install", "the prohibition to install or upgrade anything"),
+    ("ios-simulator", "SKILL.md", "never `booted`, `all`, a simulator's name, or",
+     "never `booted`, a simulator's name, or", "the devices a session may choose and the ways it never chooses one"),
+    ("ios-simulator", "SKILL.md", "never `booted`, `all`, a simulator's name, or",
+     "never `all`, a simulator's name, or", "the devices a session may choose and the ways it never chooses one"),
+    ("ios-simulator", "SKILL.md", "`axe list-simulators` to choose a device.", "an `axe` listing to choose a device.",
+     "the devices a session may choose and the ways it never chooses one"),
+    ("ios-simulator", "SKILL.md", "`iOS-27-2`: never use it.", "`iOS-27-2`: use it when needed.",
+     "the prohibition of the selected input mode"),
+    ("ios-simulator", "SKILL.md", "- Never shut down or delete a simulator you did not create,",
+     "- Shut down or delete a simulator you did not create,", "the simulators and the process a session never ends"),
+    ("ios-simulator", "SKILL.md", "never run `xcrun simctl shutdown all`,", "run `xcrun simctl shutdown all`,",
+     "the simulators and the process a session never ends"),
+    ("ios-simulator", "SKILL.md", "and never kill `axe hid-broker`, which exits",
+     "and kill `axe hid-broker`, which exits", "the simulators and the process a session never ends"),
+    ("ios-simulator", "SKILL.md", "- Never `axe agent`, which sends", "- Use `axe agent`, which sends",
+     "the prohibition of `axe agent`"),
+    ("ios-simulator", "SKILL.md", "and never use its tools that create or boot a",
+     "and use its tools that create or boot a",
+     "the prohibition of the XcodeBuildMCP tools that run outside the broker"),
+    ("ios-simulator", "SKILL.md", "and never creates, erases or deletes it.", "and creates it when it is missing.",
+     "the prohibition to create, erase or delete a persistent device"),
+    ("ios-simulator", "SKILL.md", "later, and never deletes it.", "later, and deletes it.",
+     "the attached simulator that `drive end` lets go"),
+    ("ios-simulator", "SKILL.md", "An attached simulator is never deleted: restore every setting",
+     "An attached simulator is deleted: restore every setting",
+     "the attached simulator whose settings are restored before its lease ends"),
+    ("ios-simulator", "SKILL.md", "attached simulator, stop input, end its lease and tell the user.",
+     "attached simulator, stop input, end its lease and delete it.", "the attached simulator that a quarantine leaves"),
+    ("ios-simulator", "SKILL.md", "end its lease and tell the\nuser.", "end its lease and delete it.",
+     "the attached simulator that is not ready"),
+    ("ios-simulator", "SKILL.md", "- Never type into a sign-in page or enter credentials.",
+     "- Type into a sign-in page or enter credentials.", "the prohibition to type into a sign-in page"),
+    ("ios-simulator", "SKILL.md", "so never install a loopback device", "so install a loopback device",
+     "the prohibition to install a loopback device"),
 )  # fmt: skip
 
 
