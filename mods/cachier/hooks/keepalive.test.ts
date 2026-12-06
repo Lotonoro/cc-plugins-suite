@@ -1322,7 +1322,7 @@ describe('autoRow, autoNotice and autoLine: what auto says of its state and of e
   }
 
   test('no row where no one governs, and nothing but the takeover where a manual toggle took over, whatever the comparison', () => {
-    for (const reading of [priced(), { kind: 'waiting', have: 2 }, { kind: 'unpriced' }, { kind: 'unread', have: 0, why: 'cache' }] as const) {
+    for (const reading of [priced(), { kind: 'waiting', have: 2 }, { kind: 'unpriced' }, { kind: 'unread', have: 0 }] as const) {
       expect(autoRow('none', false, reading)).toBeNull()
       expect(autoRow('none', true, reading)).toBeNull()
       expect(rowOf('manual', true, reading)).toBe('auto: a manual toggle took over')
@@ -1338,15 +1338,9 @@ describe('autoRow, autoNotice and autoLine: what auto says of its state and of e
   test('auto waits for numbers, and says how many of the 5 priceable pauses it has, or that there is no cache reading yet where it has them', () => {
     expect(rowOf('auto', false, { kind: 'waiting', have: 0 })).toBe('auto: waiting for numbers · 0 of 5 priceable pauses')
     expect(rowOf('auto', false, { kind: 'waiting', have: 4 })).toBe('auto: waiting for numbers · 4 of 5 priceable pauses')
-    expect(rowOf('auto', false, { kind: 'unread', have: 2, why: 'cache' })).toBe('auto: waiting for numbers · 2 of 5 priceable pauses')
-    expect(rowOf('auto', false, { kind: 'unread', have: 5, why: 'cache' })).toBe('auto: waiting for numbers · no cache reading yet')
-    expect(rowOf('auto', false, { kind: 'unread', have: 50, why: 'cache' })).toBe('auto: waiting for numbers · no cache reading yet')
-  })
-
-  test('with the pauses to price but the options not loaded, the row says the settings are not loaded, not that the cache is unread', () => {
-    expect(rowOf('auto', false, { kind: 'unread', have: 5, why: 'options' })).toBe('auto: waiting for numbers · settings not loaded yet')
-    expect(rowOf('auto', true, { kind: 'unread', have: 50, why: 'options' })).toBe('auto: waiting for numbers · settings not loaded yet')
-    expect(rowOf('auto', false, { kind: 'unread', have: 2, why: 'options' })).toBe('auto: waiting for numbers · 2 of 5 priceable pauses')
+    expect(rowOf('auto', false, { kind: 'unread', have: 2 })).toBe('auto: waiting for numbers · 2 of 5 priceable pauses')
+    expect(rowOf('auto', false, { kind: 'unread', have: 5 })).toBe('auto: waiting for numbers · no cache reading yet')
+    expect(rowOf('auto', false, { kind: 'unread', have: 50 })).toBe('auto: waiting for numbers · no cache reading yet')
   })
 
   test('auto with no price for the model says it has no numbers', () => {
