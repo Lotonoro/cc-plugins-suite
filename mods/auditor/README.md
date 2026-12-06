@@ -168,6 +168,40 @@ from the repository root.
   transcript. Past 256 KB (262,144 bytes) the file is rewritten with its newer
   half, cut at a line boundary so no line is kept in part. With `log` off no
   events file is written.
+- **See why a review failed.** When a reviewer’s turn ends on an error, Auditor
+  reads the last 64 KB of that reviewer’s own transcript for its last error
+  line written after the review was dispatched, and records what it says. A
+  file with no such line is read once more after a second, and one that cannot
+  be read gives none, so a failed review waits at most five seconds for it.
+  With `log` on, the review’s file holds the engine’s class of the error
+  (`error_class`), its finer code where it has one (`error_code`) and its
+  message, cut to 300 characters (`error_text`). For a refusal, `error_class` is
+  `refusal`, `error_code` is the API’s category and `error_text` its
+  explanation. All three are null for a review that did not end on an error or
+  a refusal, and where nothing could be read. The footer’s hover and `/auditor`
+  say why in the failing row, by the finer code where there is one and by the
+  class otherwise:
+  - **Refused**: the model refused the review, with the API’s category where it
+    gave one.
+  - **Context overflow**: the review ran out of reviewer context
+    (`autocompact_thrashing`).
+  - **Usage limit**: the review hit the usage limit (`usage_limit_reached`).
+  - **Stuck**: an error that will not clear on its own,
+    `authentication_failed`, `billing_error`, `model_not_found`, or
+    `invalid_request` with no finer code.
+  - **Engine error**: any other error, naming its code or class, or `no code`
+    where the transcript gave none.
+  - **Empty answer**: the reviewer ended its turn with an empty answer.
+  - **Interrupted**: the reviewer’s turn was stopped, as your Esc does. It is
+    not a failure: it sets no cause and clears none, the review’s entries go
+    back to be reviewed with the next review, and the reviewer is kept. The
+    review’s file still reads incomplete.
+
+  A review that could not be handed to a reviewer, one whose reviewer did not
+  start in 10 minutes and one whose reviewer did not finish in 10 minutes keep
+  their own words. A conversation stored by an earlier version reads a failure
+  that held no cause as `cause unknown; see the debug log`, and one that held
+  the cause `no answer` as an engine error with no code.
 - **Choose the reviewer’s model.** Run `/auditor model` to list the choices and
   `/auditor model <name>` to set one. The choices are `haiku`, `sonnet`,
   `opus`, and `fable`, plus the model ids `/model` lists, narrowed by your

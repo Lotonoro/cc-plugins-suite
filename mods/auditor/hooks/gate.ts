@@ -14,8 +14,8 @@ export const verdictOf = (c: Conversation): GateVerdict => {
   return { kind: 'dispatch' }
 }
 
-// Why the reviewer is failing, if it is: the cause itself, or the unknown cause for a state stored before causes existed (`true`).
-export const causeOf = (c: Conversation): FailCause | undefined => (c.failing === true ? 'unknown' : c.failing || undefined)
+// Why the reviewer is failing, if it is: the cause itself, the unknown cause for a state stored before causes existed (`true`), or the engine-error cause for one stored before the causes were classed (`no answer`), so a stored failure always reads as a defined cause.
+export const causeOf = (c: Conversation): FailCause | undefined => (c.failing === true ? 'unknown' : c.failing === 'no answer' ? 'engine error' : c.failing || undefined)
 
 // A verdict in words: `dispatch`, or `holds:` and the condition.
 const verdictWords = (v: GateVerdict): string => {

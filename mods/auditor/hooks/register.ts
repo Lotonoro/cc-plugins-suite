@@ -1,6 +1,6 @@
-import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, TurnUsage } from 'claude-code'
+import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, TurnRefusal, TurnUsage } from 'claude-code'
 import { update } from 'claude-code'
-import type { BriefTo, Conversation, FailCause, GapLine, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
+import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
 import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf } from './gate'
@@ -9,7 +9,7 @@ import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, MEMORY_LOG_CHARS, REVIEW_ENDED, WH
 import type { MemoryChange } from './memory'
 import { answerOf, buttonOf, modelAnswerOf, modelFiguresOf } from './button'
 import type { Figures } from './button'
-import { MAIN, admitSend, committedNudge, countsForPrompt, decideRefusal, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, settleOutcome } from './notes'
+import { MAIN, admitSend, committedNudge, countsForPrompt, decideRefusal, endClassOf, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, settleOutcome } from './notes'
 import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
 import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
 import type { Beneath } from './ping'
@@ -21,7 +21,7 @@ import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTim
 import type { Counted, Identity, IdleTimer, LapseListFacts, Release, ReviewModels, UnmatchedReason } from './reviewer'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
-import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, renderSearch, searchCommand } from './transcript'
+import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
 
 const REVIEWER = 'auditor-reviewer'
 // What `/auditor` takes: the command's argument hint, and the usage line it answers an argument it does not take with.
@@ -79,9 +79,10 @@ type TakenNotes = { notes: readonly PendingNote[]; epoch: number }
 type Taken = { review: OpenReview; models: ReviewModels; released: string | undefined; epoch: number }
 // What a lapsed review's log adds to its closed-review hand-over: when the lapse was detected (the clock reading its decision compared) and how long the review had run by then, and the list facts (`lapseListFacts`).
 type LapseRecord = LapseListFacts & { detectedAt: number; ageMs: number }
-// `lapse`: the lapse's record, set by the dispatch that gave the review up and by no other close.
-type Closed = { review: OpenReview; models: ReviewModels; turnEnd: TurnEnd | null; lapse?: LapseRecord }
-type Finished = { answer: string; reason: string; isAborted: boolean; durationMs: number; usage?: TurnUsage }
+// `lapse`: the lapse's record, set by the dispatch that gave the review up and by no other close. `fault`: what the reviewer left of why its turn ended, which the log's error keys read, set by a settle that read an error or a refusal and by no other close.
+type Closed = { review: OpenReview; models: ReviewModels; turnEnd: TurnEnd | null; lapse?: LapseRecord; fault?: Fault }
+// A reviewer's turn end as the settle reads it: the engine's own, `refusal` on a refusal alone.
+type Finished = { answer: string; reason: string; isAborted: boolean; durationMs: number; usage?: TurnUsage; refusal?: TurnRefusal }
 // `epoch`: the epoch at the plan; `at`: the clock's time at the plan.
 type Plan = { number: number; brief: string; send: string | undefined; epoch: number; at: number }
 
@@ -91,7 +92,7 @@ const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTur
 const switched = (c: Conversation, off: boolean): Release => {
   if (c.off === off) return { next: c, released: undefined }
   const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [] }
-  if (!off) return { next: { ...purged(moved), off: false, record: EMPTY_RECORD, memory: [], failing: undefined, interrupted: false }, released: undefined }
+  if (!off) return { next: { ...purged(moved), off: false, record: EMPTY_RECORD, memory: [], failing: undefined, fault: undefined, interrupted: false }, released: undefined }
   const { next, released } = letGo(moved, 'switch off', moved.reviewer?.id)
   return { next: { ...purged(next), off: true, review: undefined, pendingNotes: [] }, released }
 }
@@ -131,7 +132,7 @@ const modelShown = (c: Conversation, memo: Memo): string => {
 // What the button's words read for a conversation: its state and tally, the session total where there is a share to show (off shows no figures, and nothing spent or any unpriced model has no share, so the ledger is not read for them), and the model the next review runs on, from the memo, so a redraw reads no store, catalog or setting.
 const figuresOf = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>, c: Conversation, memo: Memo): Promise<Figures> => {
   const showsShare = !c.off && c.unpriced.length === 0 && c.spent > 0
-  return { state: stateOf(c), spent: c.spent, unpriced: c.unpriced, total: showsShare ? await readLedger($) : undefined, model: modelShown(c, memo), reviews: c.reviews, notes: c.notes, last: c.last, cause: causeOf(c), held: c.pendingNotes.length }
+  return { state: stateOf(c), spent: c.spent, unpriced: c.unpriced, total: showsShare ? await readLedger($) : undefined, model: modelShown(c, memo), reviews: c.reviews, notes: c.notes, last: c.last, cause: causeOf(c), fault: c.fault, held: c.pendingNotes.length }
 }
 
 const firstLine = (text: string): string => text.split('\n', 1)[0] ?? ''
@@ -221,7 +222,7 @@ const freeLogPath = async ($: Pick<Scope, 'clock' | 'ui' | 'fs'>, dir: string, n
 
 const logReview = async ($: Scope, sessionId: string, log: boolean, closed: Closed, ending: Ending): Promise<void> => {
   if (!log) return
-  const { review, models, turnEnd, lapse } = closed
+  const { review, models, turnEnd, lapse, fault } = closed
   try {
     const note = ending.status === 'complete' ? ending.note : (review.note ?? null)
     // The marks are read from the stored body, as the gate read them from the send.
@@ -238,6 +239,10 @@ const logReview = async ($: Scope, sessionId: string, log: boolean, closed: Clos
       model_configured: models.configured,
       model_resolved: models.resolved,
       turn_end: turnEnd === null ? null : { at: turnEnd.at, answer: turnEnd.answer, reason: turnEnd.reason, duration_ms: turnEnd.durationMs },
+      // Why the reviewer's turn ended, for a review whose turn ended on an error or a refusal: the class and the finer code of the last API-error line of its transcript, or for a refusal the class `refusal` with the API's category as the code; and the message, or the refusal's explanation, clipped to 300 characters. Null where the turn did not end so, and where nothing could be read.
+      error_class: fault?.class ?? null,
+      error_code: fault?.code ?? null,
+      error_text: fault?.text ?? null,
       note,
       // Delivered as the gate saw it: the note's send reported delivered while its review was still open, which is not the worker having read it. A review that closed before its send reported delivery, dropped or settled while the send was out, logs its note as not delivered, though the note may still reach the worker.
       note_delivered: review.delivered === true,
@@ -563,9 +568,9 @@ const appendEntry = async ($: Pick<Scope, 'state'>, body: string): Promise<void>
 // Applies `fn` only while the conversation is still at the epoch the caller read (`epoch`).
 const inEpoch = (epoch: number, fn: (c: Conversation) => Conversation) => (c: Conversation): Conversation => (c.epoch !== epoch ? c : fn(c))
 
-// A review that fails: the footer reads `auditor failing` until a review succeeds, with the cause in the popup (`cause`) and the raw reason in the debug log. A review taken or planned under an older epoch (`epoch`) does not fail.
-const markFailed = async ($: Pick<Scope, 'state' | 'ui'>, reason: string, epoch: number, cause: FailCause, also: (c: Conversation) => Conversation = c => c): Promise<Conversation> => {
-  const after = await change($, inEpoch(epoch, c => also({ ...c, failing: cause })))
+// A review that fails: the footer reads `auditor failing` until a review succeeds, with the cause in the popup (`cause`), what its reviewer's transcript or refusal said where it said anything (`fault`; none clears an earlier failure's) and the raw reason in the debug log. A review taken or planned under an older epoch (`epoch`) does not fail.
+const markFailed = async ($: Pick<Scope, 'state' | 'ui'>, reason: string, epoch: number, cause: FailCause, fault: Fault | undefined, also: (c: Conversation) => Conversation = c => c): Promise<Conversation> => {
+  const after = await change($, inEpoch(epoch, c => also({ ...c, failing: cause, fault })))
   $.ui.log(`${PLUGIN}: review failed: ${reason}`, { to: 'debug' })
   return after
 }
@@ -678,14 +683,27 @@ const recordUnmatched = async ($: Pick<Scope, 'state' | 'clock' | 'ui'>, agentId
   return true
 }
 
-// The reviewer's turn end settles its open review, with the outcome the gate saw (`settleOutcome`): the take computes it in its own change, which takes the review, so the entries go back exactly when it fails, or marks it for its one follow-up (`followUp`) and leaves it open.
+// What a reviewer's turn end says of why it ended, which a settle that fails its review records (`Fault`). A refusal's is on the turn end itself. An error's is in the reviewer's own transcript: the last API-error line written since the review was dispatched, read here, bounded and at most twice (`readFault`), so the wait is 5 seconds at the most. It is read only where the turn end fails the stored reviewer's open review (`outcomeOf`), and a conversation with no session transcript path (none, or an empty one) reads nothing and waits for nothing. Any other turn end gives none.
+const faultOf = async ($: Scope, agentId: string, done: Finished, outcomeOf: (r: OpenReview) => Outcome): Promise<Fault | undefined> => {
+  if (done.reason === 'refusal') return refusalFault(done.refusal)
+  if (done.reason !== 'error') return undefined
+  const c = await currentConversation($)
+  const open = c.review
+  if (open === undefined || standingOf(c, agentId) !== 'current' || outcomeOf(open).status !== 'incomplete') return undefined
+  if (!c.transcript) return NO_FAULT
+  return readFault($, reviewerTranscriptPath(c.transcript, agentId), open.dispatchedAt)
+}
+
+// The reviewer's turn end settles its open review, with the outcome the gate saw (`settleOutcome`): the take computes it in its own change, which takes the review, so the entries go back exactly when it fails, or marks it for its one follow-up (`followUp`) and leaves it open. An aborted turn end is an interruption: its entries go back too, but it is no failure.
+// An error turn end is read before the take (`faultOf`), while the review is still open: the gate holds every dispatch route while a review is open, so no brief goes out during the wait, and the take, the failure and the dispatch follow it.
 // The review is taken or marked only while `agentId` is still the stored reviewer, in the take's own change: a reviewer a switch or a /clear let go after its turn end was matched must not close the next run's review. Where the take finds none, the turn end of a reviewer let go since it was read is counted on the review then open, in a change of its own (`recordUnmatched`), never in the take, whose other caller, the dispatch failure, has no turn end to count. That change writes the line that names the turn end and the review open. The line that says no review is in progress is written for a turn end nothing names, and where counting it fails (the caller records that failure), so the two lines never describe one counted turn end.
 // `dispatched`: the conversation's dispatch count when the hook first read it for this turn end.
 // `unsent`: this settle follows a follow-up that could not be sent, whose attempt already put the answer in the debug log, and whose turn end the settle before it already matched, so it counts none.
 const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, dispatched: number, unsent = false): Promise<void> => {
   const outcomeOf = (r: OpenReview): Outcome => settleOutcome({ note: r.note, number: r.number, followedUp: r.followedUp === true, reason: done.reason, answer: done.answer })
-  // An incomplete review lets its reviewer go unless its turn was aborted: an abort is the user's Esc, and a cold respawn after it is what the stopped-session refusal already costs.
-  const taken = await takeReview($, (_r, c) => standingOf(c, agentId) === 'current', r => outcomeOf(r).status === 'incomplete', r => outcomeOf(r).status === 'follow-up', r => outcomeOf(r).status === 'incomplete' && !done.isAborted)
+  const fault = await faultOf($, agentId, done, outcomeOf)
+  // An incomplete review lets its reviewer go unless it was interrupted: an abort is the user's Esc, and a cold respawn after it is what the stopped-session refusal already costs.
+  const taken = await takeReview($, (_r, c) => standingOf(c, agentId) === 'current', r => outcomeOf(r).status === 'incomplete', r => outcomeOf(r).status === 'follow-up', r => outcomeOf(r).status === 'incomplete' && endClassOf(done.reason, fault) !== 'interrupted')
   if (taken === undefined) {
     let named = false
     try {
@@ -709,11 +727,19 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
     if (outcome.status === 'incomplete') {
       // settleOutcome fails an answer only when it is empty.
       const reason = done.reason === 'answer' ? 'reviewer ended its turn with an empty answer' : `reviewer turn ended with reason ${done.reason}, isAborted ${done.isAborted}`
-      const failed = await markFailed($, reason, epoch, 'no answer', c => withTurnEnd(c, agentId, turnEnd.at))
-      await logEvent($, sessionId, log, failedLine(turnEnd.at, review.number, reason))
+      const end = endClassOf(done.reason, fault)
+      let ended: Conversation
+      if (end === 'interrupted') {
+        // An interruption is no failure: no cause is set, none is counted or logged as one, and a failure from before it stands as it was. Its reviewer is kept, its last turn end recorded.
+        ended = await change($, inEpoch(epoch, c => withTurnEnd(c, agentId, turnEnd.at)))
+        $.ui.log(`${PLUGIN}: review ${review.number} was interrupted, not failed: ${reason}`, { to: 'debug' })
+      } else {
+        ended = await markFailed($, reason, epoch, end, fault, c => withTurnEnd(c, agentId, turnEnd.at))
+        await logEvent($, sessionId, log, failedLine(turnEnd.at, review.number, reason))
+      }
       // A reviewer kept (its turn was aborted) idles from here.
-      if (failed.epoch === epoch) await leftIdle($, failed, released)
-      await logReview($, sessionId, log, closed, { status: 'incomplete', reason })
+      if (ended.epoch === epoch) await leftIdle($, ended, released)
+      await logReview($, sessionId, log, fault === undefined ? closed : { ...closed, fault }, { status: 'incomplete', reason })
       // Its restored entries wait for the worker's next turn end.
       return
     }
@@ -721,7 +747,7 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
     if (outcome.logAnswer && !unsent) $.ui.log(`${PLUGIN}: review ${review.number} sent no note, and its final answer was: ${done.answer}`, { to: 'debug' })
     await logReview($, sessionId, log, closed, { status: 'complete', note: outcome.note })
     // The failure clears under the take's epoch (`epoch`), and a moved epoch dispatches nothing.
-    const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(c, turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined })))
+    const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(c, turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined, fault: undefined })))
     if (after.epoch !== epoch) return
     await leftIdle($, after, released)
     // An idle worker gets the next brief at once; a busy one's turn end dispatches, unless the review left a backlog: the next slice starts with the backlog, which is history; a backlog shorter than a slice is followed in it by what the worker has recorded since, so the slice may end inside a turn that is still running, and the entries after it are reviewed next. It goes out now, whether or not the worker is mid-turn, so a backlog does not grow for as long as the worker keeps working. midTurn is read through a change (currentConversation), since a plain get answers the dispatch's starting moment and misses a prompt that entered while this settle ran, a note's own among them.
@@ -875,7 +901,7 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     if (open !== undefined && cause !== undefined) {
       const gone = cause === 'no finish' ? letGo(c, 'lapsed', c.reviewer?.id) : { next: c, released: undefined }
       planned.lapsed = { review: open, cause, reason: cause === 'no finish' ? REVIEW_LAPSED : SPAWN_LAPSED, models: reviewModels(c, open.number), released: gone.released, before: c }
-      d = { ...gone.next, review: undefined, failing: cause, record: withEntriesFirst(open.record, c.record) }
+      d = { ...gone.next, review: undefined, failing: cause, fault: undefined, record: withEntriesFirst(open.record, c.record) }
     }
     const verdict = verdictOf(d)
     // The attempt is counted only while the events file is kept.
@@ -1218,7 +1244,7 @@ const failReview = async ($: Scope, sessionId: string, log: boolean, plan: Plan,
   const taken = await takeReview($, r => r.number === plan.number, () => true, () => false, () => true)
   // As in settle, the stop is issued last whatever the bookkeeping does: a reviewer let go is never left running by a throw.
   try {
-    await markFailed($, reason, plan.epoch, 'not dispatched')
+    await markFailed($, reason, plan.epoch, 'not dispatched', undefined)
     await logEvent($, sessionId, log, failedLine(plan.at, plan.number, reason))
     if (taken === undefined) return
     await logIncomplete($, sessionId, log, taken.review, taken.models, reason)

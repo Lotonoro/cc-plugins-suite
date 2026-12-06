@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
+import { apiErrorLine, fakeEngine, never, settled } from './fakes'
 import { PAGE_BYTES, pageFrom } from './record'
-import { digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, renderSearch, searchCommand } from './transcript'
+import { NO_FAULT, TAIL_BYTES, digestBlocks, digestOf, faultIn, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
 
 describe('searchCommand', () => {
   test('the term reaches perl as its own argument, matched as quoted text, and no shell runs', () => {
@@ -198,5 +199,268 @@ describe('digestBlocks', () => {
   test('a full chunk fills its page to within the 200 bytes kept for framing', () => {
     const blocks = digestBlocks('😀'.repeat(16_000))
     for (let n = 1; n < blocks.length; n++) expect(PAGE_BYTES - bytes(pageFrom(TITLE, blocks, n)?.text ?? '')).toBeLessThan(200)
+  })
+})
+
+describe('reviewerTranscriptPath', () => {
+  test('a reviewer\'s transcript is the file agent-<id>.jsonl in the subagents folder that is named like the session transcript, less its extension', () => {
+    expect(reviewerTranscriptPath('/home/u/.claude/projects/-work/0c1d2e3f.jsonl', 'a1b2c3')).toBe('/home/u/.claude/projects/-work/0c1d2e3f/subagents/agent-a1b2c3.jsonl')
+  })
+
+  test('a session transcript with no .jsonl extension keeps its whole name for the folder, and only its last extension is taken', () => {
+    expect(reviewerTranscriptPath('/t/session', 'a1')).toBe('/t/session/subagents/agent-a1.jsonl')
+    expect(reviewerTranscriptPath('/t/a.jsonl.jsonl', 'a1')).toBe('/t/a.jsonl/subagents/agent-a1.jsonl')
+  })
+})
+
+describe('refusalFault', () => {
+  test('the API\'s category is the code, its explanation the text, and the class says it is a refusal', () => {
+    expect(refusalFault({ category: 'cyber', explanation: 'The request was refused.' })).toEqual({ class: 'refusal', code: 'cyber', text: 'The request was refused.' })
+  })
+
+  test('a category or an explanation the API did not send, or a refusal that carries none, is null', () => {
+    expect(refusalFault({ category: null, explanation: null })).toEqual({ class: 'refusal', code: null, text: null })
+    expect(refusalFault(undefined)).toEqual({ class: 'refusal', code: null, text: null })
+  })
+
+  test('the explanation is clipped to 300 characters, with the count cut named after it', () => {
+    expect(refusalFault({ category: 'c', explanation: 'x'.repeat(400) }).text).toBe(`${'x'.repeat(300)} …+100 characters`)
+  })
+})
+
+describe('faultIn', () => {
+  // The moment the dispatch of the review whose failure is read was made, and a moment after it.
+  const SINCE = Date.parse('2026-12-02T10:00:00.000Z')
+  const AFTER = '2026-12-02T10:00:05.000Z'
+  const lines = (...rows: string[]): string => `${rows.join('\n')}\n`
+  // A line of the transcript that is not an API error.
+  const OTHER = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'working' }] }, timestamp: AFTER })
+  const THRASH = apiErrorLine({ error: 'invalid_request', apiError: 'autocompact_thrashing', text: 'Synthetic message: the context is too large to go on.', at: AFTER })
+  // The line with its message's content replaced.
+  const withContent = (line: string, content: unknown): string => {
+    const row = JSON.parse(line) as { message: { content: unknown } }
+    row.message.content = content
+    return JSON.stringify(row)
+  }
+
+  test('the last API-error line, shaped as the engine writes the autocompact thrash, gives its class, its code and its message', () => {
+    expect(faultIn(lines(OTHER, THRASH), false, SINCE)).toEqual({ class: 'invalid_request', code: 'autocompact_thrashing', text: 'Synthetic message: the context is too large to go on.' })
+  })
+
+  test('a line with no finer code has a null code', () => {
+    expect(faultIn(lines(apiErrorLine({ error: 'server_error', at: AFTER })), false, SINCE)).toMatchObject({ class: 'server_error', code: null })
+  })
+
+  test('a message over 300 characters is clipped to its first 300, with the count cut named after it', () => {
+    expect(faultIn(lines(apiErrorLine({ text: 'x'.repeat(400), at: AFTER })), false, SINCE)?.text).toBe(`${'x'.repeat(300)} …+100 characters`)
+    expect(faultIn(lines(apiErrorLine({ text: 'y'.repeat(300), at: AFTER })), false, SINCE)?.text).toBe('y'.repeat(300))
+  })
+
+  test('the message is the text of its text blocks, one to a line, a block of another kind left out; a message that is a plain string is that string; none is null', () => {
+    const blocks = [{ type: 'text', text: 'first' }, { type: 'tool_use', name: 'Read' }, { type: 'text', text: 'second' }]
+    expect(faultIn(lines(withContent(THRASH, blocks)), false, SINCE)?.text).toBe('first\nsecond')
+    expect(faultIn(lines(withContent(THRASH, 'plain')), false, SINCE)?.text).toBe('plain')
+    expect(faultIn(lines(withContent(THRASH, [])), false, SINCE)?.text).toBeNull()
+    expect(faultIn(lines(withContent(THRASH, [{ type: 'text', text: '' }])), false, SINCE)?.text).toBeNull()
+    expect(faultIn(lines(JSON.stringify({ isApiErrorMessage: true, error: 'x', timestamp: AFTER })), false, SINCE)?.text).toBeNull()
+  })
+
+  test('only an API-error line counts: a line of another kind, one that is not JSON and one marked otherwise are passed over', () => {
+    expect(faultIn(lines(OTHER, 'not json {', JSON.stringify({ isApiErrorMessage: false, error: 'x', timestamp: AFTER }), JSON.stringify({ error: 'rate_limit', timestamp: AFTER }), '[1,2]', 'null'), false, SINCE)).toBeUndefined()
+  })
+
+  test('the last of several API-error lines is the one read', () => {
+    const first = apiErrorLine({ error: 'rate_limit', apiError: 'usage_limit_reached', at: AFTER })
+    expect(faultIn(lines(first, OTHER, THRASH, OTHER), false, SINCE)).toMatchObject({ code: 'autocompact_thrashing' })
+  })
+
+  test('a line written before the dispatch is passed over, and one written at its moment counts', () => {
+    expect(faultIn(lines(apiErrorLine({ at: '2026-12-02T09:59:59.999Z' })), false, SINCE)).toBeUndefined()
+    expect(faultIn(lines(apiErrorLine({ error: 'server_error', at: '2026-12-02T10:00:00.000Z' })), false, SINCE)).toMatchObject({ class: 'server_error' })
+  })
+
+  test('a line with no timestamp, or one that is no date, cannot be shown written after the dispatch, so it is passed over', () => {
+    expect(faultIn(lines(JSON.stringify({ isApiErrorMessage: true, error: 'x' })), false, SINCE)).toBeUndefined()
+    expect(faultIn(lines(JSON.stringify({ isApiErrorMessage: true, error: 'x', timestamp: 'not a date' })), false, SINCE)).toBeUndefined()
+    expect(faultIn(lines(JSON.stringify({ isApiErrorMessage: true, error: 'x', timestamp: 17 })), false, SINCE)).toBeUndefined()
+  })
+
+  test('the first line of a range that began inside the file may be cut and is ignored; the first line of a whole file is read', () => {
+    expect(faultIn(lines(THRASH, OTHER), true, SINCE)).toBeUndefined()
+    expect(faultIn(lines(THRASH, OTHER), false, SINCE)).toMatchObject({ code: 'autocompact_thrashing' })
+    expect(faultIn(lines('cut off', THRASH), true, SINCE)).toMatchObject({ code: 'autocompact_thrashing' })
+  })
+
+  test('a range with no API-error line, and an empty one, give none', () => {
+    expect(faultIn(lines(OTHER, OTHER), false, SINCE)).toBeUndefined()
+    expect(faultIn('', false, SINCE)).toBeUndefined()
+    expect(faultIn('', true, SINCE)).toBeUndefined()
+  })
+
+  test('a class or code that is not a string, or is empty, reads as null, and a line with neither is still a line', () => {
+    expect(faultIn(lines(JSON.stringify({ isApiErrorMessage: true, error: 7, apiError: '', timestamp: AFTER })), false, SINCE)).toEqual({ class: null, code: null, text: null })
+  })
+
+  test('the last line may have no line end after it', () => {
+    expect(faultIn(`${OTHER}\n${THRASH}`, false, SINCE)).toMatchObject({ code: 'autocompact_thrashing' })
+  })
+})
+
+describe('readFault', () => {
+  const PATH = '/t/s/subagents/agent-a1.jsonl'
+  const SINCE = Date.parse('2026-12-02T10:00:00.000Z')
+  const THRASH = apiErrorLine({ error: 'invalid_request', apiError: 'autocompact_thrashing', at: '2026-12-02T10:00:05.000Z' })
+  const NO_LINE = JSON.stringify({ type: 'assistant', message: { content: [] }, timestamp: '2026-12-02T10:00:04.000Z' })
+  const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length
+
+  // A fake engine whose file holds the next of `texts` at each try (the last again past the end), with the size its stat gives (that text's bytes, or `size` when given). Each call is recorded, and a pause does not wait.
+  const fileOf = (texts: readonly string[], size?: number) => {
+    const fake = fakeEngine()
+    const calls = { stats: [] as string[], reads: [] as { path: string; options: unknown }[], sleeps: [] as number[] }
+    let tried = 0
+    const standing = (): string => texts[Math.min(tried, texts.length - 1)] ?? ''
+    fake.$.fs = {
+      stat: async (path: string) => {
+        calls.stats.push(path)
+        return { kind: 'file', size: size ?? utf8Bytes(standing()), mtimeMs: 1, isLink: false }
+      },
+      read: async (path: string, options: unknown) => {
+        calls.reads.push({ path, options })
+        const text = standing()
+        tried++
+        return text
+      },
+    }
+    fake.$.clock.sleep = async (ms: number) => {
+      calls.sleeps.push(ms)
+    }
+    return { ...fake, calls }
+  }
+
+  test('nothing read is the fault with the three keys null', () => {
+    expect(NO_FAULT).toEqual({ class: null, code: null, text: null })
+  })
+
+  test('a file is asked its size, then read whole from its start when it is under 64 KB, and its first line is read', async () => {
+    const text = `${THRASH}\n`
+    const fake = fileOf([text])
+    expect(await readFault(fake.$, PATH, SINCE)).toEqual({ class: 'invalid_request', code: 'autocompact_thrashing', text: 'Synthetic message: the request could not be completed.' })
+    expect(fake.calls.stats).toEqual([PATH])
+    expect(fake.calls.reads).toEqual([{ path: PATH, options: { offset: 0, length: utf8Bytes(text) } }])
+    expect(fake.calls.sleeps).toEqual([])
+  })
+
+  test('a file over 64 KB is read only in its last 64 KB, by offset and length, and the first line of that range is ignored', async () => {
+    expect(TAIL_BYTES).toBe(65_536)
+    // The range's first line stands for a cut one: it holds a whole API-error line, which a read of the whole file would have taken.
+    const fake = fileOf([`${THRASH}\n${NO_LINE}\n`], 5_000_000)
+    expect(await readFault(fake.$, PATH, SINCE)).toEqual(NO_FAULT)
+    expect(fake.calls.reads[0]).toEqual({ path: PATH, options: { offset: 5_000_000 - 65_536, length: 65_536 } })
+    const kept = fileOf([`cut off\n${THRASH}\n`], 5_000_000)
+    expect(await readFault(kept.$, PATH, SINCE)).toMatchObject({ code: 'autocompact_thrashing' })
+  })
+
+  test('a range with no API-error line is tried once more after a one-second pause, and the second try gives the answer', async () => {
+    const fake = fileOf([`${NO_LINE}\n`, `${NO_LINE}\n${THRASH}\n`])
+    expect(await readFault(fake.$, PATH, SINCE)).toMatchObject({ class: 'invalid_request', code: 'autocompact_thrashing' })
+    expect(fake.calls.stats).toEqual([PATH, PATH])
+    expect(fake.calls.reads.length).toBe(2)
+    expect(fake.calls.sleeps).toEqual([1000])
+  })
+
+  test('a line found at the first try is answered with no pause', async () => {
+    const fake = fileOf([`${THRASH}\n`])
+    await readFault(fake.$, PATH, SINCE)
+    expect(fake.calls.sleeps).toEqual([])
+    expect(fake.calls.reads.length).toBe(1)
+  })
+
+  test('a line written before the dispatch is no line: two tries, then the null fault', async () => {
+    const stale = apiErrorLine({ at: '2026-12-02T09:00:00.000Z' })
+    const fake = fileOf([`${stale}\n`])
+    expect(await readFault(fake.$, PATH, SINCE)).toEqual(NO_FAULT)
+    expect(fake.calls.reads.length).toBe(2)
+  })
+
+  test('no line at the second try either gives the null fault after exactly two tries and one pause, never a third', async () => {
+    const fake = fileOf([`${NO_LINE}\n`])
+    expect(await readFault(fake.$, PATH, SINCE)).toEqual(NO_FAULT)
+    expect(fake.calls.stats.length).toBe(2)
+    expect(fake.calls.reads.length).toBe(2)
+    expect(fake.calls.sleeps).toEqual([1000])
+  })
+
+  test('a stat that fails gives the null fault at once, with no read and no pause, and the failure is logged', async () => {
+    const fake = fileOf([`${THRASH}\n`])
+    fake.$.fs.stat = async () => {
+      throw new Error('no such file')
+    }
+    expect(await readFault(fake.$, PATH, SINCE)).toEqual(NO_FAULT)
+    expect(fake.calls.reads).toEqual([])
+    expect(fake.calls.sleeps).toEqual([])
+    expect(fake.logs.filter(line => line.includes('reviewer transcript size read failed')).length).toBe(1)
+  })
+
+  test('a read that fails gives the null fault at once, with no second try and no pause, and the failure is logged', async () => {
+    const fake = fileOf([`${THRASH}\n`])
+    fake.$.fs.read = async () => {
+      throw new Error('read refused')
+    }
+    expect(await readFault(fake.$, PATH, SINCE)).toEqual(NO_FAULT)
+    expect(fake.calls.stats.length).toBe(1)
+    expect(fake.calls.sleeps).toEqual([])
+    expect(fake.logs.filter(line => line.includes('reviewer transcript read failed')).length).toBe(1)
+  })
+
+  test('a failure at the second try gives the null fault there, though the first try read a file with no line', async () => {
+    const fake = fileOf([`${NO_LINE}\n`])
+    let stats = 0
+    fake.$.fs.stat = async () => {
+      if (++stats === 2) throw new Error('gone')
+      return { kind: 'file', size: 10, mtimeMs: 1, isLink: false }
+    }
+    expect(await readFault(fake.$, PATH, SINCE)).toEqual(NO_FAULT)
+    expect(fake.calls.sleeps).toEqual([1000])
+    expect(fake.calls.reads.length).toBe(1)
+  })
+
+  test('a stat that never answers is given up at its one-second bound: the null fault, with no read and no pause', async () => {
+    const fake = fileOf([`${THRASH}\n`])
+    fake.$.fs.stat = () => never()
+    const reading = readFault(fake.$, PATH, SINCE)
+    await settled()
+    expect(fake.timers.map(t => t.ms)).toEqual([1000])
+    fake.timers[0]?.fire()
+    expect(await reading).toEqual(NO_FAULT)
+    expect(fake.calls.reads).toEqual([])
+    expect(fake.calls.sleeps).toEqual([])
+  })
+
+  test('a read that never answers is given up at its one-second bound too', async () => {
+    const fake = fileOf([`${THRASH}\n`])
+    fake.$.fs.read = () => never()
+    const reading = readFault(fake.$, PATH, SINCE)
+    await settled()
+    expect(fake.timers.map(t => t.ms)).toEqual([1000, 1000])
+    fake.timers[1]?.fire()
+    expect(await reading).toEqual(NO_FAULT)
+    expect(fake.calls.sleeps).toEqual([])
+  })
+
+  test('the waits it asks for add up to 5 seconds at the most: four bounded calls, one second each, and one pause of one second', async () => {
+    const fake = fileOf([`${NO_LINE}\n`])
+    await readFault(fake.$, PATH, SINCE)
+    expect(fake.timers.length).toBe(4)
+    expect(fake.timers.every(t => t.ms === 1000 && t.cancelled)).toBe(true)
+    expect(fake.timers.reduce((sum, t) => sum + t.ms, 0) + fake.calls.sleeps.reduce((sum, ms) => sum + ms, 0)).toBe(5000)
+  })
+
+  test('a pause that fails is no failed read: the second try follows at once', async () => {
+    const fake = fileOf([`${NO_LINE}\n`, `${THRASH}\n`])
+    fake.$.clock.sleep = async () => {
+      throw new Error('clock gone')
+    }
+    expect(await readFault(fake.$, PATH, SINCE)).toMatchObject({ code: 'autocompact_thrashing' })
+    expect(fake.logs.filter(line => line.includes('reviewer transcript retry pause failed')).length).toBe(1)
   })
 })

@@ -26,7 +26,7 @@ const HOLDS: readonly { over: Partial<Conversation>; verdict: GateVerdict }[] = 
   { over: { record: { blocks: [] } }, verdict: { kind: 'nothing recorded' } },
   { over: { interrupted: true }, verdict: { kind: 'interrupt mark' } },
   { over: { pendingNotes: [{ number: 3, text: 'a' }, { number: 4, text: 'b' }] }, verdict: { kind: 'held notes', count: 2 } },
-  { over: { failing: 'no answer', turnStart: 'other' }, verdict: { kind: 'failing' } },
+  { over: { failing: 'engine error', turnStart: 'other' }, verdict: { kind: 'failing' } },
 ]
 
 describe('verdictOf', () => {
@@ -55,12 +55,17 @@ describe('verdictOf', () => {
   })
 
   test('a failure does not hold a turn the user\'s own prompt started', () => {
-    expect(verdictOf(conversation({ failing: 'no answer', turnStart: 'user' }))).toEqual({ kind: 'dispatch' })
+    expect(verdictOf(conversation({ failing: 'engine error', turnStart: 'user' }))).toEqual({ kind: 'dispatch' })
   })
 
   test('a failure stored before causes existed holds as any other does, and one stored as not failing holds nothing', () => {
     expect(verdictOf(conversation({ failing: true, turnStart: 'other' }))).toEqual({ kind: 'failing' })
     expect(verdictOf(conversation({ failing: false, turnStart: 'other' }))).toEqual({ kind: 'dispatch' })
+  })
+
+  test('a failure stored as the cause no answer, which no review sets now, holds as any other does', () => {
+    expect(verdictOf(conversation({ failing: 'no answer', turnStart: 'other' }))).toEqual({ kind: 'failing' })
+    expect(verdictOf(conversation({ failing: 'no answer', turnStart: 'user' }))).toEqual({ kind: 'dispatch' })
   })
 })
 
@@ -70,9 +75,18 @@ describe('causeOf', () => {
     expect(causeOf(conversation({ failing: false }))).toBeUndefined()
   })
 
-  test('a failure has its own cause, and one stored before causes existed has the unknown cause', () => {
-    expect(causeOf(conversation({ failing: 'no start' }))).toBe('no start')
+  test('a failure has its own cause, whichever class it holds', () => {
+    for (const cause of ['refused', 'context overflow', 'usage limit', 'stuck', 'engine error', 'empty answer', 'not dispatched', 'no start', 'no finish', 'unknown'] as const) {
+      expect(causeOf(conversation({ failing: cause }))).toBe(cause)
+    }
+  })
+
+  test('a failure stored before causes existed has the unknown cause', () => {
     expect(causeOf(conversation({ failing: true }))).toBe('unknown')
+  })
+
+  test('a failure stored as the cause no answer, which no review sets now, has the engine error cause, never none', () => {
+    expect(causeOf(conversation({ failing: 'no answer' }))).toBe('engine error')
   })
 })
 
@@ -102,7 +116,7 @@ describe('printGate', () => {
   })
 
   test('a failing conversation outside the user\'s turn prints the failure holding it, its cause, the turn start, the counts and the last review\'s date and time', () => {
-    const over = { failing: 'no answer', turnStart: 'other', dispatches: 12, epoch: 2, last: { at: new Date(2026, 11, 2, 14, 3).getTime(), note: true } } as const
+    const over = { failing: 'engine error', turnStart: 'other', dispatches: 12, epoch: 2, last: { at: new Date(2026, 11, 2, 14, 3).getTime(), note: true } } as const
     expect(printGate(conversation(over), NOW, 's1')).toBe(
       [
         "gate: holds: failing outside a turn the user's own prompt started",
@@ -111,7 +125,7 @@ describe('printGate', () => {
         'record entries: 1',
         'interrupt mark: no',
         'held notes: 0',
-        'failing: yes, cause no answer',
+        'failing: yes, cause engine error',
         'turn start: other',
         'mid-turn: no',
         'dispatches: 12',
@@ -173,6 +187,10 @@ describe('printGate', () => {
     expect(printed).toContain('turn start: none')
   })
 
+  test('a failure stored as the cause no answer prints the engine error cause', () => {
+    expect(lines({ failing: 'no answer' })).toContain('failing: yes, cause engine error')
+  })
+
   test('mid-turn prints yes while the worker is in a turn', () => {
     expect(lines({ midTurn: true })).toContain('mid-turn: yes')
   })
@@ -186,7 +204,7 @@ describe('printGate', () => {
       'record entries: 0',
       'interrupt mark: yes',
       'held notes: 2',
-      'failing: yes, cause no answer',
+      'failing: yes, cause engine error',
       'turn start: other',
       'mid-turn: yes',
       'dispatches: 4',
