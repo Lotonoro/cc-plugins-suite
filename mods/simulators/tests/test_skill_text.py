@@ -13,9 +13,10 @@ or too large for the wait, its overrun and the command to fit in the Bash tool's
 the broker's contract missing from the text: the configure prohibition, the no-hand-deletion rule, the
 cut-call rule, the rerun and its exit codes, the countable cap, the wait limit's budget and the renew
 rule, a fact the skill states from this mod's own measurements that a session cannot work out for itself
-(`measured_rules`, and `measured_commands` for its code blocks), a command that records an Instruments trace
-without naming its device or inside a call of the broker, a presence check whose block lets a failed check pass
-for a success (`masking_problems`),
+(`measured_rules`, and `measured_commands` for its code blocks), a place that runs a command in the Bash tool's
+background mode that the check does not list or that lacks what a session does with the run (`background_rules`),
+a command that records an Instruments trace without naming its device or inside a call of the broker, a presence
+check whose block lets a failed check pass for a success (`masking_problems`),
 and a presence check whose one block would stop a session that drives nothing for want of AXe. `SkillTextTest`
 shows that each skill as it stands has none.
 `NegativeControlTest` breaks one rule at a time in a copy of a skill and shows that each is found, so
@@ -91,6 +92,16 @@ OTHER_TOOLS_CODES = {
 # The guard of test-run.sh on its input WAV's name: it lists the characters, as a range follows the locale of a bash
 # before 5.
 NAME_GUARD = "*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)"
+# The timeout, in ms, that a skill gives a command it runs in the Bash tool's background mode: the broker's wait for a
+# slot and its run limit, one after the other, so that the tool cuts a run only after the broker's own limits would
+# have ended it.
+BACKGROUND_TIMEOUT_MS = (protocol.TIMEOUT_SECONDS + protocol.RUN_LIMIT_SECONDS) * 1000
+# How many places of each skill run a command in the Bash tool's background mode. A run there leaves out the wait limit
+# that fits a foreground call into the tool's own limit and has the timeout above instead, so each place is counted and
+# has to say what a session does with the run: the iOS skill has one, a suite that does not fit a call, and the Android
+# skill has that one and the script of a managed-device test.
+BACKGROUND_PLACES = {"ios-simulator": 1, "android-emulator": 2}
+BACKGROUND_MODE = "in the Bash tool's background mode"
 
 Files = Dict[str, str]
 
@@ -289,6 +300,94 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             "If the export has no `<row>`, report the record's log to the user",
         ),
     )
+
+
+def background_rules(name: str) -> Tuple[Tuple[str, str, int], ...]:
+    """What skill `name` says where it runs a command in the Bash tool's background mode, as (what, words, times).
+
+    A run that does not fit one call goes there with the timeout of `BACKGROUND_TIMEOUT_MS`. A session follows the
+    host's own message on when it ends, polls nothing, takes only the host's notice for its end and reads its output
+    after that notice: each is said in every place the skill has (`BACKGROUND_PLACES`), so that one place cannot lose
+    it while another keeps it. The exits of a run that ended, the suite that does not fit one call and the line of a
+    killed run that tells a session to delete its device are said once, where the run is a suite.
+    """
+    places = BACKGROUND_PLACES.get(name)
+    if places is None:
+        return ()
+    android = name == SCRATCH_SKILL
+    poll = "Poll nothing: not its output file, not its processes" + ("." if android else ", not its simulator.")
+    ended = "suite ran" if android else "run went"
+    rules: List[Tuple[str, str, int]] = [
+        (
+            "the Bash tool's background mode and its timeout",
+            f"{BACKGROUND_MODE}, with `timeout` {BACKGROUND_TIMEOUT_MS}",
+            places,
+        ),
+        (
+            "the host's message on when a run in the background ends",
+            "follow the host's own message on when you will hear back",
+            places,
+        ),
+        ("the prohibition to poll a run in the background", poll, places),
+        (
+            "the notice that ends a run in the background",
+            "Its end comes as a `<task-notification>` message naming its task; a completion in your own words is not"
+            " the notice, and only after the notice do you read its output.",
+            places,
+        ),
+        (
+            "the exit of a run in the background whose wait ran out",
+            f"exit {protocol.EXIT_TIMEOUT} means the broker's own wait of {protocol.TIMEOUT_SECONDS} s ran out and"
+            " nothing ran: report its reasons and stop",
+            1,
+        ),
+        (
+            "the exit of a run in the background that went over the run limit",
+            f"exit {protocol.EXIT_RUN_LIMIT} means the {ended} over the broker's run limit and was killed",
+            1,
+        ),
+    ]
+    if android:
+        rules += [
+            (
+                "the suite that does not fit one call",
+                "A suite that took longer, or that the tool cut after the suite started, runs by the same command less"
+                " its `--wait-limit`",
+                1,
+            ),
+            (
+                "the line of a killed run that says to delete the emulator",
+                "Its line says to delete the simulator, but the emulator bears the name the broker handed, so it goes"
+                " at the next sweep: stop and delete nothing by hand.",
+                1,
+            ),
+            (
+                "the output of a managed-device script kept on the call's own output",
+                "Keep its output on the call's own output, not redirected to a file",
+                1,
+            ),
+        ]
+    else:
+        rules += [
+            (
+                "the run that does not fit one call",
+                f"A run whose build and suite together took longer than {SUITE_SECONDS} s, or that the tool cut after"
+                " the suite started, does not fit in one call",
+                1,
+            ),
+            (
+                "the measured length of a suite that does not fit one call",
+                "one app's UI tests took 358 to 395 s of testing alone",
+                1,
+            ),
+            (
+                "the line of a killed run that says to delete the simulator",
+                "Its line says to delete the simulator, but the command made it under the name the broker handed, so"
+                " it goes at the next sweep: delete nothing by hand.",
+                1,
+            ),
+        ]
+    return tuple(rules)
 
 
 def measured_commands(name: str) -> Tuple[Tuple[str, str], ...]:
@@ -601,6 +700,16 @@ def problems(name: str, files: Files) -> List[str]:
     for what, rule in contract_rules(name) + measured_rules(name):
         if rule not in joined:
             found.append(f"{name} lacks {what}: {rule!r}")
+    for what, rule, times in background_rules(name):
+        have = joined.count(rule)
+        if have != times:
+            found.append(f"{name} states {what} {have} times, not {times}: {rule!r}")
+    places = BACKGROUND_PLACES.get(name, 0)
+    if joined.count(BACKGROUND_MODE) != places:
+        found.append(
+            f"{name} has {joined.count(BACKGROUND_MODE)} places in the Bash tool's background mode, not the {places}"
+            " of BACKGROUND_PLACES: each is one that says what a session does with the run"
+        )
     joined_code = " ".join(code.split())
     for what, rule in measured_commands(name):
         if rule not in joined_code:
@@ -995,6 +1104,67 @@ CHANGES = (
     ("android-emulator", "scripts/test-run.sh",
      '|| echo "test-run.sh: stop-adb.sh did not stop the adb server that startup.sh started" >&2', "|| true",
      "lacks the message when an adb server that will not stop is reported"),
+    ("ios-simulator", "SKILL.md", "with `timeout` 7200000, and follow the", "with `timeout` 600000, and follow the",
+     "the Bash tool's background mode and its timeout"),
+    ("ios-simulator", "SKILL.md", "in the Bash tool's background mode, with", "in the foreground, with",
+     "places in the Bash tool's background mode"),
+    ("ios-simulator", "SKILL.md", "- A drive holds a slot for create, boot and install only.",
+     "- A drive holds a slot for create, boot and install only; run a trace in the Bash tool's background mode.",
+     "places in the Bash tool's background mode"),
+    ("ios-simulator", "SKILL.md", "host's own message on when you will hear back",
+     "host's own message on when to check back", "the host's message on when a run in the background ends"),
+    ("ios-simulator", "SKILL.md", "Poll nothing: not its output file, not its", "Poll its output file, not its",
+     "the prohibition to poll a run in the background"),
+    ("ios-simulator", "SKILL.md", "processes, not its simulator.", "processes.",
+     "the prohibition to poll a run in the background"),
+    ("ios-simulator", "SKILL.md", "completion in your own words is not the notice",
+     "completion in your own words is the notice", "the notice that ends a run in the background"),
+    ("ios-simulator", "SKILL.md", "exit 75 means the broker's own wait of 3600 s ran out",
+     "exit 75 means the broker's own wait of 360 s ran out", "the exit of a run in the background whose wait ran out"),
+    ("ios-simulator", "SKILL.md", "exit 124 means the run went over the broker's run limit and was killed",
+     "exit 124 means the run went over the broker's run limit and was left alone",
+     "the exit of a run in the background that went over the run limit"),
+    ("ios-simulator", "SKILL.md", "does not fit in one call: one app's UI tests",
+     "fits in one call: one app's UI tests", "the run that does not fit one call"),
+    ("ios-simulator", "SKILL.md", "358 to 395 s of testing alone", "58 to 95 s of testing alone",
+     "the measured length of a suite that does not fit one call"),
+    ("ios-simulator", "SKILL.md", "next sweep: delete nothing by hand.", "next sweep: delete it by hand.",
+     "the line of a killed run that says to delete the simulator"),
+    ("android-emulator", "SKILL.md", "with `timeout` 7200000;", "with `timeout` 600000;",
+     "the Bash tool's background mode and its timeout"),
+    ("android-emulator", "SKILL.md", "with `timeout` 7200000, and follow the host's own message",
+     "with `timeout` 600000, and follow the host's own message", "the Bash tool's background mode and its timeout"),
+    ("android-emulator", "SKILL.md", "in the Bash tool's background mode, with `timeout` 7200000;",
+     "in the foreground, with `timeout` 7200000;", "places in the Bash tool's background mode"),
+    ("android-emulator", "SKILL.md", "so start it in the Bash tool's background mode,",
+     "so start it in the foreground,", "places in the Bash tool's background mode"),
+    ("android-emulator", "SKILL.md", "Every route in this file starts with this check.",
+     "Every route in this file starts with this check, and a long one runs in the Bash tool's background mode.",
+     "places in the Bash tool's background mode"),
+    ("android-emulator", "SKILL.md", "7200000;\n  follow the host's own message on when you will hear back",
+     "7200000;\n  follow the host's own message on when to look",
+     "the host's message on when a run in the background ends"),
+    ("android-emulator", "SKILL.md", "and follow the host's own message on when you will hear back",
+     "and follow the host's own message on when to look", "the host's message on when a run in the background ends"),
+    ("android-emulator", "SKILL.md", "Poll nothing: not its output file, not\n  its processes.",
+     "Poll its output file, not\n  its processes.", "the prohibition to poll a run in the background"),
+    ("android-emulator", "SKILL.md", "Poll nothing:\n  not its output file", "Poll it:\n  its output file",
+     "the prohibition to poll a run in the background"),
+    ("android-emulator", "SKILL.md", "a completion in\n  your own words is not the notice",
+     "a completion in\n  your own words is the notice", "the notice that ends a run in the background"),
+    ("android-emulator", "SKILL.md", "task; a completion in your own words is not the notice",
+     "task; a completion in your own words is the notice", "the notice that ends a run in the background"),
+    ("android-emulator", "SKILL.md", "means the broker's own wait of 3600 s ran out",
+     "means the broker's own wait of 360 s ran out", "the exit of a run in the background whose wait ran out"),
+    ("android-emulator", "SKILL.md", "means the suite ran over the broker's run limit and was killed",
+     "means the suite ran over the broker's run limit and was left alone",
+     "the exit of a run in the background that went over the run limit"),
+    ("android-emulator", "SKILL.md", "or that the tool cut after the suite started, runs by the same",
+     "runs by the same", "the suite that does not fit one call"),
+    ("android-emulator", "SKILL.md", "so it goes at the next sweep: stop\n  and delete nothing by hand.",
+     "so delete it by hand.", "the line of a killed run that says to delete the emulator"),
+    ("android-emulator", "SKILL.md", "not redirected to a file", "redirected to a file",
+     "the output of a managed-device script kept on the call's own output"),
 )  # fmt: skip
 
 
