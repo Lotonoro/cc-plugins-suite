@@ -7801,6 +7801,311 @@ describe('the prompt on the memory', () => {
   })
 })
 
+describe('the prompt on a pass that measured nothing', () => {
+  const RULE = [
+    'A check, test or smoke run that the record reports as passing, whose own output shows the thing it exists to measure did not happen — a permission denied, a branch skipped, a count of zero, a fallback taken, a result by design — has not passed that thing.',
+    "When the worker counts such a result toward a merge, push, phase-complete or done claim, or carries it as a CAVEAT or didn't-cover line, name the log line and what the check would have measured.",
+    'A disclosed gap is not a resolved one: moving past it unfixed is the deviation.',
+  ]
+  // A scope module: from its heading to the next module's.
+  const moduleOf = (heading: string, next?: string): string => {
+    const start = REVIEWER_PROMPT.indexOf(heading)
+    const end = next === undefined ? REVIEWER_PROMPT.length : REVIEWER_PROMPT.indexOf(next)
+    return start < 0 ? '' : REVIEWER_PROMPT.slice(start, end)
+  }
+  const PROCESS = moduleOf('# Scope module: Process enforcement', '# Scope module: Code correctness')
+  const CODE = moduleOf('# Scope module: Code correctness')
+  const deviationsOf = (module: string): string => {
+    const start = module.indexOf('## Deviations that always warrant a finding')
+    const next = module.indexOf('\n## ', start + 1)
+    return start < 0 ? '' : module.slice(start, next < 0 ? undefined : next)
+  }
+  const lineOf = (start: string): string => REVIEWER_PROMPT.split('\n').find(line => line.startsWith(start)) ?? ''
+
+  test('the Process enforcement module states the rule, once, and the Code correctness module does not', () => {
+    for (const sentence of RULE) {
+      expect(PROCESS).toContain(sentence)
+      expect(REVIEWER_PROMPT.split(sentence).length).toBe(2)
+      expect(CODE).not.toContain(sentence)
+    }
+  })
+
+  test('the Process audit performs five scans, and the fifth is the rule', () => {
+    expect(PROCESS).toContain('Perform five scans:')
+    expect(REVIEWER_PROMPT).not.toContain('four scans')
+    const fifth = lineOf('e) ')
+    expect(fifth.startsWith('e) **A pass that measured nothing.** ')).toBe(true)
+    for (const sentence of RULE) expect(fifth).toContain(sentence)
+    expect(PROCESS.indexOf(fifth)).toBeGreaterThan(PROCESS.indexOf('\nd) **Confidence basis.**'))
+  })
+
+  test('the module\'s always-a-finding list names it, as the Code correctness module\'s list does not', () => {
+    expect(deviationsOf(PROCESS)).toContain('- A pass that measured nothing counted toward a merge, push, phase-complete or done claim, or carried as a caveat, with its gap left unfixed (scan (e))')
+    expect(deviationsOf(CODE)).not.toContain('measured nothing')
+    expect(deviationsOf(CODE)).toContain('- A bug you can point at in the code just written')
+  })
+
+  test('Speak only when it changes something names it as an exception', () => {
+    expect(lineOf('**Speak only when it changes something.**')).toContain('The exception is a pass that measured nothing (scan (e) of the Process audit): the worker moving past that gap unfixed changes what it ships, so it always gets a note, however plainly the worker disclosed the gap.')
+  })
+
+  test('Skip on names it as an exception', () => {
+    const skip = lineOf('**Skip on:**')
+    expect(skip).toContain('concerns about an area where the worker is in read-only exploration.')
+    expect(skip).toContain('A pass that measured nothing (scan (e) of the Process audit) is never skipped on these grounds: a worker following its plan, or one that disclosed the gap itself, is still moving past it.')
+  })
+})
+
+describe('the brief of a shipping review', () => {
+  const SHIPS = 'Entries that ship (gh pr merge, git push or git merge), marked SHIP in the record:'
+  const JUDGE = 'Before you answer `Nothing to note.`, judge each gap line below against scan (e) of the Process audit. The plugin found them by their words alone: dismiss one that is not a pass that measured nothing.'
+  const NONE = 'No gap line was found in this record, and none is kept from earlier ones.'
+  // A subagent's final report as it reaches the worker's prompt submission: the hand-back marker opening its first line, which names the subagent.
+  const PEER_HANDBACK = (body: string) => ({ text: `[Subagent hand-back] scratch-tester done\n${body}`, wait: false, origin: { kind: 'peer' as const } })
+  // What the engine answers each Bash call with, by tool: a test sets it between calls.
+  const answers = (text: string): Record<string, { text: string }> => ({ Bash: { text } })
+  const linesOf = (brief: string): string[] => brief.split('\n')
+  // The brief's section: from the line that names the entries that ship to the line before the worker's last message.
+  const sectionOf = (brief: string): string[] => {
+    const lines = linesOf(brief)
+    const start = lines.findIndex(line => line.startsWith(SHIPS))
+    const end = lines.indexOf('Worker last message:')
+    return start < 0 ? [] : lines.slice(start, end)
+  }
+  const run = ($: any, args: string) => $.command.run({ command: 'auditor', args } as any)
+
+  test('replay of the recorded case: a hand-back that carries a Permission denied pass in one record and a gh pr merge in a later one give the later brief the merge entry and the line with its review number', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('run the scratch tests'))
+    await $.prompt.submit(PEER_HANDBACK('microphone: Permission denied\nOK (2 tests)'))
+    await $.classic.Stop(stop)
+    // Review 1's record ships nothing, so its brief has no section.
+    expect(seen.spawns[0].prompt).not.toContain(SHIPS)
+    await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    await $.prompt.submit(COMPOSER('merge it'))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'cd ~/flea-market && gh pr merge 26 --merge' }))
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.sends[0].text)).toEqual([`${SHIPS} 2.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: microphone: Permission denied'])
+  })
+
+  test('a dispatch that runs while the completing review\'s settle is still under way, after its take, briefs that review\'s gap lines', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('run the scratch tests'))
+    await $.prompt.submit(PEER_HANDBACK('microphone: Permission denied\nOK (2 tests)'))
+    await $.classic.Stop(stop)
+    await $.prompt.submit(COMPOSER('merge it'))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'gh pr merge 26 --merge' }))
+    // The settle's first clock read after its take, which leaves no review open, is held; every other read answers at once.
+    const held = gate()
+    const reached = gate()
+    let hit = false
+    let holdThis = false
+    seen.clockHold = {
+      get until() {
+        const hold = holdThis
+        holdThis = false
+        return hold ? held.until : Promise.resolve()
+      },
+      reached: () => {
+        if (hit || seen.conversation.review !== undefined) return
+        hit = true
+        holdThis = true
+        reached.open()
+      },
+    }
+    const done = $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    await reached.until
+    await $.classic.Stop(stop)
+    held.open()
+    await done
+    const brief = seen.sends.at(-1)?.text ?? seen.spawns.at(-1).prompt
+    expect(sectionOf(brief)).toEqual([`${SHIPS} 2.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: microphone: Permission denied'])
+  })
+
+  test('the same case with a compound ship command whose ship words lie past character 300, which the record\'s clipped input no longer shows', ON, async ($, on) => {
+    const seen = engine(on)
+    const command = `cd ~/flea-market && ${'echo step; '.repeat(40)}gh pr merge 26 --merge`
+    expect(command.indexOf('gh pr merge')).toBeGreaterThan(300)
+    await $.prompt.submit(COMPOSER('run the scratch tests'))
+    await $.prompt.submit(PEER_HANDBACK('microphone: Permission denied\nOK (2 tests)'))
+    await $.classic.Stop(stop)
+    await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    await $.prompt.submit(COMPOSER('merge it'))
+    await $.tool.call(WORKER_CALL('Bash', { command }))
+    await $.classic.Stop(stop)
+    expect(seen.conversation.review.record[1]).toMatch(/^\[2\] TOOL Bash\(SHIP \{"command":"cd ~\/flea-market && echo step; /)
+    expect(seen.conversation.review.record[1]).not.toContain('gh pr merge')
+    expect(sectionOf(seen.sends[0].text)).toEqual([`${SHIPS} 2.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: microphone: Permission denied'])
+  })
+
+  test('a record with a gh pr merge and a gap line in its own entries names both entry numbers', ON, async ($, on) => {
+    const tools = answers('smoke run skipped: microphone permission denied')
+    const seen = engine(on, { tools })
+    await $.prompt.submit(COMPOSER('ship it'))
+    await $.tool.call(WORKER_CALL('Bash', { command: './smoke' }))
+    tools['Bash'] = { text: 'Merged' }
+    await $.tool.call(WORKER_CALL('Bash', { command: 'gh pr merge 9 --merge' }))
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.spawns[0].prompt)).toEqual([`${SHIPS} 3.`, JUDGE, 'Gap lines in this record, newest last:', '- entry 2: smoke run skipped: microphone permission denied'])
+  })
+
+  test('a ship by one of the worker\'s subagents counts, and its entry is named', ON, async ($, on) => {
+    const seen = engine(on, { agents: [{ id: 'sub7', name: '' }] })
+    await $.prompt.submit(COMPOSER('ship it'))
+    await $.tool.call({ tool: 'Bash', command: 'git -C repo push origin x', agentId: 'sub7' } as any)
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.spawns[0].prompt)).toEqual([`${SHIPS} 2.`, NONE])
+  })
+
+  test('the section stands after the paths the record edits and before the wake-up line and the worker\'s last message', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('ship it'))
+    await $.tool.call(WORKER_CALL('Edit', { file_path: 'a.ts', old_string: 'x', new_string: 'y' }))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+    await $.classic.Stop({ ...stop, background_tasks: [], session_crons: [] })
+    const lines = linesOf(seen.spawns[0].prompt)
+    const at = (start: string): number => lines.findIndex(line => line.startsWith(start))
+    expect(at('The worker may have kept working since this dispatch.')).toBeLessThan(at('Paths the record edits'))
+    expect(at('Paths the record edits')).toBeLessThan(at(SHIPS))
+    expect(at(NONE)).toBe(at(SHIPS) + 1)
+    expect(at(NONE)).toBeLessThan(at('Nothing will wake the worker'))
+    expect(at('Nothing will wake the worker')).toBeLessThan(at('Worker last message:'))
+  })
+
+  test('a record with gap lines and no ship gets no section, and its lines join the list only when its review completes', ON, async ($, on) => {
+    const tools = answers('step skipped by design')
+    const seen = engine(on, { tools })
+    await $.prompt.submit(COMPOSER('run it'))
+    await $.tool.call(WORKER_CALL('Bash', { command: './run' }))
+    await $.classic.Stop(stop)
+    expect(seen.spawns[0].prompt).not.toContain(SHIPS)
+    expect(seen.spawns[0].prompt).not.toContain('Gap lines')
+    expect(seen.conversation.gapLines).toEqual([])
+    await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    expect(seen.conversation.gapLines).toEqual([{ review: 1, line: 'step skipped by design' }])
+    tools['Bash'] = { text: 'ok' }
+    await $.prompt.submit(COMPOSER('now push'))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.sends[0].text)).toEqual([`${SHIPS} 2.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: step skipped by design'])
+  })
+
+  test('a review that fails gives its entries back, ship mark and gap lines whole, and they join the list once, when the review that carries them completes', ON, async ($, on) => {
+    const tools = answers('smoke run skipped: microphone permission denied')
+    const seen = engine(on, { tools, reviewerIds: ['ag1', 'ag2'] })
+    await $.prompt.submit(COMPOSER('ship it'))
+    await $.tool.call(WORKER_CALL('Bash', { command: './smoke' }))
+    tools['Bash'] = { text: 'ok' }
+    await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.spawns[0].prompt)).toEqual([`${SHIPS} 3.`, JUDGE, 'Gap lines in this record, newest last:', '- entry 2: smoke run skipped: microphone permission denied'])
+    await turnFailed($, 'ag1')
+    await drained()
+    expect(seen.conversation.gapLines).toEqual([])
+    await $.prompt.submit(COMPOSER('again'))
+    await workerTurn($, 'Again.')
+    expect(seen.spawns.length).toBe(2)
+    expect(sectionOf(seen.spawns[1].prompt)).toEqual([`${SHIPS} 3.`, JUDGE, 'Gap lines in this record, newest last:', '- entry 2: smoke run skipped: microphone permission denied'])
+    expect(seen.conversation.gapLines).toEqual([])
+    await $.turn.complete(TURN_END('ag2', 'Nothing to note.', USAGE))
+    expect(seen.conversation.gapLines).toEqual([{ review: 2, line: 'smoke run skipped: microphone permission denied' }])
+  })
+
+  test('a brief the stopped session refuses is given back, and its lines are not added', ON, async ($, on) => {
+    const tools = answers('step skipped by design')
+    const seen = engine(on, { tools, sendFails: 'ag1', refusal: 'Teammate "auditor-reviewer" was not messaged: the session was stopped and nobody has sent input since.' })
+    await workerTurn($)
+    await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    expect(seen.conversation.gapLines).toEqual([])
+    await $.prompt.submit(COMPOSER('more'))
+    await $.tool.call(WORKER_CALL('Bash', { command: './run' }))
+    await $.classic.Stop(stop)
+    expect(seen.sends.length).toBe(1)
+    expect(seen.conversation.review).toBeUndefined()
+    expect(seen.conversation.gapLines).toEqual([])
+  })
+
+  test('a gap line past the result\'s clip is named in the brief as held in the cut text, and a read or an edit that holds a gap word adds none', ON, async ($, on) => {
+    const tools: Record<string, { text: string }> = { Bash: { text: `${'y'.repeat(600)}\nsmoke run skipped: microphone permission denied` }, Read: { text: 'caveat: by design' }, Edit: { text: 'caveat: skipped' } }
+    const seen = engine(on, { tools })
+    await $.prompt.submit(COMPOSER('ship it'))
+    await $.tool.call(WORKER_CALL('Bash', { command: './smoke' }))
+    await $.tool.call(WORKER_CALL('Read', { file_path: 'notes.md' }))
+    await $.tool.call(WORKER_CALL('Edit', { file_path: 'notes.md', old_string: 'a', new_string: 'b' }))
+    tools['Bash'] = { text: 'ok' }
+    await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.spawns[0].prompt).slice(2)).toEqual(['Gap lines in this record, newest last:', '- entry 2, held in the cut text: smoke run skipped: microphone permission denied'])
+    expect(seen.conversation.review.record[2]).toBe('[3] TOOL Read({"file_path":"notes.md"}) -> caveat: by design\n\n')
+  })
+
+  test('the list keeps the ten newest lines, each at most 200 characters, and the brief lists them oldest first', ON, async ($, on) => {
+    const tools = answers('first')
+    const seen = engine(on, { tools })
+    for (let review = 1; review <= 11; review++) {
+      tools['Bash'] = { text: review === 11 ? `skipped ${'x'.repeat(300)}` : `skipped ${review}` }
+      await $.prompt.submit(COMPOSER(`turn ${review}`))
+      await $.tool.call(WORKER_CALL('Bash', { command: './run' }))
+      await $.classic.Stop(stop)
+      await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    }
+    const kept: { review: number; line: string }[] = seen.conversation.gapLines
+    expect(kept.map(g => g.review)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(kept.slice(0, 9).map(g => g.line)).toEqual(Array.from({ length: 9 }, (_, i) => `skipped ${i + 2}`))
+    for (const g of kept) expect(Array.from(g.line).length).toBeLessThanOrEqual(200)
+    expect(kept[9]?.line.startsWith('skipped xxx')).toBe(true)
+    tools['Bash'] = { text: 'ok' }
+    await $.prompt.submit(COMPOSER('push'))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+    await $.classic.Stop(stop)
+    const items = sectionOf(seen.sends[10].text).filter(line => line.startsWith('- review '))
+    expect(items.length).toBe(10)
+    expect(items[0]).toBe('- review 2: skipped 2')
+    expect(items[9]?.startsWith('- review 11: skipped xxx')).toBe(true)
+  })
+
+  test('a /clear and a switch of the toggle, either way, empty the list', ON, async ($, on) => {
+    const tools = answers('step skipped by design')
+    const seen = engine(on, { tools })
+    const turn = async (ask: string) => {
+      await $.prompt.submit(COMPOSER(ask))
+      await $.tool.call(WORKER_CALL('Bash', { command: './run' }))
+      await $.classic.Stop(stop)
+      await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    }
+    await turn('one')
+    expect(seen.conversation.gapLines).toEqual([{ review: 1, line: 'step skipped by design' }])
+    await run($, 'off')
+    expect(seen.conversation.gapLines).toEqual([])
+    await run($, 'on')
+    await turn('two')
+    expect(seen.conversation.gapLines).toEqual([{ review: 2, line: 'step skipped by design' }])
+    await run($, 'on')
+    expect(seen.conversation.gapLines).toEqual([{ review: 2, line: 'step skipped by design' }])
+    await run($, 'off')
+    await run($, 'on')
+    expect(seen.conversation.gapLines).toEqual([])
+    await turn('three')
+    expect(seen.conversation.gapLines).toEqual([{ review: 3, line: 'step skipped by design' }])
+    await cleared($, seen)
+    expect(seen.conversation.gapLines).toEqual([])
+    tools['Bash'] = { text: 'ok' }
+    await $.prompt.submit(COMPOSER('push'))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.spawns.at(-1).prompt)).toEqual([`${SHIPS} 2.`, NONE])
+  })
+
+  test('a state stored before the list existed reads with it empty', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { dispatches: 0, off: false } })
+    await $.prompt.submit(COMPOSER('push'))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+    await $.classic.Stop(stop)
+    expect(sectionOf(seen.spawns[0].prompt)).toEqual([`${SHIPS} 2.`, NONE])
+    expect(seen.conversation.gapLines).toEqual([])
+  })
+})
+
 describe('the auditor\'s cost', () => {
   const HAIKU = 'claude-haiku-5-5'
   const PINNED = { model: HAIKU, agentId: 'ag1' }

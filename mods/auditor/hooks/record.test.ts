@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
-import { clip, EDITED_PATHS_CAP, editedLines, entryBlock, isUserKind, PAGE_BYTES, pageFrom, pageOf, promptEntry, splitPages, toolLine, withEntry } from './record'
+import { QUIET } from './notes'
+import { clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, splitPages, toolLine, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -322,5 +323,438 @@ describe('editedLines', () => {
 
   test('a block still holds its path after a renumbering', () => {
     expect(editedLines([ok(1, 'Edit', 'a.ts').replace(/^\[\d+\] /, '[57] ')])).toEqual(['Paths the record edits, first edit first: "a.ts".'])
+  })
+})
+
+describe('isShip', () => {
+  test('a gh pr merge, git push or git merge, alone or among other commands, ships', () => {
+    for (const command of ['gh pr merge 26 --merge', 'git push origin x', 'git merge main', 'git push', 'cd ~/repo && gh pr merge 9', 'make test; git push', 'false || git push', 'make test\ngit push', 'make test | git push', 'git  push', '\tgit push', 'git push && echo done', 'echo done && gh pr merge 3 --squash', 'make\r\ngit push\r\n']) {
+      expect(isShip(command)).toBe(true)
+    }
+  })
+
+  test('a git -C <dir> and environment assignments may come before the words', () => {
+    for (const command of ['git -C repo merge main', 'git -C repo push', 'git -C "my repo" push origin x', 'FOO=1 git push', 'A=1 B="two words" gh pr merge 9', 'FOO=1 git -C repo push', 'git -C a -C b push', 'cd x && FOO=1 gh pr merge 9']) {
+      expect(isShip(command)).toBe(true)
+    }
+  })
+
+  test('a command that only names a ship does not ship', () => {
+    for (const command of ['echo "git push"', "echo 'gh pr merge 9'", 'echo git push', 'git merge-base a b', 'git commit -m "git push now"', 'git commit -m "tidy && git push"', 'git commit -m "tidy; git push"', 'git log --grep="gh pr merge"', 'grep -r "git merge" .', 'cat notes.md | grep git push', 'git status', 'git pull', 'git -C repo status', 'gh pr view 9', 'gh pr merge-queue', '# git push', 'echo "say \\"hi\\" && git push"', 'echo "git push', '', ' ; && | ']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
+  test('git and gh options before the subcommand, command prefixes, subshells, a background & and a continued line are read past', () => {
+    for (const command of ['git -c core.hooksPath=/dev/null push', 'git --no-pager push', 'git --git-dir .git push', 'git --git-dir=.git merge main', 'gh -R owner/repo pr merge 9', 'gh --repo owner/repo pr merge 9', '(cd repo && git push)', '{ git push; }', 'env FOO=1 git push', 'command git push', 'time git push', 'if git push; then echo ok; fi', 'sleep 1 & git push', 'git \\\n  push origin x', 'git push 2>&1 | tail -5']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of ['git -c push.default=x status', 'gh -R push pr view 9', 'git --git-dir push status', 'echo "(git push)"', 'git commit -m "a & git push"']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
+  test('a comment and a here-document body are no commands, and a quote in either opens nothing', () => {
+    for (const command of ["# don't push yet\ngit push origin main", "cat > notes.md <<'EOF'\nWe don't push yet\nEOF\ngit push", 'cat <<A <<B\nx\nA\ny\nB\ngit push', 'cat<<EOF\nx\nEOF\ngit push', 'cat <<<"x"\ngit push', 'echo a#b && git push']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of ['git status # then git push', 'cat > s.sh <<EOF\ngit push\nEOF', 'cat > s.sh <<-EOF\n\tgit push\n\tEOF\ngit status', 'cat <<"EOF"\ngh pr merge 9\nEOF']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
+  test('a << inside an arithmetic expression is a shift, and opens no here-document', () => {
+    for (const command of ['echo $((1<<2))\ngit push', 'echo $(( 1 << n ))\ngit push', '(( x = 1 << 3 ))\ngit push', 'echo $((1<<2)); cat <<EOF\nx\nEOF\ngit push']) {
+      expect(isShip(command)).toBe(true)
+    }
+    expect(isShip('echo $((1<<2)); cat <<EOF\ngit push\nEOF')).toBe(false)
+  })
+
+  test('a git merge that gives up a merge in progress does not ship', () => {
+    for (const command of ['git merge --abort', 'git merge --quit', 'git -C repo merge --abort']) expect(isShip(command)).toBe(false)
+    expect(isShip('git merge --continue')).toBe(true)
+  })
+
+  test('a git push that only reports, and a call for usage, do not ship', () => {
+    for (const command of ['git push --dry-run', 'git push -n origin x', 'git -C repo push --dry-run origin x', 'gh pr merge --help', 'gh pr merge -h', 'git push --help', 'git merge -h', 'git --help push', 'cd repo && git push --dry-run']) {
+      expect(isShip(command)).toBe(false)
+    }
+    for (const command of ['git push --force-with-lease', 'git push -u origin x', 'git merge -n main', 'git push --dry-run; git push', 'gh pr merge 9 --body "see -h"']) {
+      expect(isShip(command)).toBe(true)
+    }
+  })
+
+  test('a separator inside quotes does not split the command, and one outside them does', () => {
+    expect(isShip('echo "a ; b" && git push')).toBe(true)
+    expect(isShip('echo "a ; git push"')).toBe(false)
+    expect(isShip("echo 'a && gh pr merge 9'")).toBe(false)
+    expect(isShip('echo "a" ; git push')).toBe(true)
+  })
+
+  test('a command substitution is read as commands of its own, so a quote in its body opens or closes nothing outside it', () => {
+    for (const command of [`git commit -m "$(cat <<'EOF'\nfix the 5" screen\nEOF\n)" && git push`, `git commit -m "$(cat <<'EOF'\nmsg (x) ) done\nEOF\n)"; git push`, 'echo "$(git push)"', 'echo "$(echo (a) ; git push)"', 'echo `git push`', 'echo "`git push`"']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of [`git commit -m "$(cat <<'EOF'\nsay "a\ngit push\nb" ok\nEOF\n)"`, 'echo "$((1+2)) git push"', 'echo "\\$(git push)"', "echo '$(git push)'", "echo '`git push`'"]) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+})
+
+describe('toolLine, a call that ships', () => {
+  const bash = (command: string, over: Partial<Parameters<typeof toolLine>[0]> = {}) => toolLine({ tool: 'Bash', input: { command }, text: 'ok', isError: false, ...over })
+
+  test('carries a SHIP mark ahead of its input', () => {
+    expect(bash('gh pr merge 26 --merge', { text: 'Merged' })).toBe('TOOL Bash(SHIP {"command":"gh pr merge 26 --merge"}) -> Merged')
+    expect(bash('git push origin x', { agent: 'sub1 (Explore, scan)' })).toBe('TOOL [agent sub1 (Explore, scan)] Bash(SHIP {"command":"git push origin x"}) -> ok')
+  })
+
+  test('a ship that failed is marked too: the mark says what the call was, not how it ended', () => {
+    expect(bash('git push', { text: 'rejected', isError: true })).toBe('TOOL Bash(SHIP {"command":"git push"}) -> ERROR rejected')
+  })
+
+  test('a call that ships nothing, and a tool other than Bash, carry no mark', () => {
+    expect(bash('git status')).toBe('TOOL Bash({"command":"git status"}) -> ok')
+    expect(toolLine({ tool: 'Write', input: { file_path: 'a.sh', content: 'git push' }, text: 'ok', isError: false })).not.toContain('SHIP')
+    expect(toolLine({ tool: 'Agent', input: { command: 'git push', prompt: 'gh pr merge 9' }, text: 'ok', isError: false })).not.toContain('SHIP')
+  })
+
+  test('a Bash input with no command string carries no mark', () => {
+    expect(toolLine({ tool: 'Bash', input: { command: 5 }, text: 'ok', isError: false })).toBe('TOOL Bash({"command":5}) -> ok')
+    expect(toolLine({ tool: 'Bash', input: 'git push', text: 'ok', isError: false })).toBe('TOOL Bash("git push") -> ok')
+  })
+
+  test('a compound command over 800 characters is marked whichever part ships, though its recorded input is clipped at 300', () => {
+    // The command is 850 characters; `part` starts at `index`, after a command that ships nothing, and a last command ships nothing either.
+    const command = (index: number, part: string): string => {
+      const head = `echo ${'x'.repeat(index - 9)} && `
+      return `${head}${part} && echo ${'z'.repeat(850 - head.length - part.length - 9)}`
+    }
+    for (const [index, part] of [[320, 'gh pr merge 26 --merge'], [339, 'git push origin x'], [774, 'git merge main']] as const) {
+      const text = command(index, part)
+      expect(text.length).toBe(850)
+      expect(text.indexOf(part)).toBe(index)
+      const line = bash(text)
+      expect(line.startsWith('TOOL Bash(SHIP {"command":"echo xxx')).toBe(true)
+      expect(line).toContain(' …+')
+      expect(line).not.toContain(part)
+    }
+    expect(bash(command(320, 'git status'))).not.toContain('SHIP')
+  })
+})
+
+describe('toolLine, a gap line in the cut text', () => {
+  const FILLER = 'y'.repeat(600)
+  const NOTE = '[gap line held in the cut text: '
+  const run = (text: string, over: Partial<Parameters<typeof toolLine>[0]> = {}) => toolLine({ tool: 'Bash', input: { command: 'run' }, text, isError: false, ...over })
+
+  test('a gap line the result clip cut away is named on its entry as held in the cut text', () => {
+    const text = `${FILLER}\nsmoke run skipped: microphone permission denied\nOK (2 tests)`
+    const cut = Array.from(text).length - 500
+    expect(run(text)).toBe(`TOOL Bash({"command":"run"}) -> ${'y'.repeat(500)} …+${cut} characters\n${NOTE}smoke run skipped: microphone permission denied]`)
+  })
+
+  test('a result with more such lines names the first and counts the rest', () => {
+    expect(run(`${FILLER}\nskipped: a\nok\nby design: b\ncaveat: c`).endsWith(`\n${NOTE}skipped: a (+2 more there)]`)).toBe(true)
+  })
+
+  test('a call that failed is scanned too', () => {
+    expect(run(`${FILLER}\nPermission denied`, { isError: true }).endsWith(`\n${NOTE}Permission denied]`)).toBe(true)
+  })
+
+  test('a gap line the clip leaves whole is not named, though the result is cut', () => {
+    expect(run(`skipped: a\n${FILLER}`)).toBe(`TOOL Bash({"command":"run"}) -> skipped: a\n${'y'.repeat(489)} …+111 characters`)
+  })
+
+  test('a phrase the clip cuts through is named, since the shown text no longer holds it', () => {
+    // The phrase starts at character 495 of 512, so the clip keeps `permi`.
+    const text = `${'y'.repeat(394)}\n${'z'.repeat(100)}permission denied`
+    const line = run(text)
+    expect(line).toContain(`${'z'.repeat(100)}permi …+`)
+    expect(line.endsWith(`\n${NOTE}${'z'.repeat(100)}permission denied]`)).toBe(true)
+  })
+
+  test('a result the clip leaves whole has no note, whatever it holds', () => {
+    expect(run('skipped: a\nby design')).toBe('TOOL Bash({"command":"run"}) -> skipped: a\nby design')
+    const exact = `${'y'.repeat(492)}\nskipped`
+    expect(Array.from(exact).length).toBe(500)
+    expect(run(exact)).toBe(`TOOL Bash({"command":"run"}) -> ${exact}`)
+  })
+
+  test('a gap line over 200 characters is named cut to 200 characters, the cut mark included', () => {
+    const note = run(`${FILLER}\nskipped ${'x'.repeat(300)}`).split('\n').at(-1) ?? ''
+    const named = note.slice(NOTE.length, -1)
+    expect(Array.from(named).length).toBeLessThanOrEqual(GAP_LINE_CHARS)
+    expect(named.startsWith('skipped xxx')).toBe(true)
+    expect(named).toMatch(/ …\+\d+ characters$/)
+  })
+
+  test('a line is named without the white space around it', () => {
+    expect(run(`${FILLER}\n   \tskipped: a  \r`).endsWith(`\n${NOTE}skipped: a]`)).toBe(true)
+  })
+
+  test('a tool whose result is source text is not scanned: a read, an edit, a search', () => {
+    const inputs: Record<string, unknown> = { Read: { file_path: 'a.ts' }, Edit: { file_path: 'a.ts', old_string: 'a' }, Write: { file_path: 'a.ts' }, NotebookEdit: { notebook_path: 'n.ipynb' }, Grep: { pattern: 'x' }, Glob: { pattern: '*.ts' } }
+    for (const [tool, input] of Object.entries(inputs)) {
+      expect(toolLine({ tool, input, text: `${FILLER}\ncaveat: the tests were skipped`, isError: false })).not.toContain('gap line')
+      expect(toolLine({ tool, input, text: `${FILLER}\ncaveat: the tests were skipped`, isError: true })).not.toContain('gap line')
+    }
+  })
+})
+
+describe('gapsOf', () => {
+  type Call = Parameters<typeof toolLine>[0]
+  const result = (n: number, text: string, over: Partial<Call> = {}) => entryBlock(n, toolLine({ tool: 'Bash', input: { command: 'run' }, text, isError: false, ...over }))
+  const PHRASES = ['permission denied', 'was denied', 'has been denied', 'not granted', 'by design', 'caveat', 'skipped', 'did not cover', "didn't cover", 'not covered', 'not measured']
+
+  test('a line of a tool result that holds one of the phrases is a gap line, whatever its case or place in the line', () => {
+    for (const phrase of PHRASES) {
+      expect(gapsOf([result(1, `2 tests ran, ${phrase} here`)])).toEqual([{ entry: 1, line: `2 tests ran, ${phrase} here` }])
+      expect(gapsOf([result(1, phrase.toUpperCase())])).toEqual([{ entry: 1, line: phrase.toUpperCase() }])
+    }
+    expect(gapsOf([result(1, 'we didn’t cover it')])).toEqual([{ entry: 1, line: 'we didn’t cover it' }])
+  })
+
+  test('words that only may mean a gap are not phrases', () => {
+    for (const text of ['access denied', 'skip', 'fallback taken', 'permission granted', 'covered', 'designed', 'measured']) expect(gapsOf([result(1, text)])).toEqual([])
+  })
+
+  test('a tally of none skipped is not a gap line, and a tally of some is', () => {
+    for (const text of ['5 passed, 0 skipped', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 0', 'skipped 0 tests', 'Failed:     0, Passed:    12, Skipped:     0, Total:    12', '0  skipped', 'Executed 12 tests, with 0 tests skipped and 0 failures', 'OK (skipped=0)', 'Skipped : 0']) expect(gapsOf([result(1, text)])).toEqual([])
+    for (const text of ['5 passed, 10 skipped', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 2', 'skipped: a', 'with 10 tests skipped', 'OK (skipped=3)']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
+  })
+
+  test('only the lines that hold a phrase are listed, trimmed and in order, each with the number of its entry', () => {
+    const blocks = [result(2, 'ok\n  step skipped \nfine'), result(5, 'microphone: Permission denied\n\nOK (2 tests)\nby design')]
+    expect(gapsOf(blocks)).toEqual([
+      { entry: 2, line: 'step skipped' },
+      { entry: 5, line: 'microphone: Permission denied' },
+      { entry: 5, line: 'by design' },
+    ])
+  })
+
+  test('an entry keeps the number its own block carries, wherever the block stands in the list', () => {
+    expect(gapsOf([result(7, 'skipped'), result(9, 'caveat')]).map(g => g.entry)).toEqual([7, 9])
+    expect(gapsOf([result(1, 'skipped').replace(/^\[\d+\] /, '[41] ')]).map(g => g.entry)).toEqual([41])
+  })
+
+  test('an error result is scanned, and the line keeps its ERROR label', () => {
+    expect(gapsOf([result(1, 'Permission denied', { isError: true })])).toEqual([{ entry: 1, line: 'ERROR Permission denied' }])
+  })
+
+  test('the input of a call, and the agent it ran in, are not scanned', () => {
+    expect(gapsOf([result(1, 'ok', { input: { command: 'grep -i caveat notes.md; echo skipped' } })])).toEqual([])
+    expect(gapsOf([result(1, 'ok', { agent: 'skipped-1 (by design, caveat)' })])).toEqual([])
+  })
+
+  test('an input that holds the arrow of an entry may put the rest of the input in the part that is scanned, and the result is still found', () => {
+    const lines = gapsOf([result(1, 'permission denied', { input: { command: 'echo "f(x) -> y"' } })])
+    expect(lines.length).toBe(1)
+    expect(lines[0]?.line.endsWith('permission denied')).toBe(true)
+  })
+
+  test('a subagent\'s result is scanned, and its label is not part of the line', () => {
+    expect(gapsOf([result(1, 'skipped it', { agent: 'sub1 (Explore, scan)' })])).toEqual([{ entry: 1, line: 'skipped it' }])
+  })
+
+  test('a result of a tool that reads or edits source is not scanned', () => {
+    const text = 'caveat: skipped by design'
+    const read = entryBlock(1, toolLine({ tool: 'Read', input: { file_path: 'a.ts' }, text, isError: false }))
+    const edit = entryBlock(2, toolLine({ tool: 'Edit', input: { file_path: 'a.ts', old_string: 'a' }, text, isError: false }))
+    const failedEdit = entryBlock(3, toolLine({ tool: 'Edit', input: { file_path: 'a.ts' }, text, isError: true }))
+    const others = ['Write', 'NotebookEdit', 'Grep', 'Glob'].map((tool, i) => entryBlock(4 + i, toolLine({ tool, input: { file_path: 'a.ts', notebook_path: 'n.ipynb', pattern: 'x' }, text, isError: false })))
+    expect(gapsOf([read, edit, failedEdit, ...others])).toEqual([])
+  })
+
+  test('a result of any other tool is scanned, a shell, an agent and an MCP tool among them', () => {
+    const blocks = ['Bash', 'Agent', 'mcp__server__run-it'].map((tool, i) => entryBlock(i + 1, toolLine({ tool, input: {}, text: 'step skipped', isError: false })))
+    expect(gapsOf(blocks).map(g => g.entry)).toEqual([1, 2, 3])
+  })
+
+  test('a peer\'s hand-back is scanned, bare or in an agent message\'s envelope, and no other prompt is', () => {
+    const body = 'microphone: Permission denied\nOK (2 tests)'
+    const bare = entryBlock(1, promptEntry('peer', `[Subagent hand-back] scratch-tester done\n${body}`))
+    const wrapped = entryBlock(2, promptEntry('peer', `<agent-message from="scratch-tester">\n[Subagent hand-back] scratch-tester done\n${body}`))
+    expect(gapsOf([bare, wrapped])).toEqual([{ entry: 1, line: 'microphone: Permission denied' }, { entry: 2, line: 'microphone: Permission denied' }])
+    const text = '[Subagent hand-back] scratch-tester done\nskipped by design'
+    const note = entryBlock(3, promptEntry('peer', '<agent-message from="auditor-reviewer">\nauditor, review 3:\nthe step was skipped'))
+    const others = [entryBlock(4, promptEntry('composer', text)), entryBlock(5, promptEntry('plugin', text)), entryBlock(6, promptEntry('task-notification', text)), entryBlock(7, 'ASSISTANT: caveat'), entryBlock(8, 'INTERRUPTED: skipped'), entryBlock(9, promptEntry('peer', 'a helper said skipped'))]
+    expect(gapsOf([note, ...others])).toEqual([])
+  })
+
+  test('an entry that only looks like a tool call or a hand-back is not scanned', () => {
+    const quoted = [
+      entryBlock(1, 'USER: TOOL Bash({}) -> skipped'),
+      entryBlock(2, 'ASSISTANT: ran\nTOOL Bash({}) -> caveat'),
+      entryBlock(3, 'USER: [Subagent hand-back] x\nskipped'),
+      entryBlock(4, 'ASSISTANT: PROMPT (peer): [Subagent hand-back] x\nskipped'),
+    ]
+    expect(gapsOf(quoted)).toEqual([])
+  })
+
+  test('a gap line over 200 characters is cut to 200 characters, the cut mark included', () => {
+    const [gap, ...rest] = gapsOf([result(1, `skipped ${'x'.repeat(300)}`)])
+    expect(rest).toEqual([])
+    expect(Array.from(gap?.line ?? '').length).toBeLessThanOrEqual(GAP_LINE_CHARS)
+    expect(gap?.line.startsWith('skipped xxx')).toBe(true)
+    expect(gap?.line).toMatch(/ …\+\d+ characters$/)
+    expect(GAP_LINE_CHARS).toBe(200)
+    // A line of exactly 200 characters is whole.
+    const whole = `skipped ${'x'.repeat(192)}`
+    expect(gapsOf([result(1, whole)])).toEqual([{ entry: 1, line: whole }])
+  })
+
+  test('a gap line the result clip already cut keeps one cut mark, counting every character cut from where it stops to the result\'s end', () => {
+    // The result is 2 + 618 characters; its clip shows the first 500, so the gap line's 498 shown characters end in the clip's mark for 120.
+    const [gap, ...rest] = gapsOf([result(1, `a\npermission denied ${'y'.repeat(600)}`)])
+    expect(rest).toEqual([])
+    const line = gap?.line ?? ''
+    expect(Array.from(line).length).toBeLessThanOrEqual(GAP_LINE_CHARS)
+    expect(line.match(/…/g)?.length).toBe(1)
+    const kept = line.replace(/ …\+\d+ characters$/, '')
+    expect(line).toBe(`${kept} …+${618 - Array.from(kept).length} characters`)
+  })
+
+  test('a gap line the clip cut away is read from the note on its entry, once, with the count of those left', () => {
+    const entry = (n: number, text: string) => result(n, text)
+    expect(gapsOf([entry(4, `${'y'.repeat(600)}\nsmoke run skipped\nok`)])).toEqual([{ entry: 4, line: 'smoke run skipped', more: 0 }])
+    expect(gapsOf([entry(4, `skipped: seen\n${'y'.repeat(600)}\nby design: a\ncaveat: b\nnot covered`)])).toEqual([
+      { entry: 4, line: 'skipped: seen' },
+      { entry: 4, line: 'by design: a', more: 2 },
+    ])
+  })
+
+  test('no blocks, and blocks with no gap line, give none', () => {
+    expect(gapsOf([])).toEqual([])
+    expect(gapsOf([result(1, 'all passed'), entryBlock(2, 'USER: go on')])).toEqual([])
+  })
+})
+
+describe('shipLines', () => {
+  const ship = (n: number, command = 'gh pr merge 9', over: Partial<Parameters<typeof toolLine>[0]> = {}) => entryBlock(n, toolLine({ tool: 'Bash', input: { command }, text: 'Merged', isError: false, ...over }))
+  const gap = (n: number, text: string) => entryBlock(n, toolLine({ tool: 'Bash', input: { command: 'run' }, text, isError: false }))
+  const SHIPS = (list: string) => `Entries that ship (gh pr merge, git push or git merge), marked SHIP in the record: ${list}.`
+  const JUDGE = `Before you answer \`${QUIET}\`, judge each gap line below against scan (e) of the Process audit. The plugin found them by their words alone: dismiss one that is not a pass that measured nothing.`
+
+  test('a record that ships gives the ship entries, the instruction, this record\'s gap lines and the kept ones, each under its own heading', () => {
+    const blocks = [entryBlock(1, 'USER: merge it'), gap(2, 'microphone: Permission denied\nOK (2 tests)'), ship(3), ship(4, 'cd ~/repo && git push', { agent: 'sub1' })]
+    expect(shipLines(blocks, [{ review: 1, line: 'by design' }, { review: 4, line: 'caveat: unit only' }])).toEqual([
+      SHIPS('3, 4'),
+      JUDGE,
+      'Gap lines in this record, newest last:',
+      '- entry 2: microphone: Permission denied',
+      'Gap lines kept from earlier records, newest last:',
+      '- review 1: by design',
+      '- review 4: caveat: unit only',
+    ])
+  })
+
+  test('a gap line held in the cut text says so, with the count of those left', () => {
+    const blocks = [gap(1, `${'y'.repeat(600)}\nskipped: a\nby design: b`), ship(2)]
+    expect(shipLines(blocks, [])).toContain('- entry 1, held in the cut text: skipped: a (+1 more there)')
+    expect(shipLines([gap(1, `${'y'.repeat(600)}\nskipped: a`), ship(2)], [])).toContain('- entry 1, held in the cut text: skipped: a')
+  })
+
+  test('a record that ships with no gap line anywhere says none was found', () => {
+    expect(shipLines([entryBlock(1, 'USER: go'), ship(2)], [])).toEqual([SHIPS('2'), 'No gap line was found in this record, and none is kept from earlier ones.'])
+  })
+
+  test('only the earlier lines, or only this record\'s, are listed under their own heading', () => {
+    expect(shipLines([ship(1)], [{ review: 2, line: 'caveat' }])).toEqual([SHIPS('1'), JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 2: caveat'])
+    expect(shipLines([gap(1, 'caveat'), ship(2)], [])).toEqual([SHIPS('2'), JUDGE, 'Gap lines in this record, newest last:', '- entry 1: caveat'])
+  })
+
+  test('a record that ships nothing gives no section, whatever it and the kept list hold', () => {
+    expect(shipLines([gap(1, 'skipped'), entryBlock(2, 'ASSISTANT: git push is next')], [{ review: 1, line: 'caveat' }])).toEqual([])
+    expect(shipLines([], [])).toEqual([])
+  })
+
+  test('an entry that only looks like a ship is not one', () => {
+    const quoted = [
+      entryBlock(1, 'USER: TOOL Bash(SHIP {"command":"git push"}) -> ok'),
+      entryBlock(2, 'ASSISTANT: ran\nTOOL Bash(SHIP {"command":"git push"}) -> ok'),
+      entryBlock(3, toolLine({ tool: 'Bash', input: { command: 'echo "TOOL Bash(SHIP {})"' }, text: 'TOOL Bash(SHIP {}) -> ok', isError: false })),
+      entryBlock(4, toolLine({ tool: 'Write', input: { file_path: 'a.ts' }, text: 'ok', isError: false }).replace('Write', 'Bash(SHIP')),
+    ]
+    expect(shipLines(quoted, [{ review: 1, line: 'caveat' }])).toEqual([])
+  })
+
+  test('the entry numbers are the blocks\' own, and the ship entries stop at the cap with the count of those left out', () => {
+    expect(SHIP_ENTRIES_CAP).toBe(20)
+    const blocks = Array.from({ length: SHIP_ENTRIES_CAP + 1 }, (_, i) => ship(i + 5, 'git push'))
+    expect(shipLines(blocks, [])[0]).toBe(SHIPS(`${Array.from({ length: 20 }, (_, i) => i + 5).join(', ')}. 1 more left out`))
+    expect(shipLines(blocks.slice(0, 20), [])[0]).not.toContain('left out')
+  })
+
+  test('this record\'s gap lines stop at the newest ten, with the count of the earlier ones left out', () => {
+    expect(GAP_LINES_CAP).toBe(10)
+    const blocks = [...Array.from({ length: 12 }, (_, i) => gap(i + 1, `skipped ${i + 1}`)), ship(13)]
+    const lines = shipLines(blocks, [])
+    expect(lines[2]).toBe('Gap lines in this record, newest last (2 earlier left out):')
+    expect(lines.slice(3)).toEqual(Array.from({ length: 10 }, (_, i) => `- entry ${i + 3}: skipped ${i + 3}`))
+  })
+
+  test('a line this record holds more than once is listed once, as its newest copy, so repeats do not crowd out the other lines', () => {
+    const blocks = [gap(1, 'caveat: unit only'), gap(2, 'find: x: Permission denied\n'.repeat(15)), gap(3, 'find: x: Permission denied'), ship(4)]
+    expect(shipLines(blocks, []).slice(2)).toEqual(['Gap lines in this record, newest last:', '- entry 1: caveat: unit only', '- entry 3: find: x: Permission denied'])
+  })
+})
+
+describe('withGapLines', () => {
+  const holding = (over: Partial<Conversation> = {}): Conversation => ({ off: false, gapLines: [], ...over }) as unknown as Conversation
+  const gap = (n: number, text: string) => entryBlock(n, toolLine({ tool: 'Bash', input: { command: 'run' }, text, isError: false }))
+
+  test('the lines of a record join the list under its review\'s number, newest last', () => {
+    const c = holding({ gapLines: [{ review: 1, line: 'caveat' }] })
+    expect(withGapLines(c, 2, [gap(1, 'skipped: a'), entryBlock(2, 'USER: go'), gap(3, 'by design\nok\nnot covered')]).gapLines).toEqual([
+      { review: 1, line: 'caveat' },
+      { review: 2, line: 'skipped: a' },
+      { review: 2, line: 'by design' },
+      { review: 2, line: 'not covered' },
+    ])
+  })
+
+  test('a line already in the list is kept once, as the newest copy under the newer review', () => {
+    const c = holding({ gapLines: [{ review: 1, line: 'skipped: a' }, { review: 1, line: 'caveat' }] })
+    expect(withGapLines(c, 2, [gap(1, 'skipped: a')]).gapLines).toEqual([{ review: 1, line: 'caveat' }, { review: 2, line: 'skipped: a' }])
+  })
+
+  test('a line a record holds twice is added once', () => {
+    expect(withGapLines(holding(), 3, [gap(1, 'skipped: a'), gap(2, 'by design\nskipped: a')]).gapLines).toEqual([{ review: 3, line: 'by design' }, { review: 3, line: 'skipped: a' }])
+  })
+
+  test('the list keeps the ten newest lines', () => {
+    expect(GAP_LINES_CAP).toBe(10)
+    let c = holding()
+    for (let review = 1; review <= 11; review++) c = withGapLines(c, review, [gap(1, `skipped ${review}`)])
+    expect(c.gapLines.map(g => g.line)).toEqual(Array.from({ length: 10 }, (_, i) => `skipped ${i + 2}`))
+    expect(c.gapLines.map(g => g.review)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(withGapLines(holding(), 1, Array.from({ length: 12 }, (_, i) => gap(i + 1, `caveat ${i + 1}`))).gapLines.map(g => g.line)).toEqual(Array.from({ length: 10 }, (_, i) => `caveat ${i + 3}`))
+  })
+
+  test('each line is at most 200 characters', () => {
+    const { gapLines } = withGapLines(holding(), 1, [gap(1, `skipped ${'x'.repeat(300)}`)])
+    expect(gapLines.length).toBe(1)
+    for (const g of gapLines) expect(Array.from(g.line).length).toBeLessThanOrEqual(GAP_LINE_CHARS)
+  })
+
+  test('a gap line held in the cut text joins the list as its note names it', () => {
+    expect(withGapLines(holding(), 4, [gap(1, `${'y'.repeat(600)}\nsmoke run skipped`)]).gapLines).toEqual([{ review: 4, line: 'smoke run skipped' }])
+  })
+
+  test('a gap line held in the cut text keeps the count of those cut away beside it, and a later brief lists it', () => {
+    const { gapLines } = withGapLines(holding(), 4, [gap(1, `${'y'.repeat(600)}\nsmoke run skipped\nby design: b\ncaveat: c`)])
+    expect(gapLines).toEqual([{ review: 4, line: 'smoke run skipped', more: 2 }])
+    expect(shipLines([entryBlock(1, toolLine({ tool: 'Bash', input: { command: 'git push' }, text: 'ok', isError: false }))], gapLines)).toContain('- review 4: smoke run skipped (+2 more there)')
+  })
+
+  test('a record with no gap line leaves the conversation as it is', () => {
+    const c = holding({ gapLines: [{ review: 1, line: 'caveat' }] })
+    expect(withGapLines(c, 2, [gap(1, 'all passed'), entryBlock(2, 'USER: go')])).toBe(c)
+  })
+
+  test('a switched-off auditor keeps nothing', () => {
+    const c = holding({ off: true })
+    expect(withGapLines(c, 1, [gap(1, 'skipped')])).toBe(c)
   })
 })
