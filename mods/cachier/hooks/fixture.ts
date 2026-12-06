@@ -99,6 +99,7 @@ export const hostOver = (text: string) => {
 // elsewhere (`every 4:45`, `0 refreshes this pause (learned: …)`).
 export const LABELS: readonly string[] = [
   'pie:',
+  'auto:',
   'refresh',
   'next refresh',
   'next in',

@@ -93,6 +93,10 @@ export type Tally = { pings: number; spend: Spend }
 // the lead a slow ping raised this session, if one did. `epoch` is the keepalive pause epoch this tally counts for.
 export type TallyState = { pause: Tally; session: Tally; raisedMs: number | null; epoch: number }
 
+// Who governs keepalive's on or off state in a session: `none` when no one but the user does (a session that starts on or off), `auto` while the start mode
+// auto switches it itself, `manual` once a toggle of the user's took it over for the rest of the session.
+export type Governor = 'none' | 'auto' | 'manual'
+
 // Keepalive's state, per session, in one record so a write checks every field at once. `config` null is off, and its
 // `count` is the user's pinned count, null for the break-even one; `remaining` counts the pings left of `runCount`; `stop` is why pings stopped, cleared by a user prompt; `last` is
 // the cache read and write of the newest ping, answered or not; `seq` numbers the pings. `active` is whether a main-thread turn is running, and `gap` whether the idle gap is open
@@ -118,6 +122,8 @@ export type KeepaliveState = {
   pauseEpoch: number
   // The count this run sends: the pinned count, else break-even under the cap, resolved at each enable and re-arm.
   runCount: number
+  // Who governs the on or off state. A session's reset returns it to `none`, and turning keepalive off keeps it; a toggle of the user's changes it from `auto` to `manual`.
+  governor: Governor
 }
 
 // What the user's daily rest says to keepalive's step, decided by the night rule from the option, the learned window, the clock, the idle times, this

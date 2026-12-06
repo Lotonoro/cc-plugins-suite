@@ -16,10 +16,11 @@ describe('printRequest: the request the best-setup sentence names, as the parser
     expect(printRequest({ kind: 'on', leadMs: 15000, count: 2 })).toBe('/cachier keepalive on 15 2')
   })
 
-  test('default on and default off', () => {
+  test('default on, default off and default auto', () => {
     expect(printRequest({ kind: 'default', mode: 'on' })).toBe('/cachier keepalive default on')
     expect(printRequest({ kind: 'default', mode: 'off' })).toBe('/cachier keepalive default off')
-    for (const mode of ['on', 'off'] as const) {
+    expect(printRequest({ kind: 'default', mode: 'auto' })).toBe('/cachier keepalive default auto')
+    for (const mode of ['on', 'off', 'auto'] as const) {
       expect(parseRequest(printRequest({ kind: 'default', mode }).slice('/cachier'.length))).toEqual({ kind: 'default', mode })
     }
   })
@@ -52,10 +53,11 @@ describe('parseRequest', () => {
     }
   })
 
-  test('default takes on or off, nothing else', () => {
+  test('default takes on, off or auto, nothing else', () => {
     expect(parseRequest('keepalive default on')).toEqual({ kind: 'default', mode: 'on' })
     expect(parseRequest('keepalive default off')).toEqual({ kind: 'default', mode: 'off' })
-    for (const bad of ['default', 'default auto', 'default on 3']) expect(parseRequest(`keepalive ${bad}`)).toEqual({ kind: 'list' })
+    expect(parseRequest('keepalive default auto')).toEqual({ kind: 'default', mode: 'auto' })
+    for (const bad of ['default', 'default Auto', 'default automatic', 'default on 3', 'default auto 3', 'default on|off|auto']) expect(parseRequest(`keepalive ${bad}`)).toEqual({ kind: 'list' })
   })
 
   test('a lead is in seconds and may be fractional', () => {
@@ -69,7 +71,7 @@ describe('parseRequest', () => {
   })
 
   test('the keepalive words are the group\'s own: they are no command of their own under the name', () => {
-    for (const bare of ['off', 'on 60', 'on 60 2', 'default on', 'default off']) expect(parseRequest(bare)).toEqual({ kind: 'list' })
+    for (const bare of ['off', 'on 60', 'on 60 2', 'default on', 'default off', 'default auto']) expect(parseRequest(bare)).toEqual({ kind: 'list' })
   })
 
   test('any run of whitespace separates the words, and one before the first or after the last is nothing', () => {
@@ -99,14 +101,14 @@ describe('LIST: what a call that names no command answers', () => {
       '    pauses, else the break-even count.',
       '  /cachier keepalive off',
       '    Turn keepalive off for this session.',
-      '  /cachier keepalive default on|off',
+      '  /cachier keepalive default on|off|auto',
       '    Set the default, the mode new sessions start',
       '    in; this session stays as it is.',
     ])
   })
 
   test('it names the status command, the keepalive commands and what each does, the count each run sends and the mode new sessions start in', () => {
-    for (const form of ['/cachier status', '/cachier keepalive on <lead_s> [count]', '/cachier keepalive off', '/cachier keepalive default on|off']) {
+    for (const form of ['/cachier status', '/cachier keepalive on <lead_s> [count]', '/cachier keepalive off', '/cachier keepalive default on|off|auto']) {
       expect(LIST).toContain(form)
     }
     expect(FLAT).toContain('/cachier status Show the cache, keepalive, session, advice and settings figures.')
@@ -130,7 +132,7 @@ describe('LIST: what a call that names no command answers', () => {
 
   test('each form it names is one the parser reads, with a lead and a count filled in, in the order the list gives them', () => {
     const forms = ROWS.filter((row) => row.startsWith('  /')).map((row) => row.trim())
-    const filled = forms.map((form) => form.replace('<lead_s>', '30').replace('[count]', '2').replace('on|off', 'on'))
+    const filled = forms.map((form) => form.replace('<lead_s>', '30').replace('[count]', '2').replace('on|off|auto', 'on'))
     expect(filled.map((form) => parseRequest(form.slice(`/${COMMAND}`.length)).kind)).toEqual(['status', 'on', 'off', 'default'])
   })
 })
@@ -145,6 +147,6 @@ describe('the registered description and argument hint', () => {
   })
 
   test('the argument hint spells each form with the list\'s placeholders', () => {
-    expect(ARGUMENT_HINT).toBe('status | keepalive on <lead_s> [count] | keepalive off | keepalive default on|off')
+    expect(ARGUMENT_HINT).toBe('status | keepalive on <lead_s> [count] | keepalive off | keepalive default on|off|auto')
   })
 })

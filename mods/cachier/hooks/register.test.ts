@@ -1595,6 +1595,39 @@ describe('a fault that lasts: each writer\'s reports are bounded by its own budg
     expect(denying).toBe(false)
     expect(told(rec)).toEqual([...reports(20), muted('transcript learn')])
   })
+
+  test("a decision's own step failing on every deciding prompt writes 20 reports, one muted line for the auto switch, then nothing", { options: { keepalive_default: 'auto' }, timeoutMs: 60000 }, async ($, on) => {
+    const rec = kaWorld(on, opusCached())
+    const clock = mock.clock(on, { now: T0 })
+    // The step is the decision's own: the first read of keepalive's state after the prompt's pause was judged, which the prompt's rearm and its history write have both finished before,
+    // so no other writer reports a failure of it. The session's start is left alone: it too writes the judged pauses, and reads keepalive's state to put the session under auto.
+    let started = false
+    let judged = false
+    on('state.set', async (_$: any, e: any, next: any) => {
+      const out = await next(e)
+      if (started && e.key === 'judged' && out.value?.isSet === true) judged = true
+      return out
+    })
+    on('state.get', (_$: any, e: any, next: any) => {
+      if (judged && e.key === 'keepalive') {
+        judged = false
+        return { deny: REFUSED }
+      }
+      return next(e)
+    })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.settle()
+    started = true
+    for (let prompt = 1; prompt <= 25; prompt++) {
+      if (prompt > 1) {
+        await mainStep($)
+        await turnEnd($)
+      }
+      await clock.advance(MIN)
+      await userPrompt($)
+    }
+    expect(told(rec)).toEqual([...reports(20), muted('auto switch')])
+  })
 })
 
 describe('keepalive', () => {
@@ -5947,6 +5980,42 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
     expect([values.get('transcript'), values.get('touch'), values.get('cold')]).toEqual(['/reload/new.jsonl', null, null])
   })
 
+  // The state the build before the governor left: keepalive on, the lead and count set, and no governor field at all.
+  const BEFORE_GOVERNOR = { config: { leadMs: 15000, count: 3 }, remaining: 2, stop: null, last: null, seq: 2, active: false, gap: true, coldPending: false, lastTurn: 't3', generation: 7, lastUsed: { leadMs: 15000, count: 3 }, pauseEpoch: 4, runCount: 3 }
+  const reloadOf = async (keepalive: unknown, shape: number = STATE_SHAPE - 1) => {
+    const values = new Map<string, unknown>([
+      ['shape', shape],
+      ['transcript', '/t.jsonl'],
+      ['keepalive', keepalive],
+    ])
+    const fake = {
+      state: {
+        get: async (k: { key: string }) => ({ value: values.get(k.key), version: 1 }),
+        set: async (k: { key: string }, value: unknown) => {
+          values.set(k.key, value)
+          return { isSet: true }
+        },
+      },
+    } as any
+    await restoreState(fake)
+    return values
+  }
+
+  test('a reload from the build before the governor keeps keepalive on with its lead and count, and the session is under no one: not under auto until its next session start', async () => {
+    const values = await reloadOf(BEFORE_GOVERNOR)
+    expect(values.get('keepalive')).toMatchObject({ config: { leadMs: 15000, count: 3 }, remaining: 2, runCount: 3, lastUsed: { leadMs: 15000, count: 3 }, governor: 'none', generation: 8 })
+    expect(values.get('shape')).toBe(STATE_SHAPE)
+  })
+
+  test('a reload keeps the governor it finds, so a manual takeover survives it and auto stays in charge, and reads one that is none of the three as none', async () => {
+    for (const governor of ['auto', 'manual', 'none']) {
+      expect((await reloadOf({ ...BEFORE_GOVERNOR, governor }, STATE_SHAPE)).get('keepalive')).toMatchObject({ config: { leadMs: 15000, count: 3 }, governor })
+    }
+    for (const garbled of ['automatic', 'Manual', '', 7, null, false, ['auto'], { governor: 'auto' }]) {
+      expect((await reloadOf({ ...BEFORE_GOVERNOR, governor: garbled }, STATE_SHAPE)).get('keepalive')).toMatchObject({ config: { leadMs: 15000, count: 3 }, governor: 'none' })
+    }
+  })
+
   test('in a new session there is no transcript to hand back, and the defaults are written', async () => {
     const values = new Map<string, unknown>()
     const fake = {
@@ -6055,6 +6124,459 @@ describe('the default mode: the one a session starts in, set by /cachier keepali
     expect(await toggle($, 'keepalive on 60')).toContain('3 refreshes')
     await clock.advance(1000)
     expect(await toggle($, 'status')).toContain(' · 24 left')
+  })
+})
+
+describe("auto: the start mode that switches keepalive on or off at the user's prompts, and the governor that keeps a manual choice", () => {
+  const AUTO = { options: { keepalive_default: 'auto' } }
+  const PEER = { kind: 'plugin', name: 'other' }
+  // A stored pause. Every record carries one hour of the day unless it is given another, so the count learned for an hour is the count learned from all of them.
+  const record = (startMs: number, pausedMs: number, contextTokens: number, grownTokens = 0, hour = new Date(T0).getHours()) => ({
+    startMs,
+    pausedMs,
+    hour,
+    weekday: 2,
+    ratio: 24,
+    ttlMs: 300000,
+    contextTokens,
+    grownTokens,
+  })
+  // Ten pauses of ten minutes at 100,000 tokens of context. At Opus 5.5's 5 m prices a refresh of that context costs $0.02 and a rewrite 24 refreshes more: with keepalive off each
+  // pause pays the rewrite ($0.48), with it on two refreshes ($0.04) hold the cache, so on saves $0.44 a pause and $4.40 over the ten.
+  const TEN = Array.from({ length: 10 }, (_, i) => record(1000 + i, 10 * MIN, 100000))
+  // The pause the first prompt at ten minutes ends is the session's own, 18,559 tokens of context all grown: on saves 22 refreshes of it, $0.0817, so $4.4817 over the eleven.
+  const ON_NOTICE = 'cachier: auto turned keepalive on: on would have saved $4.48 over off in 11 recent pauses.'
+  // A session resumed at T0 on the transcript of `doc`, one second on.
+  const resumed = async ($: any, on: any, doc: any) => {
+    const rec = kaWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+    await clock.advance(1000)
+    return { rec, clock }
+  }
+  // The user's next prompt: the turn the last one began runs and ends, `ms` pass, and the prompt is submitted.
+  const asking = async ($: any, clock: any, ms: number) => {
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(ms)
+    await userPrompt($)
+  }
+  const autoRowOf = async ($: any): Promise<string | undefined> => (await keepaliveRows($)).find((row) => row.startsWith('auto:'))
+  // A session whose stored pauses all end long, and whose first prompt and its second flip the comparison: the transcript's last reply is three hours old, so each pause this session
+  // ends is three hours long. Ten stored pauses of ten minutes and three long ones kept under the session's own key teach a count of two refreshes (the ten-minute pauses are held by
+  // two, the long ones by none). At the first prompt the session has four pauses, so the newest 14 across sessions are priced and on saves $4.37 over them; at the second it has five, which
+  // are priced alone, and the two refreshes a long pause would be sent are paid for nothing: off saves $0.037.
+  const AGE = 3 * 3600000
+  const AGED_HOUR = new Date(T0 - AGE).getHours()
+  const ageing = () => ({
+    text: lines([
+      user({ uuid: 'u1', parent: null, ts: iso(T0 - AGE) }),
+      assistant({ uuid: 'a1', parent: 'u1', ts: iso(T0 - AGE), write: 18551, tags: FIVE, model: 'claude-opus-5-5', speed: 'standard' }),
+    ]),
+    store: {
+      'pauses/old': Array.from({ length: 10 }, (_, i) => record(1000 + i, 10 * MIN, 100000, 0, AGED_HOUR)),
+      'pauses/s1': Array.from({ length: 3 }, (_, i) => record(500 + i, AGE, 18559, 0, AGED_HOUR)),
+    },
+  })
+  const AGED_ON_NOTICE = 'cachier: auto turned keepalive on: on would have saved $4.37 over off in 14 recent pauses.'
+  const AGED_OFF_NOTICE = 'cachier: auto turned keepalive off: off would have saved $0.037 over on in 5 pauses this session.'
+
+  test("/cachier keepalive default auto: the user's own command sets the option and says what auto does, this session stays as it is, and another origin is refused", async ($, on) => {
+    const sets: [string, unknown][] = []
+    on('config.set', (_$: any, e: any) => {
+      sets.push([e.key, e.value])
+      return { value: e.value }
+    })
+    kaWorld(on, cached())
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    const run = async (origin: object) => (await $.command.run({ command: 'cachier', args: 'keepalive default auto', origin } as any)).text
+    expect(await run(PEER)).toBe("keepalive default stays: only the user's own /cachier keepalive sets it to auto.")
+    expect(sets).toEqual([])
+    expect(await run({ kind: 'composer' })).toBe(
+      'keepalive default: auto. Sessions started from now on switch keepalive on or off themselves when your recorded pauses show a saving; this one stays as it is.',
+    )
+    expect(sets).toEqual([['cachier.keepalive_default', 'auto']])
+    // This session is as it was: keepalive off, and no one governs it.
+    const text = await commandText($, 'status')
+    expect(text).toMatch(/Keepalive {2}off/)
+    expect(await autoRowOf($)).toBeUndefined()
+  })
+
+  for (const [value, heading, governed] of [
+    ['on', 'on, refreshing', false],
+    ['auto', 'off', true],
+    ['off', 'off', false],
+    ['automatic', 'off', false],
+  ] as const) {
+    test(`the option ${value} starts a session ${heading}${governed ? ', with auto in charge' : ', with no auto row'}: on and auto read as themselves, anything else as off`, { options: { keepalive_default: value } }, async ($, on) => {
+      kaWorld(on, cached())
+      const clock = mock.clock(on, { now: T0 })
+      await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+      await clock.advance(1000)
+      const text = await toggle($, 'status')
+      expect(text).toContain(`Keepalive  ${heading}`)
+      expect((await autoRowOf($)) !== undefined).toBe(governed)
+      expect(text).toContain(`start mode: ${value === 'automatic' ? 'off' : value} (keepalive_default)`)
+    })
+  }
+
+  for (const source of ['startup', 'resume', 'clear'] as const) {
+    test(`under auto a ${source} starts with keepalive off, and the Keepalive section says auto waits for numbers, with how many of the 5 priceable pauses it has`, AUTO, async ($, on) => {
+      kaWorld(on, { ...opusCached(), store: { 'pauses/old': TEN.slice(0, 3) } })
+      const clock = mock.clock(on, { now: T0 })
+      // The session before it left keepalive on by hand: the start resets that, and puts the session under auto again.
+      await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+      await clock.advance(1000)
+      await toggle($, 'keepalive on 15')
+      await $.classic.SessionStart({ source, transcript_path: PATH })
+      await clock.advance(1000)
+      const text = await commandText($, 'status')
+      expect(text).toMatch(/Keepalive {2}off/)
+      expect(sectionLines(text, 'Keepalive')?.[0]).toBe('auto: waiting for numbers · 3 of 5 priceable pauses')
+      expect(await drawnPane($)).toContain('auto: waiting for numbers · 3 of 5 priceable pauses')
+    })
+  }
+
+  test('a resume whose stored pauses favour on: the first prompt after the history has loaded turns keepalive on, armed for the pause it begins, and says so once; the refresh that pause calls for is sent and counted', AUTO, async ($, on) => {
+    const { rec, clock } = await resumed($, on, { ...opusCached(), store: { 'pauses/old': TEN } })
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    expect(await keepaliveRows($)).toContain('auto: off · on saves $4.40 vs off (10 recent pauses) · next prompt decides')
+    expect(noticesOf(rec)).toEqual([])
+    // The cache lapsed five minutes in: the prompt at ten minutes ends a pause that cost keepalive off a rewrite.
+    await clock.advance(10 * MIN - 1000)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([ON_NOTICE])
+    const switched = debugOf(rec, 'cachier auto')
+    expect(switched).toHaveLength(1)
+    expect(switched[0]).toMatchObject({ time: iso(T0 + 10 * MIN), to: 'on', pauses: 11, source: 'recent' })
+    expect(switched[0].saved_usd).toBeGreaterThan(4.48)
+    expect(switched[0].saved_usd).toBeLessThan(4.49)
+    await mainStep($)
+    await turnEnd($)
+    // On with no stop, though the cache had lapsed when the switch was made: the turn that began is the pause's own request.
+    const armed = await commandText($, 'status')
+    expect(armed).toMatch(/Keepalive {2}on, refreshing/)
+    expect(sectionLines(armed, 'Keepalive')).toContain('auto: on · on saves $4.48 vs off (11 recent pauses)')
+    expect(await drawnPane($)).toContain('auto: on · on saves $4.48 vs off (11 recent pauses)')
+    // The refresh falls due 285 s after the turn's request, inside the pause the prompt began, and is counted in that pause's tally and the session's.
+    await clock.advance(286000)
+    expect(rec.forks.length).toBe(1)
+    const pause = await toggle($, 'status')
+    expect(pause).toContain('pause: 1 refresh · $0.004')
+    expect(pause).toContain('session: 1 refresh · $0.004')
+    // The next prompt judges that pause with the refresh counted: the rewrite it spared ($0.0891) less the refresh it cost ($0.0037) adds to the first pause's loss with keepalive off
+    // ($0.0817) a net of $0.0037. A refresh left out of the pause's tally would leave the net at $0.0074.
+    await clock.advance(44000)
+    await userPrompt($)
+    expect(await toggle($, 'status')).toContain('balance vs other setting: saved $0.004 net (2 pauses)')
+    // The comparison still favours on, which keepalive is: nothing more is said.
+    expect(noticesOf(rec)).toEqual([ON_NOTICE])
+    expect(debugOf(rec, 'cachier auto')).toHaveLength(1)
+  })
+
+  test('an auto switch on clears the raised lead of the run before, as a click does', AUTO, async ($, on) => {
+    const rec = kaWorld(on, { ...opusCached(), store: { 'pauses/old': TEN } })
+    // A lead a slow refresh raised in an earlier run of this session stays in the tally when keepalive goes off. The test puts one there, in the pause's restart at the prompt, through the
+    // one hook of the state's writes the engine gives it, and watches the writes of the tally that land after it.
+    let raise = false
+    const landed: (number | null)[] = []
+    on('state.set', async (_$: any, e: any, next: any) => {
+      const put = raise && e.key === 'tally' ? { ...e, value: { ...e.value, raisedMs: 16000 } } : e
+      if (put !== e) raise = false
+      const out = await next(put)
+      if (e.key === 'tally' && out.value?.isSet === true) landed.push(put.value.raisedMs)
+      return out
+    })
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+    await clock.advance(10 * MIN)
+    raise = true
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([ON_NOTICE])
+    expect(landed.slice(-2)).toEqual([16000, null])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(1000)
+    const text = await toggle($, 'status')
+    expect(text).not.toContain('raised')
+    expect(text).toContain('lead: 15s · /cachier keepalive on <lead_s>')
+  })
+
+  test('a startup takes no decision at its first prompt, the cache not being read yet, runs that pause with keepalive off, and decides at the second prompt', AUTO, async ($, on) => {
+    const doc: any = { text: '', exists: false, store: { 'pauses/old': TEN } }
+    const rec = kaWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    expect(await keepaliveRows($)).toContain('auto: waiting for numbers · no cache reading yet')
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([])
+    // The first reply gives the cache its first reading.
+    await mainStep($)
+    doc.exists = undefined
+    doc.text = opusCached().text
+    await clock.advance(1000)
+    await turnEnd($)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    await clock.advance(10 * MIN)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([ON_NOTICE])
+  })
+
+  test('a /clear takes no decision at its first prompt, the cache being marked cold, runs that pause with keepalive off, and decides at the second prompt', AUTO, async ($, on) => {
+    const { rec, clock } = await resumed($, on, { ...opusCached(), store: { 'pauses/old': TEN } })
+    await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
+    await clock.advance(1000)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([])
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(10 * MIN)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([ON_NOTICE])
+  })
+
+  test('under auto with keepalive on, a prompt after which the pauses favour off turns it off and says so once; the next prompt, favouring the state it is in, says nothing', AUTO, async ($, on) => {
+    const { rec, clock } = await resumed($, on, ageing())
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([AGED_ON_NOTICE])
+    await mainStep($)
+    await turnEnd($)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
+    await clock.advance(MIN)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([AGED_ON_NOTICE, AGED_OFF_NOTICE])
+    const switched = debugOf(rec, 'cachier auto')
+    expect(switched.map((l) => [l.to, l.pauses, l.source])).toEqual([
+      ['on', 14, 'recent'],
+      ['off', 5, 'session'],
+    ])
+    expect(switched[1].saved_usd).toBeGreaterThan(0.037)
+    expect(switched[1].saved_usd).toBeLessThan(0.038)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    expect(await autoRowOf($)).toBe('auto: off · off saves $0.037 vs on (5 pauses this session)')
+    // A sixth pause: off still saves, and keepalive is off.
+    await asking($, clock, MIN)
+    expect(noticesOf(rec)).toEqual([AGED_ON_NOTICE, AGED_OFF_NOTICE])
+    expect(debugOf(rec, 'cachier auto')).toHaveLength(2)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+  })
+
+  test('a sequence of pauses that takes on\'s saving from above the bar to just under it and back switches keepalive on once and never off', AUTO, async ($, on) => {
+    // Ten pauses of ten minutes at 250 tokens, on saving $0.0011 of each. The session's own pauses are 60 s (no refresh needed, none sent), 290 s (a refresh in vain, which the
+    // cache would have outlasted: $0.0037 lost) and 360 s (a rewrite spared, $0.085 won).
+    const { rec, clock } = await resumed($, on, { ...opusCached(), store: { 'pauses/old': Array.from({ length: 10 }, (_, i) => record(1000 + i, 10 * MIN, 250)) } })
+    expect(await autoRowOf($)).toBe('auto: off · on saves $0.011 vs off (10 recent pauses) · next prompt decides')
+    await clock.advance(59000)
+    await userPrompt($)
+    const on1 = 'cachier: auto turned keepalive on: on would have saved $0.011 over off in 11 recent pauses.'
+    expect(noticesOf(rec)).toEqual([on1])
+    expect(await autoRowOf($)).toBe('auto: on · on saves $0.011 vs off (11 recent pauses)')
+    // 12 pauses: on's saving is $0.0073, under the cent, and off saves nothing over it: neither is favoured.
+    await asking($, clock, 230000)
+    expect(await autoRowOf($)).toBe('auto: on · on saves $0.007 vs off (12 recent pauses)')
+    expect(noticesOf(rec)).toEqual([on1])
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
+    await asking($, clock, 70000)
+    expect(await autoRowOf($)).toBe('auto: on · on saves $0.09 vs off (13 recent pauses)')
+    expect(noticesOf(rec)).toEqual([on1])
+    expect(debugOf(rec, 'cachier auto')).toHaveLength(1)
+    expect(rec.forks).toEqual([])
+  })
+
+  for (const [name, takeOver] of [
+    ['a click on the pie', ($: any) => pressPie($)],
+    ['/cachier keepalive on', ($: any) => toggle($, 'keepalive on 15')],
+  ] as const) {
+    test(`${name} turns keepalive on and takes the session from auto: the next prompts, one of which would turn it off, switch nothing, and the section says so`, AUTO, async ($, on) => {
+      const { rec, clock } = await resumed($, on, ageing())
+      await takeOver($)
+      expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+      await userPrompt($)
+      await asking($, clock, MIN)
+      // The second prompt priced this session's five long pauses, which favour off, and the toggle stands.
+      expect(noticesOf(rec)).toEqual([])
+      expect(debugOf(rec, 'cachier auto')).toEqual([])
+      await mainStep($)
+      await turnEnd($)
+      expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
+      expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+      expect(await drawnPane($)).toContain('auto: a manual toggle took over')
+    })
+  }
+
+  test('/cachier keepalive off takes the session from auto, though keepalive is off: no prompt switches it on, a compaction keeps the takeover, and a resume or a /clear puts the session under auto again', AUTO, async ($, on) => {
+    const { rec, clock } = await resumed($, on, { ...opusCached(), store: { 'pauses/old': TEN } })
+    expect(await toggle($, 'keepalive off')).toBe('keepalive off')
+    expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+    await clock.advance(10 * MIN - 1000)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([])
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+    await $.classic.SessionStart({ source: 'compact', transcript_path: PATH })
+    await clock.advance(1000)
+    expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+    for (const source of ['resume', 'clear'] as const) {
+      await toggle($, 'keepalive off')
+      expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+      await $.classic.SessionStart({ source, transcript_path: PATH })
+      await clock.advance(1000)
+      expect(await autoRowOf($)).toMatch(/^auto: (off · on saves \$\d|waiting for numbers)/)
+    }
+  })
+
+  test('a command from a plugin cannot turn keepalive on and takes no one over; its off is not refused, and takes the session over', AUTO, async ($, on) => {
+    const { rec, clock } = await resumed($, on, { ...opusCached(), store: { 'pauses/old': TEN } })
+    const run = async (args: string) => (await $.command.run({ command: 'cachier', args, origin: PEER } as any)).text
+    expect(await run('keepalive on 15')).toBe("keepalive stays off: only the user's own /cachier keepalive turns it on.")
+    expect(await autoRowOf($)).toBe('auto: off · on saves $4.40 vs off (10 recent pauses) · next prompt decides')
+    expect(await run('keepalive off')).toBe('keepalive off')
+    expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+    await clock.advance(10 * MIN - 1000)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([])
+  })
+
+  test('a click that lands after the deciding prompt has read the comparison and before its switch is made is kept: the switch is declined and said nowhere, and no later prompt switches', AUTO, async ($, on) => {
+    const rec = kaWorld(on, ageing())
+    // Auto's switch on, the first write of keepalive that carries a run under auto, waits at its write until the click has landed.
+    const { held, release } = gatedWrite(on, (e) => e.key === 'keepalive' && e.value?.config != null && e.value?.governor === 'auto')
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+    await clock.advance(1000)
+    const deciding = userPrompt($)
+    await clock.settle()
+    expect(held.holding).toBe(true)
+    await pressPie($)
+    release()
+    await deciding
+    expect(noticesOf(rec)).toEqual([])
+    expect(debugOf(rec, 'cachier auto')).toEqual([])
+    expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+    // The click's run stands, and the second prompt, which would turn it off, leaves it.
+    await asking($, clock, MIN)
+    expect(noticesOf(rec)).toEqual([])
+    await mainStep($)
+    await turnEnd($)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
+  })
+
+  test('a /cachier keepalive off that lands before the deciding prompt\'s switch on, which leaves keepalive as the switch read it, still takes the session: the switch is declined and said nowhere', AUTO, async ($, on) => {
+    const rec = kaWorld(on, ageing())
+    // The toggle changes only the governor here, so the switch's own state check (keepalive still off) cannot decline it: the governor check must.
+    const { held, release } = gatedWrite(on, (e) => e.key === 'keepalive' && e.value?.config != null && e.value?.governor === 'auto')
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+    await clock.advance(1000)
+    const deciding = userPrompt($)
+    await clock.settle()
+    expect(held.holding).toBe(true)
+    expect(await toggle($, 'keepalive off')).toBe('keepalive off')
+    release()
+    await deciding
+    expect(noticesOf(rec)).toEqual([])
+    expect(debugOf(rec, 'cachier auto')).toEqual([])
+    expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+  })
+
+  test('a /cachier keepalive on that lands before the deciding prompt\'s switch off, which leaves keepalive on as the switch read it, still takes the session: the switch is declined and said nowhere', AUTO, async ($, on) => {
+    const rec = kaWorld(on, ageing())
+    // Armed once the first prompt has switched on: only the second prompt's switch off writes keepalive off with auto in charge from then on.
+    let armed = false
+    const { held, release } = gatedWrite(on, (e) => armed && e.key === 'keepalive' && e.value?.config === null && e.value?.governor === 'auto')
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+    await clock.advance(1000)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([AGED_ON_NOTICE])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(MIN)
+    armed = true
+    const deciding = userPrompt($)
+    await clock.settle()
+    expect(held.holding).toBe(true)
+    await toggle($, 'keepalive on 15')
+    release()
+    await deciding
+    expect(noticesOf(rec)).toEqual([AGED_ON_NOTICE])
+    expect(debugOf(rec, 'cachier auto')).toHaveLength(1)
+    expect(await autoRowOf($)).toBe('auto: a manual toggle took over')
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
+  })
+
+  for (const mode of ['off', 'on'] as const) {
+    test(`under ${mode}, nothing of auto is done or said, through a prompt whose pauses favour on and a toggle of the user's`, { options: { keepalive_default: mode }, timeoutMs: 60000 }, async ($, on) => {
+      const { rec, clock } = await resumed($, on, { ...opusCached(), store: { 'pauses/old': TEN } })
+      await clock.advance(10 * MIN - 1000)
+      await userPrompt($)
+      await mainStep($)
+      await turnEnd($)
+      await toggle($, mode === 'off' ? 'keepalive on 15' : 'keepalive off')
+      await clock.advance(1000)
+      expect(noticesOf(rec)).toEqual([])
+      expect(debugOf(rec, 'cachier auto')).toEqual([])
+      const text = await toggle($, 'status')
+      expect(text).not.toContain('auto:')
+      expect(text).not.toContain('took over')
+      expect(await drawnPane($)).not.toContain('auto:')
+    })
+  }
+
+  test('with no price for the model, auto changes nothing and says it has no numbers', AUTO, async ($, on) => {
+    const { rec, clock } = await resumed($, on, { ...cached(), store: { 'pauses/old': TEN } })
+    expect(await autoRowOf($)).toBe('auto: no numbers · no price for this model')
+    await clock.advance(10 * MIN - 1000)
+    await userPrompt($)
+    expect(noticesOf(rec)).toEqual([])
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    expect(await autoRowOf($)).toBe('auto: no numbers · no price for this model')
+  })
+
+  test('after a failed history load auto waits while this load has fewer than 5 priceable pauses, and the prompt that ends the fifth turns keepalive on', { ...AUTO, timeoutMs: 60000 }, async ($, on) => {
+    const rec = kaWorld(on, { ...opusCached(), keysThrows: true })
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    // Pauses of 6, 12, 18, 24 and 30 minutes, each sending the refreshes the TTL asks (1, 2, 3, 5 and 6) where off pays the rewrite: on saves $0.38 over the five.
+    for (let n = 1; n <= 4; n++) {
+      if (n > 1) {
+        await mainStep($)
+        await turnEnd($)
+      }
+      await clock.advance(6 * MIN)
+      await userPrompt($)
+      expect(await autoRowOf($)).toBe(`auto: waiting for numbers · ${n} of 5 priceable pauses`)
+      expect(noticesOf(rec)).toEqual([])
+    }
+    await asking($, clock, 6 * MIN)
+    expect(noticesOf(rec)).toEqual(['cachier: auto turned keepalive on: on would have saved $0.38 over off in 5 pauses this session.'])
+    expect(await autoRowOf($)).toBe('auto: on · on saves $0.38 vs off (5 pauses this session)')
+  })
+
+  test('the daily rest is learned from the pauses of a session under auto whose keepalive is off, as it is with keepalive on', AUTO, async ($, on) => {
+    // The test of the learned rest whose prompt ends the sixth night's pause: under auto, with no pause priceable, keepalive stays off throughout.
+    const evening = T0 - SEVEN_HOURS
+    const clock = await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': [...startsOf(6, evening - DAY_MS).flatMap(restAt), activeAt(evening - MIN)] } })
+    expect(await autoRowOf($)).toBe('auto: waiting for numbers · 0 of 5 priceable pauses')
+    const seen = 'rest: 6 of 7 seen'
+    expect(await toggle($, 'status')).toContain(seen)
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(MIN)
+    await userPrompt($)
+    await clock.advance(1000)
+    const row = `rest: from ≤${hhmm(evening)} · back ≥${hhmm(T0)} · 7 rests`
+    const text = await toggle($, 'status')
+    expect(text).toContain(row)
+    expect(text).not.toContain(seen)
+    expect(text).toMatch(/Keepalive {2}off/)
+    expect(await drawnPane($)).toContain(row)
   })
 })
 
@@ -8335,7 +8857,7 @@ describe('the status answer has five sections, in order: Cache, Keepalive, This 
     expect(text).toContain('TTL: 5m (last response) · set "promptCacheTtl": "1h" in settings.json for 1h (new sessions)')
     expect(text).toContain('lead: 15s · /cachier keepalive on <lead_s>')
     expect(text).toContain('refreshes/pause: break-even · /cachier keepalive on <lead_s> <count> or keepalive_count')
-    expect(text).toContain('start mode: off (keepalive_default) · /cachier keepalive default on|off (new sessions)')
+    expect(text).toContain('start mode: off (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)')
     expect(text).toContain('unit: dollars (cost_unit) · set cost_unit to tokens in /config')
     expect(text).toContain('night stop: on (overnight) · overnight')
   })
@@ -8615,7 +9137,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
@@ -8655,7 +9177,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
@@ -8695,7 +9217,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
@@ -8734,7 +9256,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
@@ -8776,7 +9298,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: tokens (cost_unit) ·',
         '    set cost_unit to dollars in /config',
@@ -8835,7 +9357,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
           '  TTL: 5m (last response) · set "promptCacheTtl": "1h" in settings.json for 1h (new sessions)',
           '  lead: 60s · /cachier keepalive on <lead_s>',
           '  refreshes/pause: 2, pinned · /cachier keepalive on <lead_s> <count> or keepalive_count',
-          '  start mode: off (keepalive_default) · /cachier keepalive default on|off (new sessions)',
+          '  start mode: off (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)',
           '  unit: dollars (cost_unit) · set cost_unit to tokens in /config',
           '  night stop: on (overnight) · overnight',
         ].join('\n'),
@@ -8913,7 +9435,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
@@ -8947,7 +9469,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
@@ -8990,7 +9512,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
@@ -9022,7 +9544,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /cachier keepalive default on|off (new',
+        '    /cachier keepalive default on|off|auto (new',
         '    sessions)',
         '  unit: tokens (cost_unit) ·',
         '    set cost_unit to dollars in /config',
@@ -9052,7 +9574,7 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     `TTL: 5m (last response) · ${SET_1H}`,
     'lead: 15s · /cachier keepalive on <lead_s>',
     `refreshes/pause: break-even · ${COUNT}`,
-    'start mode: off (keepalive_default) · /cachier keepalive default on|off (new sessions)',
+    'start mode: off (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)',
     'unit: dollars (cost_unit) · set cost_unit to tokens in /config',
     'night stop: on (overnight) · overnight',
   ]
@@ -9091,7 +9613,10 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     },
     { name: 'a keepalive_count cap on the break-even count', options: { keepalive_count: 6 }, rows: [`refreshes/pause: break-even (keepalive_count cap) · ${COUNT}`], run: ($, on) => startedWorld($, on) },
     { name: 'a count learned from the stored pauses', rows: [`refreshes/pause: learned · ${COUNT}`], run: ($, on) => startedWorld($, on, { ...opusCached(), store: LONG_PAUSES }) },
-    { name: 'new sessions that start on', options: { keepalive_default: 'on' }, rows: ['start mode: on (keepalive_default) · /cachier keepalive default on|off (new sessions)'], run: ($, on) => startedWorld($, on) },
+    { name: 'new sessions that start on', options: { keepalive_default: 'on' }, rows: ['start mode: on (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)'], run: ($, on) => startedWorld($, on) },
+    { name: 'new sessions that start under auto', options: { keepalive_default: 'auto' }, rows: ['start mode: auto (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)'], run: ($, on) => startedWorld($, on) },
+    // A value that is none of the three is the mode that costs nothing, and the row says so.
+    { name: 'a start mode that is none of the three', options: { keepalive_default: 'automatic' }, rows: ['start mode: off (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)'], run: ($, on) => startedWorld($, on) },
     { name: 'a unit the cost_unit option sets', options: { cost_unit: 'tokens' }, rows: ['unit: tokens (cost_unit) · set cost_unit to dollars in /config'], run: ($, on) => startedWorld($, on) },
     { name: 'the overnight option off', options: { overnight: 'off' }, rows: ['night stop: off (overnight) · overnight'], run: ($, on) => startedWorld($, on) },
     // Only `off` turns it off: a value the engine hands unset or another word leaves it on.
@@ -9120,7 +9645,7 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     await $.session.start({ cwd: '/home/test', surface: 'terminal', isInteractive: true } as any)
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     expect(rec.commands.map((c) => c.name)).toEqual(['cachier'])
-    expect(rec.commands.map((c) => c.argumentHint)).toEqual(['status | keepalive on <lead_s> [count] | keepalive off | keepalive default on|off'])
+    expect(rec.commands.map((c) => c.argumentHint)).toEqual(['status | keepalive on <lead_s> [count] | keepalive off | keepalive default on|off|auto'])
     expect(rec.commands.map((c) => c.description)).toEqual(['A bare call lists what is available: status shows the figures, keepalive refreshes the prompt cache before it lapses.'])
     expect(await commandText($, '')).toContain('/cachier keepalive on <lead_s> [count]')
     expect(await commandText($, 'nonsense')).toBe(await commandText($, ''))
@@ -11585,7 +12110,7 @@ describe('the details pane draws each row label dim in the states that show it, 
     name: string
     labels: string[]
     unlabelled?: string[]
-    options?: Record<string, number>
+    options?: Record<string, number | string>
     reach: ($: any, on: any) => Promise<unknown>
   }
   const SETTINGS_LABELS = ['TTL:', 'lead:', 'refreshes/pause:', 'start mode:', 'unit:', 'night stop:']
@@ -11684,6 +12209,8 @@ describe('the details pane draws each row label dim in the states that show it, 
       },
     },
     { name: 'keepalive off over an expired cache', labels: ['next refresh'], reach: async ($, on) => (await startedWorld($, on)).advance(310000) },
+    // Under auto the Keepalive section opens with a row of its own, whatever it says.
+    { name: 'a session under auto, waiting for the pauses it needs: the auto row opens the section', labels: ['auto:', 'pie:'], options: { keepalive_default: 'auto' }, reach: ($, on) => startedWorld($, on) },
   ]
   for (const s of STATES) {
     const run = async ($: any, on: any) => {

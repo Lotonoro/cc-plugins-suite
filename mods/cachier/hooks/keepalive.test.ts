@@ -2,6 +2,11 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { CacheView, KeepaliveState, RestFact, Spend } from '../types'
 import {
   armedOf,
+  autoLine,
+  autoNotice,
+  autoOff,
+  autoOn,
+  autoRow,
   costOf as costRaw,
   costText as costTextWith,
   forkSpend,
@@ -36,8 +41,10 @@ import {
   retriedOf,
   step as stepRaw,
   stopFor,
+  takenOver,
   turnBegun,
   turnEnded,
+  underAuto,
   offerOf as offerRaw,
   pressOfferOf as pressOfferRaw,
   type Figure,
@@ -47,6 +54,7 @@ import {
   modeOf,
   recount,
 } from './keepalive'
+import type { Comparison } from './advice'
 import { expiredAt } from './countdown'
 import { pieces } from './fixture'
 import { plainOf } from './sections'
@@ -1195,9 +1203,11 @@ describe('restored: keepalive state an earlier load left, in this version\'s sha
 })
 
 describe('modeOf and recount: the mode a session starts in, and an unpinned count that follows the prices', () => {
-  test('the default is off unless the option says on', () => {
+  test('the default is off unless the option says on or auto', () => {
     expect(modeOf('on')).toBe('on')
-    for (const other of ['off', '', undefined, 'auto', true]) expect(modeOf(other)).toBe('off')
+    expect(modeOf('auto')).toBe('auto')
+    expect(modeOf('off')).toBe('off')
+    for (const other of ['', undefined, null, 'Auto', 'ON', 'automatic', true, 1]) expect(modeOf(other)).toBe('off')
   })
 
   test('an unpinned run takes the new count until its first ping; a pinned run, a run that pinged, or keepalive off keep theirs', () => {
@@ -1209,6 +1219,182 @@ describe('modeOf and recount: the mode a session starts in, and an unpinned coun
     const pinged = { ...fresh, remaining: 2 }
     expect(recount(pinged, 24)).toBe(pinged)
     expect(recount(INITIAL, 24)).toBe(INITIAL)
+  })
+})
+
+// The governor: who decides keepalive's on or off state. `none` where no one but the user does, `auto` while the start mode switches it, `manual` once a toggle took over.
+describe('the governor: auto in charge of keepalive\'s state, or a manual toggle having taken over', () => {
+  const AUTO: KeepaliveState = { ...INITIAL, governor: 'auto' }
+  const MANUAL: KeepaliveState = { ...INITIAL, governor: 'manual' }
+
+  test('a session begins with none in charge, and its reset returns there from auto or from manual', () => {
+    expect(INITIAL.governor).toBe('none')
+    expect(reset({ ...on(60000, 2), governor: 'auto' }).governor).toBe('none')
+    expect(reset(MANUAL).governor).toBe('none')
+  })
+
+  test('turning keepalive off keeps the governor, as it keeps the lead and count last used; enabling and re-arming keep it too', () => {
+    for (const governor of ['none', 'auto', 'manual'] as const) {
+      expect(off({ ...on(60000, 2), governor }).governor).toBe(governor)
+      expect(enable({ ...INITIAL, governor }, 60000, 2, 2, known, null, T).governor).toBe(governor)
+      expect(rearm({ ...on(60000, 2), governor }, 2).governor).toBe(governor)
+    }
+  })
+
+  test('a manual toggle takes over a session auto governs, in the state the toggle itself made', () => {
+    const pressed = enable(AUTO, 30000, 5, 5, known, null, T)
+    expect(takenOver(pressed)).toEqual({ ...pressed, governor: 'manual' })
+    const unpressed = off({ ...on(30000, 5), governor: 'auto' })
+    expect(takenOver(unpressed)).toEqual({ ...unpressed, governor: 'manual' })
+  })
+
+  test('a takeover changes nothing where no one governs, or where the user already does', () => {
+    expect(takenOver(INITIAL)).toBe(INITIAL)
+    expect(takenOver(MANUAL)).toBe(MANUAL)
+  })
+
+  test('a session start under auto puts auto in charge of the state the reset left, and nothing else changes', () => {
+    const fresh = reset({ ...on(60000, 2, { generation: 3 }), governor: 'manual' })
+    expect(underAuto(fresh)).toEqual({ ...fresh, governor: 'auto' })
+  })
+
+  test('a reload keeps a governor of the three, and reads one that is missing, or none of the three, as none', () => {
+    for (const governor of ['none', 'auto', 'manual']) expect(restored({ ...INITIAL, governor }).governor).toBe(governor)
+    const { governor: _gone, ...older } = { ...INITIAL, config: { leadMs: 15000, count: 3 }, generation: 2 }
+    expect(restored(older)).toEqual({ ...INITIAL, config: { leadMs: 15000, count: 3 }, generation: 3 })
+    for (const garbled of ['automatic', 'Auto', '', 3, null, true, {}, ['auto']]) expect(restored({ ...INITIAL, governor: garbled }).governor).toBe('none')
+    expect(restored({ ...INITIAL, config: { leadMs: 15000, count: 3 }, governor: 'garbled' })).toMatchObject({ config: { leadMs: 15000, count: 3 }, governor: 'none' })
+  })
+})
+
+describe('autoOn and autoOff: auto\'s switches, made only while auto is in charge and keepalive is as the decision read it', () => {
+  const AUTO: KeepaliveState = { ...INITIAL, governor: 'auto', pauseEpoch: 7, generation: 4 }
+  // A 5 m cache touched at T, which has lapsed by T + 400000: where a click enables a run with a stop, auto's run is armed.
+  const LAPSED = T + 400000
+
+  test('a switch on is the click\'s run armed for the pause the prompt began: the same, but with no stop though the cache has lapsed', () => {
+    const click = enable(AUTO, 15000, null, 3, known, null, LAPSED)
+    expect(click.stop).toBe('cache expired')
+    expect(autoOn(AUTO, 15000, null, 3)).toEqual({ ...click, stop: null })
+    expect(autoOn(AUTO, 15000, null, 3)).toMatchObject({
+      config: { leadMs: 15000, count: null },
+      remaining: 3,
+      runCount: 3,
+      stop: null,
+      last: null,
+      lastUsed: { leadMs: 15000, count: null },
+      governor: 'auto',
+      generation: 5,
+    })
+  })
+
+  test('a switch on starts no pause epoch: the prompt\'s re-arm began the pause, and a second advance would leave its refreshes out of its tally', () => {
+    expect(autoOn(AUTO, 15000, null, 3)?.pauseEpoch).toBe(7)
+    expect(rearm(AUTO, 3).pauseEpoch).toBe(8)
+  })
+
+  test('a switch on declines where a manual toggle took over, where no one governs, and where keepalive is already on', () => {
+    expect(autoOn({ ...AUTO, governor: 'manual' }, 15000, null, 3)).toBeUndefined()
+    expect(autoOn({ ...AUTO, governor: 'none' }, 15000, null, 3)).toBeUndefined()
+    expect(autoOn({ ...on(15000, 3), governor: 'auto' }, 15000, null, 3)).toBeUndefined()
+  })
+
+  test('a switch off is keepalive off with auto still in charge, and keeps what turning off keeps', () => {
+    const running = { ...on(15000, 3, { seq: 4, active: true, lastTurn: 't2', generation: 6, lastUsed: { leadMs: 15000, count: null } }), governor: 'auto' as const }
+    expect(autoOff(running)).toEqual(off(running))
+    expect(autoOff(running)).toMatchObject({ config: null, governor: 'auto', generation: 7, seq: 4, active: true, lastTurn: 't2', lastUsed: { leadMs: 15000, count: null } })
+  })
+
+  test('a switch off declines where a manual toggle took over, where no one governs, and where keepalive is already off', () => {
+    const running = on(15000, 3)
+    expect(autoOff({ ...running, governor: 'manual' })).toBeUndefined()
+    expect(autoOff({ ...running, governor: 'none' })).toBeUndefined()
+    expect(autoOff(AUTO)).toBeUndefined()
+  })
+})
+
+// The words of auto: the Keepalive section's row, the notice of a switch and its debug line. The row's figures are dollars in either unit, as the TTL block's are.
+describe('autoRow, autoNotice and autoLine: what auto says of its state and of each switch', () => {
+  const priced = (over: Partial<Extract<Comparison, { kind: 'priced' }>> = {}): Comparison => ({ kind: 'priced', onUsd: 0.6, offUsd: 5, favours: 'on', of: 10, source: 'recent', ...over })
+  const rowOf = (governor: KeepaliveState['governor'], running: boolean, reading: Parameters<typeof autoRow>[2]) => {
+    const row = autoRow(governor, running, reading)
+    return row === null ? null : plainOf(row)
+  }
+
+  test('no row where no one governs, and nothing but the takeover where a manual toggle took over, whatever the comparison', () => {
+    for (const reading of [priced(), { kind: 'waiting', have: 2 }, { kind: 'unpriced' }, { kind: 'unread', have: 0, why: 'cache' }] as const) {
+      expect(autoRow('none', false, reading)).toBeNull()
+      expect(autoRow('none', true, reading)).toBeNull()
+      expect(rowOf('manual', true, reading)).toBe('auto: a manual toggle took over')
+      expect(rowOf('manual', false, reading)).toBe('auto: a manual toggle took over')
+    }
+  })
+
+  test('the row is labelled: the label is its first, dim piece, and the rest one untoned piece', () => {
+    expect(autoRow('manual', false, { kind: 'unpriced' })).toEqual(pieces('auto:', ' a manual toggle took over'))
+    expect(autoRow('auto', false, { kind: 'waiting', have: 3 })).toEqual(pieces('auto:', ' waiting for numbers · 3 of 5 priceable pauses'))
+  })
+
+  test('auto waits for numbers, and says how many of the 5 priceable pauses it has, or that there is no cache reading yet where it has them', () => {
+    expect(rowOf('auto', false, { kind: 'waiting', have: 0 })).toBe('auto: waiting for numbers · 0 of 5 priceable pauses')
+    expect(rowOf('auto', false, { kind: 'waiting', have: 4 })).toBe('auto: waiting for numbers · 4 of 5 priceable pauses')
+    expect(rowOf('auto', false, { kind: 'unread', have: 2, why: 'cache' })).toBe('auto: waiting for numbers · 2 of 5 priceable pauses')
+    expect(rowOf('auto', false, { kind: 'unread', have: 5, why: 'cache' })).toBe('auto: waiting for numbers · no cache reading yet')
+    expect(rowOf('auto', false, { kind: 'unread', have: 50, why: 'cache' })).toBe('auto: waiting for numbers · no cache reading yet')
+  })
+
+  test('with the pauses to price but the options not loaded, the row says the settings are not loaded, not that the cache is unread', () => {
+    expect(rowOf('auto', false, { kind: 'unread', have: 5, why: 'options' })).toBe('auto: waiting for numbers · settings not loaded yet')
+    expect(rowOf('auto', true, { kind: 'unread', have: 50, why: 'options' })).toBe('auto: waiting for numbers · settings not loaded yet')
+    expect(rowOf('auto', false, { kind: 'unread', have: 2, why: 'options' })).toBe('auto: waiting for numbers · 2 of 5 priceable pauses')
+  })
+
+  test('auto with no price for the model says it has no numbers', () => {
+    expect(rowOf('auto', false, { kind: 'unpriced' })).toBe('auto: no numbers · no price for this model')
+    expect(rowOf('auto', true, { kind: 'unpriced' })).toBe('auto: no numbers · no price for this model')
+  })
+
+  test('with keepalive in the state the comparison favours, the row names the state and what it saves over the other, and the pauses behind it', () => {
+    expect(rowOf('auto', true, priced())).toBe('auto: on · on saves $4.40 vs off (10 recent pauses)')
+    expect(rowOf('auto', false, priced({ onUsd: 5.4, offUsd: 4.8, favours: 'off' }))).toBe('auto: off · off saves $0.60 vs on (10 recent pauses)')
+    expect(rowOf('auto', true, priced({ source: 'session', of: 5 }))).toBe('auto: on · on saves $4.40 vs off (5 pauses this session)')
+  })
+
+  test('with keepalive in the other state, the row says the next prompt decides where the comparison favours the switch', () => {
+    expect(rowOf('auto', false, priced())).toBe('auto: off · on saves $4.40 vs off (10 recent pauses) · next prompt decides')
+    expect(rowOf('auto', true, priced({ onUsd: 5.4, offUsd: 4.8, favours: 'off' }))).toBe('auto: on · off saves $0.60 vs on (10 recent pauses) · next prompt decides')
+  })
+
+  test('where the other state is cheaper by too little to clear the bar, the row says so and promises nothing', () => {
+    expect(rowOf('auto', false, priced({ onUsd: 100, offUsd: 104.4, favours: null }))).toBe('auto: off · on saves $4.40 vs off (10 recent pauses) · too little to switch')
+    expect(rowOf('auto', true, priced({ onUsd: 104.4, offUsd: 100, favours: null, of: 1 }))).toBe('auto: on · off saves $4.40 vs on (1 recent pause) · too little to switch')
+  })
+
+  test('where the current state is cheaper by too little to clear the bar, the row states the figure, with no tail', () => {
+    expect(rowOf('auto', true, priced({ onUsd: 100, offUsd: 100.004, favours: null }))).toBe('auto: on · on saves $0.004 vs off (10 recent pauses)')
+    expect(rowOf('auto', false, priced({ onUsd: 100.004, offUsd: 100, favours: null }))).toBe('auto: off · off saves $0.004 vs on (10 recent pauses)')
+  })
+
+  test('where on and off cost the same, the row says so', () => {
+    expect(rowOf('auto', false, priced({ onUsd: 0, offUsd: 0, favours: null }))).toBe('auto: off · on and off cost the same (10 recent pauses)')
+    expect(rowOf('auto', true, priced({ onUsd: 0.3, offUsd: 0.3 + 1e-12, favours: null }))).toBe('auto: on · on and off cost the same (10 recent pauses)')
+  })
+
+  test('the notice of a switch names the state switched to, what it would have saved over the other and the pauses behind it', () => {
+    expect(autoNotice('on', 4.4, 10, 'recent')).toBe('cachier: auto turned keepalive on: on would have saved $4.40 over off in 10 recent pauses.')
+    expect(autoNotice('off', 0.6, 5, 'session')).toBe('cachier: auto turned keepalive off: off would have saved $0.60 over on in 5 pauses this session.')
+    expect(autoNotice('on', 0.0123, 1, 'recent')).toBe('cachier: auto turned keepalive on: on would have saved $0.012 over off in 1 recent pause.')
+  })
+
+  test('the debug line of a switch carries its time, the state, the raw saving, the pauses and which set they are', () => {
+    expect(autoLine({ decidedMs: Date.UTC(2026, 11, 5, 9, 30, 15, 250), to: 'on', savedUsd: 4.4, of: 10, source: 'recent' })).toEqual({
+      time: '2026-12-05T09:30:15.250Z',
+      to: 'on',
+      saved_usd: 4.4,
+      pauses: 10,
+      source: 'recent',
+    })
+    expect(autoLine({ decidedMs: 0, to: 'off', savedUsd: 0.1 + 0.2, of: 5, source: 'session' })).toMatchObject({ to: 'off', saved_usd: 0.1 + 0.2, pauses: 5, source: 'session' })
   })
 })
 

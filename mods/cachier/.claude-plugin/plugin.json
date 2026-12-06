@@ -21,8 +21,8 @@
     "keepalive_default": {
       "type": "string",
       "title": "Keepalive at session start",
-      "description": "Whether keepalive is on or off when a session starts. A click, or /cachier keepalive on <lead_s> [count] or /cachier keepalive off, changes only the session it is made in; /cachier keepalive default on|off sets this.",
-      "options": ["off", "on"],
+      "description": "Whether keepalive is on, off or auto when a session starts. Under auto a session starts with keepalive off, and at each prompt Cachier switches it on or off when your recorded pauses show the switch saving at least a cent and a twentieth of what the state it leaves cost, and says so each time; it never changes the cache TTL. A click, or /cachier keepalive on <lead_s> [count] or /cachier keepalive off, changes only the session it is made in, and under auto takes that session over; /cachier keepalive default on|off|auto sets this.",
+      "options": ["off", "on", "auto"],
       "default": "off"
     },
     "cost_unit": {
