@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
-import { clip, EDITED_PATHS_CAP, editedLines, entryBlock, isUserKind, pageFrom, pageOf, promptEntry, splitPages, toolLine, withEntry } from './record'
+import { clip, EDITED_PATHS_CAP, editedLines, entryBlock, isUserKind, PAGE_BYTES, pageFrom, pageOf, promptEntry, splitPages, toolLine, withEntry } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -189,8 +189,8 @@ describe('splitPages', () => {
 })
 
 describe('pageFrom', () => {
-  // 'é' is two bytes: a 20,000-character entry is 40,000 bytes, so each of these entries is a page of its own.
-  const big = (n: number) => entryBlock(n, 'é'.repeat(20000))
+  // 'é' is two bytes: a 7,000-character entry is 14,000 bytes, so each of these entries is a page of its own.
+  const big = (n: number) => entryBlock(n, 'é'.repeat(7000))
   const small = (n: number) => entryBlock(n, `entry ${n}`)
 
   test('entries that fit one page are one page, numbered from the first, and it names no next page', () => {
@@ -232,6 +232,43 @@ describe('pageOf', () => {
     expect(pageOf('List', blocks, 2)).toBe(pageFrom('List', blocks, 2)?.text)
     expect(pageOf('List', blocks, 2)).toBe('List: entries 2-2 of 2\n\n[2] b\n\n')
     expect(pageOf('List', blocks, 3)).toBe('')
+  })
+})
+
+describe('the page size', () => {
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+
+  test('a page is at most 16,000 bytes', () => {
+    expect(PAGE_BYTES).toBe(16_000)
+  })
+
+  test('a page of exactly 16,000 bytes, header included, keeps its entry whole, and one byte more clips the entry with the count of characters cut', () => {
+    // A one-entry list titled `List` has a 24-byte header, and the entry's number and blank line take 6 more.
+    const fits = entryBlock(1, 'a'.repeat(15_970))
+    expect(bytes(pageOf('List', [fits], 1))).toBe(16_000)
+    expect(pageOf('List', [fits], 1)).toBe(`List: entries 1-1 of 1\n\n${fits}`)
+    const body = 'a'.repeat(15_971)
+    const page = pageOf('List', [entryBlock(1, body)], 1)
+    expect(bytes(page)).toBeLessThanOrEqual(16_000)
+    const [, kept, cut] = /^List: entries 1-1 of 1\n\n\[1\] (a*) …\+(\d+) characters\n\n$/.exec(page) ?? []
+    expect((kept ?? '').length + Number(cut)).toBe(body.length)
+  })
+
+  test('no page of a list of entries of every size, some over a page alone, exceeds 16,000 bytes, and the walk ends at the last entry', () => {
+    // Entry n holds (n - 1) * 997 % 12,000 two-byte characters: from none to 23,998 bytes.
+    const blocks = Array.from({ length: 60 }, (_, i) => entryBlock(i + 1, 'é'.repeat((i * 997) % 12_000)))
+    expect(blocks.some(block => bytes(block) > 16_000)).toBe(true)
+    const pages: number[] = []
+    for (let from = 1; from <= blocks.length; ) {
+      const page = pageFrom('List', blocks, from)
+      expect(page).toBeDefined()
+      if (page === undefined) break
+      expect(bytes(page.text)).toBeLessThanOrEqual(16_000)
+      pages.push(page.last)
+      from = page.last + 1
+    }
+    expect(pages.length).toBeGreaterThan(5)
+    expect(pages[pages.length - 1]).toBe(60)
   })
 })
 
