@@ -547,10 +547,13 @@ const setCue = async ($: Dollar, cue: PriceCue | null) => {
   }
 }
 
-// Turns the price read's events into the cue's phase: `⟳` while it runs, `✓` or `!` for CUE_MS after it ends.
+// Turns the price read's events into the cue's phase: `⟳` while it runs, `✓` or `!` for CUE_MS after it ends. A new read replaces a standing cue: after a
+// format failure the next read is due at a weekly mark, which can fall inside that window.
 // Registered as the session's one sink at session.start, so only the reading session shows a cue.
 const cueEvent = ($: Dollar, event: PriceEvent) => {
   if (sessionEnded) return
+  cueTimer?.cancel()
+  cueTimer = undefined
   if (event !== 'started') {
     const clear = () => {
       cueWrites = cueWrites.then(() => setCue($, null))
