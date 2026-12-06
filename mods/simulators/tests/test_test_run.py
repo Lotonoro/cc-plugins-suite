@@ -3,13 +3,14 @@
 `ScriptTest` runs a copy of the script beside stubs of its startup and check steps and a recording adb in place
 of the emulator's, and reads the calls the script makes: the test APK installed, the microphone granted to the app
 under test before the instrumentation starts, and an input WAV copied into the app's files directory with its name
-passed to the instrumentation. `NegativeControlTest` changes the grant in the copy and shows that the same reading
-finds it changed, so that no check passes whatever the script does.
+passed to the instrumentation. `NegativeControlTest` changes the grant, or the guard of the WAV's name, in the copy
+and shows that the same reading finds it changed, so that no check passes whatever the script does.
 """
 
 from __future__ import annotations
 
 import os
+import string
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,17 @@ RECORD_AUDIO = "android.permission.RECORD_AUDIO"
 GRANT = f"shell pm grant {APP} {RECORD_AUDIO}"
 INSTRUMENTATION = f"instrumentation:{COMPONENT} (target={APP})"
 CONSOLE_PORT = "5556"
+
+# The characters a WAV's name may hold, and names that hold others: a letter with a diacritic in lower case and in
+# capital, which a bash before 5 matches with [a-z] and [A-Z] in en_US.UTF-8, and a character that no range matches.
+NAME_CHARACTERS = string.ascii_uppercase + string.ascii_lowercase + string.digits + "._-"
+BEYOND_ASCII_NAMES = (
+    "tone\N{LATIN SMALL LETTER E WITH ACUTE}.wav",
+    "tone\N{LATIN CAPITAL LETTER A WITH GRAVE}.wav",
+    "tone\N{CJK UNIFIED IDEOGRAPH-4E2D}.wav",
+)
+LOCALE = "en_US.UTF-8"
+SYSTEM_BASH = "/bin/bash"
 
 # The adb the script calls. It records each call after the -P and -s options the script always gives first, and
 # answers the calls the script reads: the instrumentation listing, the package's dump and the grant's output.
@@ -98,6 +110,28 @@ def write(path: str, text: str, executable: bool = False) -> None:
         os.chmod(path, 0o755)
 
 
+def has_locale(name: str) -> bool:
+    """True when the machine lists the locale `name`, spelled en_US.UTF-8 or, as some systems list it, en_US.utf8."""
+    try:
+        listed = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.split()
+    except FileNotFoundError:
+        # A machine with no `locale` command has no locale to ask for.
+        return False
+    return name in listed or name.replace("UTF-8", "utf8") in listed
+
+
+def ranges_follow_the_locale(shell: str, locale: str) -> bool:
+    """True when `shell`, under `locale`, matches an e with an acute accent with the range [a-z], as a bash before 5
+    does in en_US.UTF-8."""
+    probe = 'case "$1" in [a-z]) exit 0 ;; esac; exit 1'
+    run = subprocess.run(
+        [shell, "-c", probe, "probe", "\N{LATIN SMALL LETTER E WITH ACUTE}"],
+        env={"LC_ALL": locale, "PATH": os.environ["PATH"]},
+        capture_output=True,
+    )
+    return run.returncode == 0
+
+
 def run_script(
     script: str,
     args: List[str],
@@ -111,8 +145,13 @@ def run_script(
     records_pid: bool = False,
     stop_status: int = 0,
     console_name: str = "stub",
+    lc_all: str = "C",
+    shell: str = "bash",
 ) -> Result:
-    """Runs `script` as test-run.sh, beside its stubs, with `args`, and returns what it did."""
+    """Runs `script` as test-run.sh, beside its stubs, with `args`, and returns what it did.
+
+    `shell` runs it, under the locale `lc_all`.
+    """
     with tempfile.TemporaryDirectory() as root:
         scripts = os.path.join(root, "scripts")
         scratch = os.path.join(root, "scratch")
@@ -134,9 +173,9 @@ def run_script(
         write(os.path.join(scripts, "check.sh"), STUB_CHECK)
         write(os.path.join(scripts, "stop-adb.sh"), STUB_STOP.format(stop_status=stop_status), executable=True)
         env = {
-            # The name guard's ranges follow the locale (under en_US.UTF-8 `[a-z]` matches capitals), so the script
-            # runs in the C locale, where the guard is the ASCII class its rule names.
-            "LC_ALL": "C",
+            # The script runs in the C locale unless a test names another, so that what it does does not follow the
+            # locale of the machine that runs the test.
+            "LC_ALL": lc_all,
             "PATH": bin_dir + os.pathsep + os.environ["PATH"],
             "HOME": home,
             "CLAUDE_SIMULATORS_SCRATCH": scratch,
@@ -156,7 +195,7 @@ def run_script(
             "FAKE_INSTRUMENT_STATUS": str(instrument_status),
         }
         run = subprocess.run(
-            ["bash", os.path.join(scripts, "test-run.sh"), *args],
+            [shell, os.path.join(scripts, "test-run.sh"), *args],
             cwd=root,
             env=env,
             capture_output=True,
@@ -198,6 +237,14 @@ def without_the_grant(script: str) -> str:
     )
     if changed == script:
         raise AssertionError("the script holds no grant of RECORD_AUDIO to change")
+    return changed
+
+
+def with_a_range_guard(script: str) -> str:
+    """The script with the guard of its WAV's name changed to the ranges it replaced, which follow the locale."""
+    changed = script.replace(f"*[!{NAME_CHARACTERS}]*)", "*[!A-Za-z0-9._-]*)")
+    if changed == script:
+        raise AssertionError("the script holds no guard that lists the characters of NAME_CHARACTERS")
     return changed
 
 
@@ -444,6 +491,42 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(result.status, 0, result.stderr)
         self.assertIn(f"push {wav} /data/local/tmp/Tone_A4.WAV", result.calls)
 
+    def run_with_wav_named(self, name: str, lc_all: str = "C", shell: str = "bash") -> Result:
+        """Runs the script with an input WAV of the file name `name`, by `shell` under the locale `lc_all`."""
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, name)
+            write(wav, "RIFF")
+            return run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks()], lc_all=lc_all, shell=shell)
+
+    def test_an_input_wav_whose_name_has_every_character_the_guard_allows_runs(self) -> None:
+        name = NAME_CHARACTERS + ".wav"
+        result = self.run_with_wav_named(name)
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertTrue(any(call.endswith(f" /data/local/tmp/{name}") for call in result.calls), result.calls)
+
+    def test_an_input_wav_whose_name_has_a_character_beyond_ascii_stops_the_run_before_startup(self) -> None:
+        for name in BEYOND_ASCII_NAMES:
+            with self.subTest(name=name):
+                result = self.run_with_wav_named(name)
+                self.assertEqual(result.status, 64, result.stderr)
+                self.assertFalse(result.started, name)
+                self.assertEqual(result.calls, [], name)
+
+    def test_an_input_wav_whose_name_has_a_character_beyond_ascii_stops_the_run_in_the_en_us_locale(self) -> None:
+        """The system's bash under en_US.UTF-8: a bash before 5, as a Mac's is, matches a letter with a diacritic
+        with a range there, so a guard of ranges lets such a name through; a bash from 5 matches ranges by their ASCII
+        order in every locale, and passes this test with a guard of either form."""
+        if not has_locale(LOCALE):
+            self.skipTest(f"the machine has no {LOCALE} locale")
+        allowed = self.run_with_wav_named(NAME_CHARACTERS + ".wav", lc_all=LOCALE, shell=SYSTEM_BASH)
+        self.assertEqual(allowed.status, 0, allowed.stderr)
+        for name in BEYOND_ASCII_NAMES:
+            with self.subTest(name=name):
+                result = self.run_with_wav_named(name, lc_all=LOCALE, shell=SYSTEM_BASH)
+                self.assertEqual(result.status, 64, result.stderr)
+                self.assertFalse(result.started, name)
+                self.assertEqual(result.calls, [], name)
+
     def test_three_arguments_are_a_usage_error_before_startup(self) -> None:
         result = run_script(self.script, ["image", "app.apk", "test.apk"])
         self.assertEqual(result.status, 64, result.stderr)
@@ -480,6 +563,21 @@ class NegativeControlTest(unittest.TestCase):
         self.assertFalse(granted_before_instrumentation(result), result.calls)
         self.assertNotIn(GRANT, result.calls)
         self.assertIn(f"shell pm revoke {APP} {RECORD_AUDIO}", result.calls)
+
+    def test_a_script_whose_guard_is_a_range_is_found_where_ranges_follow_the_locale(self) -> None:
+        if not (has_locale(LOCALE) and ranges_follow_the_locale(SYSTEM_BASH, LOCALE)):
+            self.skipTest(f"no bash here matches [a-z] by the order of {LOCALE}")
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, BEYOND_ASCII_NAMES[0])
+            write(wav, "RIFF")
+            result = run_script(
+                with_a_range_guard(self.script),
+                ["--input-wav", wav, *with_app_and_test_apks()],
+                lc_all=LOCALE,
+                shell=SYSTEM_BASH,
+            )
+        self.assertNotEqual(result.status, 64, result.stderr)
+        self.assertTrue(result.started)
 
 
 if __name__ == "__main__":
