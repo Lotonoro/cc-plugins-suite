@@ -153,6 +153,9 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
              "Before the app's first launch its `files` directory does not exist"),
             ("the end marker a read-back waits for",
              "an end marker, until the marker is there, not merely the file"),
+            ("the grant a test run always makes when the app requests it",
+             "A test run always grants `RECORD_AUDIO` when the app requests it, so a suite that tests the permission"
+             " prompt or a denied flow cannot run through `test-run.sh` as it is."),
         )
     if name != "ios-simulator":
         return ()
@@ -934,6 +937,8 @@ CHANGES = (
      "lacks the result line that sets the run's status"),
     ("android-emulator", "SKILL.md", "`test-run.sh` grants the app under test its microphone",
      "`test-run.sh` leaves the app's permissions as installed", "lacks the grant a test run gives its app"),
+    ("android-emulator", "SKILL.md", "cannot run through `test-run.sh` as it is", "can run through `test-run.sh` as it is",
+     "lacks the grant a test run always makes when the app requests it"),
     ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",
      "lacks the input WAV a test run takes"),
     ("android-emulator", "SKILL.md", "Without an input WAV, the emulator's microphone delivers near silence",
