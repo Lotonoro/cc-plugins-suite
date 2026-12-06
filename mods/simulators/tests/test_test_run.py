@@ -44,6 +44,7 @@ elif call.startswith("shell dumpsys package "):
     sys.stdout.write("Packages:\\n  requested permissions:\\n" + requested + "\\n")
 elif call.startswith("shell pm grant "):
     sys.stdout.write(os.environ["FAKE_GRANT_OUTPUT"])
+    sys.stderr.write(os.environ["FAKE_GRANT_ERROR"])
     sys.exit(int(os.environ["FAKE_GRANT_STATUS"]))
 elif call.startswith("shell am instrument "):
     sys.stdout.write(os.environ["FAKE_INSTRUMENT_OUTPUT"])
@@ -103,6 +104,7 @@ def run_script(
     requested: str = RECORD_AUDIO,
     instrumentation: str = INSTRUMENTATION,
     grant_output: str = "",
+    grant_error: str = "",
     grant_status: int = 0,
     instrument_output: str = "OK (1 test)\n",
     instrument_status: int = 0,
@@ -145,6 +147,7 @@ def run_script(
             "FAKE_INSTRUMENTATION": instrumentation,
             "FAKE_REQUESTED": requested,
             "FAKE_GRANT_OUTPUT": grant_output,
+            "FAKE_GRANT_ERROR": grant_error,
             "FAKE_GRANT_STATUS": str(grant_status),
             "FAKE_INSTRUMENT_OUTPUT": instrument_output,
             "FAKE_INSTRUMENT_STATUS": str(instrument_status),
@@ -389,6 +392,21 @@ class ScriptTest(unittest.TestCase):
         result = run_script(self.script, ["image", "app.apk", "test.apk"])
         self.assertEqual(result.status, 64, result.stderr)
         self.assertFalse(result.started)
+
+    def test_a_grant_that_writes_only_to_stderr_stops_the_run_before_the_instrumentation(self) -> None:
+        result = run_script(
+            self.script,
+            with_app_and_test_apks(),
+            grant_error="Exception occurred while executing 'grant': java.lang.SecurityException\n",
+        )
+        self.assertNotEqual(result.status, 0, result.stderr)
+        self.assertFalse(any(call.startswith("shell am instrument ") for call in result.calls), result.calls)
+        self.assertIn("SecurityException", result.stderr)
+
+    def test_a_grant_that_exits_non_zero_with_no_output_says_which_grant_failed(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), grant_status=1)
+        self.assertNotEqual(result.status, 0, result.stderr)
+        self.assertIn(f"the grant of RECORD_AUDIO to {APP} failed", result.stderr)
 
 
 class NegativeControlTest(unittest.TestCase):
