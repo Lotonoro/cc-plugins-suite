@@ -81,9 +81,10 @@ fi
 # instrumentation starts, whether it prints the refusal or exits non-zero.
 DUMP=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell dumpsys package "$APP")
 if grep -q 'android.permission.RECORD_AUDIO' <<< "$DUMP"; then
-    GRANT_OUTPUT=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell pm grant "$APP" android.permission.RECORD_AUDIO)
-    if [ -n "$GRANT_OUTPUT" ]; then
-        printf '%s\n' "$GRANT_OUTPUT" >&2
+    GRANT_STATUS=0
+    GRANT_OUTPUT=$("$ADB" -P "$ADB_PORT" -s "$SERIAL" shell pm grant "$APP" android.permission.RECORD_AUDIO 2>&1) || GRANT_STATUS=$?
+    if [ "$GRANT_STATUS" -ne 0 ] || [ -n "$GRANT_OUTPUT" ]; then
+        [ -z "$GRANT_OUTPUT" ] || printf '%s\n' "$GRANT_OUTPUT" >&2
         echo "test-run.sh: the grant of RECORD_AUDIO to $APP failed" >&2
         exit 1
     fi
