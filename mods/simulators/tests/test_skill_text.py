@@ -156,6 +156,9 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             ("the grant a test run always makes when the app requests it",
              "A test run always grants `RECORD_AUDIO` when the app requests it, so a suite that tests the permission"
              " prompt or a denied flow cannot run through `test-run.sh` as it is."),
+            ("the status of a run with no FAILURES!!! line",
+             "exits 0 only when the instrumentation's result is OK for at least one test and no `FAILURES!!!` line is"
+             " printed."),
         )
     if name != "ios-simulator":
         return ()
@@ -939,6 +942,8 @@ CHANGES = (
      "`test-run.sh` leaves the app's permissions as installed", "lacks the grant a test run gives its app"),
     ("android-emulator", "SKILL.md", "cannot run through `test-run.sh` as it is", "can run through `test-run.sh` as it is",
      "lacks the grant a test run always makes when the app requests it"),
+    ("android-emulator", "SKILL.md", "and no `FAILURES!!!` line is printed", "",
+     "lacks the status of a run with no FAILURES!!! line"),
     ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",
      "lacks the input WAV a test run takes"),
     ("android-emulator", "SKILL.md", "Without an input WAV, the emulator's microphone delivers near silence",

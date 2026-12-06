@@ -285,7 +285,8 @@ Audio is validated through files. Without an input WAV, the emulator's microphon
   app and test APKs (`assembleDebug assembleDebugAndroidTest`), then run `test-run.sh`, which starts
   the emulator as `startup.sh` does, installs the test APK, runs `am instrument -w` with the options
   you give after the component, asks the emulator to end by its console, stops its adb server on
-  every exit, a failed step's included, and exits 0 only when the instrumentation's result is OK for at least one test.
+  every exit, a failed step's included, and exits 0 only when the instrumentation's result is OK for at least one test
+  and no `FAILURES!!!` line is printed.
   `test-run.sh` grants the app under test its microphone when the app requests it, after the install
   and before the instrumentation, as a drive does (§ Audio-file tests). A test run always grants
   `RECORD_AUDIO` when the app requests it, so a suite that tests the permission prompt or a denied flow
