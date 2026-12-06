@@ -514,14 +514,17 @@ const cleared = async ($: any, seen: ReturnType<typeof engine>) => {
 // The writes into a record or live directory: no entry is written to a file, so there are none.
 const entryWrites = (seen: { writes: { path: string }[] }) => seen.writes.filter(w => /\/(record|live)\//.test(w.path))
 
-// The entries as a page carries them, each as its own block.
-const BLOCKS = (...entries: string[]) => entries.map((entry, i) => `[${i + 1}] ${entry}\n\n`).join('')
+// The entries as a page carries them, each as its own block, the first under the number `first`: an entry keeps the number it was recorded under, so the entries recorded while a review is open follow those the review holds.
+const BLOCKS_FROM = (first: number, ...entries: string[]) => entries.map((entry, i) => `[${first + i}] ${entry}\n\n`).join('')
+const BLOCKS = (...entries: string[]) => BLOCKS_FROM(1, ...entries)
 
-// The one page of review n's record that holds every entry given.
-const RECORD_OF = (n: number, ...entries: string[]) => `Record of auditor review ${n}: entries 1-${entries.length} of ${entries.length}\n\n${BLOCKS(...entries)}`
+// The one page of review n's record that holds every entry given, the first numbered `first`.
+const RECORD_FROM = (n: number, first: number, ...entries: string[]) => `Record of auditor review ${n}: entries ${first}-${first + entries.length - 1} of ${first + entries.length - 1}\n\n${BLOCKS_FROM(first, ...entries)}`
+const RECORD_OF = (n: number, ...entries: string[]) => RECORD_FROM(n, 1, ...entries)
 
-// The one page of the live entries after review n's dispatch that holds every entry given.
-const LIVE_OF = (n: number, ...entries: string[]) => `Live entries recorded after auditor review ${n} was dispatched: entries 1-${entries.length} of ${entries.length}\n\n${BLOCKS(...entries)}`
+// The one page of the live entries after review n's dispatch that holds every entry given, the first numbered `first`.
+const LIVE_FROM = (n: number, first: number, ...entries: string[]) => `Live entries recorded after auditor review ${n} was dispatched: entries ${first}-${first + entries.length - 1} of ${first + entries.length - 1}\n\n${BLOCKS_FROM(first, ...entries)}`
+const LIVE_OF = (n: number, ...entries: string[]) => LIVE_FROM(n, 1, ...entries)
 
 // The live answer while no entry has been recorded since review n's dispatch.
 const NONE_SINCE = (n: number) => `No entries have been recorded since auditor review ${n} was dispatched.`
@@ -773,10 +776,10 @@ describe('auditor', () => {
     expect(seen.sends.length).toBe(0)
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
-    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-1,')
+    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 2-2,')
     await workerTurn($, 'Third.')
     expect(seen.sends.length).toBe(1)
-    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'ASSISTANT: working'))
+    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_FROM(2, 2, 'ASSISTANT: working'))
   })
 
   test('a settled review with nothing accumulated is not followed by a brief', ON, async ($, on) => {
@@ -811,7 +814,7 @@ describe('auditor', () => {
     await step($, 'working')
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
-    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-1,')
+    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 2-2,')
     await $.classic.Stop(stop)
     expect(seen.sends.length).toBe(1)
   })
@@ -943,7 +946,7 @@ describe('auditor', () => {
     await $.classic.Stop(stop)
     await step($, 'working')
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' } as any)
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, 'ASSISTANT: working', 'INTERRUPTED: the user stopped this turn before it finished.'))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, 'ASSISTANT: working', 'INTERRUPTED: the user stopped this turn before it finished.'))
   })
 
   test('a reviewer\'s own aborted turn adds no INTERRUPTED entry to the worker\'s record', ON, async ($, on) => {
@@ -1492,7 +1495,7 @@ describe('auditor', () => {
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'SendMessage', to: 'ag1', message: 'Look at the parser.' } as any)
     await $.tool.call({ tool: 'Agent', prompt: 'Look at the tests.', subagent_type: 'auditor:reviewer', description: 'd' } as any)
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1,
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2,
       'TOOL SendMessage({"to":"ag1","message":"Look at the parser."}) -> ran SendMessage',
       'TOOL Agent({"prompt":"Look at the tests.","subagent_type":"auditor:reviewer","description":"d"}) -> ran Agent'))
   })
@@ -1544,8 +1547,8 @@ describe('auditor', () => {
     expect(await entriesOf($, { which: 'live' })).toBe(NONE_SINCE(1))
     await $.tool.call(call)
     const live = await entriesOf($, { which: 'live' })
-    expect(live).toContain('entries 1-1 of 1')
-    expect(live).toContain('[1] TOOL Agent(')
+    expect(live).toContain('entries 2-2 of 2')
+    expect(live).toContain('[2] TOOL Agent(')
   })
 
   test('a call that is not exactly a brief in flight is the worker\'s: a suffix, a first line, a cut', ON, async ($, on) => {
@@ -1556,7 +1559,7 @@ describe('auditor', () => {
     await $.tool.call({ tool: 'SendMessage', to: 'ag1', message: `${brief}\nplus` } as any)
     await $.tool.call({ tool: 'SendMessage', to: 'ag1', message: brief.split('\n')[0] } as any)
     await $.tool.call({ tool: 'Agent', prompt: brief.slice(0, -1), description: 'd' } as any)
-    expect(await entriesOf($, { which: 'live' })).toContain('entries 1-3 of 3')
+    expect(await entriesOf($, { which: 'live' })).toContain('entries 2-4 of 4')
     expect(seen.conversation.briefsInFlight).toEqual([brief])
   })
 
@@ -1571,7 +1574,7 @@ describe('auditor', () => {
     await $.prompt.submit(COMPOSER('second'))
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'Agent', prompt: old, description: 'd' } as any)
-    expect(await entriesOf($, { which: 'live' }, 'ag2')).toContain('entries 1-1 of 1')
+    expect(await entriesOf($, { which: 'live' }, 'ag2')).toContain('entries 2-2 of 2')
   })
 
   test('a note that wakes an idle worker whose review settles before that turn ends: the next review is briefed at that turn\'s end, not at the settle', ON, async ($, on) => {
@@ -1586,7 +1589,7 @@ describe('auditor', () => {
     expect({ notes: toMain(seen), sends: seen.sends.length, mid: seen.conversation.midTurn }).toEqual({ notes: [FRAMED(1, STALL_NOTE)], sends: 0, mid: true })
     await $.classic.Stop(stop)
     expect(seen.sends.length).toBe(1)
-    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-1,')
+    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 2-2,')
     await mainTurnEnd($)
     expect(seen.sends.length).toBe(1)
   })
@@ -1604,7 +1607,7 @@ describe('auditor', () => {
     expect(seen.sends.length).toBe(0)
     await $.turn.complete(TURN_END('ag1', 'Sent.', USAGE))
     expect(seen.sends.length).toBe(1)
-    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-2,')
+    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 2-3,')
   })
 
   test('a settle whose brief send is refused spawns a new reviewer in the same dispatch, and toasts nothing', ON, async ($, on) => {
@@ -1616,7 +1619,7 @@ describe('auditor', () => {
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(seen.sends.length).toBe(1)
     expect(seen.spawns.length).toBe(2)
-    expect(seen.spawns[1].prompt).toContain('Review 2. Its record holds entries 1-1,')
+    expect(seen.spawns[1].prompt).toContain('Review 2. Its record holds entries 2-2,')
     expect(seen.toasts).toEqual([])
     expect(seen.conversation.failing).toBeUndefined()
   })
@@ -1653,7 +1656,7 @@ describe('auditor', () => {
     await mainTurnEnd($)
     expect(toMain(seen)).toEqual([FRAMED(1, 'a.ts:4 swallows it.')])
     expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
-    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-1,')
+    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 2-2,')
   })
 
   test('a brief whose send throws is not left in flight', ON, async ($, on) => {
@@ -1807,7 +1810,7 @@ describe('auditor', () => {
     await $.prompt.submit(COMPOSER('fix the parser'))
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'Read', file_path: 'a.ts', agentId: 'fork2' } as any)
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, 'TOOL [agent fork2] Read({"file_path":"a.ts"}) -> ran Read'))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, 'TOOL [agent fork2] Read({"file_path":"a.ts"}) -> ran Read'))
   })
 
   test('a subagent loop is recorded when the agent list rejects', ON, async ($, on) => {
@@ -1815,7 +1818,7 @@ describe('auditor', () => {
     await $.prompt.submit(COMPOSER('fix the parser'))
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'Read', file_path: 'a.ts', agentId: 'fork3' } as any)
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, 'TOOL [agent fork3] Read({"file_path":"a.ts"}) -> ran Read'))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, 'TOOL [agent fork3] Read({"file_path":"a.ts"}) -> ran Read'))
   })
 
   test('a subagent loop the list names is looked up once: its label is kept, and its later calls read no list', ON, async ($, on) => {
@@ -1921,7 +1924,7 @@ describe('auditor', () => {
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await $.prompt.submit(COMPOSER('second ask'))
     await $.classic.Stop({ ...stop, last_assistant_message: 'two' })
-    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: mid-review', 'USER: second ask'))
+    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_FROM(2, 2, 'USER: mid-review', 'USER: second ask'))
   })
 
   // The review log.
@@ -2161,7 +2164,7 @@ describe('auditor', () => {
     expect(seen.sends.length).toBe(0)
     await mainTurnEnd($)
     expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
-    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-1,')
+    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 2-2,')
   })
 
   test('a Stop that briefed the reviewer is followed by one brief only at the worker\'s turn end', ON, async ($, on) => {
@@ -3343,9 +3346,9 @@ describe('the entries tool', () => {
     await $.classic.Stop(stop)
     expect(await entriesOf($, { which: 'live' })).toBe(NONE_SINCE(1))
     await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, EDIT))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, EDIT))
     await step($, 'more')
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, EDIT, 'ASSISTANT: more'))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, EDIT, 'ASSISTANT: more'))
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(1, 'USER: fix'))
   })
 
@@ -3374,12 +3377,15 @@ describe('the entries tool', () => {
     expect(pages[0]).toMatch(/ …\+\d+ characters\n\n$/)
   })
 
-  test('twelve one-entry pages are walked in order, each numbered truly, and the walk ends', ON, async ($, on) => {
+  // A review's record is at most 40,000 bytes, too little for twelve entries that fill a page each; the live entries have no such bound, so twelve one-entry pages are walked there.
+  test('twelve one-entry pages of live entries are walked in order, each numbered as recorded, and the walk ends', ON, async ($, on) => {
     engine(on)
-    for (let i = 0; i < 12; i++) await $.prompt.submit(COMPOSER('é'.repeat(7000) + i))
+    await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
-    const pages = await everyPage($, 'record', 12)
-    expect(pages.map(p => Number(/entries (\d+)-/.exec(p)?.[1]))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    for (let i = 0; i < 12; i++) await $.prompt.submit(COMPOSER('é'.repeat(7000) + i))
+    const pages = await everyPage($, 'live', 12)
+    expect(pages.map(p => Number(/entries (\d+)-/.exec(p)?.[1]))).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+    expect(pages.every(page => /^Live entries recorded after auditor review 1 was dispatched: entries (\d+)-\1 of 13\n/.test(page))).toBe(true)
   })
 
   test('a from past the last entry says there are none, and a which that is neither record nor live is refused', ON, async ($, on) => {
@@ -3387,19 +3393,19 @@ describe('the entries tool', () => {
     await $.prompt.submit(COMPOSER('one'))
     await $.prompt.submit(COMPOSER('two'))
     await $.classic.Stop(stop)
-    expect(await entriesOf($, { which: 'record', from: 3 })).toBe('Record of auditor review 1 has 2 entries; there are none from entry 3 on.')
+    expect(await entriesOf($, { which: 'record', from: 3 })).toBe('Record of auditor review 1 holds entries 1-2; there are none from entry 3 on.')
     expect(await entriesOf($, { which: 'live' })).toBe(NONE_SINCE(1))
     expect(await entriesOf($, { which: 'both' } as any)).toBe('which must be record or live')
     expect(await entriesOf($, { which: ['record'] } as any)).toBe('which must be record or live')
   })
 
-  test('a from past the last live entry answers with how many entries there are, which is how the reviewer finds the newest page', ON, async ($, on) => {
+  test('a from past the last live entry answers with the entries the list holds, which is how the reviewer finds the newest page', ON, async ($, on) => {
     engine(on)
     await $.prompt.submit(COMPOSER('fix'))
     await $.classic.Stop(stop)
     await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
     await step($, 'more')
-    expect(await entriesOf($, { which: 'live', from: 1000000 })).toBe('Live entries recorded after auditor review 1 was dispatched has 2 entries; there are none from entry 1000000 on.')
+    expect(await entriesOf($, { which: 'live', from: 1000000 })).toBe('Live entries recorded after auditor review 1 was dispatched holds entries 2-3; there are none from entry 1000000 on.')
   })
 
   test('a call with no agent id, or from an agent that is not a reviewer, is refused with the reason', ON, async ($, on) => {
@@ -3414,7 +3420,7 @@ describe('the entries tool', () => {
     await $.prompt.submit(COMPOSER('one'))
     await $.classic.Stop(stop)
     expect(await $.tool.call({ tool: ENTRIES, which: 'record' })).toMatchObject({ deny: REFUSED })
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, `TOOL ${ENTRIES}({"which":"record"}) -> ERROR ${REFUSED}`))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, `TOOL ${ENTRIES}({"which":"record"}) -> ERROR ${REFUSED}`))
   })
 
   test('a reviewer whose id is not yet stored is served, found by its spawn name, and its own calls are not recorded', ON, async ($, on) => {
@@ -3424,9 +3430,9 @@ describe('the entries tool', () => {
     const stopping = $.classic.Stop(stop)
     await held.reached
     await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, EDIT))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, EDIT))
     expect(seen.conversation.reviewer).toMatchObject({ id: 'ag1' })
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, EDIT))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, EDIT))
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(1, 'USER: fix'))
     held.land()
     await stopping
@@ -3440,7 +3446,7 @@ describe('the entries tool', () => {
     await held.reached
     await $.tool.call({ tool: 'Read', file_path: 'a.ts', agentId: 'ag1' } as any)
     await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
-    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_OF(1, EDIT))
+    expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, EDIT))
     held.land()
     await stopping
   })
@@ -3469,7 +3475,7 @@ describe('the entries tool', () => {
     expect(await $.tool.call({ tool: ENTRIES, agentId: 'sub9', which: 'record' })).toMatchObject({ deny: REFUSED })
     expect(seen.conversation.reviewer).toBeUndefined()
     expect(seen.conversation.reviewerIds).not.toContain('sub9')
-    expect(await entriesOf($, { which: 'live' }, 'ag1')).toBe(LIVE_OF(1, `TOOL [agent sub9 (general-purpose, auditor-reviewer)] ${ENTRIES}({"which":"record"}) -> ERROR ${REFUSED}`))
+    expect(await entriesOf($, { which: 'live' }, 'ag1')).toBe(LIVE_FROM(1, 2, `TOOL [agent sub9 (general-purpose, auditor-reviewer)] ${ENTRIES}({"which":"record"}) -> ERROR ${REFUSED}`))
     held.land()
     await stopping
   })
@@ -3543,7 +3549,7 @@ describe('the entries tool', () => {
     expect(await entriesOf($, { which: 'live' })).toBe(NO_REVIEW)
     await step($, 'after')
     await $.classic.Stop(stop)
-    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, EDIT, 'ASSISTANT: after'))
+    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_FROM(2, 2, EDIT, 'ASSISTANT: after'))
   })
 
   test('the brief names the entries tool, the review and its entry count, and no file path', ON, async ($, on) => {
@@ -3570,6 +3576,384 @@ describe('the entries tool', () => {
     expect(entryWrites(seen)).toEqual([])
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete', record_entries: 2 })
     expect(Object.keys(logOf(seen, LOG_1))).not.toContain('record_files')
+  })
+})
+
+describe('a record is reviewed in slices of at most 40,000 bytes', () => {
+  const STOPPED_TEAMMATE = 'Teammate "auditor-reviewer" was not messaged: the session was stopped and nobody has sent input since.'
+  const GIVEN_BACK = 'given back: the session was stopped'
+  const EDIT = 'TOOL Edit(file_path="p.ts" {}) -> ran Edit'
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+  // The text of a user prompt whose entry, its number, its label and its blank line included, is exactly `size` bytes.
+  const promptOf = (n: number, size: number): string => 'x'.repeat(size - bytes(`[${n}] USER: `) - 2)
+  // `count` user prompts recorded one after another, as entries `from` on, each `size` bytes.
+  const recordPrompts = async ($: any, from: number, count: number, size: number) => {
+    for (let n = from; n < from + count; n++) await $.prompt.submit(COMPOSER(promptOf(n, size)))
+  }
+  // The first and last entry a brief says its record holds.
+  const holds = (brief: string): number[] => (/Its record holds entries (\d+)-(\d+)/.exec(brief)?.slice(1) ?? []).map(Number)
+  const numbersOf = (blocks: string[]): number[] => blocks.map(block => Number(/^\[(\d+)[ \]]/.exec(block)?.[1]))
+  const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  const compacting = (agentId: string) => ({ trigger: 'auto' as const, messages: [{ role: 'user' as const, text: 'fix the parser', toolUses: [] }], agentId }) as any
+  // Review 2 open on entries 41-80, with entries 81-120 waiting: 120 entries of exactly 1,000 bytes, review 1 having taken the first 40.
+  const onSecondSlice = async ($: any, on: any) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 120, 1000)
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    return seen
+  }
+  // Nine entries of 12,000 bytes, of which review 1 holds the first three (entries 4-9 wait), and the worker's turn has ended.
+  const nineEntries = async ($: any, on: any, opts: Parameters<typeof engine>[1] = {}) => {
+    const seen = engine(on, opts)
+    await recordPrompts($, 1, 9, 12_000)
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    return seen
+  }
+
+  test('nine entries of 12,000 bytes are reviewed as entries 1-3, 4-6 and 7-9, each briefed when its predecessor settles, every entry in exactly one review', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 9, 12_000)
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    expect(holds(seen.spawns[0].prompt)).toEqual([1, 3])
+    expect(numbersOf(seen.conversation.review.record)).toEqual([1, 2, 3])
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 9))
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(holds(seen.sends[0].text)).toEqual([4, 6])
+    expect(numbersOf(seen.conversation.review.record)).toEqual([4, 5, 6])
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(7, 9))
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(holds(seen.sends[1].text)).toEqual([7, 9])
+    expect(numbersOf(seen.conversation.review.record)).toEqual([7, 8, 9])
+    expect(seen.conversation.record.blocks).toEqual([])
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.length).toBe(2)
+    expect(seen.spawns.length).toBe(1)
+    for (const path of [LOG_1, LOG_2, `${DIR}/0003.json`]) expect(logOf(seen, path)).toMatchObject({ status: 'complete', record_entries: 3 })
+  })
+
+  test('an entry over 40,000 bytes is a review of its own, between the entries around it', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER(promptOf(1, 100)))
+    await $.prompt.submit(COMPOSER(promptOf(2, 45_000)))
+    await $.prompt.submit(COMPOSER(promptOf(3, 100)))
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    expect(holds(seen.spawns[0].prompt)).toEqual([1, 1])
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(holds(seen.sends[0].text)).toEqual([2, 2])
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(holds(seen.sends[1].text)).toEqual([3, 3])
+  })
+
+  test('a record within the budget is one review, with no backlog: the brief says its record is everything recorded since the previous review was dispatched', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 3, 12_000)
+    await $.classic.Stop(stop)
+    expect(holds(seen.spawns[0].prompt)).toEqual([1, 3])
+    expect(seen.spawns[0].prompt).toContain('Its record holds entries 1-3, everything recorded since the previous review was dispatched.')
+    expect(seen.conversation.record.blocks).toEqual([])
+  })
+
+  test('the brief of a slice says its record is the oldest of what was recorded, and how many entries wait behind it as the backlog', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 9, 12_000)
+    await $.classic.Stop(stop)
+    expect(seen.spawns[0].prompt).toContain('Its record holds entries 1-3, the oldest of what was recorded since the previous review was dispatched; the 6 entries after them are the backlog, reviewed next.')
+    expect(seen.spawns[0].prompt).not.toContain('everything recorded since the previous review was dispatched')
+  })
+
+  test('a slice is paged as its recorded entries: entries 41-80 are served from 41, a from below 41 gives the first page, and a from past 80 says what the list holds', ON, async ($, on) => {
+    await onSecondSlice($, on)
+    const first = await entriesOf($, { which: 'record', from: 41 })
+    expect(first.startsWith('Record of auditor review 2: entries 41-55 of 80\nnext page: from=56\n\n[41] USER: ')).toBe(true)
+    expect(await entriesOf($, { which: 'record' })).toBe(first)
+    expect(await entriesOf($, { which: 'record', from: 1 })).toBe(first)
+    expect(await entriesOf($, { which: 'record', from: 60 })).toContain('entries 60-74 of 80\nnext page: from=75\n\n[60] USER: ')
+    expect((await entriesOf($, { which: 'record', from: 71 })).startsWith('Record of auditor review 2: entries 71-80 of 80\n\n[71] USER: ')).toBe(true)
+    expect(await entriesOf($, { which: 'record', from: 81 })).toBe('Record of auditor review 2 holds entries 41-80; there are none from entry 81 on.')
+  })
+
+  test('an entry recorded while entries 81-120 wait behind the open slice of entries 41-80 is entry 121', ON, async ($, on) => {
+    const seen = await onSecondSlice($, on)
+    expect(holds(seen.sends[0].text)).toEqual([41, 80])
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(81, 120))
+    await step($, 'more')
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(81, 121))
+    expect(seen.conversation.record.blocks.at(-1)).toBe('[121] ASSISTANT: more\n\n')
+  })
+
+  test('after the entries tool served the slice of entries 41-80 from 41, the compaction names the next from as a recorded number in 41-81, never one counted from 1', ON, async ($, on) => {
+    const seen = await onSecondSlice($, on)
+    await entriesOf($, { which: 'record', from: 41 })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[0].instructions).toContain('record from=56.')
+    await entriesOf($, { which: 'record', from: 71 })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[1].instructions).toContain('record from=81.')
+  })
+
+  test('with entries 2-4 waiting behind the slice of entry 1, live lists the backlog and the entries since, each marked, under the numbers they were recorded with', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER(promptOf(1, 39_950)))
+    for (const n of [2, 3, 4]) await $.prompt.submit(COMPOSER(promptOf(n, 100)))
+    await $.classic.Stop(stop)
+    expect(holds(seen.spawns[0].prompt)).toEqual([1, 1])
+    await step($, 'later')
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual([2, 3, 4, 5])
+    expect(await entriesOf($, { which: 'live' })).toBe(`Backlog and live entries of auditor review 1: entries 2-5 of 5\n\n${[2, 3, 4].map(n => `[${n} backlog] USER: ${promptOf(n, 100)}\n\n`).join('')}[5 after dispatch] ASSISTANT: later\n\n`)
+    expect(await entriesOf($, { which: 'live', from: 4 })).toBe(`Backlog and live entries of auditor review 1: entries 4-5 of 5\n\n[4 backlog] USER: ${promptOf(4, 100)}\n\n[5 after dispatch] ASSISTANT: later\n\n`)
+    expect(await entriesOf($, { which: 'live', from: 6 })).toBe('Backlog and live entries of auditor review 1 holds entries 2-5; there are none from entry 6 on.')
+  })
+
+  test('with no backlog, live lists the entries since the dispatch unmarked, as it did, under the numbers they were recorded with', ON, async ($, on) => {
+    engine(on)
+    await recordPrompts($, 1, 12, 100)
+    await $.classic.Stop(stop)
+    await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
+    await step($, 'later')
+    expect(await entriesOf($, { which: 'live' })).toBe(`Live entries recorded after auditor review 1 was dispatched: entries 13-14 of 14\n\n[13] ${EDIT}\n\n[14] ASSISTANT: later\n\n`)
+  })
+
+  describe('entries keep their numbers when a review ends without an answer', () => {
+    test('entries recorded while a review of entries 1-12 is open are 13 and 14, and when the review fails the record holds 1-14 in order, no number twice', ON, async ($, on) => {
+      const seen = engine(on)
+      await recordPrompts($, 1, 12, 100)
+      await $.classic.Stop(stop)
+      expect(holds(seen.spawns[0].prompt)).toEqual([1, 12])
+      await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
+      await step($, 'later')
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual([13, 14])
+      await turnFailed($, 'ag1')
+      expect(seen.conversation.review).toBeUndefined()
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(1, 14))
+      expect(seen.conversation.record.blocks.slice(12)).toEqual([`[13] ${EDIT}\n\n`, '[14] ASSISTANT: later\n\n'])
+    })
+
+    test('entries recorded while a review of entries 1-12 is open are 13 and 14, and when the review is given back the record holds 1-14 in order, no number twice', ON, async ($, on) => {
+      const release = gate()
+      const reached = gate()
+      const seen = engine(on, { sendFails: 'ag1', refusal: STOPPED_TEAMMATE, sendHold: { until: release.until, reached: reached.open } })
+      await workerTurn($)
+      await $.turn.complete(TURN_END('ag1', 'Nothing to note.'))
+      await recordPrompts($, 1, 12, 100)
+      const stopping = $.classic.Stop(stop)
+      await reached.until
+      await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
+      await step($, 'later')
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual([13, 14])
+      release.open()
+      await stopping
+      expect(seen.conversation.review).toBeUndefined()
+      expect(seen.conversation.interrupted).toBe(true)
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(1, 14))
+      expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', reason: GIVEN_BACK, record_entries: 12 })
+    })
+
+    test('a failed slice of entries 4-6 is restored ahead of its backlog and the entries since, in order, under the numbers it was recorded with', ON, async ($, on) => {
+      const seen = await nineEntries($, on)
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(holds(seen.sends[0].text)).toEqual([4, 6])
+      await step($, 'later')
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual([7, 8, 9, 10])
+      const before = [...seen.conversation.review.record, ...seen.conversation.record.blocks]
+      await turnFailed($, 'ag1')
+      expect(seen.conversation.review).toBeUndefined()
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 10))
+      expect(seen.conversation.record.blocks).toEqual(before)
+      expect(seen.sends.length).toBe(1)
+    })
+
+    test('a given-back slice of entries 4-6 is restored ahead of its backlog and the entries since, in order, under the numbers it was recorded with', ON, async ($, on) => {
+      const release = gate()
+      const reached = gate()
+      const seen = await nineEntries($, on, { sendFails: 'ag1', refusal: STOPPED_TEAMMATE, sendHold: { until: release.until, reached: reached.open } })
+      await $.prompt.submit(HANDBACK('Nothing to note.'))
+      const settling = $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+      await reached.until
+      expect(holds(seen.sends[0].text)).toEqual([4, 6])
+      await step($, 'later')
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual([7, 8, 9, 10])
+      const before = [...seen.conversation.review.record, ...seen.conversation.record.blocks]
+      release.open()
+      await settling
+      expect(seen.conversation.review).toBeUndefined()
+      expect(seen.conversation.interrupted).toBe(true)
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 10))
+      expect(seen.conversation.record.blocks).toEqual(before)
+      expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', reason: GIVEN_BACK, record_entries: 3 })
+    })
+
+    test('a slice of entries 4-6 whose review lapses is given back ahead of its backlog and the entries since, and the next review covers it again as entries 4-6', ON, async ($, on) => {
+      const seen = await nineEntries($, on)
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(holds(seen.sends[0].text)).toEqual([4, 6])
+      seen.clock += TEN_MINUTES + 1
+      await $.prompt.submit(COMPOSER(promptOf(10, 100)))
+      await $.classic.Stop(stop)
+      expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', reason: 'reviewer did not finish in 10 minutes' })
+      expect(holds(seen.spawns[1].prompt)).toEqual([4, 6])
+      expect(numbersOf(seen.conversation.review.record)).toEqual([4, 5, 6])
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(7, 10))
+    })
+  })
+
+  describe('the entries of a record within the budget keep their numbers', () => {
+    test('entries 13 and 14, recorded while review 1 was open, are dispatched whole as entries 13-14, and the record starts again at 1 once it is empty with no review open', ON, async ($, on) => {
+      const seen = engine(on)
+      await recordPrompts($, 1, 12, 100)
+      await $.classic.Stop(stop)
+      await $.tool.call(WORKER_CALL('Edit', { file_path: 'p.ts' }))
+      await step($, 'later')
+      await mainTurnEnd($)
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(holds(seen.sends[0].text)).toEqual([13, 14])
+      expect(await entriesOf($, { which: 'record' })).toBe(`Record of auditor review 2: entries 13-14 of 14\n\n[13] ${EDIT}\n\n[14] ASSISTANT: later\n\n`)
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      await $.prompt.submit(COMPOSER('again'))
+      expect(seen.conversation.record.blocks).toEqual(['[1] USER: again\n\n'])
+    })
+  })
+})
+
+describe('the next slice is dispatched when its predecessor settles, mid-turn or not', () => {
+  const NOTHING = 'Nothing will wake the worker: no background task or scheduled wake-up is in flight.'
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+  const promptOf = (n: number, size: number): string => 'x'.repeat(size - bytes(`[${n}] USER: `) - 2)
+  const recordPrompts = async ($: any, from: number, count: number, size: number) => {
+    for (let n = from; n < from + count; n++) await $.prompt.submit(COMPOSER(promptOf(n, size)))
+  }
+  const holds = (brief: string): number[] => (/Its record holds entries (\d+)-(\d+)/.exec(brief)?.slice(1) ?? []).map(Number)
+  const REFUSED_STALL = 'did not say nothing will wake the worker'
+
+  test('a complete review with a backlog waiting is followed at its settle by the next slice while the worker is mid-turn', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 9, 12_000)
+    await $.classic.Stop(stop)
+    expect(seen.conversation.midTurn).toBe(true)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
+    expect(holds(seen.sends[0].text)).toEqual([4, 6])
+    expect(seen.conversation.midTurn).toBe(true)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.map(s => s.to)).toEqual(['ag1', 'ag1'])
+    expect(holds(seen.sends[1].text)).toEqual([7, 9])
+  })
+
+  test('a complete review with no backlog that settles while the worker is mid-turn leaves the entries since for the worker\'s turn end, numbered as recorded', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('fix the parser'))
+    await $.classic.Stop(stop)
+    await step($, 'more')
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends).toEqual([])
+    await mainTurnEnd($)
+    expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
+    expect(holds(seen.sends[0].text)).toEqual([2, 2])
+  })
+
+  test('a slice that is not the last carries no wake line and no worker last message, though the stop it was dispatched at gave both, and its Stalled note is refused', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 9, 12_000)
+    await $.classic.Stop({ ...QUIET_STOP, last_assistant_message: 'All finished.' })
+    const brief = seen.spawns[0].prompt
+    expect(holds(brief)).toEqual([1, 3])
+    expect(brief).not.toContain('wake the worker')
+    expect(brief).not.toContain('Worker last message:')
+    expect(brief).not.toContain('All finished.')
+    expect(seen.conversation.review.nothingWakes).toBe(false)
+    const sent = await noteSent($, STALL_NOTE)
+    expect(sent.isDelivered).toBe(false)
+    expect(sent.reason).toContain(REFUSED_STALL)
+    expect(toMain(seen)).toEqual([])
+    expect(logOf(seen, LOG_1)).toBeUndefined()
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(logOf(seen, LOG_1)).toMatchObject({ nothing_wakes: false, stall: false })
+  })
+
+  test('a slice that is not the last carries no facts at a settle with an idle worker either, and the last slice then carries both, as a whole record does', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 9, 12_000)
+    await $.classic.Stop(QUIET_STOP)
+    await mainTurnEnd($)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(holds(seen.sends[0].text)).toEqual([4, 6])
+    expect(seen.sends[0].text).not.toContain('Worker last message:')
+    expect(seen.sends[0].text).not.toContain(NOTHING)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(holds(seen.sends[1].text)).toEqual([7, 9])
+    expect(seen.sends[1].text).toContain(NOTHING)
+    expect(seen.sends[1].text).toContain('Worker last message:\nDone.')
+  })
+
+  test('the last slice dispatched at the settle while the worker is mid-turn carries no wake line and no worker last message, and its Stalled note is refused', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 6, 12_000)
+    await $.classic.Stop({ ...QUIET_STOP, last_assistant_message: 'All finished.' })
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.length).toBe(1)
+    const brief = seen.sends[0].text
+    expect(holds(brief)).toEqual([4, 6])
+    expect(brief).not.toContain('wake the worker')
+    expect(brief).not.toContain('Worker last message:')
+    expect(brief).not.toContain('All finished.')
+    expect(seen.conversation.review.nothingWakes).toBe(false)
+    const sent = await noteSent($, STALL_NOTE)
+    expect(sent.isDelivered).toBe(false)
+    expect(sent.reason).toContain(REFUSED_STALL)
+    expect(toMain(seen)).toEqual([])
+  })
+
+  test('the last slice dispatched at the settle while the worker is idle carries the wake line and the worker last message, and its Stalled note is let through', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 6, 12_000)
+    await $.classic.Stop(QUIET_STOP)
+    await mainTurnEnd($)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.length).toBe(1)
+    const brief = seen.sends[0].text
+    expect(holds(brief)).toEqual([4, 6])
+    expect(brief).toContain(NOTHING)
+    expect(brief).toContain('Worker last message:\nDone.')
+    expect(seen.conversation.review.nothingWakes).toBe(true)
+    const sent = await noteSent($, STALL_NOTE)
+    expect(sent.isDelivered).toBe(true)
+    expect(toMain(seen)).toEqual([FRAMED(2, STALL_NOTE)])
+  })
+
+  test('a record within the budget dispatched at the worker\'s stop carries the wake line and the worker last message, though the worker is still mid-turn then, as it did', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 3, 12_000)
+    await $.classic.Stop(QUIET_STOP)
+    expect(seen.conversation.midTurn).toBe(true)
+    expect(seen.spawns[0].prompt).toContain(NOTHING)
+    expect(seen.spawns[0].prompt).toContain('Worker last message:\nDone.')
+    expect(seen.conversation.review.nothingWakes).toBe(true)
+  })
+})
+
+describe('the prompt on slices of a backlog', () => {
+  test('says a review may cover a slice of a backlog: the oldest entries up to 40,000 bytes, with the rest reviewed next', () => {
+    expect(REVIEWER_PROMPT).toContain('**A review may cover a slice of a backlog.**')
+    expect(REVIEWER_PROMPT).toContain('your review covers only its oldest entries, up to 40,000 bytes; the rest is the backlog, and it is reviewed next')
+  })
+
+  test('says entry numbers are as recorded: a slice does not start at entry 1, and `from` is a recorded number', () => {
+    expect(REVIEWER_PROMPT).toContain('**Entry numbers are as recorded.**')
+    expect(REVIEWER_PROMPT).toContain('so a slice does not start at entry 1')
+    expect(REVIEWER_PROMPT).toContain('and `from` is a number from them, where a `from` below the first entry gives the first page')
+  })
+
+  test('says what the backlog marker in `live` means, and what the other mark does', () => {
+    expect(REVIEWER_PROMPT).toContain('While a backlog waits, `live` lists it first, and each entry\'s number carries a mark: `backlog` is an entry that was already recorded when this review was dispatched and is reviewed next, `after dispatch` is the worker\'s work since.')
+  })
+
+  test('no longer says a brief always gives the worker\'s last message, or that live entries are numbered from 1', () => {
+    expect(REVIEWER_PROMPT).not.toContain('the number of entries its record covers, and the worker\'s last message')
+    expect(REVIEWER_PROMPT).not.toContain('Live entries are numbered from 1')
   })
 })
 
@@ -5875,13 +6259,13 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
   const KEEPS = 'You are the auditor reviewer. Keep: every instruction, rule and preference of the user you have found, with where it was given. Drop: the details of reviews that found nothing to note.'
   const CARRY = 'Carry the findings you have so far in this review, with their evidence, in the summary.'
   const block = (n: number, body: string) => `[${n}] ${body}\n\n`
-  // Review 11 as the reviewer meets it: a record of 150 entries of 216 characters, of which a page holds 71, then 71 more, then the last 8, and three live entries.
+  // Review 11 as the reviewer meets it: a record of 150 entries of 216 characters, of which a page holds 71, then 71 more, then the last 8, and three live entries, numbered after the record's as they were recorded.
   const REVIEW_11 = {
     dispatches: 11,
     reviewer: { id: 'ag1', model: 'm' },
     reviewerIds: ['ag1'],
     review: { number: 11, record: Array.from({ length: 150 }, (_, i) => block(i + 1, 'x'.repeat(216))), dispatchedAt: 1, nothingWakes: false, briefTo: 'stored', briefedId: 'ag1' },
-    record: { blocks: [block(1, 'ASSISTANT: one'), block(2, 'ASSISTANT: two'), block(3, 'ASSISTANT: three')] },
+    record: { blocks: [block(151, 'ASSISTANT: one'), block(152, 'ASSISTANT: two'), block(153, 'ASSISTANT: three')] },
   }
   // The `from` a page's header names for the page after it.
   const nextOf = (page: string): number => Number(/next page: from=(\d+)/.exec(page)?.[1])
@@ -5893,13 +6277,13 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
     expect(await entriesOf($, { which: 'record' })).toContain('entries 1-71 of 150\nnext page: from=72\n')
     const second = await entriesOf($, { which: 'record', from: 72 })
     expect(second).toContain('entries 72-142 of 150\nnext page: from=143\n')
-    expect(await entriesOf($, { which: 'live' })).toContain('entries 1-3 of 3')
+    expect(await entriesOf($, { which: 'live' })).toContain('entries 151-153 of 153')
     await $.session.compact(compacting('ag1'))
     const told: string = seen.compactions[0].instructions
     expect(told.startsWith(KEEPS)).toBe(true)
     expect(told).toContain('Review 11 is open.')
     expect(told).toContain(`record from=${nextOf(second)}`)
-    expect(told).toContain('live from=4')
+    expect(told).toContain('live from=154')
     expect(told).toContain(CARRY)
   })
 
@@ -5923,12 +6307,12 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
     await entriesOf($, { which: 'live' })
     await entriesOf($, { which: 'record' })
     await $.session.compact(compacting('ag1'))
-    expect(seen.compactions[0].instructions).toContain('record from=72, live from=4.')
+    expect(seen.compactions[0].instructions).toContain('record from=72, live from=154.')
   })
 
   test('a call that serves no page leaves the place as it was and writes nothing: a from past the end, one that is not a whole number, a which that is neither list', ON, async ($, on) => {
     const seen = engine(on, { stateSeed: REVIEW_11 })
-    expect(await entriesOf($, { which: 'record', from: 151 })).toBe('Record of auditor review 11 has 150 entries; there are none from entry 151 on.')
+    expect(await entriesOf($, { which: 'record', from: 151 })).toBe('Record of auditor review 11 holds entries 1-150; there are none from entry 151 on.')
     expect(await entriesOf($, { which: 'record', from: 1.5 })).toBe('from must be a whole entry number, 1 or more')
     expect(await entriesOf($, { which: 'both' } as any)).toBe('which must be record or live')
     expect(seen.conversation).toBeUndefined()
@@ -5982,14 +6366,14 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
   })
 
   test('a precompute of the reviewer is skipped, since the engine would keep its summary for a compaction that may come once the review is over, and the compaction itself names the review and its place', ON, async ($, on) => {
-    const seen = engine(on, { stateSeed: { ...REVIEW_11, review: { ...REVIEW_11.review, place: { record: 72, live: 4 } } } })
+    const seen = engine(on, { stateSeed: { ...REVIEW_11, review: { ...REVIEW_11.review, place: { record: 72, live: 154 } } } })
     const precomputed = await $.session.compact({ ...compacting('ag1'), trigger: 'precompute' })
     expect(typeof precomputed.skip).toBe('string')
     expect(seen.compactions).toEqual([])
     await $.session.compact(compacting('ag1'))
     expect(seen.compactions.map(e => e.trigger)).toEqual(['auto'])
     expect(seen.compactions[0].instructions).toContain('Review 11 is open.')
-    expect(seen.compactions[0].instructions).toContain('record from=72, live from=4.')
+    expect(seen.compactions[0].instructions).toContain('record from=72, live from=154.')
   })
 
   test('a precompute of the reviewer is skipped with no review open too, and one of an agent that is not a reviewer, or of the main conversation, is passed on as it came', ON, async ($, on) => {
@@ -6006,7 +6390,8 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
 
   test('the place goes with its review: the review that settles leaves none, and the next review starts with none', ON, async ($, on) => {
     const seen = engine(on)
-    for (let i = 0; i < 3; i++) await $.prompt.submit(COMPOSER('é'.repeat(7000) + i))
+    // Three entries of 10,000 bytes: one to a page, and all three within one review's 40,000 bytes.
+    for (let i = 0; i < 3; i++) await $.prompt.submit(COMPOSER('é'.repeat(5000) + i))
     await $.classic.Stop(stop)
     await entriesOf($, { which: 'record' })
     await entriesOf($, { which: 'record', from: 2 })
@@ -6943,7 +7328,7 @@ describe('after an Esc, no review is dispatched until the user types a plain pro
     await step($, 'working again')
     await $.classic.Stop(stop)
     expect(seen.sends.length).toBe(1)
-    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: carry on', INTERRUPTION, 'USER: now', 'ASSISTANT: working again'))
+    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_FROM(2, 2, 'USER: carry on', INTERRUPTION, 'USER: now', 'ASSISTANT: working again'))
   })
 
   test('a slash command leaves the gate shut: its turn end dispatches nothing, and the next plain prompt opens it', ON, async ($, on) => {
@@ -7919,7 +8304,8 @@ describe('the brief of a shipping review', () => {
     held.open()
     await done
     const brief = seen.sends.at(-1)?.text ?? seen.spawns.at(-1).prompt
-    expect(sectionOf(brief)).toEqual([`${SHIPS} 2.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: microphone: Permission denied'])
+    // The entries recorded while review 1 is open are numbered after its own two.
+    expect(sectionOf(brief)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: microphone: Permission denied'])
   })
 
   test('the same case with a compound ship command whose ship words lie past character 300, which the record\'s clipped input no longer shows', ON, async ($, on) => {
