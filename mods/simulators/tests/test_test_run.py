@@ -39,9 +39,12 @@ with open(os.environ["FAKE_ADB_LOG"], "a", encoding="utf-8") as log:
 if call == "shell pm list instrumentation":
     sys.stdout.write(os.environ["FAKE_INSTRUMENTATION"] + "\\n")
 elif call.startswith("shell dumpsys package "):
-    sys.stdout.write("Packages:\\n  requested permissions:\\n" + os.environ["FAKE_REQUESTED"] + "\\n")
+    package = call[len("shell dumpsys package "):]
+    requested = os.environ["FAKE_REQUESTED"] if package == os.environ["FAKE_APP"] else ""
+    sys.stdout.write("Packages:\\n  requested permissions:\\n" + requested + "\\n")
 elif call.startswith("shell pm grant "):
     sys.stdout.write(os.environ["FAKE_GRANT_OUTPUT"])
+    sys.exit(int(os.environ["FAKE_GRANT_STATUS"]))
 elif call.startswith("shell am instrument "):
     sys.stdout.write(os.environ["FAKE_INSTRUMENT_OUTPUT"])
     sys.exit(int(os.environ["FAKE_INSTRUMENT_STATUS"]))
@@ -66,6 +69,17 @@ STUB_STOP = """echo "stop $*" >> "$FAKE_STOP_LOG"
 exit {stop_status}
 """
 
+# Stands in for nc, the emulator console's client: records its arguments and what it is sent, and answers `avd name`
+# with the name the session's emulator is given.
+NC_STUB = """#!/bin/bash
+input=$(cat)
+echo "$*" >> "$FAKE_NC_LOG"
+echo "$input" >> "$FAKE_NC_LOG"
+case "$input" in
+    *"avd name"*) printf '%s\\r\\nOK\\r\\n' "$FAKE_AVD_NAME" ;;
+esac
+"""
+
 
 class Result(NamedTuple):
     status: int
@@ -73,6 +87,7 @@ class Result(NamedTuple):
     calls: List[str]
     started: bool
     stopped: List[str]
+    console: str
 
 
 def write(path: str, text: str, executable: bool = False) -> None:
@@ -88,39 +103,49 @@ def run_script(
     requested: str = RECORD_AUDIO,
     instrumentation: str = INSTRUMENTATION,
     grant_output: str = "",
+    grant_status: int = 0,
     instrument_output: str = "OK (1 test)\n",
     instrument_status: int = 0,
     records_pid: bool = False,
     stop_status: int = 0,
+    console_name: str = "stub",
 ) -> Result:
     """Runs `script` as test-run.sh, beside its stubs, with `args`, and returns what it did."""
     with tempfile.TemporaryDirectory() as root:
         scripts = os.path.join(root, "scripts")
         scratch = os.path.join(root, "scratch")
         home = os.path.join(root, "home")
-        for directory in (scripts, scratch, home):
+        bin_dir = os.path.join(root, "bin")
+        for directory in (scripts, scratch, home, bin_dir):
             os.mkdir(directory)
         adb = os.path.join(root, "adb")
         calls = os.path.join(root, "calls.log")
         startup_log = os.path.join(root, "startup.log")
         stop_log = os.path.join(root, "stop.log")
+        console_log = os.path.join(root, "console.log")
         write(adb, FAKE_ADB.format(python=sys.executable), executable=True)
+        write(os.path.join(bin_dir, "nc"), NC_STUB, executable=True)
+        write(os.path.join(home, ".emulator_console_auth_token"), "tok\n")
         write(os.path.join(scripts, "test-run.sh"), script, executable=True)
         startup_stub = STUB_STARTUP.format(port=CONSOLE_PORT, pid_line=PID_LINE if records_pid else "")
         write(os.path.join(scripts, "startup.sh"), startup_stub, executable=True)
         write(os.path.join(scripts, "check.sh"), STUB_CHECK)
         write(os.path.join(scripts, "stop-adb.sh"), STUB_STOP.format(stop_status=stop_status), executable=True)
         env = {
-            "PATH": os.environ["PATH"],
+            "PATH": bin_dir + os.pathsep + os.environ["PATH"],
             "HOME": home,
             "CLAUDE_SIMULATORS_SCRATCH": scratch,
             "FAKE_ADB": adb,
             "FAKE_ADB_LOG": calls,
+            "FAKE_APP": APP,
             "FAKE_STARTUP_LOG": startup_log,
             "FAKE_STOP_LOG": stop_log,
+            "FAKE_NC_LOG": console_log,
+            "FAKE_AVD_NAME": console_name,
             "FAKE_INSTRUMENTATION": instrumentation,
             "FAKE_REQUESTED": requested,
             "FAKE_GRANT_OUTPUT": grant_output,
+            "FAKE_GRANT_STATUS": str(grant_status),
             "FAKE_INSTRUMENT_OUTPUT": instrument_output,
             "FAKE_INSTRUMENT_STATUS": str(instrument_status),
         }
@@ -140,7 +165,11 @@ def run_script(
         if os.path.exists(stop_log):
             with open(stop_log, encoding="utf-8") as handle:
                 stopped = handle.read().splitlines()
-        return Result(run.returncode, run.stderr, recorded, os.path.exists(startup_log), stopped)
+        console = ""
+        if os.path.exists(console_log):
+            with open(console_log, encoding="utf-8") as handle:
+                console = handle.read()
+        return Result(run.returncode, run.stderr, recorded, os.path.exists(startup_log), stopped, console)
 
 
 def with_app_and_test_apks(*options: str) -> List[str]:
@@ -252,6 +281,7 @@ class ScriptTest(unittest.TestCase):
         )
         self.assertNotEqual(result.status, 0, result.stderr)
         self.assertEqual(len(result.stopped), 1, result.stopped)
+        self.assertTrue(result.stopped[0].endswith("/scratch/state"), result.stopped)
 
     def test_no_adb_server_is_stopped_when_startup_recorded_none(self) -> None:
         result = run_script(self.script, with_app_and_test_apks(), grant_output="Exception\n")
@@ -299,6 +329,66 @@ class ScriptTest(unittest.TestCase):
             instrument_output="OK (1 test)\nFAILURES!!!\nTests run: 1,  Failures: 1\n",
         )
         self.assertNotEqual(result.status, 0, result.calls)
+
+    def test_the_session_emulator_is_killed_through_its_console(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks())
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertIn(f"-w 10 127.0.0.1 {CONSOLE_PORT}", result.console.splitlines(), result.console)
+        self.assertIn("kill", result.console.splitlines(), result.console)
+
+    def test_an_emulator_the_session_did_not_start_is_not_killed(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), console_name="other")
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertNotIn("kill", result.console.splitlines(), result.console)
+
+    def test_a_grant_that_exits_non_zero_with_no_output_stops_the_run_before_the_instrumentation(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), grant_status=1)
+        self.assertNotEqual(result.status, 0, result.stderr)
+        self.assertFalse(any(call.startswith("shell am instrument ") for call in result.calls), result.calls)
+
+    def test_an_app_that_requests_other_permissions_but_not_the_microphone_is_not_granted_it(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks(), requested="android.permission.CAMERA")
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertNotIn(GRANT, result.calls)
+        self.assertTrue(any(call.startswith("shell am instrument ") for call in result.calls), result.calls)
+
+    def test_the_dump_read_for_the_grant_is_the_app_under_tests(self) -> None:
+        result = run_script(self.script, with_app_and_test_apks())
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertIn(f"shell dumpsys package {APP}", result.calls)
+        self.assertNotIn(f"shell dumpsys package {TEST_PACKAGE}", result.calls)
+
+    def test_the_input_wav_is_pushed_before_it_is_copied_into_the_app(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, "tone.wav")
+            write(wav, "RIFF")
+            result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks()])
+        self.assertEqual(result.status, 0, result.stderr)
+        push = result.calls.index(f"push {wav} /data/local/tmp/tone.wav")
+        copy = result.calls.index(f"shell run-as {APP} cp /data/local/tmp/tone.wav files/tone.wav")
+        self.assertLess(push, copy, result.calls)
+
+    def test_an_input_wav_whose_name_has_a_semicolon_or_a_comma_stops_the_run_before_startup(self) -> None:
+        for name in ("tone;x.wav", "tone,x.wav"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                wav = os.path.join(directory, name)
+                write(wav, "RIFF")
+                result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks()])
+                self.assertEqual(result.status, 64, result.stderr)
+                self.assertFalse(result.started, name)
+
+    def test_an_input_wav_whose_name_has_underscores_hyphens_and_digits_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            wav = os.path.join(directory, "tone_1-2.v3.wav")
+            write(wav, "RIFF")
+            result = run_script(self.script, ["--input-wav", wav, *with_app_and_test_apks()])
+        self.assertEqual(result.status, 0, result.stderr)
+        self.assertIn(f"push {wav} /data/local/tmp/tone_1-2.v3.wav", result.calls)
+
+    def test_three_arguments_are_a_usage_error_before_startup(self) -> None:
+        result = run_script(self.script, ["image", "app.apk", "test.apk"])
+        self.assertEqual(result.status, 64, result.stderr)
+        self.assertFalse(result.started)
 
 
 class NegativeControlTest(unittest.TestCase):
