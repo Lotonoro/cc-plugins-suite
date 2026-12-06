@@ -56,16 +56,18 @@ the standard tier. On a warm review, reused context is priced as cache reads
 at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
 
 - **Read the new work.** A review starts with a short brief and fetches the
-  activity since the previous review in pages. The reviewer looks up older
-  transcript entries as needed. Turns that finish during a review are batched
-  into the next one.
-- **Reuse the warm cache.** A reviewer stays around between turns so later
-  reviews can reuse its prompt cache. After five minutes idle, the cache
-  expires and Auditor retires the reviewer. Starting fresh avoids rewriting
-  its accumulated context.
-- **Leave room below the higher price tier.** Auditor rotates a reviewer
-  whose context passes 80,000 tokens to leave headroom below that threshold.
-  A replacement gets a compact record of earlier findings so it can pick up
+  activity since the previous review in pages of at most 16,000 bytes. The
+  reviewer looks up older transcript entries as needed. Turns that finish
+  during a review are batched into the next one.
+- **Reuse the warm cache.** A reviewer stays around between turns after small
+  reviews only, so later reviews can reuse its prompt cache. After five
+  minutes idle, the cache expires and Auditor retires the reviewer. Starting
+  fresh avoids rewriting its accumulated context.
+- **Leave room before the reviewer compacts.** Auditor retires a reviewer
+  whose context has passed 45,000 tokens when its review ends, so the next
+  review has room for its pages before the reviewer has to compact its own
+  context. The room shrinks as the reviewer’s instructions grow. A
+  replacement gets a compact record of earlier findings so it can pick up
   where the previous reviewer left off.
 
 The footer and `/auditor` show estimated review spend and its share of

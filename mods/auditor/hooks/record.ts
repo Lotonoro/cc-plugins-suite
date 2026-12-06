@@ -71,8 +71,8 @@ export const isUserKind = (kind: string): boolean => kind === 'composer' || kind
 // A prompt's entry: the user's own is labelled `USER:`, any other names its kind, since the reviewer attributes only a `USER:` line to the user.
 export const promptEntry = (kind: string, text: string): string => (isUserKind(kind) ? `USER: ${text}` : `PROMPT (${kind}): ${text}`)
 
-// The engine hands a tool result over whole only up to 50,000 characters (above it, it saves the result to a file in the user's configuration directory), so a page is at most this many UTF-8 bytes, within that limit whether the engine counts characters or bytes.
-export const PAGE_BYTES = 50_000
+// The most UTF-8 bytes a page holds, header included. The record's text runs 1.95 bytes per token or more, so a page is at most about 8,200 tokens: a fifth of the roughly 39,000 a fresh reviewer has before it compacts (at 66,095 tokens at the lowest, from a start of about 27,000), so a page never fills that room alone and a re-read after a compaction refills little of it. The engine hands a tool result over whole up to 50,000 characters (above it, it saves the result to a file in the user's configuration directory): a limit, not a target.
+export const PAGE_BYTES = 16_000
 
 const encoder = new TextEncoder()
 const bytesOf = (text: string): number => encoder.encode(text).length
