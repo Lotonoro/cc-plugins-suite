@@ -255,7 +255,7 @@ describe('the page size', () => {
   })
 
   test('no page of a list of entries of every size, some over a page alone, exceeds 16,000 bytes, and the walk ends at the last entry', () => {
-    // Entry n holds (n - 1) * 997 % 12,000 two-byte characters: from none to 23,998 bytes.
+    // Entry n holds (n - 1) * 997 % 12,000 two-byte characters: from none to 23,928 bytes.
     const blocks = Array.from({ length: 60 }, (_, i) => entryBlock(i + 1, 'é'.repeat((i * 997) % 12_000)))
     expect(blocks.some(block => bytes(block) > 16_000)).toBe(true)
     const pages: number[] = []
