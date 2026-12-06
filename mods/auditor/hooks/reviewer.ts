@@ -300,6 +300,27 @@ export const compactionModel = (c: Conversation, agentId: string, ids: ModelIds)
   return c.reviewer?.id === agentId && c.reviewer.choice !== undefined ? idOf(c.reviewer.choice, ids) : undefined
 }
 
+// What a compaction of the reviewer's own conversation keeps: the facts its judgement rests on, not the reviews that found nothing. Neither its notes nor its disputes: the memory every brief carries is their one record.
+const REVIEWER_COMPACTION = 'You are the auditor reviewer. Keep: every instruction, rule and preference of the user you have found, with where it was given. Drop: the details of reviews that found nothing to note.'
+
+// What a compaction keeps of the review in progress, which the summary alone carries on: the findings so far, with their evidence.
+const CARRY_FINDINGS = 'Carry the findings you have so far in this review, with their evidence, in the summary.'
+
+// The lists the entries tool serves, in the order a compaction names where the reviewer stopped reading each.
+const LISTS = ['record', 'live'] as const
+
+// The instructions a compaction of reviewer `agentId`'s conversation is given: what the reviewer keeps and, where it is the stored reviewer and its review is open, that review's number, the line that carries its findings, and the `from` of the next page of each list the entries tool has served it (`place`), so that the summary names the page to resume each list at. A reviewer let go has no review of its own, and with no reviewer stored none has: they are told only what a reviewer keeps.
+export const compactionInstructions = (c: Conversation, agentId: string): string => {
+  const review = standingOf(c, agentId) === 'current' ? c.review : undefined
+  if (review === undefined) return REVIEWER_COMPACTION
+  const stopped = LISTS.flatMap(which => {
+    const next = review.place?.[which]
+    return next === undefined ? [] : [`${which} from=${next}`]
+  })
+  const where = stopped.length === 0 ? '' : ` Say in the summary where you stopped reading each list of the entries tool, as the \`from\` of its next page: ${stopped.join(', ')}.`
+  return `${REVIEWER_COMPACTION}\n\nReview ${review.number} is open. ${CARRY_FINDINGS}${where}`
+}
+
 // The reviewer markers a /clear keeps: they mark traffic, not a review, and the models its reviewers ran on, which a late compaction is priced at.
 export const markers = (c: Conversation): Pick<Conversation, 'reviewerIds' | 'reviewerNames' | 'reviewerModels'> => ({ reviewerIds: c.reviewerIds, reviewerNames: c.reviewerNames, reviewerModels: c.reviewerModels })
 

@@ -30,7 +30,12 @@ export type OpenReview = {
   briefedId?: string
   // The reviewer turn ends that arrived while the review was open, after its dispatch, and closed nothing. Absent means none, as in a state stored before the field existed.
   unmatched?: Unmatched
+  // Where the reviewer's reading of this review stopped, which a compaction of the reviewer names in its instructions so that its summary keeps it. Absent means no page of either list has been served, as in a state stored before the field existed. It lives as long as the review does.
+  place?: Place
 }
+
+// The `from` of the page after the last one the entries tool served the review, by list: `record`, the record as it stood at the dispatch, and `live`, the entries recorded since. A list the tool has served no page of is absent. It is the last page served that counts, not the furthest: a page read again moves it back.
+export type Place = { record?: number; live?: number }
 
 // A reviewer turn end that closed nothing, as the review that was open keeps it: the agent that ended the turn, and the clock's time it arrived.
 export type UnmatchedEnd = { agentId: string; at: number }

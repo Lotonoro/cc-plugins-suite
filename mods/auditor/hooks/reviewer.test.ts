@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
-import type { Conversation } from '../types/index'
-import { adopt, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, keeps, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
+import type { Conversation, OpenReview } from '../types/index'
+import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, keeps, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
 import type { Identity } from './reviewer'
 
 const ID: Identity = { plugin: 'auditor', name: 'auditor-reviewer', description: 'auditor review' }
@@ -569,6 +569,44 @@ describe('the model a compaction is priced at', () => {
     expect(compactionModel(conversation({ reviewer: { id: 'ag1', model: '', choice: 'haiku' } }), 'ag1', {})).toBeUndefined()
     expect(compactionModel(conversation({ reviewer: { id: 'ag1', model: '' } }), 'ag1', {})).toBeUndefined()
     expect(compactionModel(conversation({ reviewerIds: ['ag0'] }), 'ag0', { haiku: 'claude-haiku-5-5' })).toBeUndefined()
+  })
+})
+
+describe('the instructions a compaction of a reviewer is given', () => {
+  const KEEPS = 'You are the auditor reviewer. Keep: every instruction, rule and preference of the user you have found, with where it was given. Drop: the details of reviews that found nothing to note.'
+  const CARRY = 'Carry the findings you have so far in this review, with their evidence, in the summary.'
+  const stored = (over: Partial<Conversation> = {}): Conversation => conversation({ reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], ...over })
+  // Review 11 open, with `place` as the entries tool has recorded it on the review.
+  const reading = (place?: OpenReview['place']): Conversation => stored({ review: { number: 11, record: [], dispatchedAt: 1, nothingWakes: false, ...(place === undefined ? {} : { place }) } })
+
+  test('with no review open they are what the reviewer keeps, and nothing of any review', () => {
+    expect(compactionInstructions(stored({ review: undefined }), 'ag1')).toBe(KEEPS)
+  })
+
+  test('with a review open they add its number, the line that carries its findings, and the next page of each list the entries tool has served, the record first', () => {
+    expect(compactionInstructions(reading({ record: 143, live: 4 }), 'ag1')).toBe(
+      `${KEEPS}\n\nReview 11 is open. ${CARRY} Say in the summary where you stopped reading each list of the entries tool, as the \`from\` of its next page: record from=143, live from=4.`,
+    )
+  })
+
+  test('a list the tool has served no page of is left out', () => {
+    expect(compactionInstructions(reading({ record: 9 }), 'ag1')).toContain('as the `from` of its next page: record from=9.')
+    expect(compactionInstructions(reading({ live: 4 }), 'ag1')).toContain('as the `from` of its next page: live from=4.')
+  })
+
+  test('with neither list served the review is named and its findings carried, and no place is asked for', () => {
+    expect(compactionInstructions(reading(), 'ag1')).toBe(`${KEEPS}\n\nReview 11 is open. ${CARRY}`)
+    expect(compactionInstructions(reading({}), 'ag1')).toBe(`${KEEPS}\n\nReview 11 is open. ${CARRY}`)
+  })
+
+  test('only the stored reviewer has the review: the compaction of a reviewer let go is what the reviewer keeps', () => {
+    const replaced = { ...reading({ record: 143 }), reviewer: { id: 'ag2', model: 'm' }, reviewerIds: ['ag1', 'ag2'] }
+    expect(compactionInstructions(replaced, 'ag1')).toBe(KEEPS)
+    expect(compactionInstructions(replaced, 'ag2')).toContain('Review 11 is open.')
+  })
+
+  test('with no reviewer stored, no compaction has a review to name', () => {
+    expect(compactionInstructions({ ...reading({ record: 143 }), reviewer: undefined }, 'ag1')).toBe(KEEPS)
   })
 })
 

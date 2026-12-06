@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
-import { clip, EDITED_PATHS_CAP, editedLines, entryBlock, isUserKind, promptEntry, splitPages, toolLine, withEntry } from './record'
+import { clip, EDITED_PATHS_CAP, editedLines, entryBlock, isUserKind, pageFrom, pageOf, promptEntry, splitPages, toolLine, withEntry } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -185,6 +185,53 @@ describe('splitPages', () => {
     const [page, ...rest] = splitPages([block], header, 12)
     expect(rest).toEqual([])
     expect(page?.text).toBe(header(1, 1) + block)
+  })
+})
+
+describe('pageFrom', () => {
+  // 'é' is two bytes: a 20,000-character entry is 40,000 bytes, so each of these entries is a page of its own.
+  const big = (n: number) => entryBlock(n, 'é'.repeat(20000))
+  const small = (n: number) => entryBlock(n, `entry ${n}`)
+
+  test('entries that fit one page are one page, numbered from the first, and it names no next page', () => {
+    const blocks = [small(1), small(2), small(3)]
+    expect(pageFrom('List', blocks, 1)).toEqual({ first: 1, last: 3, text: `List: entries 1-3 of 3\n\n${blocks.join('')}` })
+  })
+
+  test('a page that starts at `from` is numbered as the whole list numbers it, and names the next page', () => {
+    const blocks = [big(1), big(2), big(3), big(4)]
+    expect(pageFrom('List', blocks, 2)).toEqual({ first: 2, last: 2, text: `List: entries 2-2 of 4\nnext page: from=3\n\n${blocks[1]}` })
+  })
+
+  test('a page that ends the list is numbered to its last entry, so the entry after it is one past the list', () => {
+    const blocks = [big(1), small(2), small(3)]
+    expect(pageFrom('List', blocks, 1)).toMatchObject({ first: 1, last: 3 })
+    expect(pageFrom('List', blocks, 2)).toMatchObject({ first: 2, last: 3 })
+  })
+
+  test('a walk that resumes at the entry after each page covers every entry once, in order', () => {
+    const blocks = [big(1), big(2), small(3), big(4), small(5), small(6)]
+    const walked: number[][] = []
+    for (let from = 1; from <= blocks.length; ) {
+      const page = pageFrom('List', blocks, from)
+      walked.push([page?.first ?? 0, page?.last ?? 0])
+      from = (page?.last ?? blocks.length) + 1
+    }
+    expect(walked).toEqual([[1, 1], [2, 3], [4, 6]])
+  })
+
+  test('a `from` past the last entry, or a list with no entries, has no page', () => {
+    expect(pageFrom('List', [small(1)], 2)).toBeUndefined()
+    expect(pageFrom('List', [], 1)).toBeUndefined()
+  })
+})
+
+describe('pageOf', () => {
+  test('is the text of the page `pageFrom` finds, and empty where it finds none', () => {
+    const blocks = [entryBlock(1, 'a'), entryBlock(2, 'b')]
+    expect(pageOf('List', blocks, 2)).toBe(pageFrom('List', blocks, 2)?.text)
+    expect(pageOf('List', blocks, 2)).toBe('List: entries 2-2 of 2\n\n[2] b\n\n')
+    expect(pageOf('List', blocks, 3)).toBe('')
   })
 })
 
