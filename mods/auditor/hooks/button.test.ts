@@ -1,11 +1,16 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { answerOf, buttonOf, labelOf, modelAnswerOf, modelFiguresOf, rowsOf } from './button'
+import { answerOf, buttonOf, footerWordsOf, labelOf, modelAnswerOf, modelFiguresOf, rowsOf } from './button'
 import type { Figures } from './button'
 import { choicesOf } from './models'
 
 // 14:32 in the host's local time, built from local parts so the tests hold in any time zone.
 const AT = new Date(2026, 10, 9, 14, 32).getTime()
-const figures = (over: Partial<Figures> = {}): Figures => ({ state: 'on', spent: 12.4, unpriced: [], total: 410.27, model: 'Haiku 5.5', reviews: 14, notes: 3, last: { at: AT, note: false }, cause: undefined, fault: undefined, held: 0, ...over })
+// 18:00 the same day: the clock's reading the figures are judged at, so a time of day before it is today's.
+const NOW = new Date(2026, 10, 9, 18, 0).getTime()
+const MIN = 60_000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+const figures = (over: Partial<Figures> = {}): Figures => ({ state: 'on', spent: 12.4, unpriced: [], total: 410.27, model: 'Haiku 5.5', reviews: 14, notes: 3, last: { at: AT, note: false }, cause: undefined, fault: undefined, held: 0, now: NOW, since: undefined, verdict: undefined, ...over })
 
 describe('labelOf', () => {
   test('on, nothing spent yet, reads auditor on', () => {
@@ -62,6 +67,53 @@ describe('labelOf', () => {
       expect(labelOf(figures({ state, model: 'Opus 4.6' }))).toBe(labelOf(figures({ state, model: 'sonnet' })))
       expect(labelOf(figures({ state, model: 'Opus 4.6' }))).not.toContain('Opus')
     }
+  })
+})
+
+describe('labelOf with an age', () => {
+  const failingFor = (ms: number, over: Partial<Figures> = {}): string => labelOf(figures({ state: 'failing', cause: 'engine error', since: NOW - ms, ...over }))
+
+  test('failing reads the age since the run\'s first failure in the largest whole unit it fills: minutes, hours, days', () => {
+    expect(failingFor(MIN)).toBe('auditor failing 1m ($12, 3%)')
+    expect(failingFor(12 * MIN + 59_999)).toBe('auditor failing 12m ($12, 3%)')
+    expect(failingFor(59 * MIN + 59_999)).toBe('auditor failing 59m ($12, 3%)')
+    expect(failingFor(HOUR)).toBe('auditor failing 1h ($12, 3%)')
+    expect(failingFor(3 * HOUR + 59 * MIN)).toBe('auditor failing 3h ($12, 3%)')
+    expect(failingFor(DAY - 1)).toBe('auditor failing 23h ($12, 3%)')
+    expect(failingFor(DAY)).toBe('auditor failing 1d ($12, 3%)')
+    expect(failingFor(2 * DAY + 3 * HOUR)).toBe('auditor failing 2d ($12, 3%)')
+    expect(failingFor(400 * DAY)).toBe('auditor failing 400d ($12, 3%)')
+  })
+
+  test('a failure under a minute old reads no age', () => {
+    expect(failingFor(0)).toBe('auditor failing ($12, 3%)')
+    expect(failingFor(MIN - 1)).toBe('auditor failing ($12, 3%)')
+  })
+
+  test('held reads the age since the latest dispatch the same way, and the dollars follow as they do for the other states', () => {
+    const held = (ms: number, over: Partial<Figures> = {}): string => labelOf(figures({ state: 'held', since: NOW - ms, ...over }))
+    expect(held(40 * MIN)).toBe('auditor held 40m ($12, 3%)')
+    expect(held(30 * MIN, { total: undefined })).toBe('auditor held 30m ($12)')
+    expect(held(3 * HOUR, { spent: 0.75, unpriced: ['haiku'] })).toBe('auditor held 3h ($0.75, partial)')
+    expect(held(2 * DAY, { spent: 0 })).toBe('auditor held 2d')
+    expect(held(0)).toBe('auditor held ($12, 3%)')
+  })
+
+  test('failing and held read the age in front of the dollars of a partial figure, and of an unknown cost', () => {
+    expect(failingFor(5 * HOUR, { spent: 0.75, unpriced: ['haiku'] })).toBe('auditor failing 5h ($0.75, partial)')
+    expect(failingFor(5 * HOUR, { spent: 0, unpriced: ['haiku'] })).toBe('auditor failing 5h')
+  })
+
+  test('no age shows where the clock was not read, where no time is held for the state, or where the time is after the clock\'s', () => {
+    expect(failingFor(5 * HOUR, { now: undefined })).toBe('auditor failing ($12, 3%)')
+    expect(labelOf(figures({ state: 'failing', cause: 'engine error', since: undefined }))).toBe('auditor failing ($12, 3%)')
+    expect(labelOf(figures({ state: 'held', since: undefined }))).toBe('auditor held ($12, 3%)')
+    expect(failingFor(-5 * HOUR)).toBe('auditor failing ($12, 3%)')
+  })
+
+  test('on and off read no age, whatever time they hold', () => {
+    expect(labelOf(figures({ state: 'on', since: NOW - 5 * HOUR }))).toBe('auditor on ($12, 3%)')
+    expect(labelOf(figures({ state: 'off', since: NOW - 5 * HOUR }))).toBe('auditor off')
   })
 })
 
@@ -194,6 +246,27 @@ describe('rowsOf', () => {
     test('failing shows the same reviews row as on', () => {
       expect(reviews({ state: 'failing', cause: 'engine error' })).toBe(reviews({}))
     })
+
+    test('a last review on another day shows its date before the time, and one today shows the time alone', () => {
+      expect(reviews({ now: new Date(2026, 11, 5, 9, 0).getTime(), last: { at: new Date(2026, 11, 2, 8, 29).getTime(), note: false } })).toBe('14 reviews · 3 notes · last at Dec 2 08:29, quiet')
+      expect(reviews({ now: new Date(2026, 11, 5, 9, 0).getTime(), last: { at: new Date(2026, 11, 5, 8, 29).getTime(), note: true } })).toBe('14 reviews · 3 notes · last at 08:29, note sent')
+    })
+
+    test('the date is the day of the month with no padding, after the month\'s three letters', () => {
+      const now = new Date(2027, 0, 20, 9, 0).getTime()
+      expect(reviews({ now, last: { at: new Date(2027, 0, 3, 7, 5).getTime(), note: false } })).toContain('last at Jan 3 07:05, quiet')
+      expect(reviews({ now, last: { at: new Date(2026, 11, 31, 23, 59).getTime(), note: false } })).toContain('last at Dec 31 23:59, quiet')
+    })
+
+    test('today begins at local midnight: a review one minute before it is of another day, and one at it is today\'s', () => {
+      const now = new Date(2026, 10, 9, 0, 30).getTime()
+      expect(reviews({ now, last: { at: new Date(2026, 10, 8, 23, 59).getTime(), note: false } })).toContain('last at Nov 8 23:59, quiet')
+      expect(reviews({ now, last: { at: new Date(2026, 10, 9, 0, 0).getTime(), note: false } })).toContain('last at 00:00, quiet')
+    })
+
+    test('a clock that was not read leaves it unknown whether the day is today, so the date shows', () => {
+      expect(reviews({ now: undefined })).toBe('14 reviews · 3 notes · last at Nov 9 14:32, quiet')
+    })
   })
 
   describe('the state row, after the press row', () => {
@@ -260,17 +333,158 @@ describe('rowsOf', () => {
     test('off shows no state row even with a cause or notes left over, and holds cost, model and press', () => {
       expect(rowsOf(figures({ state: 'off', cause: 'unknown', held: 2 })).map(r => r.key)).toEqual(['cost', 'model', 'press'])
     })
+
+    describe('the clauses that follow the existing ones', () => {
+      const FIRST_FAILURE = new Date(2026, 10, 9, 9, 0).getTime()
+      const DISPATCHED = new Date(2026, 10, 9, 17, 20).getTime()
+      const failing = (over: Partial<Figures>): string | undefined => lastRow({ state: 'failing', cause: 'engine error', since: FIRST_FAILURE, ...over })?.text
+      const held = (over: Partial<Figures>): string | undefined => lastRow({ state: 'held', since: DISPATCHED, ...over })?.text
+      const ENGINE = 'failing: the review stopped on an engine error, no code'
+
+      test('a failing row names the time of the run\'s first failure after its cause', () => {
+        expect(failing({})).toBe(`${ENGINE} · since 09:00`)
+        expect(failing({ verdict: { kind: 'dispatch' } })).toBe(`${ENGINE} · since 09:00`)
+        expect(failing({ verdict: { kind: 'review open', number: 5 } })).toBe(`${ENGINE} · since 09:00`)
+      })
+
+      test('during a backoff it names the time of the next try, and while stuck it says it waits for the user\'s prompt', () => {
+        expect(failing({ verdict: { kind: 'backoff', next: NOW + 10 * MIN } })).toBe(`${ENGINE} · since 09:00 · next try 18:10`)
+        expect(failing({ verdict: { kind: 'stuck' } })).toBe(`${ENGINE} · since 09:00 · waits for your prompt`)
+      })
+
+      test('held notes and the interrupt mark make the gate wait for the user\'s prompt, whatever the failure\'s own wait is', () => {
+        expect(failing({ verdict: { kind: 'held notes', count: 2 } })).toBe(`${ENGINE} · since 09:00 · waits for your prompt`)
+        expect(failing({ verdict: { kind: 'interrupt mark' } })).toBe(`${ENGINE} · since 09:00 · waits for your prompt`)
+      })
+
+      test('the held notes\' clause comes before the new ones, as it did, and the existing clauses keep their words and their order', () => {
+        expect(failing({ held: 2, verdict: { kind: 'held notes', count: 2 } })).toBe(`${ENGINE} · 2 notes held · since 09:00 · waits for your prompt`)
+        expect(failing({ held: 1, verdict: { kind: 'backoff', next: NOW + 10 * MIN } })).toBe(`${ENGINE} · 1 note held · since 09:00 · next try 18:10`)
+        expect(failing({ held: 1, cause: 'no start' })).toBe('failing: the reviewer did not start in 10 minutes · 1 note held · since 09:00')
+      })
+
+      test('a failure stored with no time of its first failure names none, and keeps the rest', () => {
+        expect(failing({ since: undefined })).toBe(ENGINE)
+        expect(failing({ since: undefined, verdict: { kind: 'backoff', next: NOW + 10 * MIN } })).toBe(`${ENGINE} · next try 18:10`)
+      })
+
+      test('every time shown has its date when it is not today, and not otherwise', () => {
+        const old = new Date(2026, 10, 7, 9, 30).getTime()
+        const tomorrow = new Date(2026, 10, 10, 2, 0).getTime()
+        expect(failing({ since: old, verdict: { kind: 'backoff', next: tomorrow } })).toBe(`${ENGINE} · since Nov 7 09:30 · next try Nov 10 02:00`)
+        expect(held({ since: old, verdict: { kind: 'interrupt mark' } })).toBe('held after your Esc · since Nov 7 09:30 · waits for your prompt')
+        expect(held({ since: old, verdict: { kind: 'review open', number: 4 } })).toBe('held: review 4 open since Nov 7 09:30')
+      })
+
+      test('with the clock unread, whether a time is today\'s is unknown, so its date shows, and no wait is named', () => {
+        expect(failing({ now: undefined, since: DISPATCHED })).toBe(`${ENGINE} · since Nov 9 17:20`)
+        expect(failing({ now: undefined, verdict: undefined })).toBe(`${ENGINE} · since Nov 9 09:00`)
+      })
+
+      test('held by notes keeps today\'s words, with the time of the dispatch after them', () => {
+        expect(held({ held: 1, verdict: { kind: 'held notes', count: 1 } })).toBe('1 note held for your next prompt · since 17:20')
+        expect(held({ held: 3, verdict: { kind: 'held notes', count: 3 } })).toBe('3 notes held for your next prompt · since 17:20')
+      })
+
+      test('held by the interrupt mark says it is held after the user\'s Esc, and waits for the prompt', () => {
+        expect(held({ verdict: { kind: 'interrupt mark' } })).toBe('held after your Esc · since 17:20 · waits for your prompt')
+      })
+
+      test('held by the interrupt mark with notes held keeps today\'s words for the notes, which already say what they wait for', () => {
+        expect(held({ held: 2, verdict: { kind: 'interrupt mark' } })).toBe('held after your Esc · 2 notes held for your next prompt · since 17:20')
+      })
+
+      test('held by a review open past its bound names the review and the time it has been open since, once', () => {
+        expect(held({ verdict: { kind: 'review open', number: 4 } })).toBe('held: review 4 open since 17:20')
+        expect(held({ held: 1, verdict: { kind: 'review open', number: 4 } })).toBe('held: review 4 open since 17:20 · 1 note held for your next prompt')
+      })
+
+      test('the state on keeps today\'s row as it was, whatever time and verdict it holds: the notes\' words alone, and none for an Esc', () => {
+        expect(lastRow({ state: 'on', held: 1, since: DISPATCHED, verdict: { kind: 'held notes', count: 1 } })).toEqual({ key: 'state', text: '1 note held for your next prompt' })
+        expect(state({ state: 'on', since: DISPATCHED, verdict: { kind: 'interrupt mark' } }).map(r => r.key)).toEqual(['cost', 'model', 'reviews', 'press'])
+        expect(state({ state: 'on', since: DISPATCHED, verdict: { kind: 'review open', number: 4 } }).map(r => r.key)).toEqual(['cost', 'model', 'reviews', 'press'])
+      })
+
+      test('off shows none of it', () => {
+        expect(state({ state: 'off', since: DISPATCHED, held: 2, verdict: { kind: 'off' } }).map(r => r.key)).toEqual(['cost', 'model', 'press'])
+      })
+
+      test('the rows stay within five, the state row the last, with every clause', () => {
+        const rows = rowsOf(figures({ state: 'failing', cause: 'engine error', held: 2, since: FIRST_FAILURE, verdict: { kind: 'held notes', count: 2 } }))
+        expect(rows.map(r => r.key)).toEqual(['cost', 'model', 'reviews', 'press', 'state'])
+        expect(rows.at(-1)?.text).toBe(`${ENGINE} · 2 notes held · since 09:00 · waits for your prompt`)
+        expect(rowsOf(figures({ state: 'held', held: 2, since: DISPATCHED, verdict: { kind: 'interrupt mark' } })).map(r => r.key)).toEqual(['cost', 'model', 'reviews', 'press', 'state'])
+      })
+
+      test('no row reads the words of the cause no review sets now, in any state', () => {
+        for (const cause of ['refused', 'context overflow', 'usage limit', 'stuck', 'engine error', 'empty answer', 'not dispatched', 'no start', 'no finish', 'unknown'] as const) {
+          expect(failing({ cause, verdict: { kind: 'stuck' } })).not.toContain('ended a turn without an answer')
+        }
+        expect(held({ verdict: { kind: 'interrupt mark' } })).not.toContain('ended a turn without an answer')
+      })
+    })
   })
 })
 
 describe('answerOf', () => {
   test('the answer is the label, then each popup row, one to a line', () => {
     expect(answerOf(figures())).toBe('auditor on ($12, 3%)\nauditor $12.40 since on · session $410.27 · 3% · API list prices\nreviewer model: Haiku 5.5\n14 reviews · 3 notes · last at 14:32, quiet\nclick to switch off')
-    expect(answerOf(figures({ state: 'off' }))).toBe('auditor off\noff: no reviews, no figures until switched on\nreviewer model: Haiku 5.5\nclick to switch on')
+    expect(answerOf(figures({ state: 'off' }))).toBe('auditor off\noff: no reviews, no figures until switched on\nreviewer model: Haiku 5.5\nclick to switch on\nlifted by: /auditor on')
   })
 
-  test('a failing answer ends with the state row', () => {
+  test('a failing answer ends with the state row, where the gate waits for nothing', () => {
     expect(answerOf(figures({ state: 'failing', cause: 'not dispatched', held: 1 })).split('\n').at(-1)).toBe('failing: a review could not be handed to a reviewer · 1 note held')
+  })
+
+  describe('the line that says what lifts the state', () => {
+    const lines = (over: Partial<Figures>): string[] => answerOf(figures(over)).split('\n')
+    const FIRST_FAILURE = new Date(2026, 10, 9, 9, 0).getTime()
+
+    test('a backoff names the time of the next try, with its date when it is not today', () => {
+      const failing = { state: 'failing', cause: 'engine error', since: FIRST_FAILURE } as const
+      expect(lines({ ...failing, verdict: { kind: 'backoff', next: NOW + 10 * MIN } }).slice(-2)).toEqual(['failing: the review stopped on an engine error, no code · since 09:00 · next try 18:10', 'lifted by: the next try, at 18:10'])
+      expect(lines({ ...failing, verdict: { kind: 'backoff', next: new Date(2026, 10, 10, 2, 0).getTime() } }).at(-1)).toBe('lifted by: the next try, at Nov 10 02:00')
+    })
+
+    test('a failure that will not clear, held notes and the interrupt mark are lifted by the user\'s next prompt, held or not yet held', () => {
+      expect(lines({ state: 'failing', cause: 'stuck', verdict: { kind: 'stuck' } }).at(-1)).toBe('lifted by: your next prompt')
+      expect(lines({ state: 'held', since: NOW - 40 * MIN, held: 1, verdict: { kind: 'held notes', count: 1 } }).at(-1)).toBe('lifted by: your next prompt')
+      expect(lines({ state: 'held', since: NOW - 40 * MIN, verdict: { kind: 'interrupt mark' } }).at(-1)).toBe('lifted by: your next prompt')
+      expect(lines({ state: 'on', verdict: { kind: 'interrupt mark' } }).at(-1)).toBe('lifted by: your next prompt')
+      expect(lines({ state: 'on', held: 1, verdict: { kind: 'held notes', count: 1 } }).slice(-2)).toEqual(['1 note held for your next prompt', 'lifted by: your next prompt'])
+    })
+
+    test('off is lifted by switching on, which is the one line off adds', () => {
+      expect(lines({ state: 'off', verdict: { kind: 'off' } }).at(-1)).toBe('lifted by: /auditor on')
+      expect(lines({ state: 'off' }).slice(0, -1)).toEqual(['auditor off', 'off: no reviews, no figures until switched on', 'reviewer model: Haiku 5.5', 'click to switch on'])
+    })
+
+    test('a state nothing waits on has no such line: the answer ends with its last row', () => {
+      expect(lines({}).at(-1)).toBe('click to switch off')
+      expect(lines({ verdict: { kind: 'dispatch' } }).at(-1)).toBe('click to switch off')
+      expect(lines({ verdict: { kind: 'review open', number: 3 } }).at(-1)).toBe('click to switch off')
+      expect(lines({ state: 'held', since: NOW - 40 * MIN, verdict: { kind: 'review open', number: 3 } }).at(-1)).toBe('held: review 3 open since 17:20')
+      expect(lines({ state: 'failing', cause: 'engine error', since: NOW - HOUR, verdict: { kind: 'dispatch' } }).at(-1)).toBe('failing: the review stopped on an engine error, no code · since 17:00')
+    })
+
+    test('with the clock unread there is no wait to name, so no line', () => {
+      expect(lines({ state: 'failing', cause: 'engine error', now: undefined, verdict: undefined }).at(-1)).toBe('failing: the review stopped on an engine error, no code')
+    })
+  })
+
+  describe('footerWordsOf', () => {
+    test('is the label and the popup rows, one to a line, and the answer is those with the lifting line after them', () => {
+      const f = figures({ state: 'failing', cause: 'engine error', since: NOW - 3 * HOUR, verdict: { kind: 'stuck' } })
+      expect(footerWordsOf(f)).toBe([labelOf(f), ...rowsOf(f).map(row => row.text)].join('\n'))
+      expect(answerOf(f)).toBe(`${footerWordsOf(f)}\nlifted by: your next prompt`)
+    })
+
+    test('changes with the age and with each row, and is the same for the same figures', () => {
+      const f = figures({ state: 'held', since: NOW - 40 * MIN, verdict: { kind: 'interrupt mark' } })
+      expect(footerWordsOf(f)).toBe(footerWordsOf({ ...f }))
+      expect(footerWordsOf({ ...f, now: NOW + 10_000 })).toBe(footerWordsOf(f))
+      expect(footerWordsOf({ ...f, now: NOW + MIN })).not.toBe(footerWordsOf(f))
+    })
   })
 
   test('a partial figure reads the same words in the answer: the label with partial, then the cost row naming every unpriced model', () => {
@@ -311,6 +525,14 @@ describe('buttonOf', () => {
     const [button, popup] = drawn(figures({ spent: 0.75, unpriced: ['A', 'B'] })).props.children
     expect(button.props.label).toBe('auditor on ($0.75, partial)')
     expect(popup.props.children[0].props.children[0]).toMatchObject({ type: 'Text', props: { dimColor: true, children: ['auditor $0.75 since on · API list prices · partial: no price for A, B'] } })
+  })
+
+  test('the button carries the age in its label and the popup the state row\'s new clauses', () => {
+    const [button, popup] = drawn(figures({ state: 'held', since: NOW - 40 * MIN, held: 1, verdict: { kind: 'held notes', count: 1 } })).props.children
+    expect(button.props.label).toBe('auditor held 40m ($12, 3%)')
+    const rows: Node[] = popup.props.children
+    expect(rows.map(row => row.props['key'])).toEqual(['cost', 'model', 'reviews', 'press', 'state'])
+    expect(rows.at(-1)?.props.children[0]).toMatchObject({ type: 'Text', props: { dimColor: true, wrap: 'truncate-end', children: ['1 note held for your next prompt · since 17:20'] } })
   })
 
   test('a press runs the handler given', () => {

@@ -188,6 +188,10 @@ const engine = (on: any, opts: Opts = {}) => {
     files, clock: 1000,
     // Each timer the plugin set with $.clock.after, in order: the wait asked and the call that makes it fire. None fires unless a test fires it.
     timers: [] as { ms: number; fire: () => void }[],
+    // Each period of a $.clock.every the plugin set, in the order the engine asked them: the wait asked and the call that ends it, which runs the plugin's callback; the engine asks the next period once a callback has run. None ends unless a test ends it (`minutePasses`).
+    ticks: [] as { ms: number; fire: () => void }[],
+    // The event of each $.ui.invalidate call the plugin made, in order.
+    invalidations: [] as string[],
     flights: [] as string[][], clockHold: undefined as { until: Promise<void>; reached: () => void } | undefined, clockCalls: 0, stripBriefs: false,
     session: 's1',
     listCalls: 0, conversations: [] as any[],
@@ -517,6 +521,18 @@ const engine = (on: any, opts: Opts = {}) => {
     await fired.until
     return { value: undefined }
   })
+  // A repeating timer: each period is one dispatch, which ends when a test ends it, and the engine asks the next once the plugin's callback has run.
+  on('clock.every', async (_$: any, e: any) => {
+    const fired = gate()
+    seen.ticks.push({ ms: e.ms, fire: fired.open })
+    await fired.until
+    return { value: undefined }
+  })
+  // Each redraw the plugin asks for is recorded; the kit answers it beneath, and a mounted drawing follows it.
+  on('ui.invalidate', (_$: any, e: any, next: any) => {
+    seen.invalidations.push(e.event)
+    return next(e)
+  })
   // The ledger: the figures the status line totals, with the context and rate-limit fields the call always carries.
   on('session.usage', () => {
     seen.ledgerReads++
@@ -736,8 +752,8 @@ const otherMods = (on: any, text = 'drawn by Claude Code') => on('ui.render', ()
 const coreDraws = (on: any) => on('ui.render', () => ({ type: 'engine', ref: 0 }))
 // Whether the footer draws the dim separator before the button: a Text of exactly ` · `, which the popup's rows (they hold that sign inside longer words) do not make.
 const separated = async (ui: any): Promise<boolean> => JSON.stringify(await ui.drawn()).includes('"children":[" · "]')
-// The button as drawn: its label says whether the reviewer is on, off or failing.
-const buttonReads = async (ui: any, state: 'on' | 'off' | 'failing') => {
+// The button as drawn: its label says whether the reviewer is on, off, failing or held, and for how long where it says so (`failing 2d`).
+const buttonReads = async (ui: any, state: 'on' | 'off' | 'failing' | 'held' | `failing ${string}` | `held ${string}`) => {
   expect(await ui.find({ key: 'auditor-toggle' })).toMatchObject({ props: { plain: true, label: `auditor ${state}` } })
 }
 // The button as drawn while some model is unpriced and some spend is priced: its label reads the dollars, marked partial in the share's place.
@@ -748,6 +764,13 @@ const buttonReadsPartial = async (ui: any, state: 'on' | 'failing', dollars: str
 const popupTexts = async (ui: any): Promise<string[]> => {
   const drawn = JSON.stringify(await ui.drawn())
   return [...drawn.matchAll(/"key":"(cost|model|reviews|press|state)"[^]*?"children":\["([^"]+)"\]/g)].map(m => m[2] ?? '')
+}
+// A failing row as the cause tests read it: its cause words, and the notes held where it names them, cut before the clause that says since when and what the gate waits for, which the silence tests pin.
+const causeWords = (row: string | undefined): string | undefined => row?.split(' · since ')[0]
+// The host's local time of day of a clock time, as the rows word it (HH:MM), so a test that reads the clock the engine starts at holds in any time zone.
+const timeOfDay = (at: number | undefined): string => {
+  const d = new Date(at ?? Number.NaN)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 
@@ -9271,27 +9294,27 @@ describe('the auditor\'s cost', () => {
     test('on and off answer the new state the same way', ON, async ($, on) => {
       engine(on)
       otherMods(on)
-      expect(await run($, 'off')).toBe('auditor off\noff: no reviews, no figures until switched on\nreviewer model: haiku\nclick to switch on')
+      expect(await run($, 'off')).toBe('auditor off\noff: no reviews, no figures until switched on\nreviewer model: haiku\nclick to switch on\nlifted by: /auditor on')
       expect(await run($, 'on')).toBe('auditor on\nauditor $0.00 since on · API list prices\nreviewer model: haiku\nno reviews yet\nclick to switch off')
     })
 
     test('failing and an unknown cost read as the footer does, and the model row names the next model beside the cost row\'s own', ON, async ($, on) => {
-      engine(on)
+      const seen = engine(on)
       otherMods(on)
       await workerTurn($)
       await request($, billed({ model: 'haiku' }))
       await turnFailed($, 'ag1')
-      expect(await run($)).toBe('auditor failing\ncost unknown: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the review stopped on an engine error, no code')
+      expect(await run($)).toBe(`auditor failing\ncost unknown: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the review stopped on an engine error, no code · since ${timeOfDay(seen.conversation.failingSince)}`)
     })
 
     test('failing and a partial figure read as the footer does: the label marked partial, then the cost row naming the model left out', ON, async ($, on) => {
-      engine(on)
+      const seen = engine(on)
       otherMods(on)
       await workerTurn($)
       await request($, worth(1))
       await request($, billed({ model: 'haiku' }))
       await turnFailed($, 'ag1')
-      expect(await run($)).toBe('auditor failing ($1.00, partial)\nauditor $1.00 since on · API list prices · partial: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the review stopped on an engine error, no code')
+      expect(await run($)).toBe(`auditor failing ($1.00, partial)\nauditor $1.00 since on · API list prices · partial: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the review stopped on an engine error, no code · since ${timeOfDay(seen.conversation.failingSince)}`)
       await buttonReadsPartial(await mountMode($), 'failing', '$1.00')
     })
 
@@ -9384,7 +9407,7 @@ describe('the review facts', () => {
       await workerTurn($)
       await turnEnded($, 'ag1', BODY)
       await run($, 'off')
-      expect(await rowsOf($)).toEqual(['off: no reviews, no figures until switched on', 'reviewer model: haiku', 'click to switch on'])
+      expect(await rowsOf($)).toEqual(['off: no reviews, no figures until switched on', 'reviewer model: haiku', 'click to switch on', 'lifted by: /auditor on'])
       expect(await popupRows($)).toEqual(['off: no reviews, no figures until switched on', 'reviewer model: haiku', 'click to switch on'])
     })
   })
@@ -9426,7 +9449,7 @@ describe('the review facts', () => {
   })
 
   describe('the failure cause', () => {
-    const stateRow = async ($: any): Promise<string | undefined> => (await rowsOf($)).find(r => r.startsWith('failing'))
+    const stateRow = async ($: any): Promise<string | undefined> => causeWords((await rowsOf($)).find(r => r.startsWith('failing')))
 
     test('a turn end on an error that leaves nothing to read fails with the engine-error cause, no code', ON, async ($, on) => {
       const seen = engine(on)
@@ -9531,8 +9554,10 @@ describe('the review facts', () => {
 
   describe('the popup and /auditor agree', () => {
     test('failing with two notes held draws five rows in order, and /auditor answers the same five after its label', ON, async ($, on) => {
-      engine(on, { stateSeed: { failing: 'engine error', reviews: 2, notes: 2, last: { at: NOON, note: true }, pendingNotes: [{ number: 1, text: 'a' }, { number: 2, text: 'b' }] } })
+      const seen = engine(on, { stateSeed: { failing: 'engine error', reviews: 2, notes: 2, last: { at: NOON, note: true }, pendingNotes: [{ number: 1, text: 'a' }, { number: 2, text: 'b' }] } })
       otherMods(on)
+      // The last review is today's, so its row shows the time alone.
+      seen.clock = NOON + 1000
       const expected = [
         'auditor $0.00 since on · API list prices',
         'reviewer model: haiku',
@@ -9548,10 +9573,602 @@ describe('the review facts', () => {
       engine(on, { stateSeed: { failing: true, reviews: 1, notes: 0, last: { at: NOON, note: false } } })
       otherMods(on)
       for (const args of ['', 'off', 'on']) {
-        const answered = await rowsOf($, args)
+        // The answer's last line may say what lifts the state; the popup has no such row.
+        const answered = (await rowsOf($, args)).filter(row => !row.startsWith('lifted by'))
         expect(await popupRows($)).toEqual(answered)
         expect(answered.length).toBeLessThanOrEqual(5)
       }
+    })
+  })
+})
+
+// The silence the footer names: how long the gate has held entries and why, which the footer's label and the popup's state row say, and the minute tick that keeps those words true while nothing else happens.
+describe('the silence the footer names', () => {
+  const MINUTE = 60_000
+  const HOUR = 60 * MINUTE
+  const IDS = Array.from({ length: 80 }, (_, i) => `ag${i + 1}`)
+  const START = { cwd: '/', surface: null, isInteractive: true }
+  const STOPPED_MAIN = 'The main conversation was not messaged: the session was stopped and nobody has sent input since.'
+  const BODY = 'a.ts:4 swallows it.'
+  const QUIET = 'Nothing to note.'
+  const ENTRY = '[1] USER: fix the parser\n\n'
+  const run = async ($: any, args = ''): Promise<string> => (await $.command.run({ command: 'auditor', args })).text
+  // 09:30 on the 9th of November 2026 in the host's local time, built from local parts so the tests hold in any time zone: when the latest dispatch of the stored conversations below happened.
+  const MORNING = new Date(2026, 10, 9, 9, 30).getTime()
+  // A conversation stored as this build writes it, whose gate holds one note for the user's next prompt: its entry waits, its latest dispatch was at MORNING, and no turn end was counted since.
+  const NOTES_HELD = { record: { blocks: [ENTRY] }, dispatches: 1, notes: 1, pendingNotes: [{ number: 1, text: BODY }], lastDispatchAt: MORNING, heldTurnEnds: 0 }
+  // The same with its review open since MORNING, held by the one reviewer the state stores.
+  const REVIEWING = { record: { blocks: [] }, dispatches: 1, lastDispatchAt: MORNING, heldTurnEnds: 0, review: { number: 1, record: [ENTRY], dispatchedAt: MORNING, nothingWakes: false }, reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'] }
+  // A failure in its backoff: the run's first failure at MORNING, its second, which waits 10 minutes, 5 minutes later, so the next try is at 09:45.
+  const BACKING_OFF = { record: { blocks: [ENTRY] }, dispatches: 1, failing: 'engine error', failures: 2, failingSince: MORNING, failedAt: MORNING + 5 * MINUTE, turnStart: 'other' }
+  // A worker turn a peer's message starts, from its prompt to its end: its Stop and its turn end are the two points the gate is judged at.
+  const peerTurn = async ($: any): Promise<void> => {
+    await $.prompt.submit(HELPER)
+    await workerTurn($)
+    await mainTurnEnd($)
+  }
+  const labelOf = async (ui: any): Promise<string> => (await ui.find({ key: 'auditor-toggle' })).props.label
+  // The popup's state row, the fifth row, where it draws one.
+  const stateRowOf = async (ui: any): Promise<string | undefined> => {
+    const rows = await popupTexts(ui)
+    return rows.length === 5 ? rows[4] : undefined
+  }
+  // A conversation whose gate holds a note for the user's next prompt: review 1 is dispatched at the first Stop, its reviewer sends a note the stopped session refuses, which is held, and ends its turn, which leaves the record empty and the note held.
+  const withNoteHeld = async ($: any, on: any, opts: Opts = {}) => {
+    const seen = engine(on, { noteFailsAt: [1], refusal: STOPPED_MAIN, ...opts })
+    await workerTurn($)
+    await noteSent($, BODY)
+    await $.turn.complete(TURN_END('ag1', 'Sent.'))
+    return seen
+  }
+  // A minute passes: the clock moves on, every tick pending ends its wait and runs the plugin's callback, and the work that callback started settles.
+  const minutePasses = async (seen: ReturnType<typeof engine>, ms = MINUTE): Promise<void> => {
+    seen.clock += ms
+    for (const tick of seen.ticks.splice(0)) tick.fire()
+    await drained()
+    await drained()
+  }
+
+  describe('the count of turn ends the gate held entries at', () => {
+    test('three held worker turns, each with a Stop and a turn end, give a count of 3, and the next dispatch gives 0', ON, async ($, on) => {
+      const seen = await withNoteHeld($, on)
+      expect(seen.conversation).toMatchObject({ dispatches: 1, heldTurnEnds: 0, pendingNotes: [{ number: 1 }] })
+      const dispatchedAt = seen.conversation.lastDispatchAt
+      expect(typeof dispatchedAt).toBe('number')
+      for (let turn = 1; turn <= 3; turn++) {
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+        // The Stop is the turn's first pass at the gate, and counts none.
+        expect(seen.conversation.heldTurnEnds).toBe(turn - 1)
+        await mainTurnEnd($)
+        expect(seen.conversation.heldTurnEnds).toBe(turn)
+      }
+      expect(seen.conversation.lastDispatchAt).toBe(dispatchedAt)
+      await $.prompt.submit(COMPOSER('carry on'))
+      await workerTurn($)
+      expect(seen.conversation).toMatchObject({ dispatches: 2, heldTurnEnds: 0 })
+      expect(seen.conversation.lastDispatchAt).toBeGreaterThan(dispatchedAt)
+    })
+
+    test('a turn that recorded nothing leaves the count as it was, and a turn that recorded something counts', ON, async ($, on) => {
+      const seen = await withNoteHeld($, on)
+      expect(seen.conversation.record.blocks).toEqual([])
+      await mainTurnEnd($)
+      expect(seen.conversation.heldTurnEnds).toBe(0)
+      await peerTurn($)
+      expect(seen.conversation.heldTurnEnds).toBe(1)
+      // A turn a reviewer's task notification started records nothing, so its end leaves the count as it was.
+      await $.prompt.submit(NOTICE('Agent "auditor review" finished'))
+      await mainTurnEnd($)
+      expect(seen.conversation.heldTurnEnds).toBe(1)
+    })
+
+    test('an aborted turn is a turn end the gate held entries at, and counts', ON, async ($, on) => {
+      const seen = engine(on)
+      await workerTurn($)
+      await turnEnded($, 'ag1', QUIET)
+      await $.prompt.submit(COMPOSER('go on'))
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+      expect(seen.conversation).toMatchObject({ interrupted: true, heldTurnEnds: 1 })
+    })
+
+    test('no turn end counts while a review within its bound is open, however many there are, and the dispatch still stores its time', ON, async ($, on) => {
+      const seen = engine(on)
+      await workerTurn($)
+      expect(seen.conversation.review).toMatchObject({ number: 1 })
+      for (let turn = 0; turn < 4; turn++) await peerTurn($)
+      expect(seen.conversation).toMatchObject({ heldTurnEnds: 0, lastDispatchAt: seen.conversation.review.dispatchedAt })
+    })
+
+    test('the toggle resets the count and the time of the latest dispatch', ON, async ($, on) => {
+      const seen = await withNoteHeld($, on)
+      for (let turn = 0; turn < 3; turn++) await peerTurn($)
+      expect(seen.conversation.heldTurnEnds).toBe(3)
+      await run($, 'off')
+      expect(seen.conversation).toMatchObject({ off: true, heldTurnEnds: 0 })
+      expect(seen.conversation.lastDispatchAt).toBeUndefined()
+      await run($, 'on')
+      expect(seen.conversation).toMatchObject({ off: false, heldTurnEnds: 0 })
+      expect(seen.conversation.lastDispatchAt).toBeUndefined()
+    })
+
+    test('a /clear resets the count and the time of the latest dispatch', ON, async ($, on) => {
+      const seen = await withNoteHeld($, on)
+      for (let turn = 0; turn < 3; turn++) await peerTurn($)
+      expect(seen.conversation.heldTurnEnds).toBe(3)
+      await cleared($, seen)
+      expect(seen.conversation.heldTurnEnds).toBe(0)
+      expect(seen.conversation.lastDispatchAt).toBeUndefined()
+    })
+
+    test('a conversation stored before the count existed counts from zero, and stores the time of its first held turn end where it holds none', ON, async ($, on) => {
+      const { lastDispatchAt: _time, heldTurnEnds: _count, ...stored } = NOTES_HELD
+      const seen = engine(on, { stateSeed: stored })
+      await peerTurn($)
+      expect(seen.conversation.heldTurnEnds).toBe(1)
+      const first = seen.conversation.lastDispatchAt
+      expect(typeof first).toBe('number')
+      await peerTurn($)
+      expect(seen.conversation).toMatchObject({ heldTurnEnds: 2, lastDispatchAt: first })
+    })
+  })
+
+  describe('the label and the state row', () => {
+    test('a conversation failing for two days, with a failed retry each hour in between, labels failing 2d, and its state row names the first failure', { ...ON, timeoutMs: 30_000 }, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      otherMods(on)
+      seen.clock = new Date(2026, 10, 7, 9, 30).getTime()
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      const first = seen.conversation.failingSince
+      // Each retry fails an hour after the one before, 48 times over: the run's first failure is two days behind the last retry's.
+      for (let hour = 0; hour < 48; hour++) {
+        await turnFailed($, seen.conversation.reviewer.id)
+        seen.clock = seen.conversation.failedAt + 60 * MINUTE
+        await peerTurn($)
+      }
+      expect(seen.conversation.failures).toBe(49)
+      expect(seen.conversation.failingSince).toBe(first)
+      expect(seen.conversation.failedAt - first).toBeGreaterThanOrEqual(47 * HOUR)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'failing 2d')
+      expect(await stateRowOf(ui)).toBe('failing: the review stopped on an engine error, no code · since Nov 7 09:30')
+    })
+
+    test('a gate that has held a note for 40 minutes labels held 40m, and the state row keeps its words and adds the time of the dispatch', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      otherMods(on)
+      seen.clock = MORNING + 40 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 40m')
+      expect(await stateRowOf(ui)).toBe('1 note held for your next prompt · since 09:30')
+    })
+
+    test('a gate held below both thresholds labels on, and the state row is today\'s: the notes\' words alone', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      otherMods(on)
+      seen.clock = MORNING + 29 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'on')
+      expect(await stateRowOf(ui)).toBe('1 note held for your next prompt')
+    })
+
+    test('the interrupt mark holds the gate, and a held gate says so: held after the Esc, waiting for the prompt', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [], interrupted: true } })
+      otherMods(on)
+      seen.clock = MORNING + 31 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 31m')
+      expect(await stateRowOf(ui)).toBe('held after your Esc · since 09:30 · waits for your prompt')
+    })
+
+    test('the interrupt mark with a note held says both, the notes\' words as they were', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, interrupted: true } })
+      otherMods(on)
+      seen.clock = MORNING + 31 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 31m')
+      expect(await stateRowOf(ui)).toBe('held after your Esc · 1 note held for your next prompt · since 09:30')
+    })
+
+    test('a worker mid-turn for 45 minutes after a dispatch, with nothing else holding, labels on', ON, async ($, on) => {
+      const seen = engine(on)
+      otherMods(on)
+      await workerTurn($)
+      await turnEnded($, 'ag1', QUIET)
+      await $.prompt.submit(COMPOSER('carry on'))
+      seen.clock += 45 * MINUTE
+      expect(seen.conversation.midTurn).toBe(true)
+      expect(seen.clock - seen.conversation.lastDispatchAt).toBeGreaterThanOrEqual(45 * MINUTE)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'on')
+      expect(await stateRowOf(ui)).toBeUndefined()
+    })
+
+    test('a review open for 314 seconds in a session of frequent turn ends labels on', ON, async ($, on) => {
+      const seen = engine(on)
+      otherMods(on)
+      await workerTurn($)
+      const dispatchedAt = seen.conversation.review.dispatchedAt
+      for (let turn = 0; turn < 4; turn++) await peerTurn($)
+      seen.clock = dispatchedAt + 314_000
+      const ui = await mountMode($)
+      await buttonReads(ui, 'on')
+      expect(await stateRowOf(ui)).toBeUndefined()
+      expect(seen.conversation).toMatchObject({ heldTurnEnds: 0, lastDispatchAt: dispatchedAt })
+    })
+
+    test('whatever the count of turn ends, a review open within its bound is no silence, and one open past it is, named with the time it was dispatched at', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...REVIEWING, heldTurnEnds: 9 } })
+      otherMods(on)
+      seen.clock = MORNING + 314_000
+      await buttonReads(await mountMode($), 'on')
+      seen.clock = MORNING + 11 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 11m')
+      expect(await stateRowOf(ui)).toBe('held: review 1 open since 09:30')
+    })
+
+    test('a review open past its bound in a session with no turn end is held after 30 minutes, and not before', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: REVIEWING })
+      otherMods(on)
+      seen.clock = MORNING + 29 * MINUTE
+      await buttonReads(await mountMode($), 'on')
+      seen.clock = MORNING + 30 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 30m')
+      expect(await stateRowOf(ui)).toBe('held: review 1 open since 09:30')
+    })
+
+    test('failing with notes held opens its state row with today\'s clauses in today\'s order, and the new ones follow', ON, async ($, on) => {
+      const notes = [{ number: 1, text: 'a' }, { number: 2, text: 'b' }]
+      const seen = engine(on, { stateSeed: { ...BACKING_OFF, pendingNotes: notes, notes: 2 } })
+      otherMods(on)
+      seen.clock = MORNING + 3 * HOUR
+      const ui = await mountMode($)
+      await buttonReads(ui, 'failing 3h')
+      expect(await stateRowOf(ui)).toBe('failing: the review stopped on an engine error, no code · 2 notes held · since 09:30 · waits for your prompt')
+    })
+
+    test('a failure in its backoff names the time of the next try in its row', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: BACKING_OFF })
+      otherMods(on)
+      seen.clock = MORNING + 8 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'failing 8m')
+      expect(await stateRowOf(ui)).toBe('failing: the review stopped on an engine error, no code · since 09:30 · next try 09:45')
+    })
+
+    test('a failure that will not clear on its own says it waits for the user\'s prompt', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...BACKING_OFF, failing: 'stuck', failures: 1, fault: { class: 'billing_error', code: null, text: null } } })
+      otherMods(on)
+      seen.clock = MORNING + 2 * HOUR
+      const ui = await mountMode($)
+      await buttonReads(ui, 'failing 2h')
+      expect(await stateRowOf(ui)).toBe('failing: the review hit billing_error, which will not clear on its own · since 09:30 · waits for your prompt')
+    })
+
+    test('a last review on another day shows its date, and one today shows the time alone', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { reviews: 1, notes: 1, last: { at: new Date(2026, 10, 6, 8, 29).getTime(), note: true } } })
+      otherMods(on)
+      seen.clock = MORNING
+      expect((await popupTexts(await mountMode($)))[2]).toBe('1 review · 1 note · last at Nov 6 08:29, note sent')
+      expect((await run($)).split('\n')).toContain('1 review · 1 note · last at Nov 6 08:29, note sent')
+      seen.clock = new Date(2026, 10, 6, 21, 0).getTime()
+      expect((await popupTexts(await mountMode($)))[2]).toBe('1 review · 1 note · last at 08:29, note sent')
+    })
+
+    test('off shows none of it: the label, the rows and the answer are as they were, and the answer adds the line that says how to switch on', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, off: true } })
+      otherMods(on)
+      seen.clock = MORNING + 5 * HOUR
+      const ui = await mountMode($)
+      await buttonReads(ui, 'off')
+      expect(await popupTexts(ui)).toEqual(['off: no reviews, no figures until switched on', 'reviewer model: haiku', 'click to switch on'])
+      expect(await run($)).toBe('auditor off\noff: no reviews, no figures until switched on\nreviewer model: haiku\nclick to switch on\nlifted by: /auditor on')
+    })
+
+    test('a conversation stored with a failure that has no time of its first failure labels failing with no age, until its next failure sets one', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { record: { blocks: [ENTRY] }, dispatches: 1, failing: 'engine error', turnStart: 'other' } })
+      otherMods(on)
+      seen.clock = MORNING
+      const ui = await mountMode($)
+      await buttonReads(ui, 'failing')
+      expect(await stateRowOf(ui)).toBe('failing: the review stopped on an engine error, no code')
+      seen.clock = MORNING + 3 * HOUR
+      await buttonReads(await mountMode($), 'failing')
+      await peerTurn($)
+      await turnFailed($, 'ag1')
+      expect(seen.conversation).toMatchObject({ failures: 2 })
+      expect(seen.conversation.failingSince).toBe(seen.conversation.failedAt)
+      seen.clock += 3 * HOUR
+      await buttonReads(await mountMode($), 'failing 3h')
+    })
+  })
+
+  describe('/auditor ends with the line that says what lifts the state', () => {
+    test('the next try, at its time', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: BACKING_OFF })
+      otherMods(on)
+      seen.clock = MORNING + 8 * MINUTE
+      expect(await run($)).toBe(
+        [
+          'auditor failing 8m',
+          'auditor $0.00 since on · API list prices',
+          'reviewer model: haiku',
+          'no reviews yet',
+          'click to switch off',
+          'failing: the review stopped on an engine error, no code · since 09:30 · next try 09:45',
+          'lifted by: the next try, at 09:45',
+        ].join('\n'),
+      )
+    })
+
+    test('the user\'s next prompt, for held notes', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      otherMods(on)
+      seen.clock = MORNING + 40 * MINUTE
+      expect(await run($)).toBe(
+        [
+          'auditor held 40m',
+          'auditor $0.00 since on · API list prices',
+          'reviewer model: haiku',
+          'no reviews yet',
+          'click to switch off',
+          '1 note held for your next prompt · since 09:30',
+          'lifted by: your next prompt',
+        ].join('\n'),
+      )
+    })
+
+    test('switching on, for off', ON, async ($, on) => {
+      engine(on)
+      otherMods(on)
+      expect((await run($, 'off')).split('\n').at(-1)).toBe('lifted by: /auditor on')
+      expect((await run($, 'on')).split('\n').at(-1)).toBe('click to switch off')
+    })
+  })
+
+  describe('the minute tick', () => {
+    // A session start, and the load it begins (`leftIdleAtLoad`, which nothing awaits) let to finish, so the reads and writes counted after it are a tick's alone.
+    const started = async ($: any): Promise<void> => {
+      await $.session.start(START)
+      await drained()
+    }
+    // NOTES_HELD with $0.50 spent and every model priced, so each tick's judgement reads the cost ledger and a count of the ledger's reads counts the ticks.
+    const SPENDING = { ...NOTES_HELD, spent: 0.5 }
+    // What the ticks have made of the engine, which tells how many ran: each reads the conversation and, with spend to show a share of, the ledger, and one that finds the words as drawn writes nothing.
+    const worked = (seen: ReturnType<typeof engine>) => ({ conversation: seen.conversationReads, ledger: seen.ledgerReads, writes: seen.stateWriteAttempts })
+
+    test('is set at a session start, to run every 60 seconds', ON, async ($, on) => {
+      const seen = engine(on)
+      await started($)
+      expect(seen.ticks.map(tick => tick.ms)).toEqual([MINUTE])
+    })
+
+    test('each session start cancels the timer the start before it set: of three starts, only the last one\'s period ends in a tick', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: SPENDING })
+      otherMods(on)
+      seen.clock = MORNING + 30 * MINUTE + 30_000
+      for (let start = 0; start < 3; start++) await started($)
+      // The footer is drawn, so a tick that finds its words the same asks for no redraw, which would draw them again and read the ledger once more.
+      await mountMode($)
+      // Each start asked its own period, and nothing has ended one yet.
+      expect(seen.ticks.map(tick => tick.ms)).toEqual([MINUTE, MINUTE, MINUTE])
+      await drained()
+      const before = worked(seen)
+      // The first two starts' periods end with no tick: the later starts cancelled their timers.
+      for (const cancelled of [0, 1]) {
+        seen.clock += 5_000
+        seen.ticks[cancelled]?.fire()
+        await drained()
+        await drained()
+        expect(worked(seen)).toEqual(before)
+      }
+      // The last start's period ends in one tick's work, and the words are the ones drawn, so it asks for no redraw.
+      seen.clock += 5_000
+      seen.ticks[2]?.fire()
+      await drained()
+      await drained()
+      expect(worked(seen)).toEqual({ conversation: before.conversation + 1, ledger: before.ledger + 1, writes: before.writes })
+      expect(seen.invalidations).toEqual([])
+    })
+
+    test('a minute after two session starts costs one tick\'s work: one read of the conversation and one of the ledger, no write and no redraw while the words are the same', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: SPENDING })
+      otherMods(on)
+      seen.clock = MORNING + 30 * MINUTE + 30_000
+      await started($)
+      await started($)
+      const ui = await mountMode($)
+      expect(await labelOf(ui)).toBe('auditor held 30m ($0.50, 0.5%)')
+      await drained()
+      const before = worked(seen)
+      await minutePasses(seen, 10_000)
+      expect(worked(seen)).toEqual({ conversation: before.conversation + 1, ledger: before.ledger + 1, writes: before.writes })
+      expect(seen.invalidations).toEqual([])
+      // One timer asks its next period; the cancelled one asks none.
+      expect(seen.ticks).toHaveLength(1)
+      // The tick that finds other words asks for the one redraw.
+      await minutePasses(seen, 30_000)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      expect(await labelOf(ui)).toBe('auditor held 31m ($0.50, 0.5%)')
+    })
+
+    test('a /clear does not stop the timer: a tick runs a minute after it', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      await started($)
+      await cleared($, seen)
+      await drained()
+      expect(seen.invalidations).toEqual([])
+      await minutePasses(seen)
+      // Nothing was drawn since the load, so the first tick asks for the redraw of the cleared session's words.
+      expect(seen.invalidations).toEqual(['ui.render'])
+      expect(seen.ticks).toHaveLength(1)
+    })
+
+    test('with no turn end at all, a gate that holds a note flips from on to held 30m at the tick after its 30th minute, and reads held 31m a minute later', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      otherMods(on)
+      seen.clock = MORNING + 28 * MINUTE + 30_000
+      await started($)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'on')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual([])
+      await buttonReads(ui, 'on')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      await buttonReads(ui, 'held 30m')
+      expect(await stateRowOf(ui)).toBe('1 note held for your next prompt · since 09:30')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render', 'ui.render'])
+      await buttonReads(ui, 'held 31m')
+    })
+
+    test('the age of a failing label advances with the tick, with no turn end', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...BACKING_OFF, failing: 'stuck', failures: 1 } })
+      otherMods(on)
+      seen.clock = MORNING + 59 * MINUTE + 10_000
+      await started($)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'failing 59m')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      await buttonReads(ui, 'failing 1h')
+    })
+
+    test('after two session starts, with no turn end at all, a gate that holds a note flips from on to held 30m at the tick after its 30th minute, and reads held 31m a minute later', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      otherMods(on)
+      seen.clock = MORNING + 28 * MINUTE + 30_000
+      await started($)
+      await started($)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'on')
+      const writes = seen.stateWriteAttempts
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual([])
+      await buttonReads(ui, 'on')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      await buttonReads(ui, 'held 30m')
+      expect(await stateRowOf(ui)).toBe('1 note held for your next prompt · since 09:30')
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render', 'ui.render'])
+      await buttonReads(ui, 'held 31m')
+      expect(seen.stateWriteAttempts).toBe(writes)
+    })
+
+    test('a tick whose label would not change asks for no redraw', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      otherMods(on)
+      seen.clock = MORNING + 30 * MINUTE + 30_000
+      await started($)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 30m')
+      await minutePasses(seen, 10_000)
+      expect(seen.ticks).toHaveLength(1)
+      expect(seen.invalidations).toEqual([])
+      await minutePasses(seen, 30_000)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      await buttonReads(ui, 'held 31m')
+    })
+
+    test('a session nothing holds draws the same words at every tick, so no tick asks for a redraw', ON, async ($, on) => {
+      const seen = engine(on)
+      otherMods(on)
+      await workerTurn($)
+      await turnEnded($, 'ag1', QUIET)
+      await started($)
+      await buttonReads(await mountMode($), 'on')
+      for (let minute = 0; minute < 3; minute++) await minutePasses(seen)
+      expect(seen.ticks).toHaveLength(1)
+      expect(seen.invalidations).toEqual([])
+    })
+
+    test('a tick over an empty or lost state judges nothing, redraws nothing, writes nothing and throws nothing', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: NOTES_HELD })
+      otherMods(on)
+      seen.clock = MORNING + 40 * MINUTE
+      await started($)
+      await buttonReads(await mountMode($), 'held 40m')
+      emptyConversation(seen)
+      const writes = seen.stateWriteAttempts
+      await minutePasses(seen)
+      expect(seen.ticks).toHaveLength(1)
+      expect(seen.invalidations).toEqual([])
+      expect(seen.stateWriteAttempts).toBe(writes)
+      expect(debugLines(seen, 'minute tick failed')).toEqual([])
+    })
+
+    test('a tick whose judgement throws records the failure and changes nothing, and the next tick runs', ON, async ($, on) => {
+      let armed = false
+      const seen = engine(on, { stateSeed: NOTES_HELD, conversationReadFailsWhen: () => armed })
+      otherMods(on)
+      seen.clock = MORNING + 40 * MINUTE
+      await started($)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 40m')
+      armed = true
+      const writes = seen.stateWriteAttempts
+      await minutePasses(seen)
+      expect(seen.ticks).toHaveLength(1)
+      expect(seen.invalidations).toEqual([])
+      expect(seen.stateWriteAttempts).toBe(writes)
+      expect(debugLines(seen, 'minute tick failed')).toHaveLength(1)
+      armed = false
+      await minutePasses(seen)
+      expect(seen.invalidations).toEqual(['ui.render'])
+      await buttonReads(ui, 'held 42m')
+    })
+
+    test('a tick with the clock unread judges nothing: it stores no time of a silence it saw, and asks for no redraw', ON, async ($, on) => {
+      // A state stored with no time of its latest dispatch holds a note: a tick with a clock to read would store the time it saw the silence at, and with none has no time to store.
+      const { lastDispatchAt: _time, heldTurnEnds: _count, ...stored } = NOTES_HELD
+      const seen = engine(on, { stateSeed: stored, clockFails: true })
+      otherMods(on)
+      await started($)
+      await buttonReads(await mountMode($), 'on')
+      const writes = seen.stateWriteAttempts
+      await minutePasses(seen)
+      expect(seen.ticks).toHaveLength(1)
+      expect(seen.invalidations).toEqual([])
+      expect(seen.stateWriteAttempts).toBe(writes)
+    })
+
+    test('a tick does nothing while off: it reads no clock, writes nothing and asks for no redraw', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, off: true } })
+      otherMods(on)
+      seen.clock = MORNING + 40 * MINUTE
+      await started($)
+      await buttonReads(await mountMode($), 'off')
+      const writes = seen.stateWriteAttempts
+      const reads = seen.clockCalls
+      await minutePasses(seen)
+      expect(seen.ticks).toHaveLength(1)
+      expect(seen.invalidations).toEqual([])
+      expect(seen.stateWriteAttempts).toBe(writes)
+      expect(seen.clockCalls).toBe(reads)
+    })
+
+    test('a gate held with no time of its latest dispatch stored counts from the first tick that sees it holding, which stores that time', ON, async ($, on) => {
+      const { lastDispatchAt: _time, heldTurnEnds: _count, ...stored } = NOTES_HELD
+      const seen = engine(on, { stateSeed: stored })
+      otherMods(on)
+      seen.clock = MORNING + 5 * HOUR
+      await started($)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'on')
+      await minutePasses(seen)
+      const seenAt = seen.conversation.lastDispatchAt
+      expect(seenAt).toBeGreaterThan(MORNING + 5 * HOUR)
+      expect(seen.conversation.heldTurnEnds).toBe(0)
+      await buttonReads(ui, 'on')
+      await minutePasses(seen, 30 * MINUTE)
+      await buttonReads(ui, 'held 30m')
+      expect(seen.conversation.lastDispatchAt).toBe(seenAt)
     })
   })
 })
@@ -11029,7 +11646,7 @@ describe('a failed review records why', () => {
   const transcriptOf = (...rows: string[]): string => `${rows.join('\n')}\n`
   // `/auditor`'s answer, a line each, and its failing row.
   const answerOf = async ($: any): Promise<string[]> => (await $.command.run({ command: 'auditor', args: '' })).text.split('\n')
-  const stateRow = async ($: any): Promise<string | undefined> => (await answerOf($)).find(row => row.startsWith('failing'))
+  const stateRow = async ($: any): Promise<string | undefined> => causeWords((await answerOf($)).find(row => row.startsWith('failing')))
   // The events file's lines.
   const eventLines = (seen: { files: Record<string, string> }): any[] => (seen.files[EVENTS] ?? '').split('\n').filter(line => line !== '').map(line => JSON.parse(line))
   const NO_ERROR = { error_class: null, error_code: null, error_text: null }
@@ -14718,7 +15335,7 @@ describe('the reviewer model shown', () => {
     test('answers the model row after the cost row, and its first line, the label, is as it was', ON, async ($, on) => {
       await loaded($, on)
       expect(lines(await run($))).toEqual(['auditor on', 'auditor $0.00 since on · API list prices', 'reviewer model: haiku', 'no reviews yet', 'click to switch off'])
-      expect(lines(await run($, 'off'))).toEqual(['auditor off', 'off: no reviews, no figures until switched on', 'reviewer model: haiku', 'click to switch on'])
+      expect(lines(await run($, 'off'))).toEqual(['auditor off', 'off: no reviews, no figures until switched on', 'reviewer model: haiku', 'click to switch on', 'lifted by: /auditor on'])
     })
 
     test('after /auditor model, bare and with a name, names the model of the choice that answer names: its name, or that spelling', ON, async ($, on) => {

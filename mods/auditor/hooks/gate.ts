@@ -1,5 +1,7 @@
 import type { Conversation, FailCause, Fault, GateVerdict, OpenReview } from '../types/index'
 import { bytesOfEntries, clip } from './record'
+import { lapseOf } from './reviewer'
+import type { Limits } from './reviewer'
 
 // The dispatch gate: whether a worker turn's end sends a review to the reviewer and, when it does not, the first condition that holds it. Pure, conversation in and verdict out, so the dispatch, `/auditor state` and any other reader of the gate share one answer.
 
@@ -69,6 +71,50 @@ export const withFailure = (c: Conversation, cause: FailCause, fault: Fault | un
 
 // The conversation after a failure run ends: not failing, with the run's cause, reading, count, times and slice size gone. A completed review, the toggle's switch on and a /clear (`session.end` resets everything it does not carry) end it.
 export const withoutFailure = (c: Conversation): Conversation => ({ ...c, failing: undefined, fault: undefined, failures: undefined, failingSince: undefined, failedAt: undefined, failedBytes: undefined })
+
+// What makes a held gate's silence long enough to name: the worker turn ends it held entries at since the latest dispatch, or the time since it. Kept here, beside the verdict they qualify, so that whatever acts on a silence judges the same one as the footer.
+export const HELD_TURN_ENDS = 3
+export const HELD_AFTER_MS = 30 * MINUTE
+
+// Whether a verdict is a silence: a hold with entries behind it and no review at work on them. A dispatch is not (the gate only waits for the turn to end), nor are off and nothing recorded (no entries to review), nor an open review within its bound, which is a review at work: one no reviewer finished in time (`lapseOf`) is given up at the next dispatch, and until then is a silence. The interrupt mark, held notes and the wait or the end of a failed review's retries hold entries, and are. A verdict added to `GateVerdict` fails the type check until it is judged here.
+const isSilent = (c: Conversation, v: GateVerdict, now: number, limits: Limits): boolean => {
+  switch (v.kind) {
+    case 'review open':
+      return lapseOf(c, now, limits) !== undefined
+    case 'interrupt mark':
+    case 'held notes':
+    case 'backoff':
+    case 'stuck':
+      return true
+    case 'dispatch':
+    case 'off':
+    case 'nothing recorded':
+      return false
+  }
+}
+
+// Whether the gate of `c` is a silence at the clock's time `now`: the verdict it gives there (`verdictOf`) is one `isSilent` names.
+export const silentAt = (c: Conversation, now: number, limits: Limits): boolean => isSilent(c, verdictOf(c, now), now, limits)
+
+// The time a conversation's silence is counted from: the time of its latest dispatch, or, where none is stored, its open review's own dispatch.
+const silenceSince = (c: Conversation): number | undefined => c.lastDispatchAt ?? c.review?.dispatchedAt
+
+// The time the silence of a held gate is counted from, or undefined while the gate is not held: the auditor on and not failing (a failure has its own state and words), its gate a silence (`silentAt`), and the silence long enough, `HELD_TURN_ENDS` worker turn ends it held entries at or `HELD_AFTER_MS` since the latest dispatch. With no time to count from nothing is held yet; the first sight of the silence stores one (`withSilenceSeen`).
+export const heldSinceOf = (c: Conversation, now: number, limits: Limits): number | undefined => {
+  if (causeOf(c) !== undefined || !silentAt(c, now, limits)) return undefined
+  const since = silenceSince(c)
+  return since !== undefined && (c.heldTurnEnds >= HELD_TURN_ENDS || now - since >= HELD_AFTER_MS) ? since : undefined
+}
+
+// The conversation after a dispatch at the clock's time `now`: that time is the latest dispatch's, and no turn end has been counted since it.
+export const withDispatched = (c: Conversation, now: number): Conversation => ({ ...c, lastDispatchAt: now, heldTurnEnds: 0 })
+
+// The conversation with the time of its silence stored where it has none, as the first sight of the silence at `now` gives it (the caller has judged the gate a silence, `silentAt`): the open review's own dispatch, which is the latest, or else `now`. A state stored before the time was kept, and a conversation that holds before its first dispatch, have none; `c` itself where one is stored.
+export const withSilenceSeen = (c: Conversation, now: number): Conversation => (c.lastDispatchAt === undefined ? { ...c, lastDispatchAt: c.review?.dispatchedAt ?? now } : c)
+
+// The conversation after a worker's turn end at `now`, at which the gate gave `verdict`: one more turn end counted where the verdict is a silence (`isSilent`), with the time of the silence stored where it has none, and `c` itself where it is not, so a turn that recorded nothing, a dispatch and a review at work count none.
+export const withHeldTurnEnd = (c: Conversation, verdict: GateVerdict, now: number, limits: Limits): Conversation =>
+  isSilent(c, verdict, now, limits) ? { ...withSilenceSeen(c, now), heldTurnEnds: c.heldTurnEnds + 1 } : c
 
 // A verdict in words: `dispatch`, or `holds:` and the condition; a backoff names the time of the next try, marked where the clock could not be read, so the wait may be over (`clockRead`).
 const verdictWords = (v: GateVerdict, clockRead: boolean): string => {
