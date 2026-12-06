@@ -1,4 +1,4 @@
-import type { Conversation } from '../types/index'
+import type { Conversation, FailCause, Fault } from '../types/index'
 
 // The one spelling of each marker the reviewer writes and the verdict matches; the reviewer's prompt interpolates them.
 // The line a note opens with, naming its review.
@@ -115,6 +115,27 @@ export const settleOutcome = (end: TurnEndFacts): Outcome => {
   const opening = OPENING.exec(end.answer.trim())
   if (!end.followedUp && body !== QUIET && opening !== null && Number(opening[1]) === end.number) return { status: 'follow-up' }
   return { status: 'complete', note: null, logAnswer: body !== QUIET }
+}
+
+// What a turn end that did not complete its review was: an interruption, which is no failure, or the class that fails the review.
+export type EndClass = 'interrupted' | Extract<FailCause, 'refused' | 'context overflow' | 'usage limit' | 'stuck' | 'engine error' | 'empty answer'>
+
+// What decides an error's class: the engine's finer code where its line has one, else its class, else none (nothing was read). A class is the code first, so the autocompact thrash, whose class is `invalid_request`, is not read as that class.
+export const faultKey = (fault: Fault | undefined): string | null => fault?.code ?? fault?.class ?? null
+
+// The errors the engine's own documentation says will not clear on their own (`ModelApiError`). The account classes it does not name are left to the engine-error class and its retry.
+const STUCK_KEYS: readonly string[] = ['authentication_failed', 'billing_error', 'model_not_found', 'invalid_request']
+
+// The class of a turn end that did not complete its review, by its reason and, for an error, what the reviewer's transcript says (`fault`, undefined where none was read): the user's Esc is an interruption; a refusal is refused; an answer that settled incomplete is an empty one; an error is the context overflow or the usage limit by its code, stuck where its key is a class that will not clear on its own, else an engine error, as is any reason this table does not know. The key is matched as a whole string, never a part of the message.
+export const endClassOf = (reason: string, fault: Fault | undefined): EndClass => {
+  if (reason === 'aborted') return 'interrupted'
+  if (reason === 'refusal') return 'refused'
+  if (reason === 'answer') return 'empty answer'
+  if (reason !== 'error') return 'engine error'
+  const key = faultKey(fault)
+  if (key === 'autocompact_thrashing') return 'context overflow'
+  if (key === 'usage_limit_reached') return 'usage limit'
+  return key !== null && STUCK_KEYS.includes(key) ? 'stuck' : 'engine error'
 }
 
 // The one follow-up to a reviewer that wrote its note as its final answer: it is its own instruction, so the reviewer's prompt carries no rule for it.

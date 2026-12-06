@@ -1,5 +1,8 @@
-// The reviewers' lookup into the session transcript: pure parts only, the host commands run in register.ts.
-import { PAGE_BYTES, entryBlock } from './record'
+// The reviewers' lookup into the session transcript, and the read of a reviewer's own transcript for the error its turn ended on. The lookup's parts are pure and its host commands run in register.ts; the read of the reviewer's transcript (`readFault`) makes the engine's own file calls itself, bounded.
+import type { CoreEngineInterface } from 'claude-code'
+import type { Fault } from '../types/index'
+import { recordFailed, within } from './boundary'
+import { PAGE_BYTES, clip, entryBlock } from './record'
 
 // The longest search term, in characters: it is one argument of a host command, and a longer one is not a detail to look up.
 export const SEARCH_TERM_CHARS = 200
@@ -216,4 +219,82 @@ export const digestBlocks = (digest: string): string[] => {
   const blocks: string[] = []
   for (let i = 0; i < chars.length; i += CHUNK_CHARS) blocks.push(entryBlock(blocks.length + 1, chars.slice(i, i + CHUNK_CHARS).join('')))
   return blocks
+}
+
+// A reviewer whose turn ends on an error leaves the reason in its own transcript, not in the turn end: the engine writes the error as the last line, an assistant line marked `isApiErrorMessage` that carries its class in `error`, a finer code in `apiError` for some, and its message as text. The file's place and the line's keys were read on disk (engines 2.1.308 to 2.1.332): they are the engine's own and no typed contract, so a change of either costs the reading and never the failure, which is recorded with no code.
+
+// How many characters of an error's message, or of a refusal's explanation, are kept: the first, then the count cut.
+export const FAULT_TEXT_CHARS = 300
+// How much of the file's end is read: the error is the last line written, and a reviewer's transcript runs to megabytes.
+export const TAIL_BYTES = 65_536
+// The pause before the second try: the engine may write the error line after the turn end reaches the hook.
+const RETRY_PAUSE_MS = 1000
+
+// What nothing read gives: the three keys null.
+export const NO_FAULT: Fault = { class: null, code: null, text: null }
+
+const nonEmpty = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
+
+// The reviewer's own transcript, from the session transcript's path: the file `agent-<agent id>.jsonl` in the folder named like the session transcript, less its `.jsonl`, under `subagents`.
+export const reviewerTranscriptPath = (sessionTranscript: string, agentId: string): string => `${sessionTranscript.replace(/\.jsonl$/, '')}/subagents/agent-${agentId}.jsonl`
+
+// A refusal's fault: the class `refusal`, the API's category as the code and its explanation, clipped, as the text; each null where the API sent none.
+export const refusalFault = (refusal: { category: string | null; explanation: string | null } | undefined): Fault => {
+  const explanation = nonEmpty(refusal?.explanation)
+  return { class: 'refusal', code: nonEmpty(refusal?.category), text: explanation === null ? null : clip(explanation, FAULT_TEXT_CHARS) }
+}
+
+// What a line is, if it is an API-error line written at or after `since`, the clock time of the review's dispatch: a line the engine wrote before it is an earlier failure's, and one with no readable time cannot be shown written after it.
+const faultOfLine = (line: string, since: number): Fault | undefined => {
+  let row: unknown
+  try {
+    row = JSON.parse(line)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(row) || row['isApiErrorMessage'] !== true) return undefined
+  const at = typeof row['timestamp'] === 'string' ? Date.parse(row['timestamp']) : Number.NaN
+  if (!(at >= since)) return undefined
+  const message = isRecord(row['message']) ? resultText(row['message']['content']) : ''
+  return { class: nonEmpty(row['error']), code: nonEmpty(row['apiError']), text: message === '' ? null : clip(message, FAULT_TEXT_CHARS) }
+}
+
+// The last API-error line of a range of the file that was written at or after `since`, as a fault; undefined where there is none. `cut`: the range began inside the file, so its first line may be part of a line and is ignored.
+export const faultIn = (range: string, cut: boolean, since: number): Fault | undefined => {
+  const lines = range.split('\n')
+  for (let i = lines.length - 1; i >= (cut ? 1 : 0); i--) {
+    const fault = faultOfLine(lines[i] ?? '', since)
+    if (fault !== undefined) return fault
+  }
+  return undefined
+}
+
+// One try's read: the file's size, then its last TAIL_BYTES, or all of it where it is smaller, each call under the plugin's one-second bound; undefined where a call failed or did not answer in time, which `within` records. The `$`-taking functions here are declarations, as the engine follows `$` past an import only into one.
+async function tailOf($: Pick<CoreEngineInterface, 'fs' | 'clock' | 'ui'>, path: string): Promise<{ text: string; cut: boolean } | undefined> {
+  const stat = await within($, 'reviewer transcript size read', () => $.fs.stat(path))
+  if (stat === undefined) return undefined
+  const from = Math.max(0, stat.value.size - TAIL_BYTES)
+  const read = await within($, 'reviewer transcript read', () => $.fs.read(path, { offset: from, length: stat.value.size - from }))
+  return read === undefined ? undefined : { text: read.value, cut: from > 0 }
+}
+
+// The pause between the two tries. It is a `$.clock` wait, which the hook's own time counts where its other `$` calls are free (`HookBudget`), so the settle spends one second of the hook's ten here at the most. One that fails is recorded and no read has failed: the second try follows at once.
+async function pause($: Pick<CoreEngineInterface, 'clock' | 'ui'>): Promise<void> {
+  try {
+    await $.clock.sleep(RETRY_PAUSE_MS)
+  } catch (err) {
+    recordFailed($, 'reviewer transcript retry pause', err)
+  }
+}
+
+// The fault a reviewer's error turn end left in its transcript at `path`, for the review dispatched at `since`: the last API-error line of the file's last TAIL_BYTES written after the dispatch. None found is tried once more after RETRY_PAUSE_MS, and none then, or a call that fails or does not answer in time, gives NO_FAULT, never a third try. A try is at most one size read and one read, each bounded at one second, so the wait is at most 5 seconds.
+export async function readFault($: Pick<CoreEngineInterface, 'fs' | 'clock' | 'ui'>, path: string, since: number): Promise<Fault> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (attempt === 2) await pause($)
+    const tail = await tailOf($, path)
+    if (tail === undefined) return NO_FAULT
+    const found = faultIn(tail.text, tail.cut, since)
+    if (found !== undefined) return found
+  }
+  return NO_FAULT
 }

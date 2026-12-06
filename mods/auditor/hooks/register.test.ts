@@ -6,7 +6,7 @@ import { pingText } from './ping'
 import { learn } from './reviewer'
 import type { MemoryEntry } from '../types/index'
 import { REVIEWER_PROMPT } from './prompt'
-import { CATALOG_IDS, CATALOG_NAMES, catalogFile, fakeEngine } from './fakes'
+import { CATALOG_IDS, CATALOG_NAMES, apiErrorLine, catalogFile, fakeEngine } from './fakes'
 import * as register from './register'
 
 const ON = { options: { log: true } }
@@ -78,6 +78,11 @@ type Opts = {
   existsFails?: string
   // Each fs.read call whose path contains this is refused, as the engine refuses a file it cannot read.
   readFails?: string
+  // The reviewer transcript's `$.fs.stat` calls from the one numbered this (1-based) on, and its byte-range `$.fs.read` calls from the one numbered this on, never answer, until a test lets `seen.transcriptHold` go, which it does before it ends.
+  statHangsFrom?: number
+  readHangsFrom?: number
+  // Each pause the plugin asks of $.clock.sleep calls reached, then waits for until before it is over; a pause not held is over at once.
+  sleepHold?: { until: Promise<void>; reached?: () => void }
   // Each fs.exists call whose path contains `path` calls reached, then waits for `until` before the engine answers it.
   existsHold?: { path: string; until: Promise<void>; reached?: () => void }
   clockFails?: boolean
@@ -212,6 +217,11 @@ const engine = (on: any, opts: Opts = {}) => {
     humanReads: [] as string[],
     // The reads of the availableModels setting made so far.
     settingsReads: 0,
+    // The paths `$.fs.stat` was asked about; the reads that asked for a byte range, which are the reviewer transcript's (the plugin's own file reads are in `reads`), with the range each asked for; the pauses `$.clock.sleep` was asked for, in milliseconds; and the gate that holds the calls `statHangsFrom` and `readHangsFrom` name.
+    stats: [] as string[],
+    rangeReads: [] as { path: string; offset?: number; length?: number }[],
+    sleeps: [] as number[],
+    transcriptHold: gate(),
   }
   current.seen = seen
   current.seed = opts.stateSeed
@@ -304,14 +314,34 @@ const engine = (on: any, opts: Opts = {}) => {
     seen.settingsReads++
     return { value: opts.available === undefined ? {} : { availableModels: opts.available } }
   })
-  on('fs.read', (_$: any, e: any) => {
+  on('fs.read', async (_$: any, e: any) => {
     if (e.path.startsWith(`${CATALOG_DIR}/`)) {
       const text = catalog?.[e.path.slice(CATALOG_DIR.length + 1)]
       return text === undefined ? { deny: 'no such file' } : { value: text }
     }
-    seen.reads.push(e.path)
+    const ranged = e.offset !== undefined || e.length !== undefined
+    if (ranged) {
+      seen.rangeReads.push({ path: e.path, offset: e.offset, length: e.length })
+      if (opts.readHangsFrom !== undefined && seen.rangeReads.length >= opts.readHangsFrom) await seen.transcriptHold.until
+    } else seen.reads.push(e.path)
     if (opts.readFails !== undefined && e.path.includes(opts.readFails)) return { deny: 'read refused' }
-    return e.path in files ? { value: files[e.path] } : { deny: 'no such file' }
+    if (!(e.path in files)) return { deny: 'no such file' }
+    return { value: ranged ? byteRange(files[e.path] ?? '', e.offset ?? 0, e.length) : files[e.path] }
+  })
+  // A path that was written is a file whose size is its text's bytes, and one that was not leads nowhere, which the engine refuses.
+  on('fs.stat', async (_$: any, e: any) => {
+    seen.stats.push(e.path)
+    if (opts.statHangsFrom !== undefined && seen.stats.length >= opts.statHangsFrom) await seen.transcriptHold.until
+    return e.path in files ? { value: { kind: 'file', size: sliceBytes(files[e.path] ?? ''), mtimeMs: 1, isLink: false } } : { deny: 'no such file' }
+  })
+  // A pause is recorded and over at once, unless a test holds it.
+  on('clock.sleep', async (_$: any, e: any) => {
+    seen.sleeps.push(e.ms)
+    if (opts.sleepHold !== undefined) {
+      opts.sleepHold.reached?.()
+      await opts.sleepHold.until
+    }
+    return { value: undefined }
   })
   on('fs.write', async (_$: any, e: any) => {
     if (opts.writeFails !== undefined && e.path.includes(opts.writeFails)) throw new Error('disk full')
@@ -495,6 +525,12 @@ const engine = (on: any, opts: Opts = {}) => {
     return { value: ledger === 'absent' ? base : { ...base, cost: { usd: ledger === 'nan' ? Number.NaN : ledger } } }
   })
   return seen
+}
+
+// The bytes of `text` from `offset`, at most `length` of them (the rest where it is not given), as the engine's range read answers: a character the range cuts reads U+FFFD at the edge.
+const byteRange = (text: string, offset: number, length?: number): string => {
+  const bytes = new TextEncoder().encode(text)
+  return new TextDecoder().decode(bytes.subarray(offset, length === undefined ? undefined : offset + length))
 }
 
 // What the engine does to the conversation at a /clear, between the session's end and the new session's start (measured on engine 2.1.311): the state is scoped to the session id in force, so the new session reads it unset, while a variable of the hooks module written at the end is still there. The kit keeps the state, so a test says when. A write by the test's own `$` cannot stand in for it: `$.state.set` is raised by the value's owner alone, and it would count among the plugin's writes.
@@ -1068,23 +1104,21 @@ describe('auditor', () => {
     expect(seen.prompts.length).toBe(0)
   })
 
-  test('a reviewer turn aborted before its answer delivers nothing, is logged incomplete with what the engine reported, and the reviewer is briefed at the next turn end the composer started, not at once', ON, async ($, on) => {
+  test('a reviewer turn aborted before its answer delivers nothing, is logged incomplete with what the engine reported, and is no failure: the next worker turn end briefs the reviewer with its entries, whoever started the turn', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
     await $.turn.complete({ ...TURN_END('ag1', 'a.ts:4 cut off.'), isAborted: true, reason: 'aborted' })
     expect(seen.prompts.length).toBe(0)
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason aborted, isAborted true', note_delivered: false })
+    expect(seen.conversation.failing).toBeUndefined()
     expect(seen.sends.length).toBe(0)
-    // A helper's turn is not the composer's: a failed run dispatches nothing at its end, though the record holds the aborted review's entry.
+    // The settle itself dispatches nothing. A helper's turn is not the composer's, but no failure holds the gate now, so the helper's Stop sends the brief to the kept reviewer.
     await $.prompt.submit(HELPER)
     await workerTurn($, 'Helped.')
-    await mainTurnEnd($)
-    expect({ spawns: seen.spawns.length, sends: seen.sends.length }).toEqual({ spawns: 1, sends: 0 })
-    await $.prompt.submit(COMPOSER('Second.'))
-    await workerTurn($, 'Second.')
+    expect({ spawns: seen.spawns.length, sends: seen.sends.length }).toEqual({ spawns: 1, sends: 1 })
     expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
-    // The aborted review's entry, the helper's prompt and its reply, then the composer's prompt and its reply.
-    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-5,')
+    // The aborted review's entry, the helper's prompt and its reply.
+    expect(seen.sends[0].text).toContain('Review 2. Its record holds entries 1-3,')
   })
 
   // A review that ends aborted keeps its entries: they are put back ahead of the one recorded while it was open.
@@ -3819,6 +3853,23 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
       expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 10))
       expect(seen.conversation.record.blocks).toEqual(before)
       expect(seen.sends.length).toBe(1)
+    })
+
+    test('an interrupted slice of entries 4-6 is restored ahead of its backlog and the entries since, in order, under the numbers it was recorded with, none twice, and is no failure', ON, async ($, on) => {
+      const seen = await nineEntries($, on)
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(holds(seen.sends[0].text)).toEqual([4, 6])
+      await step($, 'later')
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual([7, 8, 9, 10])
+      const before = [...seen.conversation.review.record, ...seen.conversation.record.blocks]
+      await $.turn.complete({ ...TURN_END('ag1', ''), isAborted: true, reason: 'aborted' })
+      expect(seen.conversation.review).toBeUndefined()
+      expect(seen.conversation.failing).toBeUndefined()
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 10))
+      expect(seen.conversation.record.blocks).toEqual(before)
+      expect(new Set(numbersOf(seen.conversation.record.blocks)).size).toBe(7)
+      expect(seen.sends.length).toBe(1)
+      expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', record_entries: 3 })
     })
 
     test('a given-back slice of entries 4-6 is restored ahead of its backlog and the entries since, in order, under the numbers it was recorded with', ON, async ($, on) => {
@@ -6688,14 +6739,14 @@ describe('/auditor state', () => {
     await turnFailed($, 'ag1')
     let printed = await lines($)
     expect(printed[0]).toBe("gate: holds: failing outside a turn the user's own prompt started")
-    expect(printed).toContain('failing: yes, cause no answer')
+    expect(printed).toContain('failing: yes, cause engine error')
     expect(printed).toContain('turn start: none')
     await workerTurn($, 'More.')
     expect(seen.spawns.length).toBe(1)
     await $.prompt.submit(COMPOSER('go on'))
     printed = await lines($)
     expect(printed[0]).toBe('gate: dispatch')
-    expect(printed).toContain('failing: yes, cause no answer')
+    expect(printed).toContain('failing: yes, cause engine error')
     expect(printed).toContain('turn start: user')
     expect(printed).toContain('mid-turn: yes')
     await $.classic.Stop(stop)
@@ -9171,7 +9222,7 @@ describe('the auditor\'s cost', () => {
       await workerTurn($)
       await request($, billed({ model: 'haiku' }))
       await turnFailed($, 'ag1')
-      expect(await run($)).toBe('auditor failing\ncost unknown: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the reviewer ended a turn without an answer')
+      expect(await run($)).toBe('auditor failing\ncost unknown: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the review stopped on an engine error, no code')
     })
 
     test('failing and a partial figure read as the footer does: the label marked partial, then the cost row naming the model left out', ON, async ($, on) => {
@@ -9181,7 +9232,7 @@ describe('the auditor\'s cost', () => {
       await request($, worth(1))
       await request($, billed({ model: 'haiku' }))
       await turnFailed($, 'ag1')
-      expect(await run($)).toBe('auditor failing ($1.00, partial)\nauditor $1.00 since on · API list prices · partial: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the reviewer ended a turn without an answer')
+      expect(await run($)).toBe('auditor failing ($1.00, partial)\nauditor $1.00 since on · API list prices · partial: no price for haiku\nreviewer model: haiku\nno reviews yet\nclick to switch off\nfailing: the review stopped on an engine error, no code')
       await buttonReadsPartial(await mountMode($), 'failing', '$1.00')
     })
 
@@ -9318,12 +9369,20 @@ describe('the review facts', () => {
   describe('the failure cause', () => {
     const stateRow = async ($: any): Promise<string | undefined> => (await rowsOf($)).find(r => r.startsWith('failing'))
 
-    test('a turn end without an answer fails with the no-answer cause', ON, async ($, on) => {
+    test('a turn end on an error that leaves nothing to read fails with the engine-error cause, no code', ON, async ($, on) => {
       const seen = engine(on)
       await workerTurn($)
       await turnFailed($, 'ag1')
-      expect(seen.conversation.failing).toBe('no answer')
-      expect(await stateRow($)).toBe('failing: the reviewer ended a turn without an answer')
+      expect(seen.conversation.failing).toBe('engine error')
+      expect(await stateRow($)).toBe('failing: the review stopped on an engine error, no code')
+    })
+
+    test('a turn end with an empty answer fails with the empty-answer cause', ON, async ($, on) => {
+      const seen = engine(on)
+      await workerTurn($)
+      await turnEnded($, 'ag1', '')
+      expect(seen.conversation.failing).toBe('empty answer')
+      expect(await stateRow($)).toBe('failing: the review ended with an empty answer')
     })
 
     const dispatches: [string, Opts][] = [['a spawn that is refused', { spawnDeniesFrom: 1 }], ['a spawn that throws', { spawnThrows: 'spawn broke' }], ['a spawn that returns no agent', { spawnNoId: true }], ['a brief whose send throws', { sendThrows: 'ag1', reviewerIds: ['ag1', 'ag2'], spawnThrowsFrom: 2 }]]
@@ -9361,6 +9420,14 @@ describe('the review facts', () => {
       expect(await stateRow($)).toBe('failing: cause unknown; see the debug log')
     })
 
+    test('a conversation stored with the cause no answer, which no review sets now, reads as an engine error with no code, in the footer and in /auditor', ON, async ($, on) => {
+      engine(on, { stateSeed: { failing: 'no answer' } })
+      otherMods(on)
+      expect(await stateRow($)).toBe('failing: the review stopped on an engine error, no code')
+      expect((await run($)).split('\n').at(-1)).toBe('failing: the review stopped on an engine error, no code')
+      await buttonReads(await mountMode($), 'failing')
+    })
+
     test('a conversation stored with failing false is not failing', ON, async ($, on) => {
       engine(on, { stateSeed: { failing: false } })
       expect(await stateRow($)).toBeUndefined()
@@ -9381,11 +9448,12 @@ describe('the review facts', () => {
       const seen = engine(on)
       await workerTurn($)
       await turnFailed($, 'ag1')
-      expect(seen.conversation.failing).toBe('no answer')
+      expect(seen.conversation.failing).toBe('engine error')
       await $.prompt.submit(COMPOSER('go on'))
       await workerTurn($, 'More.')
       await $.turn.complete(TURN_END('ag1', QUIET))
       expect(seen.conversation.failing).toBeUndefined()
+      expect(seen.conversation.fault).toBeUndefined()
       expect(await stateRow($)).toBeUndefined()
     })
 
@@ -9393,23 +9461,25 @@ describe('the review facts', () => {
       const seen = engine(on)
       await workerTurn($)
       await turnFailed($, 'ag1')
+      expect(seen.conversation.fault).toEqual({ class: null, code: null, text: null })
       await run($, 'off')
       await run($, 'on')
       expect(seen.conversation.failing).toBeUndefined()
+      expect(seen.conversation.fault).toBeUndefined()
       expect(await stateRow($)).toBeUndefined()
     })
   })
 
   describe('the popup and /auditor agree', () => {
     test('failing with two notes held draws five rows in order, and /auditor answers the same five after its label', ON, async ($, on) => {
-      engine(on, { stateSeed: { failing: 'no answer', reviews: 2, notes: 2, last: { at: NOON, note: true }, pendingNotes: [{ number: 1, text: 'a' }, { number: 2, text: 'b' }] } })
+      engine(on, { stateSeed: { failing: 'engine error', reviews: 2, notes: 2, last: { at: NOON, note: true }, pendingNotes: [{ number: 1, text: 'a' }, { number: 2, text: 'b' }] } })
       otherMods(on)
       const expected = [
         'auditor $0.00 since on · API list prices',
         'reviewer model: haiku',
         '2 reviews · 2 notes · last at 14:32, note sent',
         'click to switch off',
-        'failing: the reviewer ended a turn without an answer · 2 notes held',
+        'failing: the review stopped on an engine error, no code · 2 notes held',
       ]
       expect(await popupRows($)).toEqual(expected)
       expect(await rowsOf($)).toEqual(expected)
@@ -10283,25 +10353,36 @@ describe('a failed or incomplete review', () => {
     expect(seen.conversation.review.briefTo).toBe('spawn: failed review')
   }
 
-  test('whose reviewer ends its turn with an empty answer lets that reviewer go: stopped, not stored, the no-answer cause, and the next dispatch spawns', ON, async ($, on) => {
+  test('whose reviewer ends its turn with an empty answer lets that reviewer go: stopped, not stored, the empty-answer cause, and the next dispatch spawns', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await turnEnded($, 'ag1', '')
     await drained()
-    expect(seen.conversation.failing).toBe('no answer')
+    expect(seen.conversation.failing).toBe('empty answer')
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer ended its turn with an empty answer' })
     await afterwards($, seen)
   })
 
-  test('whose reviewer ends its turn with an error reason lets that reviewer go: stopped, not stored, the no-answer cause, and the next dispatch spawns', ON, async ($, on) => {
+  test('whose reviewer ends its turn with an error reason lets that reviewer go: stopped, not stored, the engine-error cause, and the next dispatch spawns', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await turnFailed($, 'ag1')
     await drained()
-    expect(seen.conversation.failing).toBe('no answer')
+    expect(seen.conversation.failing).toBe('engine error')
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason error, isAborted false' })
+    await afterwards($, seen)
+  })
+
+  test('whose reviewer\'s turn the model refused lets that reviewer go: stopped, not stored, the refused cause, and the next dispatch spawns', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
+    await $.turn.complete({ ...TURN_END('ag1', ''), reason: 'refusal', refusal: { category: 'test_category', explanation: 'Refused by the test.' } })
+    await drained()
+    expect(seen.conversation.failing).toBe('refused')
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason refusal, isAborted false' })
     await afterwards($, seen)
   })
 
@@ -10327,13 +10408,13 @@ describe('a failed or incomplete review', () => {
     expect(seen.conversation.review.briefTo).toBe('spawn: failed review')
   })
 
-  test('whose reviewer\'s turn ended aborted fails with the no-answer cause and keeps that reviewer', ON, async ($, on) => {
+  test('whose reviewer\'s turn ended aborted is no failure: it sets no cause, and keeps that reviewer', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await $.turn.complete({ ...TURN_END('ag1', ''), isAborted: true, reason: 'aborted' })
     await drained()
-    expect(seen.conversation.failing).toBe('no answer')
+    expect(seen.conversation.failing).toBeUndefined()
     expect(seen.conversation.reviewer).toMatchObject({ id: 'ag1' })
     expect(seen.conversation.lastLetGo).toBeUndefined()
     expect(seen.stops).toEqual([])
@@ -10359,6 +10440,406 @@ describe('a failed or incomplete review', () => {
     await drained()
     expect(seen.conversation.lastLetGo).toBe('rotation')
     expect(seen.stops).toEqual([{ task_id: 'ag1', spawns: 0 }])
+  })
+})
+
+// A reviewer whose turn ends on an error leaves the reason in its own transcript, which the settle reads before it takes the review.
+describe('a failed review records why', () => {
+  // Where the plugin looks for reviewer ag1's own transcript: the session transcript's path (`stop`'s) less its extension, then the subagents folder.
+  const REVIEWER_FILE = '/tmp/w/subagents/agent-ag1.jsonl'
+  const AFTER_DISPATCH = '2026-12-02T10:00:05.000Z'
+  // A line of a transcript that is no API error.
+  const WORKING = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'working' }] }, timestamp: AFTER_DISPATCH })
+  const THRASH = apiErrorLine({ error: 'invalid_request', apiError: 'autocompact_thrashing', text: 'Synthetic message: the context is too large to go on.', at: AFTER_DISPATCH })
+  const transcriptOf = (...rows: string[]): string => `${rows.join('\n')}\n`
+  // `/auditor`'s answer, a line each, and its failing row.
+  const answerOf = async ($: any): Promise<string[]> => (await $.command.run({ command: 'auditor', args: '' })).text.split('\n')
+  const stateRow = async ($: any): Promise<string | undefined> => (await answerOf($)).find(row => row.startsWith('failing'))
+  // The events file's lines.
+  const eventLines = (seen: { files: Record<string, string> }): any[] => (seen.files[EVENTS] ?? '').split('\n').filter(line => line !== '').map(line => JSON.parse(line))
+  const NO_ERROR = { error_class: null, error_code: null, error_text: null }
+  const NO_FAULT = { class: null, code: null, text: null }
+  // Review 1 is dispatched at the worker's Stop and its reviewer's turn ends on an error, with `text` as the reviewer's transcript where it is given.
+  const errored = async ($: any, on: any, text: string | undefined, opts: Opts = {}) => {
+    const seen = engine(on, opts)
+    if (text !== undefined) seen.files[REVIEWER_FILE] = text
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    await drained()
+    return seen
+  }
+
+  test('a reviewer transcript that ends on the autocompact thrash gives the review log its class, its code and its message clipped to 300 characters, and the review the context-overflow cause', ON, async ($, on) => {
+    const long = apiErrorLine({ error: 'invalid_request', apiError: 'autocompact_thrashing', text: 'x'.repeat(400), at: AFTER_DISPATCH })
+    const seen = await errored($, on, transcriptOf(WORKING, long))
+    const clipped = `${'x'.repeat(300)} …+100 characters`
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason error, isAborted false', error_class: 'invalid_request', error_code: 'autocompact_thrashing', error_text: clipped })
+    expect(seen.conversation.failing).toBe('context overflow')
+    expect(seen.conversation.fault).toEqual({ class: 'invalid_request', code: 'autocompact_thrashing', text: clipped })
+    expect(await stateRow($)).toBe('failing: the review ran out of reviewer context')
+  })
+
+  test('the thrash line as the engine writes it, read from the last of a transcript\'s lines, gives its message whole when it is short', ON, async ($, on) => {
+    const seen = await errored($, on, transcriptOf(WORKING, THRASH, WORKING))
+    expect(logOf(seen, LOG_1)).toMatchObject({ error_class: 'invalid_request', error_code: 'autocompact_thrashing', error_text: 'Synthetic message: the context is too large to go on.' })
+  })
+
+  // Each class of API error the engine writes, and what the review fails as.
+  const CLASSES: readonly [string, { error: string; apiError?: string }, string, string][] = [
+    ['usage_limit_reached', { error: 'rate_limit', apiError: 'usage_limit_reached' }, 'usage limit', 'failing: the review hit the usage limit'],
+    ['invalid_request alone', { error: 'invalid_request' }, 'stuck', 'failing: the review hit invalid_request, which will not clear on its own'],
+    ['authentication_failed', { error: 'authentication_failed' }, 'stuck', 'failing: the review hit authentication_failed, which will not clear on its own'],
+    ['billing_error', { error: 'billing_error' }, 'stuck', 'failing: the review hit billing_error, which will not clear on its own'],
+    ['model_not_found', { error: 'model_not_found' }, 'stuck', 'failing: the review hit model_not_found, which will not clear on its own'],
+    ['server_error', { error: 'server_error' }, 'engine error', 'failing: the review stopped on an engine error: server_error'],
+    ['rate_limit alone', { error: 'rate_limit' }, 'engine error', 'failing: the review stopped on an engine error: rate_limit'],
+    ['overloaded', { error: 'overloaded' }, 'engine error', 'failing: the review stopped on an engine error: overloaded'],
+    ['invalid_request with a code that is not the thrash', { error: 'invalid_request', apiError: 'a_new_code' }, 'engine error', 'failing: the review stopped on an engine error: a_new_code'],
+  ]
+  for (const [name, line, cause, words] of CLASSES) {
+    test(`a reviewer transcript whose last error is ${name} fails the review as ${cause}, logs what it read, and the popup names it`, ON, async ($, on) => {
+      const seen = await errored($, on, transcriptOf(WORKING, apiErrorLine({ ...line, at: AFTER_DISPATCH })))
+      expect(seen.conversation.failing).toBe(cause)
+      expect(logOf(seen, LOG_1)).toMatchObject({ error_class: line.error, error_code: line.apiError ?? null })
+      expect(await stateRow($)).toBe(words)
+    })
+  }
+
+  test('a turn end the model refused records its category as the code and its explanation as the text, under the class refusal, and reads no transcript', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await $.turn.complete({ ...TURN_END('ag1', ''), reason: 'refusal', refusal: { category: 'test_category', explanation: 'Refused by the test.' } })
+    await drained()
+    expect(seen.conversation.failing).toBe('refused')
+    expect(seen.conversation.fault).toEqual({ class: 'refusal', code: 'test_category', text: 'Refused by the test.' })
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason refusal, isAborted false', error_class: 'refusal', error_code: 'test_category', error_text: 'Refused by the test.' })
+    expect(await stateRow($)).toBe('failing: the model refused the review (test_category)')
+    expect(seen.stats).toEqual([])
+    expect(seen.sleeps).toEqual([])
+  })
+
+  test('a refusal that names no category or explanation records the class alone, and the popup says the model refused', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await $.turn.complete({ ...TURN_END('ag1', ''), reason: 'refusal', refusal: { category: null, explanation: null } })
+    await drained()
+    expect(logOf(seen, LOG_1)).toMatchObject({ error_class: 'refusal', error_code: null, error_text: null })
+    expect(await stateRow($)).toBe('failing: the model refused the review')
+  })
+
+  test('a refusal\'s explanation is clipped to 300 characters in the log, as an error\'s message is', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await $.turn.complete({ ...TURN_END('ag1', ''), reason: 'refusal', refusal: { category: 'c', explanation: 'y'.repeat(350) } })
+    await drained()
+    expect(logOf(seen, LOG_1)).toMatchObject({ error_text: `${'y'.repeat(300)} …+50 characters` })
+  })
+
+  test('a turn end with an empty answer fails as an empty answer and reads no transcript, its three keys null', ON, async ($, on) => {
+    const seen = engine(on)
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    await turnEnded($, 'ag1', '')
+    await drained()
+    expect(seen.conversation.failing).toBe('empty answer')
+    expect(seen.conversation.fault).toBeUndefined()
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', ...NO_ERROR })
+    expect(seen.stats).toEqual([])
+    expect(seen.rangeReads).toEqual([])
+    expect(seen.sleeps).toEqual([])
+  })
+
+  test('a turn end with an answer reads no transcript, and its log has the three keys null', ON, async ($, on) => {
+    const seen = engine(on)
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    await turnEnded($, 'ag1', 'Nothing to note.')
+    await drained()
+    expect(seen.conversation.failing).toBeUndefined()
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete', ...NO_ERROR })
+    expect(seen.stats).toEqual([])
+    expect(seen.rangeReads).toEqual([])
+  })
+
+  test('an error turn end of a review that already let its note through completes with it, reads no transcript and fails nothing', ON, async ($, on) => {
+    const seen = engine(on)
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    await noteSent($, 'a.ts:4 sent.')
+    await turnFailed($, 'ag1')
+    await drained()
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete', note: 'a.ts:4 sent.', ...NO_ERROR })
+    expect(seen.conversation.failing).toBeUndefined()
+    expect(seen.stats).toEqual([])
+  })
+
+  test('a review that could not be dispatched logs the three keys null, and reads no transcript', ON, async ($, on) => {
+    const seen = engine(on, { spawnDeniesFrom: 1 })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    await drained()
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', ...NO_ERROR })
+    expect(seen.stats).toEqual([])
+  })
+
+  test('a file that holds no error line yet is read again after a one-second pause, and the line the engine wrote meanwhile is the one recorded, while the review stays open and a worker turn end dispatches nothing', ON, async ($, on) => {
+    const resume = gate()
+    const paused = gate()
+    const seen = engine(on, { sleepHold: { until: resume.until, reached: paused.open } })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING)
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
+    const settling = turnFailed($, 'ag1')
+    await paused.until
+    expect(seen.sleeps).toEqual([1000])
+    expect(seen.stats).toEqual([REVIEWER_FILE])
+    expect(seen.conversation.review).toMatchObject({ number: 1 })
+    // The engine writes its error line during the pause; the worker's turn ends meanwhile.
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await $.prompt.submit(COMPOSER('second'))
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    await drained()
+    expect(seen.spawns.length).toBe(1)
+    expect(seen.sends).toEqual([])
+    expect(seen.conversation.review).toMatchObject({ number: 1 })
+    expect(seen.conversation.failing).toBeUndefined()
+    expect(seen.files[LOG_1]).toBeUndefined()
+    resume.open()
+    await settling
+    expect(seen.stats).toEqual([REVIEWER_FILE, REVIEWER_FILE])
+    expect(seen.rangeReads.length).toBe(2)
+    expect(seen.sleeps).toEqual([1000])
+    expect(seen.conversation.failing).toBe('context overflow')
+    expect(logOf(seen, LOG_1)).toMatchObject({ error_class: 'invalid_request', error_code: 'autocompact_thrashing' })
+    // The entry of the failed review and the one recorded while it waited are back in the record, in order, under the numbers they were recorded with.
+    expect(seen.conversation.record.blocks).toEqual(['[1] USER: first\n\n', '[2] USER: second\n\n'])
+  })
+
+  test('a file that holds no error line at either try gives the three keys null and the engine-error cause, after exactly two tries and one pause', ON, async ($, on) => {
+    const seen = await errored($, on, transcriptOf(WORKING, WORKING))
+    expect(seen.conversation.failing).toBe('engine error')
+    expect(seen.conversation.fault).toEqual(NO_FAULT)
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason error, isAborted false', ...NO_ERROR })
+    expect(seen.stats).toEqual([REVIEWER_FILE, REVIEWER_FILE])
+    expect(seen.rangeReads).toHaveLength(2)
+    expect(seen.sleeps).toEqual([1000])
+    expect(await stateRow($)).toBe('failing: the review stopped on an engine error, no code')
+  })
+
+  // The review's own dispatch time is the line's floor: the engine's clock is the test's.
+  const stale = apiErrorLine({ error: 'server_error', at: '2026-12-02T10:00:05.000Z' })
+  const fresh = apiErrorLine({ error: 'invalid_request', apiError: 'autocompact_thrashing', at: '2026-12-02T10:00:15.000Z' })
+  test('an error line written before the review was dispatched is an earlier failure\'s, not this review\'s: two tries, then no code', ON, async ($, on) => {
+    const seen = engine(on)
+    seen.clock = Date.parse('2026-12-02T10:00:10.000Z')
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, stale)
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    await drained()
+    expect(logOf(seen, LOG_1)).toMatchObject(NO_ERROR)
+    expect(seen.conversation.failing).toBe('engine error')
+    expect(seen.stats).toHaveLength(2)
+  })
+
+  test('a line written after the dispatch is read though an earlier failure\'s line stands before it', ON, async ($, on) => {
+    const seen = engine(on)
+    seen.clock = Date.parse('2026-12-02T10:00:10.000Z')
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, stale, WORKING, fresh)
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    await drained()
+    expect(logOf(seen, LOG_1)).toMatchObject({ error_class: 'invalid_request', error_code: 'autocompact_thrashing' })
+    expect(seen.stats).toHaveLength(1)
+    expect(seen.sleeps).toEqual([])
+  })
+
+  test('a transcript that cannot be sized gives the three keys null at once: no read, no pause, and the failure is recorded', ON, async ($, on) => {
+    const seen = await errored($, on, undefined)
+    expect(seen.conversation.failing).toBe('engine error')
+    expect(logOf(seen, LOG_1)).toMatchObject(NO_ERROR)
+    expect(seen.stats).toEqual([REVIEWER_FILE])
+    expect(seen.rangeReads).toEqual([])
+    expect(seen.sleeps).toEqual([])
+    expect(debugLines(seen, 'auditor: reviewer transcript size read failed').length).toBe(1)
+  })
+
+  test('a transcript that cannot be read gives the three keys null at once: no second try, no pause, and the failure is recorded', ON, async ($, on) => {
+    const seen = await errored($, on, transcriptOf(WORKING, THRASH), { readFails: 'subagents' })
+    expect(seen.conversation.failing).toBe('engine error')
+    expect(logOf(seen, LOG_1)).toMatchObject(NO_ERROR)
+    expect(seen.stats).toEqual([REVIEWER_FILE])
+    expect(seen.rangeReads).toHaveLength(1)
+    expect(seen.sleeps).toEqual([])
+    expect(debugLines(seen, 'auditor: reviewer transcript read failed').length).toBe(1)
+  })
+
+  test('a size read that never answers is given up at its one-second bound alone: the review stays open until then, and goes on to its failure with the three keys null, with no read and no pause', ON, async ($, on) => {
+    const seen = engine(on, { statHangsFrom: 1 })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    const settling = turnFailed($, 'ag1')
+    await drained()
+    expect(seen.stats).toHaveLength(1)
+    expect(seen.conversation.review).toMatchObject({ number: 1 })
+    // The last timer set is the bound of the size read: it alone ends the wait.
+    expect(seen.timers.at(-1)?.ms).toBe(1000)
+    seen.timers.at(-1)?.fire()
+    await settling
+    await drained()
+    expect(seen.conversation.review).toBeUndefined()
+    expect(seen.conversation.failing).toBe('engine error')
+    expect(logOf(seen, LOG_1)).toMatchObject(NO_ERROR)
+    expect(seen.rangeReads).toEqual([])
+    expect(seen.sleeps).toEqual([])
+    expect(debugLines(seen, 'auditor: reviewer transcript size read failed: Error: no answer within 1000 ms').length).toBe(1)
+    seen.transcriptHold.open()
+    await drained()
+  })
+
+  test('a read that never answers is given up at its one-second bound alone, with no second try and no pause', ON, async ($, on) => {
+    const seen = engine(on, { readHangsFrom: 1 })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    const settling = turnFailed($, 'ag1')
+    await drained()
+    expect(seen.rangeReads).toHaveLength(1)
+    expect(seen.conversation.review).toMatchObject({ number: 1 })
+    expect(seen.timers.at(-1)?.ms).toBe(1000)
+    seen.timers.at(-1)?.fire()
+    await settling
+    await drained()
+    expect(seen.conversation.review).toBeUndefined()
+    expect(seen.conversation.failing).toBe('engine error')
+    expect(logOf(seen, LOG_1)).toMatchObject(NO_ERROR)
+    expect(seen.stats).toHaveLength(1)
+    expect(seen.sleeps).toEqual([])
+    expect(debugLines(seen, 'auditor: reviewer transcript read failed: Error: no answer within 1000 ms').length).toBe(1)
+    seen.transcriptHold.open()
+    await drained()
+  })
+
+  test('a conversation with no session transcript path reads nothing and waits nothing: the three keys null and the engine-error cause', ON, async ($, on) => {
+    const seen = engine(on)
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'Done.' })
+    expect(seen.conversation.transcript).toBeFalsy()
+    await turnFailed($, 'ag1')
+    await drained()
+    expect(seen.conversation.failing).toBe('engine error')
+    expect(seen.conversation.fault).toEqual(NO_FAULT)
+    expect(logOf(seen, LOG_1)).toMatchObject(NO_ERROR)
+    expect(seen.stats).toEqual([])
+    expect(seen.rangeReads).toEqual([])
+    expect(seen.sleeps).toEqual([])
+  })
+
+  describe('a transcript of 5 MB', () => {
+    const SIZE = 5_000_000
+    const TAIL = 65_536
+    // A file of exactly SIZE bytes whose last TAIL bytes begin inside a line: the first line of that range is a whole API-error line, which a read that took it for a line of its own would find, and `rows` follow it.
+    const bigFile = (...rows: string[]): string => {
+      const trap = apiErrorLine({ error: 'server_error', at: AFTER_DISPATCH })
+      const text = `${[trap, ...rows].join('\n')}\n`
+      return `${'x'.repeat(SIZE - TAIL - 4)}JUNK${text}${'p'.repeat(TAIL - text.length - 1)}\n`
+    }
+
+    test('is read only in its last 64 KB, by offset and length, and the cut first line of that range is ignored', ON, async ($, on) => {
+      const file = bigFile(WORKING)
+      expect(sliceBytes(file)).toBe(SIZE)
+      const seen = await errored($, on, file)
+      expect(logOf(seen, LOG_1)).toMatchObject(NO_ERROR)
+      expect(seen.reads).not.toContain(REVIEWER_FILE)
+      expect(seen.rangeReads).toEqual([
+        { path: REVIEWER_FILE, offset: SIZE - TAIL, length: TAIL },
+        { path: REVIEWER_FILE, offset: SIZE - TAIL, length: TAIL },
+      ])
+    })
+
+    test('gives the error line that follows the cut one', ON, async ($, on) => {
+      const seen = await errored($, on, bigFile(WORKING, THRASH))
+      expect(logOf(seen, LOG_1)).toMatchObject({ error_class: 'invalid_request', error_code: 'autocompact_thrashing' })
+      expect(seen.rangeReads).toEqual([{ path: REVIEWER_FILE, offset: SIZE - TAIL, length: TAIL }])
+      expect(seen.sleeps).toEqual([])
+    })
+  })
+
+  test('a dispatch that cannot be handed to a reviewer, after a failure that read an error, replaces its cause and its reading with its own', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], spawnDeniesFrom: 2 })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    expect(seen.conversation.fault).toMatchObject({ code: 'autocompact_thrashing' })
+    await $.prompt.submit(COMPOSER('go on'))
+    await workerTurn($, 'More.')
+    await drained()
+    expect(seen.conversation.failing).toBe('not dispatched')
+    expect(seen.conversation.fault).toBeUndefined()
+    expect(await stateRow($)).toBe('failing: a review could not be handed to a reviewer')
+  })
+
+  test('a lapse after a failure that read an error replaces its cause and its reading with its own', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    expect(seen.conversation.fault).toMatchObject({ code: 'autocompact_thrashing' })
+    await $.prompt.submit(COMPOSER('go on'))
+    await workerTurn($, 'More.')
+    expect(seen.conversation.review).toMatchObject({ number: 2 })
+    seen.clock += TEN_MINUTES + 1
+    await $.prompt.submit(COMPOSER('and on'))
+    await workerTurn($, 'Again.')
+    await drained()
+    expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', reason: 'reviewer did not finish in 10 minutes', ...NO_ERROR })
+    expect(seen.conversation.failing).toBe('no finish')
+    expect(seen.conversation.fault).toBeUndefined()
+    expect(await stateRow($)).toBe('failing: the reviewer did not finish in 10 minutes')
+  })
+
+  test('a failed review writes one failure line to the events file, with the reason the log gives', ON, async ($, on) => {
+    const seen = await errored($, on, transcriptOf(WORKING, THRASH))
+    const failed = eventLines(seen).filter(line => line.event === 'failed')
+    expect(failed.map(line => ({ review: line.review, reason: line.reason }))).toEqual([{ review: 1, reason: 'reviewer turn ended with reason error, isAborted false' }])
+  })
+
+  test('a reviewer turn the user aborted is an interruption, not a failure: no cause, no reading, no failure counted or logged, its entries back in the record, its reviewer kept with its turn end recorded and its idle reap armed', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
+    await $.turn.complete({ ...TURN_END('ag1', ''), isAborted: true, reason: 'aborted' })
+    await drained()
+    expect(seen.conversation.failing).toBeUndefined()
+    expect(seen.conversation.fault).toBeUndefined()
+    expect(seen.conversation.review).toBeUndefined()
+    expect(seen.conversation.record.blocks.join('')).toContain('USER: first')
+    expect(seen.conversation.reviewer).toMatchObject({ id: 'ag1' })
+    expect(seen.conversation.reviewer.endedAt).toBeGreaterThan(0)
+    expect(seen.conversation.lastLetGo).toBeUndefined()
+    expect(seen.stops).toEqual([])
+    expect(seen.timers.filter(timer => timer.ms === 5 * 60 * 1000)).toHaveLength(1)
+    expect(debugLines(seen, 'review failed')).toEqual([])
+    expect(eventLines(seen).filter(line => line.event === 'failed')).toEqual([])
+    expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason aborted, isAborted true', ...NO_ERROR })
+    expect(seen.stats).toEqual([])
+    expect(seen.sleeps).toEqual([])
+    expect((await answerOf($))[0]).toBe('auditor on')
+    expect(await stateRow($)).toBeUndefined()
+  })
+
+  test('an interruption leaves the failure and the reading of an earlier review as they were', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+    seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    expect(seen.conversation.failing).toBe('context overflow')
+    await $.prompt.submit(COMPOSER('go on'))
+    await workerTurn($, 'More.')
+    await $.turn.complete({ ...TURN_END('ag2', ''), isAborted: true, reason: 'aborted' })
+    expect(seen.conversation.failing).toBe('context overflow')
+    expect(seen.conversation.fault).toMatchObject({ code: 'autocompact_thrashing' })
   })
 })
 
@@ -11049,7 +11530,7 @@ describe('the events file', () => {
       const seen = engine(on, { writeFails: EVENTS })
       await workerTurn($)
       await turnFailed($, 'ag1')
-      expect(seen.conversation.failing).toBe('no answer')
+      expect(seen.conversation.failing).toBe('engine error')
       expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason error, isAborted false' })
       expect(debugLines(seen, 'auditor: events log write failed')).toHaveLength(2)
     })
@@ -11228,7 +11709,7 @@ describe('an idle reviewer', () => {
     await drained()
     expect(stopped(seen)).toEqual(['ag1'])
     expect(seen.conversation.reviewer).toBeUndefined()
-    expect(seen.conversation.failing).toBe('no answer')
+    expect(seen.conversation.failing).toBeUndefined()
     await mainTurnEnd($)
     await nextTurn($)
     expect(seen.spawns.length).toBe(2)

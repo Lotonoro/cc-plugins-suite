@@ -1,4 +1,4 @@
-// A hand-made engine for the tests of the modules that take `$` as an argument (`boundary.ts`, `store.ts`, `catalog.ts`): the nouns a test gives, the debug log and the timers its calls leave. The test engine cannot make a hook's call reject or hang, so these tests call the module with this object. The model catalog fixture at the end is shared with the register tests, and `catalogfile.ts` holds the engine's own catalog file.
+// A hand-made engine for the tests of the modules that take `$` as an argument (`boundary.ts`, `store.ts`, `catalog.ts`): the nouns a test gives, the debug log and the timers its calls leave. The test engine cannot make a hook's call reject or hang, so these tests call the module with this object. The model catalog fixture at the end and the reviewer transcript's API-error line are shared with the register tests, and `catalogfile.ts` holds the engine's own catalog file.
 
 export type FakeTimer = { ms: number; fire: () => void; cancelled: boolean }
 export type Fake = { $: any; logs: string[]; timers: FakeTimer[] }
@@ -32,6 +32,56 @@ export const fakeEngine = (nouns: Record<string, unknown> = {}): Fake => {
 
 // A call no one answers.
 export const never = <T>(): Promise<T> => new Promise<T>(() => undefined)
+
+// A reviewer transcript's API-error line, as the engine writes one (read on disk, engine 2.1.332): every key the engine writes, with values of the test's own. `error` is the engine's class, `apiError` its finer code where it has one, `text` the message in the line's one text block, `at` when the line was written.
+export const apiErrorLine = (over: { error?: string; apiError?: string; text?: string; at?: string } = {}): string =>
+  JSON.stringify({
+    agentId: 'agent-test-0001',
+    ...(over.apiError === undefined ? {} : { apiError: over.apiError }),
+    cwd: '/work/project',
+    entrypoint: 'cli',
+    error: over.error ?? 'invalid_request',
+    failedResponseHadNoToolCall: true,
+    gitBranch: 'main',
+    isApiErrorMessage: true,
+    isSidechain: true,
+    madeBy: 'other',
+    message: {
+      container: null,
+      content: [{ text: over.text ?? 'Synthetic message: the request could not be completed.', type: 'text' }],
+      context_management: null,
+      diagnostics: null,
+      id: 'msg-test-0001',
+      model: '<synthetic>',
+      role: 'assistant',
+      stop_details: null,
+      stop_reason: 'stop_sequence',
+      stop_sequence: '',
+      type: 'message',
+      usage: {
+        cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+        fallback_credit: null,
+        inference_geo: null,
+        input_tokens: 0,
+        iterations: null,
+        output_tokens: 0,
+        output_tokens_details: null,
+        server_tool_use: { web_fetch_requests: 0, web_search_requests: 0 },
+        service_tier: null,
+        speed: null,
+      },
+    },
+    parentUuid: 'parent-test-0001',
+    sessionId: 'session-test-0001',
+    slug: 'test-slug',
+    timestamp: over.at ?? '2026-12-02T10:00:05.000Z',
+    type: 'assistant',
+    userType: 'external',
+    uuid: 'uuid-test-0001',
+    version: '2.1.332',
+  })
 
 // Lets what is waiting on already-settled promises run.
 export const settled = async (): Promise<void> => {

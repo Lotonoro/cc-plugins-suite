@@ -1,7 +1,8 @@
 import type { BoxProps, ButtonProps, ElementConstructor, RenderElement, TextProps } from 'claude-code'
-import type { FailCause, LastReview } from '../types/index'
+import type { FailCause, Fault, LastReview } from '../types/index'
 import { idOf, isFable } from './models'
 import type { Choices, ModelIds } from './models'
+import { faultKey } from './notes'
 import { centsOf, entryOf, percentOf, shareOf, wholeOf } from './pricing'
 
 // The button's words and drawing: the footer label, the hover popup's rows as an ordered list, and `/auditor`'s answer, all from the same plain figures so they cannot drift apart.
@@ -13,7 +14,7 @@ type Table = {
   Button: ElementConstructor<ButtonProps>
 }
 
-// What the words read: the toggle's state, the tally in dollars, the models left out of it for want of a price, in the order met (empty while every figure was priced), the session's total from the ledger (undefined when unknown), the words that name the model the next review runs on (its name, or its choice as spelled), the reviews completed and notes given with the last review, the cause of the failure (set exactly while the state is failing) and the count of notes held for the next prompt.
+// What the words read: the toggle's state, the tally in dollars, the models left out of it for want of a price, in the order met (empty while every figure was priced), the session's total from the ledger (undefined when unknown), the words that name the model the next review runs on (its name, or its choice as spelled), the reviews completed and notes given with the last review, the cause of the failure (set exactly while the state is failing) with what its reviewer's transcript or refusal said where it said anything (`fault`), and the count of notes held for the next prompt.
 export type Figures = {
   state: 'on' | 'off' | 'failing'
   spent: number
@@ -24,6 +25,7 @@ export type Figures = {
   notes: number
   last: LastReview | undefined
   cause: FailCause | undefined
+  fault: Fault | undefined
   held: number
 }
 
@@ -55,13 +57,24 @@ const costRow = (f: Figures): string => {
   return [tally, ...session, PRICES].join(' · ')
 }
 
-// The failing row's cause wording, one per cause. A place that sets `failing` with a cause of its own adds its row here.
-const CAUSE_WORDS: Record<FailCause, string> = {
-  'no answer': 'the reviewer ended a turn without an answer',
-  'not dispatched': 'a review could not be handed to a reviewer',
-  'no start': 'the reviewer did not start in 10 minutes',
-  'no finish': 'the reviewer did not finish in 10 minutes',
-  unknown: 'cause unknown; see the debug log',
+// The failing row's cause wording, one per cause, from what the failure's fault says where its words name it: the refusal's category, the code or class an error will not clear on, or the code an engine error gave. A place that sets `failing` with a cause of its own adds its row here, and a cause added or renamed fails the type check until this table has it.
+const CAUSE_WORDS: Record<FailCause, (fault: Fault | undefined) => string> = {
+  refused: fault => (fault?.code ? `the model refused the review (${fault.code})` : 'the model refused the review'),
+  'context overflow': () => 'the review ran out of reviewer context',
+  'usage limit': () => 'the review hit the usage limit',
+  stuck: fault => {
+    const key = faultKey(fault)
+    return key === null ? 'the review hit an error that will not clear on its own' : `the review hit ${key}, which will not clear on its own`
+  },
+  'engine error': fault => {
+    const key = faultKey(fault)
+    return key === null ? 'the review stopped on an engine error, no code' : `the review stopped on an engine error: ${key}`
+  },
+  'empty answer': () => 'the review ended with an empty answer',
+  'not dispatched': () => 'a review could not be handed to a reviewer',
+  'no start': () => 'the reviewer did not start in 10 minutes',
+  'no finish': () => 'the reviewer did not finish in 10 minutes',
+  unknown: () => 'cause unknown; see the debug log',
 }
 
 const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`
@@ -80,7 +93,7 @@ const reviewsRow = (f: Figures): string => {
 
 // The state row, or none: the failure with its cause, the notes held for the next prompt, or both in one row.
 const stateRow = (f: Figures): string | undefined => {
-  const failing = f.state === 'failing' && f.cause !== undefined ? `failing: ${CAUSE_WORDS[f.cause]}` : undefined
+  const failing = f.state === 'failing' && f.cause !== undefined ? `failing: ${CAUSE_WORDS[f.cause](f.fault)}` : undefined
   if (f.held === 0) return failing
   return failing === undefined ? `${plural(f.held, 'note')} held for your next prompt` : `${failing} · ${plural(f.held, 'note')} held`
 }

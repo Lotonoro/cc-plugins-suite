@@ -5,7 +5,7 @@ import { choicesOf } from './models'
 
 // 14:32 in the host's local time, built from local parts so the tests hold in any time zone.
 const AT = new Date(2026, 10, 9, 14, 32).getTime()
-const figures = (over: Partial<Figures> = {}): Figures => ({ state: 'on', spent: 12.4, unpriced: [], total: 410.27, model: 'Haiku 5.5', reviews: 14, notes: 3, last: { at: AT, note: false }, cause: undefined, held: 0, ...over })
+const figures = (over: Partial<Figures> = {}): Figures => ({ state: 'on', spent: 12.4, unpriced: [], total: 410.27, model: 'Haiku 5.5', reviews: 14, notes: 3, last: { at: AT, note: false }, cause: undefined, fault: undefined, held: 0, ...over })
 
 describe('labelOf', () => {
   test('on, nothing spent yet, reads auditor on', () => {
@@ -127,7 +127,7 @@ describe('rowsOf', () => {
 
     test('it is the second row, right after the cost row, in each of on, off and failing', () => {
       for (const state of ['on', 'off', 'failing'] as const) {
-        const rows = rowsOf(figures({ state, cause: state === 'failing' ? 'no answer' : undefined, held: 1 }))
+        const rows = rowsOf(figures({ state, cause: state === 'failing' ? 'engine error' : undefined, held: 1 }))
         expect(rows.map(r => r.key).slice(0, 2)).toEqual(['cost', 'model'])
         expect(rows.filter(r => r.key === 'model')).toHaveLength(1)
       }
@@ -144,11 +144,11 @@ describe('rowsOf', () => {
         { key: 'cost', text: 'off: no reviews, no figures until switched on' },
         { key: 'press', text: 'click to switch on' },
       ])
-      expect(without({ state: 'failing', cause: 'no answer', held: 1 })).toEqual([
+      expect(without({ state: 'failing', cause: 'engine error', held: 1 })).toEqual([
         { key: 'cost', text: 'auditor $12.40 since on · session $410.27 · 3% · API list prices' },
         { key: 'reviews', text: '14 reviews · 3 notes · last at 14:32, quiet' },
         { key: 'press', text: 'click to switch off' },
-        { key: 'state', text: 'failing: the reviewer ended a turn without an answer · 1 note held' },
+        { key: 'state', text: 'failing: the review stopped on an engine error, no code · 1 note held' },
       ])
     })
 
@@ -192,7 +192,7 @@ describe('rowsOf', () => {
     })
 
     test('failing shows the same reviews row as on', () => {
-      expect(reviews({ state: 'failing', cause: 'no answer' })).toBe(reviews({}))
+      expect(reviews({ state: 'failing', cause: 'engine error' })).toBe(reviews({}))
     })
   })
 
@@ -204,12 +204,40 @@ describe('rowsOf', () => {
       expect(state({}).map(r => r.key)).toEqual(['cost', 'model', 'reviews', 'press'])
     })
 
-    test('failing names its cause, one wording for each', () => {
-      expect(lastRow({ state: 'failing', cause: 'no answer' })).toEqual({ key: 'state', text: 'failing: the reviewer ended a turn without an answer' })
+    test('failing names its cause, one wording for each class', () => {
+      expect(lastRow({ state: 'failing', cause: 'refused', fault: { class: 'refusal', code: 'cyber', text: 'x' } })).toEqual({ key: 'state', text: 'failing: the model refused the review (cyber)' })
+      expect(lastRow({ state: 'failing', cause: 'context overflow', fault: { class: 'invalid_request', code: 'autocompact_thrashing', text: 'x' } })).toEqual({ key: 'state', text: 'failing: the review ran out of reviewer context' })
+      expect(lastRow({ state: 'failing', cause: 'usage limit', fault: { class: 'rate_limit', code: 'usage_limit_reached', text: 'x' } })).toEqual({ key: 'state', text: 'failing: the review hit the usage limit' })
+      expect(lastRow({ state: 'failing', cause: 'stuck', fault: { class: 'billing_error', code: null, text: 'x' } })).toEqual({ key: 'state', text: 'failing: the review hit billing_error, which will not clear on its own' })
+      expect(lastRow({ state: 'failing', cause: 'engine error', fault: { class: 'server_error', code: null, text: 'x' } })).toEqual({ key: 'state', text: 'failing: the review stopped on an engine error: server_error' })
+      expect(lastRow({ state: 'failing', cause: 'empty answer' })).toEqual({ key: 'state', text: 'failing: the review ended with an empty answer' })
       expect(lastRow({ state: 'failing', cause: 'not dispatched' })).toEqual({ key: 'state', text: 'failing: a review could not be handed to a reviewer' })
       expect(lastRow({ state: 'failing', cause: 'no start' })).toEqual({ key: 'state', text: 'failing: the reviewer did not start in 10 minutes' })
       expect(lastRow({ state: 'failing', cause: 'no finish' })).toEqual({ key: 'state', text: 'failing: the reviewer did not finish in 10 minutes' })
       expect(lastRow({ state: 'failing', cause: 'unknown' })).toEqual({ key: 'state', text: 'failing: cause unknown; see the debug log' })
+    })
+
+    test('a refusal with no category from the API, and an engine error with no code, say so', () => {
+      expect(lastRow({ state: 'failing', cause: 'refused', fault: { class: 'refusal', code: null, text: null } })?.text).toBe('failing: the model refused the review')
+      expect(lastRow({ state: 'failing', cause: 'refused' })?.text).toBe('failing: the model refused the review')
+      expect(lastRow({ state: 'failing', cause: 'engine error', fault: { class: null, code: null, text: null } })?.text).toBe('failing: the review stopped on an engine error, no code')
+      expect(lastRow({ state: 'failing', cause: 'engine error' })?.text).toBe('failing: the review stopped on an engine error, no code')
+    })
+
+    test('an engine error names the finer code where the line has one, else its class', () => {
+      expect(lastRow({ state: 'failing', cause: 'engine error', fault: { class: 'rate_limit', code: 'brand_new_code', text: null } })?.text).toBe('failing: the review stopped on an engine error: brand_new_code')
+      expect(lastRow({ state: 'failing', cause: 'engine error', fault: { class: 'overloaded', code: null, text: null } })?.text).toBe('failing: the review stopped on an engine error: overloaded')
+    })
+
+    test('a stuck failure names the class it hit, and one that lost it still says it will not clear', () => {
+      expect(lastRow({ state: 'failing', cause: 'stuck', fault: { class: 'invalid_request', code: null, text: null } })?.text).toBe('failing: the review hit invalid_request, which will not clear on its own')
+      expect(lastRow({ state: 'failing', cause: 'stuck' })?.text).toBe('failing: the review hit an error that will not clear on its own')
+    })
+
+    test('no row reads the words of the cause no review sets now', () => {
+      for (const cause of ['refused', 'context overflow', 'usage limit', 'stuck', 'engine error', 'empty answer', 'not dispatched', 'no start', 'no finish', 'unknown'] as const) {
+        expect(lastRow({ state: 'failing', cause })?.text).not.toContain('ended a turn without an answer')
+      }
     })
 
     test('held notes read in the singular and the plural', () => {
@@ -218,7 +246,7 @@ describe('rowsOf', () => {
     })
 
     test('failing and holding notes share the one row', () => {
-      expect(lastRow({ state: 'failing', cause: 'no answer', held: 1 })?.text).toBe('failing: the reviewer ended a turn without an answer · 1 note held')
+      expect(lastRow({ state: 'failing', cause: 'engine error', held: 1 })?.text).toBe('failing: the review stopped on an engine error, no code · 1 note held')
       expect(lastRow({ state: 'failing', cause: 'no start', held: 2 })?.text).toBe('failing: the reviewer did not start in 10 minutes · 2 notes held')
     })
 
@@ -247,7 +275,7 @@ describe('answerOf', () => {
 
   test('a partial figure reads the same words in the answer: the label with partial, then the cost row naming every unpriced model', () => {
     expect(answerOf(figures({ spent: 0.75, unpriced: ['A', 'B'] }))).toBe('auditor on ($0.75, partial)\nauditor $0.75 since on · API list prices · partial: no price for A, B\nreviewer model: Haiku 5.5\n14 reviews · 3 notes · last at 14:32, quiet\nclick to switch off')
-    expect(answerOf(figures({ state: 'failing', spent: 0.75, unpriced: ['A'], cause: 'no answer' })).split('\n').slice(0, 2)).toEqual(['auditor failing ($0.75, partial)', 'auditor $0.75 since on · API list prices · partial: no price for A'])
+    expect(answerOf(figures({ state: 'failing', spent: 0.75, unpriced: ['A'], cause: 'engine error' })).split('\n').slice(0, 2)).toEqual(['auditor failing ($0.75, partial)', 'auditor $0.75 since on · API list prices · partial: no price for A'])
   })
 
   test('an unknown cost reads the same words in the answer: the plain label, then the cost row naming every unpriced model', () => {

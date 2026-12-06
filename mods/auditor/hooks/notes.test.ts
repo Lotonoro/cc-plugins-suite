@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
-import type { Conversation, OpenReview } from '../types/index'
-import { ESCALATION, QUIET, STALL, admitSend, committedNudge, countsForPrompt, decideRefusal, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, reviewLine, settleOutcome } from './notes'
+import type { Conversation, Fault, OpenReview } from '../types/index'
+import { ESCALATION, QUIET, STALL, admitSend, committedNudge, countsForPrompt, decideRefusal, endClassOf, faultKey, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, reviewLine, settleOutcome } from './notes'
 import type { Refusal, Slot } from './notes'
 import { REVIEWER_PROMPT } from './prompt'
 
@@ -292,6 +292,71 @@ describe('settleOutcome', () => {
   test('no note and any other end fails the review', () => {
     expect(END('a.ts:4', { reason: 'aborted' })).toEqual({ status: 'incomplete' })
     expect(END('', { reason: 'error' })).toEqual({ status: 'incomplete' })
+  })
+})
+
+describe('endClassOf', () => {
+  // What a read of the reviewer's transcript gave: the keys the line carried, the others null.
+  const fault = (over: Partial<Fault> = {}): Fault => ({ class: null, code: null, text: null, ...over })
+
+  test('an aborted turn end is an interruption, a class of its own that is no failure cause', () => {
+    expect(endClassOf('aborted', undefined)).toBe('interrupted')
+  })
+
+  test('a refusal is refused, whatever its category', () => {
+    expect(endClassOf('refusal', fault({ class: 'refusal', code: 'cyber', text: 'no' }))).toBe('refused')
+    expect(endClassOf('refusal', fault({ class: 'refusal' }))).toBe('refused')
+    expect(endClassOf('refusal', undefined)).toBe('refused')
+  })
+
+  test('an answer turn end that did not complete its review is an empty answer', () => {
+    expect(endClassOf('answer', undefined)).toBe('empty answer')
+  })
+
+  test('an error whose code is autocompact_thrashing is a context overflow, though its class is invalid_request', () => {
+    expect(endClassOf('error', fault({ class: 'invalid_request', code: 'autocompact_thrashing' }))).toBe('context overflow')
+  })
+
+  test('an error whose code is usage_limit_reached is a usage limit, though its class is rate_limit', () => {
+    expect(endClassOf('error', fault({ class: 'rate_limit', code: 'usage_limit_reached' }))).toBe('usage limit')
+  })
+
+  test('an error of the class authentication_failed, billing_error or model_not_found is stuck, and so is invalid_request with no finer code', () => {
+    for (const name of ['authentication_failed', 'billing_error', 'model_not_found', 'invalid_request']) {
+      expect(endClassOf('error', fault({ class: name }))).toBe('stuck')
+    }
+  })
+
+  test('an error of any other class or code, or one with none read, is an engine error', () => {
+    for (const name of ['rate_limit', 'overloaded', 'server_error', 'something_new']) expect(endClassOf('error', fault({ class: name }))).toBe('engine error')
+    expect(endClassOf('error', fault({ class: 'rate_limit', code: 'something_new' }))).toBe('engine error')
+    expect(endClassOf('error', fault())).toBe('engine error')
+    expect(endClassOf('error', undefined)).toBe('engine error')
+  })
+
+  test('a code decides before the class: invalid_request with a code that is not the thrash is an engine error, never stuck', () => {
+    expect(endClassOf('error', fault({ class: 'invalid_request', code: 'something_new' }))).toBe('engine error')
+    expect(endClassOf('error', fault({ class: 'authentication_failed', code: 'something_new' }))).toBe('engine error')
+  })
+
+  test('codes are matched as whole strings, never as part of a longer one or of the message', () => {
+    expect(endClassOf('error', fault({ class: 'invalid_request', code: 'autocompact_thrashing_again' }))).toBe('engine error')
+    expect(endClassOf('error', fault({ class: 'rate_limit', code: 'not_usage_limit_reached' }))).toBe('engine error')
+    expect(endClassOf('error', fault({ class: 'server_error', text: 'autocompact_thrashing and usage_limit_reached' }))).toBe('engine error')
+    expect(endClassOf('error', fault({ class: 'my_billing_error' }))).toBe('engine error')
+  })
+
+  test('a turn end whose reason this table does not know is an engine error', () => {
+    expect(endClassOf('something_new', undefined)).toBe('engine error')
+  })
+})
+
+describe('faultKey', () => {
+  test('the code where the line has one, else the class, else none', () => {
+    expect(faultKey({ class: 'invalid_request', code: 'autocompact_thrashing', text: null })).toBe('autocompact_thrashing')
+    expect(faultKey({ class: 'server_error', code: null, text: 'x' })).toBe('server_error')
+    expect(faultKey({ class: null, code: null, text: null })).toBeNull()
+    expect(faultKey(undefined)).toBeNull()
   })
 })
 
