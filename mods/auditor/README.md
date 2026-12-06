@@ -59,10 +59,10 @@ at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
   activity since the previous review in pages of at most 16,000 bytes. The
   reviewer looks up older transcript entries as needed. Turns that finish
   during a review are batched into the next one.
-- **Reuse the warm cache.** A reviewer stays around between turns after small
-  reviews only, so later reviews can reuse its prompt cache. After five
-  minutes idle, the cache expires and Auditor retires the reviewer. Starting
-  fresh avoids rewriting its accumulated context.
+- **Reuse the warm cache.** A reviewer stays around between turns while its
+  context is within the limit below, so later reviews can reuse its prompt
+  cache. After five minutes idle, the cache expires and Auditor retires the
+  reviewer. Starting fresh avoids rewriting its accumulated context.
 - **Leave room before the reviewer compacts.** Auditor retires a reviewer
   whose context has passed 45,000 tokens when its review ends, so the next
   review has room for its pages before the reviewer has to compact its own

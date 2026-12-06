@@ -195,7 +195,7 @@ describe('digestBlocks', () => {
     expect(chunks.join('')).toBe(digest)
   })
 
-  test('a full chunk is the largest that fits: its page has less than 200 bytes unused', () => {
+  test('a full chunk fills its page to within the 200 bytes kept for framing', () => {
     const blocks = digestBlocks('😀'.repeat(16_000))
     for (let n = 1; n < blocks.length; n++) expect(PAGE_BYTES - bytes(pageFrom(TITLE, blocks, n)?.text ?? '')).toBeLessThan(200)
   })

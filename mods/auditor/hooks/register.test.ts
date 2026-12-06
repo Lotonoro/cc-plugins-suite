@@ -751,8 +751,12 @@ describe('auditor', () => {
     expect(REVIEWER_PROMPT).toContain('Never fetch `record` and `live` in parallel.')
   })
 
-  test('the reviewer is told to read the live entries only for a missing-write check, starting from their newest page', () => {
-    expect(REVIEWER_PROMPT).toContain('Read `live` only for a missing-write check, starting from its newest page.')
+  test('the reviewer is told to read the live entries only for the disk check, starting from their newest page', () => {
+    expect(REVIEWER_PROMPT).toContain('Read `live` only for the disk check below, starting from its newest page.')
+  })
+
+  test('the reviewer reading the live entries from near their end follows each next page to the last entry before it goes back', () => {
+    expect(REVIEWER_PROMPT).toContain('ask for a `from` a little below that number, follow each next page its header names to the last entry, and go back only if the write is not on those pages.')
   })
 
   test('the reviewer speaks only to change course or to catch a bug, and never sends a withdrawal, a confirmation or a reason for silence', () => {
