@@ -869,7 +869,7 @@ Command log audit of the run: 0 violation(s) over 134 commands; adb calls 19, de
 
 ### M18, `test-run.sh` on the Android scratch app: the grant, the WAV and the result line
 
-The scratch app's test reads a WAV named by `input_wav` in place of the microphone and reports `frequency_hz` and `microphone_permission`. Each run below went through `test-run.sh`, and each ended with the emulator killed and the adb server stopped.
+The scratch app's test reads a WAV named by `input_wav` in place of the microphone and reports `frequency_hz` and `microphone_permission`. M18-1 and M18-3 came from the live copy's test block, which writes its own `test-run.sh`. M18-2 came from a copy of the plugin's `test-run.sh` with its grant block removed, and M18-4 from an earlier version of it.
 
 - **M18-1, granted, the 440 Hz reference:** the grant, the copy into `files/` and `am instrument -w -e input_wav`. Read: `INSTRUMENTATION_STATUS: microphone_permission=granted`, `INSTRUMENTATION_STATUS: frequency_hz=440.00`, `OK (3 tests)`, exit 0.
 - **M18-2, the grant removed:** the same script without its `pm grant` line. Read: `microphone_permission=denied` with `frequency_hz=440.00`; `FAILURES!!!` with `expected:<[grant]ed> but was:<[deni]ed>`; exit 1.
