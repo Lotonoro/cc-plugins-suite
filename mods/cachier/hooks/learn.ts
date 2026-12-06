@@ -165,11 +165,14 @@ export const pausesCost = (
 // Whether a pause can be priced: it carries its context and the growth its turn wrote.
 export const priceable = (r: PauseRecord): boolean => r.contextTokens !== undefined && r.grownTokens !== undefined
 
+// The TTL a switch of TTL moves to.
+export const otherTtl = (ttl: TtlLabel): TtlLabel => (ttl === '5m' ? '1h' : '5m')
+
 // Which TTL would have cost less over the recorded pauses, and by how much, in dollars; null while the current one would
 // not have cost more. Each pause is priced at both by pausesCost, in the mode keepalive is in (a 1 h write costs 8/5 of a 5 m one on
 // Opus 5.5). Only pauses that carry their context and growth are priced; the count is still learned from them all. The current TTL runs
 // in this session's mode at its `leadMs` and pin; a switch to the other needs a new session, so it runs as one starts (`fresh`): keepalive
-// on or off as keepalive_default says, at the options' lead and pin.
+// on or off as keepalive_default says, or under auto the state auto reaches at that TTL, at the options' lead and pin.
 export const ttlAdviceOf = (
   history: readonly PauseRecord[],
   rates: TtlRates,
@@ -181,7 +184,7 @@ export const ttlAdviceOf = (
 ): { better: TtlLabel; savedUsd: number; of: number } | null => {
   const priced = history.filter(priceable)
   if (priced.length === 0 || !(rates.read > 0)) return null
-  const other: TtlLabel = current === '5m' ? '1h' : '5m'
+  const other = otherTtl(current)
   const now = pausesCost(priced, history, current, rates, leadMs, cap, keepalive)
   const then = pausesCost(priced, history, other, rates, fresh.leadMs, cap, { on: fresh.on, pinned: fresh.pinned })
   if (now === null || then === null || then >= now - 1e-9) return null

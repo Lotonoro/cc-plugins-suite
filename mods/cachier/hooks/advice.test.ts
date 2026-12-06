@@ -307,6 +307,17 @@ describe('compareOnOff: keepalive on against off at one TTL, run and set of paus
     }
   })
 
+  test('a run whose lead is not below the TTL costs on exactly what it costs off, so neither is favoured: a new session whose run sends nothing at that TTL never starts on', () => {
+    // At the TTL's own lead and above it a run sends no refresh, so the pauses a refreshing run holds are paid for as off pays them. Under auto a new session reaches on only where on is favoured.
+    for (const [ttl, history, lead] of [['5m', TEN, 300 * S], ['1h', pauses(10, 150 * MIN), 3600 * S]] as const) {
+      expect(numbers(compareOnOff(inputs({ history }), ttl, RUN)).favours).toBe('on')
+      for (const leadMs of [lead, lead + 100 * S]) {
+        const c = numbers(compareOnOff(inputs({ history }), ttl, { leadMs, pinned: null }))
+        expect([ttl, leadMs, c.onUsd === c.offUsd, c.favours]).toEqual([ttl, leadMs, true, null])
+      }
+    }
+  })
+
   test('fewer than five priceable pauses give no numbers, and say how many there are: unpriced pauses do not count', () => {
     const unpriced = { startMs: 9, pausedMs: MIN, hour: 10, weekday: 2, ratio: 24, ttlMs: 300 * S }
     expect(compareOnOff(inputs({ history: [...pauses(4, 30 * MIN), unpriced] }), '5m', RUN)).toEqual({ kind: 'waiting', have: 4 })
@@ -672,6 +683,12 @@ describe('newSessionClause: the words the TTL block and the best-setup change st
     expect(newSessionClause(true)).toBe('new sessions start on: keepalive_default')
     expect(newSessionClause(false)).toBe('new sessions start off: keepalive_default')
   })
+
+  test('under auto it says the start is auto and what auto does there: turns keepalive on, or leaves it off', () => {
+    expect(newSessionClause(true, true)).toBe('new sessions start auto: keepalive_default, which turns keepalive on')
+    expect(newSessionClause(false, true)).toBe('new sessions start auto: keepalive_default, which leaves keepalive off')
+    expect(newSessionClause(true, false)).toBe(newSessionClause(true))
+  })
 })
 
 describe('ttlLineOf: the TTL block names the setup you are on, the setup it is priced against, and the keepalive state new sessions start with', () => {
@@ -791,6 +808,41 @@ describe('ttlLineOf: the TTL block names the setup you are on, the setup it is p
       'other TTL: 1h/off · would have saved $4.74 (10 priced pauses, all sessions)',
       'do: set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default)',
     ])
+  })
+
+  test('under auto the step names the start as auto and what auto does there, and the other TTL is priced and named in that state', () => {
+    // Ten 150-minute pauses: on 5 m each pays its rewrite ($0.48), and a 1 h cache holds each for two refreshes ($0.04) where off would pay $0.78. Auto reaches on there: $4.80 less $0.40.
+    const on = inputs({ history: pauses(10, 150 * MIN), current: { ttl: '5m', keepalive: false }, fresh: { on: true, auto: true, leadMs: 15 * S, pinned: null } })
+    expect(printed(ttlLineOf(on))).toEqual([
+      'setup: 5m/off',
+      'other TTL: 1h/on · would have saved $4.40 (10 priced pauses, all sessions)',
+      'do: set "promptCacheTtl": "1h" in settings.json (new sessions start auto: keepalive_default, which turns keepalive on)',
+    ])
+    // Ten 20-minute pauses: the 1 h cache holds each with no refresh, so on is no cheaper and auto leaves keepalive off; the other TTL is priced with it off.
+    const off = inputs({ history: pauses(10, 20 * MIN, 2000), current: { ttl: '5m', keepalive: false }, fresh: { on: false, auto: true, leadMs: 15 * S, pinned: null } })
+    expect(printed(ttlLineOf(off))).toEqual([
+      'setup: 5m/off',
+      'other TTL: 1h/off · would have saved $4.74 (10 priced pauses, all sessions)',
+      'do: set "promptCacheTtl": "1h" in settings.json (new sessions start auto: keepalive_default, which leaves keepalive off)',
+    ])
+  })
+
+  test('across current TTL, keepalive and the state auto reaches, the step is the same clause for either block and the target is named in the state auto reaches', () => {
+    let blocks = 0
+    for (const ttl of ['5m', '1h'] as const) {
+      for (const keepalive of [true, false]) {
+        for (const startOn of [true, false]) {
+          const history = ttl === '5m' ? pauses(10, 20 * MIN, 2000) : pauses(10, 2 * MIN, 50000)
+          const rows = printed(ttlLineOf(inputs({ history, current: { ttl, keepalive }, fresh: { on: startOn, auto: true, leadMs: 15 * S, pinned: null } })))
+          if (rows.length === 0) continue
+          blocks++
+          const other = ttl === '5m' ? '1h' : '5m'
+          expect(rows.at(-1)).toBe(`do: set "promptCacheTtl": "${other}" in settings.json (new sessions start auto: keepalive_default, which ${startOn ? 'turns keepalive on' : 'leaves keepalive off'})`)
+          expect(rows.at(-2)).toMatch(new RegExp(`^other TTL: ${other}/${startOn ? 'on' : 'off'} · would have saved \\$`))
+        }
+      }
+    }
+    expect(blocks).toBe(8)
   })
 
   test('the setup token of the setup row and of the other-TTL target are each one span, the paused form included', () => {
@@ -923,6 +975,108 @@ describe('a change of TTL where new sessions start keepalive on and the target h
             const result = bestSetupOf(inputs({ current: { ttl, keepalive }, leadMs, history: pauses(10, minutes * MIN), fresh: { on: true, leadMs: 3600 * S, pinned: null } }))
             if (result?.kind === 'change' && result.to.keepalive) expect(result.run.leadMs).toBeLessThan(TTL[result.to.ttl])
           }
+  })
+})
+
+// Under auto a new session starts off and auto then switches it, so a switch of TTL is worded for the state auto reaches at that TTL (`fresh.on`, with `fresh.auto` set), and a change of keepalive at this
+// TTL is auto's next act while auto governs the session (`governed`): a click would hand the session to manual.
+describe('a change under auto: the steps say what auto does with the new session and with this one, and never offer to leave auto', () => {
+  const SET_1H = 'set "promptCacheTtl": "1h" in settings.json'
+  const TURNS_ON = '(new sessions start auto: keepalive_default, which turns keepalive on)'
+  const LEAVES_OFF = '(new sessions start auto: keepalive_default, which leaves keepalive off)'
+  const TAKES_OFF_AUTO = ', which takes it off auto'
+  // The new session as a start mode auto leaves it: `on` is the state auto reaches at the other TTL. `starts` is the new session of a start mode on or off.
+  const reaches = (on: boolean, over: Partial<Inputs['fresh']> = {}): Inputs['fresh'] => ({ on, auto: true, leadMs: 15 * S, pinned: null, ...over })
+  const starts = (on: boolean): Inputs['fresh'] => ({ on, leadMs: 15 * S, pinned: null })
+
+  test('the best setup is the other TTL with keepalive on and auto leaves it off there: the saving is the block\'s own, and the step offers the click in the new session, which takes it off auto', () => {
+    // Ninety-minute pauses: a 1 h cache holds each for one refresh ($0.02), where at 5 m with three refreshes pinned each still pays its rewrite.
+    const base = { leadMs: 20 * S, pinned: 3, current: { ttl: '5m' as const, keepalive: true }, history: pauses(10, 90 * MIN) }
+    expect(bestSetupOf(inputs({ ...base, fresh: reaches(false) }))).toMatchObject({ kind: 'change', to: { ttl: '1h', keepalive: true }, startsOn: false, auto: true, run: { leadMs: 15 * S, pinned: null } })
+    const without = printed(adviceOf(inputs({ ...base, fresh: starts(false) }), 'dollars'))
+    const rows = printed(adviceOf(inputs({ ...base, fresh: reaches(false) }), 'dollars'))
+    expect(rows).toHaveLength(3)
+    expect(rows.slice(0, 2)).toEqual(without.slice(0, 2))
+    expect(rows[1]).toMatch(/^best: 1h\/on · would have saved \$\d/)
+    expect(rows[2]).toBe(`do: ${SET_1H} ${LEAVES_OFF}; in it /cachier keepalive on 15 or click pie on${TAKES_OFF_AUTO}`)
+  })
+
+  test('the best setup is the other TTL with keepalive off and auto reaches on there: the saving is the block\'s own, and the step offers the click off in the new session, which takes it off auto', () => {
+    // Thirty-minute pauses: a 1 h cache holds each with nothing sent, so keepalive off costs least at 1 h, and auto starts the new session on all the same.
+    const base = { history: pauses(10, 30 * MIN) }
+    expect(bestSetupOf(inputs({ ...base, fresh: reaches(true) }))).toMatchObject({ kind: 'change', to: { ttl: '1h', keepalive: false }, startsOn: true, auto: true })
+    const block = adviceOf(inputs({ ...base, fresh: reaches(true) }), 'dollars')
+    expect(printed(block)).toEqual([
+      'setup: 5m/on',
+      'best: 1h/off · would have saved $1.20 (10 recent pauses)',
+      `do: ${SET_1H} ${TURNS_ON}; in it /cachier keepalive off or click pie off${TAKES_OFF_AUTO}`,
+    ])
+    // Laid out at 48 columns no row is wider, and each command is whole on one row.
+    const laid = block.flatMap((row) => wrapLine(row, 48))
+    expect(laid.every((row) => row.length <= 48)).toBe(true)
+    for (const command of commandsOf(stepOf(block))) expect(laid.some((row) => row.includes(command))).toBe(true)
+  })
+
+  test('where the start is the change\'s own the step is the setting with the start alone, named as auto', () => {
+    // Thirty-minute pauses on 5 m with keepalive on: 1 h with keepalive off costs least, and auto leaves it off there.
+    expect(stepOf(adviceOf(inputs({ history: pauses(10, 30 * MIN), fresh: reaches(false) }), 'dollars'))).toBe(`${SET_1H} ${LEAVES_OFF}`)
+    // Ten 150-minute pauses on 5 m with keepalive off: 1 h with keepalive on costs least, and auto reaches on there.
+    expect(stepOf(adviceOf(inputs({ history: pauses(10, 150 * MIN), current: { ttl: '5m', keepalive: false }, fresh: reaches(true) }), 'dollars'))).toBe(`${SET_1H} ${TURNS_ON}`)
+  })
+
+  test('no step under auto offers the default, runs a paused setup or leaves the start unnamed, over each state of this session, each state auto reaches, each lead and four sets of pauses', () => {
+    let steps = 0
+    for (const keepalive of [true, false])
+      for (const startOn of [true, false])
+        for (const leadMs of [15 * S, 300 * S, 3600 * S])
+          for (const governed of [true, false])
+            for (const history of [pauses(10, 30 * MIN), pauses(10, 150 * MIN), pauses(10, 6 * MIN, 50000), pauses(10, 20 * MIN, 2000)]) {
+              const step = stepOf(adviceOf(inputs({ history, current: { ttl: '5m', keepalive }, leadMs, fresh: reaches(startOn, { leadMs }), governed }), 'dollars'))
+              if (step === '') continue
+              steps++
+              expect(step).not.toContain('keepalive default')
+              expect(step).not.toContain('so run')
+              if (step.startsWith('set ')) expect(step).toContain('(new sessions start auto: keepalive_default, which ')
+              else expect(step.startsWith(governed ? 'auto may switch keepalive ' : '/cachier keepalive ')).toBe(true)
+            }
+    expect(steps).toBeGreaterThan(0)
+  })
+
+  test('with auto governing the session, a change of keepalive at this TTL is auto\'s next act, where a click would hand it to manual; after a manual takeover, or with no auto, it reads as today', () => {
+    const base = { leadMs: 20 * S, current: { ttl: '5m' as const, keepalive: false }, history: pauses(10, 10 * MIN, 1000000) }
+    expect(bestSetupOf(inputs({ ...base, governed: true }))).toMatchObject({ kind: 'change', to: { ttl: '5m', keepalive: true }, auto: true })
+    expect(printed(adviceOf(inputs({ ...base, governed: true }), 'dollars'))).toEqual([
+      'setup: 5m/off',
+      'best: 5m/on · would have saved $4.40 (10 recent pauses)',
+      'do: auto may switch keepalive on at your next prompt',
+    ])
+    // The start mode is auto but a manual toggle took the session over, or no auto governs it: the click, as before.
+    for (const over of [{ fresh: reaches(false) }, { fresh: reaches(false), governed: false }, { governed: false }, {}]) {
+      expect(stepOf(adviceOf(inputs({ ...base, ...over }), 'dollars'))).toBe('/cachier keepalive on 20 or click pie on')
+    }
+    // From on to off the words say off.
+    const click = { kind: 'change' as const, from: { ttl: '5m' as const, keepalive: true }, to: { ttl: '5m' as const, keepalive: false }, savedUsd: 0.5, of: 3, source: 'recent' as const, startsOn: true, run: { leadMs: 20 * S, pinned: 3 } }
+    expect(printed(adviceLine({ ...click, auto: true }, 'dollars', 20 * S)).at(-1)).toBe('do: auto may switch keepalive off at your next prompt')
+    expect(printed(adviceLine(click, 'dollars', 20 * S)).at(-1)).toBe('do: /cachier keepalive off or click pie off')
+  })
+
+  test('a change carries auto only where auto applies: the start mode for a change of TTL, the governor for a change at this TTL', () => {
+    // 5 m with keepalive on to 1 h with keepalive off, and 5 m with keepalive off to 5 m with keepalive on.
+    const other = { history: pauses(10, 30 * MIN) }
+    const same = { leadMs: 20 * S, current: { ttl: '5m' as const, keepalive: false }, history: pauses(10, 10 * MIN, 1000000) }
+    const cases: [string, Partial<Inputs>, boolean][] = [
+      ['a change of TTL, the start mode auto', { ...other, fresh: reaches(true) }, true],
+      ['a change of TTL, the start mode auto and the session governed by auto', { ...other, fresh: reaches(true), governed: true }, true],
+      ['a change of TTL, the session governed by auto and the start mode not', { ...other, fresh: starts(true), governed: true }, false],
+      ['a change of TTL under no auto', { ...other, fresh: starts(true) }, false],
+      ['a change at this TTL, the session governed by auto', { ...same, governed: true }, true],
+      ['a change at this TTL, the start mode auto and the session not governed by it', { ...same, fresh: reaches(false) }, false],
+      ['a change at this TTL under no auto', same, false],
+    ]
+    for (const [name, over, auto] of cases) {
+      const result = bestSetupOf(inputs(over))
+      expect([name, result?.kind, result !== null && 'auto' in result]).toEqual([name, 'change', auto])
+    }
   })
 })
 

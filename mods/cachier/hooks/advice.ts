@@ -12,11 +12,12 @@
 // pings its count sends and a rewrite if they could not hold the cache. An "on" count is the pinned one, else the count learned from the
 // whole history (learn.ts), else break-even. An "on" setup at the current TTL runs at this session's lead and pin; one at the other TTL
 // needs a new session, so it runs at the lead and pin a new session starts with (`fresh`). That new session starts keepalive on or off as
-// `fresh.on` says, so a change of TTL names that start, and the default, the command and the click only where the setup it names differs from it.
+// `fresh.on` says (under the start mode auto, the state auto reaches there), so a change of TTL names that start, and the default, the command and the click only where the setup it names
+// differs from it, and under auto the step offers no default (stepOf).
 import type { CacheView, TtlLabel, Unit } from '../types'
 import { labelled } from './countdown'
 import type { PauseRecord } from './history'
-import { pausesCost, priceable, ttlAdviceOf, ttlSwitchOf, type TtlRates } from './learn'
+import { otherTtl, pausesCost, priceable, ttlAdviceOf, ttlSwitchOf, type TtlRates } from './learn'
 import { dollars, DOLLARS_ONLY, pricedSpeed, ratesFor, TTL_MS, tierOf, type Money } from './prices'
 import { printRequest } from './command'
 import { spanOf, type Line } from './sections'
@@ -33,8 +34,10 @@ export type Inputs = {
   current: Setup
   pinned: number | null
   // The new session a switch of TTL starts: whether it starts keepalive on (keepalive_default), and the lead and pin its run, or its
-  // first click on the pie, runs at: the options' defaults.
-  fresh: { on: boolean; leadMs: number; pinned: number | null }
+  // first click on the pie, runs at: the options' defaults. Under the start mode auto (`auto` set) it starts off and auto then switches it, so `on` is the state auto reaches at that TTL.
+  fresh: { on: boolean; leadMs: number; pinned: number | null; auto?: boolean }
+  // Whether auto is in charge of this session's keepalive state.
+  governed?: boolean
 }
 // A run's lead and the count it pins, or null for none.
 export type Run = { leadMs: number; pinned: number | null }
@@ -46,9 +49,10 @@ export type Near = { setup: Setup; savedUsd: number }
 // about the same or a little less. Every kind names the pauses it priced (`of`, `source`). `near` is the cheapest setup when it is cheaper
 // than the current one but under the threshold, else null: a block that names it never calls the current setup optimal. A change's
 // `startsOn` is whether keepalive is on where `to` would start: this session at the same TTL, the new session a switch starts (`fresh.on`)
-// at the other.
+// at the other. A change's `auto` is set where auto carries it: at the same TTL, auto governs this session (`governed`); at the other, new sessions
+// start under auto (`fresh.auto`), so `startsOn` is the state auto reaches there.
 export type Result =
-  | { kind: 'change'; from: Setup; to: Setup; savedUsd: number; of: number; source: Source; startsOn: boolean; run: Run }
+  | { kind: 'change'; from: Setup; to: Setup; savedUsd: number; of: number; source: Source; startsOn: boolean; run: Run; auto?: true }
   | { kind: 'best'; setup: Setup; savedUsd: number; of: number; source: Source; near: Near | null }
   | { kind: 'even'; setup: Setup; near: Near | null; baselineSavedUsd: number; of: number; source: Source }
 
@@ -103,7 +107,7 @@ const costOf = (pauses: readonly PauseRecord[], setup: Setup, inputs: Inputs): n
 const setupKey = (s: Setup): string => `${s.ttl}:${s.keepalive ? 'on' : 'off'}`
 
 // The setup a setup's saving is stated against: keepalive off at the same TTL when keepalive is on, or the other TTL when it is off.
-const baselineOf = (setup: Setup): Setup => ({ ttl: setup.keepalive ? setup.ttl : setup.ttl === '5m' ? '1h' : '5m', keepalive: false })
+const baselineOf = (setup: Setup): Setup => ({ ttl: setup.keepalive ? setup.ttl : otherTtl(setup.ttl), keepalive: false })
 
 // The cheapest setup against the current one, over the pauses priced; null with nothing to price, or where the current setup or its
 // baseline cannot be priced. A setup that cannot be priced (no write price above the read at its TTL) is not a candidate.
@@ -127,7 +131,8 @@ export const bestSetupOf = (inputs: Inputs): Result | null => {
   const saved = now - cost(best)
   if (setupKey(best) !== setupKey(current) && clearsBar(saved, now)) {
     const { on: startsOn, leadMs, pinned } = startOf(best.ttl, inputs)
-    return { kind: 'change', from: current, to: best, savedUsd: saved, of, source, startsOn, run: { leadMs, pinned } }
+    const auto = best.ttl === current.ttl ? inputs.governed === true : inputs.fresh.auto === true
+    return { kind: 'change', from: current, to: best, savedUsd: saved, of, source, startsOn, run: { leadMs, pinned }, ...(auto ? { auto } : {}) }
   }
   const near = setupKey(best) === setupKey(current) ? null : { setup: best, savedUsd: saved }
   const against = cost(baselineOf(current)) - now
@@ -177,8 +182,9 @@ const setupRow = (current: Setup, leadMs: number, optimal = false): Line => labe
 // The row that says how to make a change.
 const doRow = (step: string): Line => labelled('do:', ` ${step}`)
 
-// What a switch of TTL leaves new sessions on: the keepalive state they start with, and the option that decides it.
-export const newSessionClause = (startsOn: boolean): string => `new sessions start ${startsOn ? 'on' : 'off'}: keepalive_default`
+// What a switch of TTL leaves new sessions on: the keepalive state they start with, and the option that decides it. Under auto new sessions start auto, and the clause says what auto does with them there.
+export const newSessionClause = (startsOn: boolean, auto = false): string =>
+  auto ? `new sessions start auto: keepalive_default, which ${startsOn ? 'turns keepalive on' : 'leaves keepalive off'}` : `new sessions start ${startsOn ? 'on' : 'off'}: keepalive_default`
 
 // A saving in the unit shown. In tokens a saving is a sum of prices, so it is named as money and the first row to say so points to the dollar unit.
 const amountOf = (usd: number, unit: Unit): string => (unit === 'dollars' ? dollars(usd) : 'money')
@@ -196,15 +202,19 @@ const nextBestRow = (near: Near, unit: Unit, scope: string | null, pointed: bool
   labelled('next best:', ` ${otherSetup(near.setup)} · would have saved ${amountOf(near.savedUsd, unit)}${parenOf(scope, pointed)}, too little to change`)
 
 // How to make a change, the command first and the click after it. At the same TTL the click is made in this session, which a keepalive change
-// always leaves other than the change wants. At the other TTL a new session starts, and its start does what the target wants when it starts
-// keepalive as the target has it, or when the target has keepalive off and the new session's run sends nothing at the target TTL.
-const stepOf = ({ from, to, startsOn, run }: Extract<Result, { kind: 'change' }>): string => {
+// always leaves other than the change wants; where auto governs the session a click would hand it to manual, so the step says auto's next act, which the next pause can move.
+// At the other TTL a new session starts, and its start does what the target wants when it starts keepalive as the target has it, or when the target has keepalive off and the new
+// session's run sends nothing at the target TTL. Under auto the start is the state auto reaches there: where it is not the target's the step offers the toggle in the new session, which takes
+// it off auto, and never the default, which would leave auto for good. Auto reaches on only where on clears the bar over off, which a run that sends nothing never does, so the paused start below is for the start modes on and off.
+const stepOf = ({ from, to, startsOn, auto, run }: Extract<Result, { kind: 'change' }>): string => {
   const onOrOff = to.keepalive ? 'on' : 'off'
+  if (from.ttl === to.ttl && auto) return `auto may switch keepalive ${onOrOff} at your next prompt`
   const click = `${spanOf(printRequest(to.keepalive ? { kind: 'on', leadMs: run.leadMs, count: run.pinned } : { kind: 'off' }))} or click pie ${onOrOff}`
   if (from.ttl === to.ttl) return click
   const set = ttlSwitchOf(to.ttl)
-  const clause = newSessionClause(startsOn)
+  const clause = newSessionClause(startsOn, auto)
   if (startsOn === to.keepalive) return `${set} (${clause})`
+  if (auto) return `${set} (${clause}); in it ${click}, which takes it off auto`
   if (startsOn && refreshIntervalMs(run.leadMs, TTL_MS[to.ttl]) === null) return `${set} (${clause}, so run ${spanOf(setupToken({ ttl: to.ttl, keepalive: true }, run.leadMs))})`
   return `${set} (${clause}); then ${spanOf(printRequest({ kind: 'default', mode: onOrOff }))} before the new session, or in it ${click}`
 }
@@ -264,7 +274,7 @@ export const ttlLine = (a: { better: TtlLabel; savedUsd: number; of: number }, i
   return [
     ...(bestShown ? [] : [setupRow(inputs.current, inputs.leadMs)]),
     labelled('other TTL:', ` ${target} · would have saved ${dollars(a.savedUsd)} (${pauses})`),
-    doRow(`${ttlSwitchOf(a.better)} (${newSessionClause(fresh.on)})`),
+    doRow(`${ttlSwitchOf(a.better)} (${newSessionClause(fresh.on, fresh.auto)})`),
   ]
 }
 

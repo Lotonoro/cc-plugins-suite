@@ -1,6 +1,6 @@
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 import type { ModelForkResult, ModelUsage } from 'claude-code'
-import type { CacheView, ColdMark, HintCost, HintState, Judged, KeepaliveState, PriceCue, RestFact, Spend, StatsState, TallyState, Unit } from '../types'
+import type { CacheView, ColdMark, HintCost, HintState, Judged, KeepaliveState, PriceCue, RestFact, Spend, StatsState, TallyState, TtlLabel, Unit } from '../types'
 import { cacheLineOf, expiredAt, expiryOf, labelled, pieOf, readingOf, rebuildDrawnOf, settleCold, touchedAt, type PieSpan } from './countdown'
 import {
   autoLine,
@@ -68,7 +68,7 @@ import { footerLine, paneOf } from './hint'
 import { followDraw, isPaneOpen, lastRows, paneAlarm, PANE, pressSize, readPane, recordRows, recordSize, syncPane, togglePane } from './pane'
 import { appended, HISTORY_BOUND, keyOf, KEY_PREFIX, merged, recordOf, recordsOf, staleKeys, type PauseRecord } from './history'
 import { adviceOf, compareOnOff, pricedCount, ratesOfView, ttlLineOf, type Comparison, type Inputs } from './advice'
-import { learnedLine, learnedOf, ttlSwitchOf, type Learned } from './learn'
+import { learnedLine, learnedOf, otherTtl, ttlSwitchOf, type Learned, type TtlRates } from './learn'
 import { compactionDueOf, overnightOf, overnightRowOf, restFactOf, restReadingOf, scanWanted, stepNoticeOf, windowNoticeOf, windowTextOf, type RestInputs, type RestReading } from './night'
 import { nightAction, nightClean, nightCompact, nightLearn, nightNotice, nightRead, nightScan, nightState, nightStepped, noticeOpen, type Compaction } from './nightstep'
 import { breakEvenLine, breakEvenOf, countLineOf, judge, KEPT_COUNT, ratioOf, rebuildSpendOf, runCountOf, sessionBalanceLine, NO_JUDGED, pauseOf, type Pause } from './verdict'
@@ -180,6 +180,8 @@ let ttlLineMemo: Memo<Line[]> | null = null
 let sentenceMemo: Memo<Line[]> | null = null
 // Auto's comparison, memoised on the pauses it prices and the inputs it reads.
 let autoMemo: Memo<Comparison> | null = null
+// The state a new session reaches under auto at the other TTL, memoised on the history it prices and the inputs it reads.
+let autoStartMemo: Memo<boolean> | null = null
 // This load's reset of the state an earlier load left, from session.start; unset until it starts.
 let restoring: Promise<string | null> | undefined
 const stampTimes = new Map<string, number | null>()
@@ -1389,14 +1391,28 @@ const countLines = (k: KeepaliveState, view: CacheView, money: Money, nowMs: num
   return [countLineOf(run.count, view, money, defaultRun.cap, kept)]
 }
 
-// How a new session runs keepalive, as a switch of TTL needs one: on or off as keepalive_default says (defaultMode), at the options'
-// lead and pin, since it has no lastUsed.
-const newSessionRun = (d: Defaults) => ({ on: defaultMode === 'on', leadMs: d.leadMs, pinned: d.count })
+// Whether a new session at `ttl` ends up with keepalive on under auto, which starts it off and switches it on where keepalive on clears the advice's bar over off at that TTL (compareOnOff), at the
+// run the new session starts with, over the 50 newest pauses across sessions: the pauses its first decision reads, it having none of its own. Memoised on the history and the inputs it reads.
+const autoStartsOn = (rates: TtlRates, cap: number | null, ttl: TtlLabel, run: { leadMs: number; pinned: number | null }): boolean => {
+  const key = [JSON.stringify(rates), cap, ttl, run.leadMs, run.pinned].join('|')
+  autoStartMemo = memoised(autoStartMemo, [history], key, () => {
+    const comparison = compareOnOff({ session: NO_PAUSES, history, rates, cap }, ttl, run)
+    return comparison.kind === 'priced' && comparison.favours === 'on'
+  })
+  return autoStartMemo.value
+}
+
+// How a new session runs keepalive, as a switch of TTL needs one, at the options' lead and pin, since it has no lastUsed: on or off as keepalive_default says (defaultMode). Under auto it starts off and auto
+// switches it, so it is on where auto reaches on at the other TTL to the current one (autoStartsOn), and `auto` says so.
+const newSessionRun = (d: Defaults, rates: TtlRates, current: TtlLabel): Inputs['fresh'] => {
+  const run = { leadMs: d.leadMs, pinned: d.count }
+  return defaultMode === 'auto' ? { on: autoStartsOn(rates, d.cap, otherTtl(current), run), auto: true, ...run } : { on: defaultMode === 'on', ...run }
+}
 
 // The inputs both Advice blocks are priced and worded from, or null where neither gives anything: the view is not known, its model has
 // no rates, or the options' defaults are not loaded yet. The "on" setups at this TTL run as keepalive does: the running run, or the one a
 // click on the pie would start. At the other TTL they run as the new session a switch needs would (newSessionRun), with no lastUsed to
-// start from.
+// start from. `governed` is whether auto is in charge of this session.
 const adviceInputs = (k: KeepaliveState, view: CacheView, money: Money): Inputs | null => {
   if (view.kind !== 'known' || defaultRun === undefined) return null
   const rates = ratesOfView(view, money)
@@ -1410,7 +1426,8 @@ const adviceInputs = (k: KeepaliveState, view: CacheView, money: Money): Inputs 
     cap: defaultRun.cap,
     current: { ttl: view.ttlLabel, keepalive: k.config !== null },
     pinned: run.count,
-    fresh: newSessionRun(defaultRun),
+    fresh: newSessionRun(defaultRun, rates, view.ttlLabel),
+    governed: k.governor === 'auto',
   }
 }
 
@@ -1432,7 +1449,7 @@ const ttlLineNow = (k: KeepaliveState, view: CacheView, money: Money, bestShown:
 const sentenceNow = (k: KeepaliveState, view: CacheView, money: Money): Line[] => {
   const inputs = adviceInputs(k, view, money)
   if (inputs === null) return []
-  const key = [JSON.stringify(inputs.rates), inputs.leadMs, inputs.cap, JSON.stringify(inputs.current), inputs.pinned, JSON.stringify(inputs.fresh), money.unit].join('|')
+  const key = [JSON.stringify(inputs.rates), inputs.leadMs, inputs.cap, JSON.stringify(inputs.current), inputs.pinned, JSON.stringify(inputs.fresh), inputs.governed, money.unit].join('|')
   sentenceMemo = memoised(sentenceMemo, [inputs.session, history], key, () => adviceOf(inputs, money.unit))
   return sentenceMemo.value
 }
