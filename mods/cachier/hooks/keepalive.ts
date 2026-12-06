@@ -2,7 +2,7 @@
 // and the reader's TTL and touch, the status line's and the footer line's words, how a ping's outcome is
 // judged, and the debug line of a ping. register.ts holds the state, writes it, and makes the fork; nothing here reads the engine.
 import type { ModelApiError, ModelForkResult, ModelUsage, PluginOptions } from 'claude-code'
-import type { CacheView, HintCost, KeepaliveState, RestFact, Spend, Tally, TallyState, Unit } from '../types'
+import type { CacheView, HintCost, KeepaliveState, RestFact, Spend, Tally, TallyState } from '../types'
 import { expiredAt, expiryOf, labelled, type Tone } from './countdown'
 import { addSpend, cachedOf, dollars, figureOf, NO_KINDS, NO_SPEND, readOf, spendOf, uponOf, writtenOf, type Money } from './prices'
 import type { Line } from './sections'
@@ -80,7 +80,6 @@ export type Request =
   | { kind: 'off' }
   | { kind: 'on'; leadMs: number; count: number | null }
   | { kind: 'default'; mode: Mode }
-  | { kind: 'unit'; unit: Unit }
   | { kind: 'usage' }
 
 // The mode a session starts in: the `keepalive_default` option, off unless it says on.
@@ -90,15 +89,14 @@ export const modeOf = (option: unknown): Mode => (option === 'on' ? 'on' : 'off'
 const SECONDS = /^\d+(\.\d+)?$/
 const WHOLE = /^\d+$/
 
-// The toggle's arguments: `` shows the state, `off` turns it off, `on <lead seconds> [pings]` turns it on, `default on|off`
-// sets the mode new sessions start in, and `unit dollars|tokens` switches the unit the figures show in. The lead is
-// required; the pings pin the count, and without them each run sends the break-even count.
+// The toggle's arguments: `` shows the state, `off` turns it off, `on <lead seconds> [pings]` turns it on, and `default on|off`
+// sets the mode new sessions start in. The lead is required; the pings pin the count, and without them each run sends the
+// break-even count.
 export const parseRequest = (args: string): Request => {
   const parts = args.split(/\s+/).filter((p) => p !== '')
   if (parts.length === 0) return { kind: 'status' }
   if (parts.length === 1 && parts[0] === 'off') return { kind: 'off' }
   if (parts.length === 2 && parts[0] === 'default' && (parts[1] === 'on' || parts[1] === 'off')) return { kind: 'default', mode: parts[1] }
-  if (parts.length === 2 && parts[0] === 'unit' && (parts[1] === 'dollars' || parts[1] === 'tokens')) return { kind: 'unit', unit: parts[1] }
   if ((parts.length === 2 || parts.length === 3) && parts[0] === 'on') {
     const [, lead = '', count] = parts
     const pinned = count === undefined || (WHOLE.test(count) && Number(count) > 0)

@@ -8,7 +8,7 @@ const SETTINGS: Setting[] = [
   { name: 'lead', value: '15s', source: null, change: spanOf('/keepalive on <lead_s>') },
   { name: 'refreshes/pause', value: 'break-even', source: 'keepalive_count cap', change: `${spanOf('/keepalive on <lead_s> <count>')} or keepalive_count` },
   { name: 'start mode', value: 'off', source: 'keepalive_default', change: `${spanOf('/keepalive default on|off')} (new sessions)` },
-  { name: 'unit', value: 'dollars', source: 'cost_unit', change: spanOf('/keepalive unit tokens|dollars') },
+  { name: 'unit', value: 'dollars', source: 'cost_unit', change: spanOf('set cost_unit to tokens in /config') },
 ]
 const FULL: Snapshot = {
   cache: ['warm · 3:12 left · 5m TTL'],
@@ -79,7 +79,7 @@ describe('sectionsOf: the five sections in order, each with its lines', () => {
       '  start mode: off (keepalive_default) ·',
       '    /keepalive default on|off (new sessions)',
       '  unit: dollars (cost_unit) ·',
-      '    /keepalive unit tokens|dollars',
+      '    set cost_unit to tokens in /config',
     ])
   })
 })

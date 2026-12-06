@@ -91,9 +91,10 @@ from the repository root.
 
 - **Cache lifetime.** Set `promptCacheTtl` to `"5m"` or `"1h"` in Claude
   Code’s settings and start a new session to use the recommended lifetime.
-- **Cost display.** Run `/keepalive unit dollars|tokens` to switch units.
-  Dollar estimates use API list prices or the rates you supply in
-  `~/.claude/cachier/prices.json`. A model with no price shows in tokens.
+- **Cost display.** Set the plugin’s `cost_unit` option to `dollars` or
+  `tokens` in `/config` to choose the unit. Dollar estimates use API list
+  prices or the rates you supply in `~/.claude/cachier/prices.json`. A model
+  with no price shows in tokens.
 - **Daily rest.** When keepalive is on, Cachier learns your daily rest from your
   pauses. During that rest, once a day, after 30 minutes with no prompt in any
   session, it stops refreshes until your next prompt. It also compacts a

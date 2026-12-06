@@ -357,16 +357,16 @@ describe('check: two sessions, and one read per session at a time', () => {
     expect(perBillion(held.models['claude-sonnet-5-5']!.rates.read)).toBe(100)
   })
 
-  test('two calls in one session while a read runs make one read, and the switch shares its result', async () => {
+  test('two calls in one session while a read runs make one read, and the second shares its result', async () => {
     const gate = deferred<ReturnType<typeof answer>>()
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) }, fetch: () => gate.promise })
     const sync = priceSync()
     await priceReady(sync, w.dollar as any)
-    const scheduled = priceCheck(sync, w.dollar as any)
+    const first = priceCheck(sync, w.dollar as any)
     await until(() => w.fetches.length === 1)
-    const switched = priceCheck(sync, w.dollar as any, true)
+    const second = priceCheck(sync, w.dollar as any)
     gate.resolve(answer(PAGE_OPUS))
-    await Promise.all([scheduled, switched])
+    await Promise.all([first, second])
     expect(w.fetches.length).toBe(1)
     expect(perBillion(priceList(sync)['claude-opus-5-5']!.read)).toBe(400)
   })
@@ -480,54 +480,6 @@ describe('check: two sessions, and one read per session at a time', () => {
   })
 })
 
-describe('check: a switch to dollars reads at once', () => {
-  test('it reads with a fresh success, a standing stamp, and after a format failure', async () => {
-    const states: PriceRecord[] = [
-      record({}, { lastSuccessMs: T, attempt: { stampMs: T, outcome: 'success', failures: 0, previous: null } }),
-      record({}, { lastSuccessMs: T, attempt: { stampMs: T + 1000, outcome: null, failures: 0, previous: 'success' } }),
-      record({}, { lastSuccessMs: T, attempt: { stampMs: T + 1000, outcome: 'format', failures: 1, previous: 'success' } }),
-    ]
-    for (const held of states) {
-      const w = makeWorld({ store: { prices: held } })
-      const sync = priceSync()
-      await priceReady(sync, w.dollar as any)
-      await priceCheck(sync, w.dollar as any)
-      expect(w.fetches).toEqual([])
-      await priceCheck(sync, w.dollar as any, true)
-      expect(w.fetches).toEqual([PRICING_URL])
-      expect(perBillion(priceList(sync)['claude-opus-5-5']!.read)).toBe(400)
-    }
-  })
-
-  test('a refused stamp does not stop a switch from reading, and its figures redraw when the read lands', async () => {
-    const w = makeWorld({
-      store: { prices: record({}, { lastSuccessMs: T - WEEK }) },
-      fetch: async () => answer(PAGE_OPUS),
-    })
-    w.config.denySet = ({ value }) => (value as PriceRecord).attempt?.outcome === null
-    const sync = priceSync()
-    await priceReady(sync, w.dollar as any)
-    await priceCheck(sync, w.dollar as any)
-    expect(w.fetches).toEqual([])
-    await priceCheck(sync, w.dollar as any, true)
-    expect(w.fetches).toEqual([PRICING_URL])
-    expect(perBillion(priceList(sync)['claude-opus-5-5']!.read)).toBe(400)
-    expect(w.stored()!.attempt).toMatchObject({ outcome: 'success' })
-  })
-
-  test('a switch re-reads after the record failed to read, and reads when the store answers', async () => {
-    const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T }) } })
-    w.config.getThrows = true
-    const sync = priceSync()
-    await priceReady(sync, w.dollar as any)
-    expect(priceList(sync)).toEqual(PRICES)
-    w.config.getThrows = false
-    await priceCheck(sync, w.dollar as any, true)
-    expect(w.fetches).toEqual([PRICING_URL])
-    expect(perBillion(priceList(sync)['claude-opus-5-5']!.read)).toBe(400)
-  })
-})
-
 describe('check: refused writes and failed reads', () => {
   test('a refused stamp makes no fetch, and the next check tries again', async () => {
     let refuse = true
@@ -586,7 +538,7 @@ describe('check: refused writes and failed reads', () => {
       store: {
         prices: record({}, {
           lastSuccessMs: T,
-          attempt: { stampMs: T + 8 * DAY, outcome: 'format', failures: 1, previous: 'success' },
+          attempt: { stampMs: T + DAY, outcome: 'format', failures: 1, previous: 'success' },
         }),
       },
     })
@@ -594,8 +546,8 @@ describe('check: refused writes and failed reads', () => {
     const sync = priceSync()
     w.advance(8 * DAY)
     await priceReady(sync, w.dollar as any)
-    // The switch reads whatever the schedule says; its list write is refused.
-    await priceCheck(sync, w.dollar as any, true)
+    // The weekly beat after the format failure has passed, so the read is due; its list write is refused.
+    await priceCheck(sync, w.dollar as any)
     expect(w.fetches.length).toBe(1)
     expect(w.stored()!.attempt).toMatchObject({ outcome: 'unreachable', failures: 2 })
     expect(dueAtMs(w.stored()!)).toBe(T + 8 * DAY + DAY)
@@ -697,7 +649,7 @@ describe('overlapping loads and a check that throws', () => {
     }
     const scheduled = priceCheck(sync, refusing as any)
     await until(() => reads === 1)
-    await priceCheck(sync, refusing as any, true)
+    await priceCheck(sync, refusing as any)
     late.resolve()
     await scheduled
     expect(w.logs.join('\n')).toContain('store read refused')
@@ -735,29 +687,6 @@ describe('overlapping loads and a check that throws', () => {
     expect(w.fetches).toEqual([])
   })
 
-  test('a switch that finds a tick read running whose stamp was refused still fetches for itself', async () => {
-    const w = makeWorld({ store: { prices: record({ m: model(R1) }, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
-    await priceReady(sync, w.dollar as any)
-    const gate = deferred<void>()
-    const refusing = {
-      ...w.dollar,
-      store: {
-        ...w.dollar.store,
-        set: async () => {
-          await gate.promise
-          throw new Error('store write refused')
-        },
-      },
-    }
-    const tick = priceCheck(sync, refusing as any)
-    await until(() => sync.reading !== null)
-    const switched = priceCheck(sync, refusing as any, true)
-    gate.resolve()
-    await Promise.all([tick, switched])
-    expect(w.fetches).toEqual([PRICING_URL])
-  })
-
   test('a first load that throws does not leave ready rejected: a later ready retries and succeeds', async () => {
     const w = makeWorld()
     let calls = 0
@@ -792,7 +721,7 @@ describe('overlapping loads and a check that throws', () => {
     })
     const sync = priceSync()
     await priceReady(sync, w.dollar as any)
-    await expect(priceCheck(sync, w.dollar as any, true)).resolves.toBeUndefined()
+    await expect(priceCheck(sync, w.dollar as any)).resolves.toBeUndefined()
     expect(w.logs.join('\n')).toContain('page text unreadable')
     expect(w.stored()!.models).toEqual({ m: model(R1) })
     expect(w.stored()!.lastSuccessMs).toBe(T - WEEK)
@@ -878,7 +807,7 @@ describe('the read reports its start and its end to the session sink', () => {
     })
     const { sync, events } = reporting()
     await priceReady(sync, w.dollar as any)
-    await priceCheck(sync, w.dollar as any, true)
+    await priceCheck(sync, w.dollar as any)
     expect(events).toEqual(['started', 'failed'])
   })
 
@@ -928,30 +857,20 @@ describe('the read reports its start and its end to the session sink', () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) }, fetch: () => gate.promise })
     const { sync, events } = reporting()
     await priceReady(sync, w.dollar as any)
-    const scheduled = priceCheck(sync, w.dollar as any)
+    const first = priceCheck(sync, w.dollar as any)
     await until(() => w.fetches.length === 1)
-    const switched = priceCheck(sync, w.dollar as any, true)
+    const second = priceCheck(sync, w.dollar as any)
     gate.resolve(answer(PAGE_OPUS))
-    await Promise.all([scheduled, switched])
+    await Promise.all([first, second])
     expect(events).toEqual(['started', 'landed'])
   })
 
   test('a read from a caller that passes no report still reaches the sink registered once', async () => {
-    const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T }) } })
-    const { sync, events } = reporting()
-    await priceReady(sync, w.dollar as any)
-    // The switch passes nothing but its flag: the report is the session's, not the call's.
-    await priceCheck(sync, w.dollar as any, true)
-    expect(events).toEqual(['started', 'landed'])
-  })
-
-  test('a switch whose stamp write is refused still reports started, then its end', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    w.config.denySet = ({ value }) => (value as PriceRecord).attempt?.outcome === null
     const { sync, events } = reporting()
     await priceReady(sync, w.dollar as any)
-    await priceCheck(sync, w.dollar as any, true)
-    expect(w.fetches.length).toBe(1)
+    // The check passes nothing but the session: the report is the session's, not the call's.
+    await priceCheck(sync, w.dollar as any)
     expect(events).toEqual(['started', 'landed'])
   })
 

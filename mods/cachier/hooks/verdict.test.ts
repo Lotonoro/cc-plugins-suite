@@ -236,10 +236,10 @@ describe('sessionBalanceLine: the session\x27s balance against the other keepali
     expect(sessionBalanceLine({ netUsd: 0, pauses: 2 }, 'dollars')).toBe('balance vs other setting: even (2 pauses)')
   })
 
-  test('in tokens the balance is not stated, and the line says the unit that states it, its command one span', () => {
+  test('in tokens the balance is not stated, and the line says the unit that states it, its option setting one span', () => {
     const line = sessionBalanceLine({ netUsd: -0.09, pauses: 2 }, 'tokens')
-    expect(line.split(SPAN_SPACE).join(' ')).toBe('balance vs other setting: $ only, /keepalive unit dollars (2 pauses)')
-    expect(line).toContain(['/keepalive', 'unit', 'dollars'].join(SPAN_SPACE))
+    expect(line.split(SPAN_SPACE).join(' ')).toBe('balance vs other setting: $ only, set cost_unit to dollars in /config (2 pauses)')
+    expect(line).toContain(['set', 'cost_unit', 'to', 'dollars', 'in', '/config'].join(SPAN_SPACE))
   })
 })
 
@@ -251,12 +251,12 @@ describe('the balance line\'s label: the first, dim piece of the line, the rest 
     expect(sessionBalanceRaw(NO_JUDGED, 'dollars')).toBe('')
   })
 
-  test('in tokens the label is the same and the rest holds the pointer to the dollar unit, its command one span', () => {
+  test('in tokens the label is the same and the rest holds the pointer to the dollar unit, its option setting one span', () => {
     const line = sessionBalanceRaw({ netUsd: -0.09, pauses: 2 }, 'tokens') as Run[]
     expect(line).toHaveLength(2)
     expect(line[0]).toEqual({ text: 'balance vs other setting:', tone: 'gone' })
     expect(line[1]!.tone).toBe('quiet')
-    expect(line[1]!.text.split(SPAN_SPACE).join(' ')).toBe(' $ only, /keepalive unit dollars (2 pauses)')
-    expect(line[1]!.text).toContain(['/keepalive', 'unit', 'dollars'].join(SPAN_SPACE))
+    expect(line[1]!.text.split(SPAN_SPACE).join(' ')).toBe(' $ only, set cost_unit to dollars in /config (2 pauses)')
+    expect(line[1]!.text).toContain(['set', 'cost_unit', 'to', 'dollars', 'in', '/config'].join(SPAN_SPACE))
   })
 })

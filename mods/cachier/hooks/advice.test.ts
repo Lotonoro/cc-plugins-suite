@@ -315,7 +315,7 @@ describe('adviceLine and adviceOf: the best-setup block of label rows, in the un
     ])
     expect(printed(adviceLine({ kind: 'even', setup: { ttl: '5m', keepalive: true }, near, baselineSavedUsd: 4, of: 10, source: 'recent' }, 'tokens', 15 * S))).toEqual([
       'setup: 5m/on',
-      'next best: 1h/off · would have saved money ($ only, /keepalive unit dollars), too little to change',
+      'next best: 1h/off · would have saved money ($ only, set cost_unit to dollars in /config), too little to change',
       '5m/off a little cheaper (10 recent pauses), too little to change',
     ])
   })
@@ -324,7 +324,7 @@ describe('adviceLine and adviceOf: the best-setup block of label rows, in the un
     const near = { setup: { ttl: '5m' as const, keepalive: false }, savedUsd: 0.2 }
     expect(printed(adviceLine({ kind: 'even', setup: { ttl: '1h', keepalive: false }, near, baselineSavedUsd: 0.2, of: 10, source: 'recent' }, 'tokens', 15 * S))).toEqual([
       'setup: 1h/off',
-      'next best: 5m/off · would have saved money (10 recent pauses; $ only, /keepalive unit dollars), too little to change',
+      'next best: 5m/off · would have saved money (10 recent pauses; $ only, set cost_unit to dollars in /config), too little to change',
     ])
   })
 
@@ -344,16 +344,16 @@ describe('adviceLine and adviceOf: the best-setup block of label rows, in the un
     expect(change.join(' ')).not.toMatch(DOLLAR_FIGURE)
     expect(change).toEqual([
       'setup: 5m/on',
-      'best: 1h/off · would have saved money (10 recent pauses; $ only, /keepalive unit dollars)',
+      'best: 1h/off · would have saved money (10 recent pauses; $ only, set cost_unit to dollars in /config)',
       'do: set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default)',
     ])
     const best = printed(adviceOf(inputs({ history: pauses(10, 10 * MIN, 1000000) }), 'tokens'))
     expect(best.join(' ')).not.toMatch(DOLLAR_FIGURE)
-    expect(best).toEqual(['setup: 5m/on (optimal)', 'saves money vs 5m/off (10 recent pauses; $ only, /keepalive unit dollars)'])
+    expect(best).toEqual(['setup: 5m/on (optimal)', 'saves money vs 5m/off (10 recent pauses; $ only, set cost_unit to dollars in /config)'])
   })
 
   test('the pointer to the dollar unit stands once in a block, on the first row that states money, and nowhere in a block that states none', () => {
-    const POINTER = '$ only, /keepalive unit dollars'
+    const POINTER = '$ only, set cost_unit to dollars in /config'
     const near = { setup: { ttl: '1h' as const, keepalive: false }, savedUsd: 5 }
     const nearBest = inputs({ rates: OPUS, pinned: 1, history: pauses(10, 6 * MIN, 6000) })
     const blocks: [string, string[], number][] = [
@@ -371,13 +371,13 @@ describe('adviceLine and adviceOf: the best-setup block of label rows, in the un
     expect(blocks.filter(([, , at]) => at !== -1)).toHaveLength(5)
   })
 
-  test('the pointer is the balance producer\'s words, its command one span on both rows', () => {
+  test('the pointer is the balance producer\'s words, its option setting one span on both rows', () => {
     const balance = plainOf(sessionBalanceLine({ netUsd: 0.15, pauses: 2 }, 'tokens'))
     const pointer = balance.slice('balance vs other setting: '.length, balance.indexOf(' (2 pauses)'))
-    expect(plain(pointer)).toBe('$ only, /keepalive unit dollars')
+    expect(plain(pointer)).toBe('$ only, set cost_unit to dollars in /config')
     const rows = adviceOf(inputs({ history: pauses(10, 30 * MIN) }), 'tokens')
     expect(rows.filter((row) => row.includes(pointer))).toHaveLength(1)
-    expect(pointer).toContain(['/keepalive', 'unit', 'dollars'].join(SPAN_SPACE))
+    expect(pointer).toContain(['set', 'cost_unit', 'to', 'dollars', 'in', '/config'].join(SPAN_SPACE))
   })
 
   test('with no result the block is empty', () => {
@@ -679,7 +679,7 @@ describe('a change step gives the /keepalive command beside each click, at the r
     const tokens = adviceOf(base, 'tokens')
     const joined = printed(tokens).join(' ')
     expect(joined).not.toMatch(DOLLAR_FIGURE)
-    expect(joined.match(/\$ only, \/keepalive unit dollars/g)).toHaveLength(1)
+    expect(joined.match(/\$ only, set cost_unit to dollars in \/config/g)).toHaveLength(1)
     expect(stepOf(tokens)).toBe('/keepalive on 20 or click pie on')
     expect(stepOf(tokens)).toBe(stepOf(adviceOf(base, 'dollars')))
   })

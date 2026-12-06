@@ -130,7 +130,7 @@ export type RestFact = { kind: 'due' | 'held' | 'none'; canAct: boolean }
 declare module 'claude-code' {
   // Every value here is held across a plugin reload, and the code that reads it may be a later version's. A change to any
   // value's shape bumps STATE_SHAPE in register.ts: a reload under a new shape resets every value but the transcript, a
-  // string, keepalive, whose fields restoreState checks one by one, and the unit, whose reader checks it.
+  // string, and keepalive, whose fields restoreState checks one by one.
   // hooks/shape.test.ts fails until the bump is made: see its header.
   interface PluginState {
     cachier: {
@@ -148,7 +148,8 @@ declare module 'claude-code' {
       tally: TallyState
       judged: Judged
       stats: StatsState
-      // The unit costs are shown in this session; unset until the countdown's unit button is pressed, the option's then.
+      // Retired: older loads wrote the unit a command set, and nothing reads or writes it now. The unit is the `cost_unit` option's.
+      // Still declared, so the state's shape is unchanged.
       unit: Unit
       // This session's price read, while it runs and for a few seconds after it ends; null otherwise. Only the session that ran the read has one.
       cue: PriceCue | null

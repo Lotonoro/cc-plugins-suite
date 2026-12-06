@@ -43,8 +43,8 @@ export type PriceSync = {
   readAtMs: number
   loaded: boolean
   readable: boolean
-  // Whether the run in flight fetched the page.
-  reading: Promise<boolean> | null
+  // The page read in flight, until it ends.
+  reading: Promise<void> | null
   // Bumped by every load and every write of the copy; a load applies its result only if it is still the latest.
   generation: number
   // The newest load started.
@@ -185,23 +185,20 @@ function emit(state: PriceSync, $: Dollar, event: PriceEvent) {
   }
 }
 
-// Returns whether it fetched the page. Reports `started` as the fetch begins and exactly one end after it.
-async function readPage(state: PriceSync, $: Dollar, switched: boolean): Promise<boolean> {
+// Reports `started` as the fetch begins and exactly one end after it. A refused stamp means this session does not read.
+async function readPage(state: PriceSync, $: Dollar): Promise<void> {
   const stampMs = await $.clock.now()
   const base = state.record
   const pending = stampedOf(base, stampMs)
-  let stamped = true
   if (pending !== base) {
     try {
       await $.store.set(PRICE_KEY, pending)
       adopt(state, $, pending, stampMs)
     } catch (err) {
-      stamped = false
       report($, err)
+      return
     }
   }
-  // A refused stamp means this session does not read; a switch reads anyway, since the user asked for it.
-  if (!stamped && !switched) return false
 
   emit(state, $, 'started')
   let landed = false
@@ -210,7 +207,6 @@ async function readPage(state: PriceSync, $: Dollar, switched: boolean): Promise
   } finally {
     emit(state, $, landed ? 'landed' : 'failed')
   }
-  return true
 }
 
 // The fetch and the write of its outcome. Returns whether the list landed.
@@ -267,43 +263,27 @@ async function writeFailure(
   adopt(state, $, next, atMs)
 }
 
-// Waits for the read in flight. True when the check is done: the run fetched, or the check is no switch. A switch whose
-// awaited run made no fetch (its stamp was refused) goes on to its own read.
-async function joinedRun(state: PriceSync, switched: boolean): Promise<boolean> {
-  while (state.reading !== null) {
-    if ((await state.reading) || !switched) return true
-  }
-  return false
-}
-
-async function checkOf(state: PriceSync, $: Dollar, switched: boolean): Promise<void> {
-  if (await joinedRun(state, switched)) return
+// Two calls in one session share one page read: a call that finds one running waits for it.
+async function checkOf(state: PriceSync, $: Dollar): Promise<void> {
+  if (state.reading !== null) return state.reading
 
   let nowMs = await $.clock.now()
   if (!state.loaded || nowMs - state.readAtMs > COPY_MAX_MS) {
     if (!(await loadRecord(state, $))) return
     nowMs = await $.clock.now()
   }
-  if (!state.readable && !switched) return
+  if (!state.readable) return
 
-  if (!switched) {
-    if (!isDue(state.record, nowMs)) return
-    // A due read checks a fresh copy first: a stamp another session wrote meanwhile makes this one not due.
-    if (!(await loadRecord(state, $)) || !isDue(state.record, await $.clock.now())) return
-  } else if (!(await loadRecord(state, $))) {
-    // A switch still re-reads before it stamps and fetches, so its write merges onto the list as stored then.
-    return
-  }
+  if (!isDue(state.record, nowMs)) return
+  // A due read checks a fresh copy first: a stamp another session wrote meanwhile makes this one not due.
+  if (!(await loadRecord(state, $)) || !isDue(state.record, await $.clock.now())) return
 
-  // Two calls in one session share one page read; a switch that finds one running waits for its result.
-  // Rechecked after each wait, so the run is claimed in the same turn that finds none in flight.
-  while (state.reading !== null) {
-    if (await joinedRun(state, switched)) return
-  }
-  // The waits above can outlast another read's success, so a tick tests the copy it holds, at the clock value from its last
-  // read (a fresh read is an await, which would reopen the window), with no await before the claim.
-  if (!switched && !isDue(state.record, nowMs)) return
-  const run = readPage(state, $, switched)
+  // A read that began during the waits above is joined. Otherwise the run is claimed in the same turn that finds none in flight, with no
+  // await before the claim: the waits can outlast another read's success, so the check tests the copy it holds, at the clock value
+  // from its last read (a fresh read is an await, which would reopen the window).
+  if (state.reading !== null) return state.reading
+  if (!isDue(state.record, nowMs)) return
+  const run = readPage(state, $)
   state.reading = run.finally(() => {
     state.reading = null
   })
@@ -346,10 +326,10 @@ export function priceSkips(sync: PriceSync): Skip[] {
   return pricesInForce(sync.record, sync.overrides).skips
 }
 
-// Never rejects: a failure is logged and the check ends, so a caller's command is not broken by it.
-export async function priceCheck(sync: PriceSync, $: Dollar, switched = false): Promise<void> {
+// Never rejects: a failure is logged and the check ends, so the tick that starts it is not broken by it.
+export async function priceCheck(sync: PriceSync, $: Dollar): Promise<void> {
   try {
-    await checkOf(sync, $, switched)
+    await checkOf(sync, $)
   } catch (err) {
     report($, err)
   }
