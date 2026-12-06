@@ -91,6 +91,8 @@ export type Conversation = {
   dispatches: number
   // Whether the worker is mid-turn: a prompt entered its main loop and that loop's turn has not ended.
   midTurn: boolean
+  // Whether the worker's latest Stop has run in the turn `midTurn` says is open: between that Stop and the turn's end, which clears `midTurn`, a settle's dispatch reaches the stop its brief describes. Set where the Stop stores its last message and wake line, and only while that Stop is still the worker's latest event: not when the user's own prompt arrived while the hooks beneath ran, nor when the prompt count could not be read. Cleared by the next prompt the worker takes in, by a ping at the Stop (its text continues the turn), by a switch of the toggle and by a /clear. A state stored before the field existed reads false.
+  stopped: boolean
   // Notes held for the user's next own prompt, oldest first (`PendingNote`). Switching off empties the list, and a /clear starts it empty.
   pendingNotes: PendingNote[]
   // The interrupt mark: set when the worker's turn ends aborted, and cleared at the user's next own prompt (the prompt that takes the held notes), at switch-on and at /clear. A slash command, a plugin's prompt or a peer prompt leaves it set. While it is set, a note whose send the engine refuses is held rather than released.

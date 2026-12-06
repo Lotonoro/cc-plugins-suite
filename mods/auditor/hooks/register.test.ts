@@ -3051,6 +3051,56 @@ describe('the ping at a stop', () => {
     expect(await stopped($)).toEqual({ additionalContext: [PINGED] })
   })
 
+  test('a stop the user\'s own prompt overtook while the hooks beneath ran does not mark the worker stopped: the last slice dispatched at the settle carries no wake line and no worker last message', ON, async ($, on) => {
+    const seen = engine(on, { beneath: typing($) })
+    await recordPrompts($, 1, 6, 12_000)
+    await stopped($)
+    expect(seen.conversation.prompts).toBe(7)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.length).toBe(1)
+    const brief = seen.sends[0].text
+    expect(holds(brief)).toEqual([4, 8])
+    expect(brief.split('\n')[0]).toBe("A slice of the worker's record waits for review.")
+    expect(brief).not.toContain('Worker last message:')
+    expect(seen.conversation.review.nothingWakes).toBe(false)
+  })
+
+  test('a stop that pings does not mark the worker stopped, its turn goes on: the last slice dispatched at the settle that follows carries no wake line and no worker last message', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 6, 12_000)
+    await $.classic.Stop(QUIET_STOP)
+    await mainTurnEnd($)
+    await $.prompt.submit(COMPOSER('and the config too'))
+    seen.human.todo = OPEN
+    expect(await stopped($)).toEqual({ additionalContext: [PINGED] })
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.length).toBe(1)
+    const brief = seen.sends[0].text
+    expect(holds(brief)).toEqual([4, 9])
+    expect(brief.split('\n')[0]).toBe("A slice of the worker's record waits for review.")
+    expect(brief).not.toContain('Worker last message:')
+    expect(seen.conversation.review.nothingWakes).toBe(false)
+  })
+
+  test('a switch of the toggle, either way, and a /clear each leave the worker not stopped', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('fix the parser'))
+    await stopped($)
+    expect(seen.conversation.stopped).toBe(true)
+    await switchOff($)
+    expect(seen.conversation.stopped).toBe(false)
+    await $.prompt.submit(COMPOSER('and the config too'))
+    await stopped($)
+    expect(seen.conversation.stopped).toBe(true)
+    await switchOn($)
+    expect(seen.conversation.stopped).toBe(false)
+    await $.prompt.submit(COMPOSER('and the tests too'))
+    await stopped($)
+    expect(seen.conversation.stopped).toBe(true)
+    await cleared($, seen)
+    expect(seen.conversation.stopped).toBe(false)
+  })
+
   test('a state stored without the prompt marker reads it as the start value: a qualifying stop pings', ON, async ($, on) => {
     const seen = engine(on, { human: { todo: OPEN }, stateSeed: { dispatches: 0 } })
     expect(await $.classic.Stop(QUIET_STOP)).toEqual({ additionalContext: [PINGED] })
@@ -3866,7 +3916,7 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
 describe('the next slice is dispatched when its predecessor settles, mid-turn or not', () => {
   const NOTHING = 'Nothing will wake the worker: no background task or scheduled wake-up is in flight.'
   const REFUSED_STALL = 'did not say nothing will wake the worker'
-  // The opening line of a brief that does not reach the worker's latest stop: a settle may send one while the worker is mid-turn.
+  // The opening line of a brief that does not reach the worker's latest stop: a settle may send one while the worker's turn is running and has not stopped.
   const SLICE_WAITS = "A slice of the worker's record waits for review."
 
   test('a complete review with a backlog waiting is followed at its settle by the next slice while the worker is mid-turn', ON, async ($, on) => {
@@ -3930,14 +3980,16 @@ describe('the next slice is dispatched when its predecessor settles, mid-turn or
     expect(seen.sends[1].text).toContain('Worker last message:\nDone.')
   })
 
-  test('the last slice dispatched at the settle while the worker is mid-turn carries no wake line and no worker last message, and its Stalled note is refused', ON, async ($, on) => {
+  test('the last slice dispatched at the settle while the worker runs a turn that has not stopped carries no wake line and no worker last message, and its Stalled note is refused', ON, async ($, on) => {
     const seen = engine(on)
     await recordPrompts($, 1, 6, 12_000)
     await $.classic.Stop({ ...QUIET_STOP, last_assistant_message: 'All finished.' })
+    await mainTurnEnd($)
+    await $.prompt.submit(COMPOSER('and the tests too'))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(seen.sends.length).toBe(1)
     const brief = seen.sends[0].text
-    expect(holds(brief)).toEqual([4, 6])
+    expect(holds(brief)).toEqual([4, 7])
     expect(brief.split('\n')[0]).toBe(SLICE_WAITS)
     expect(brief).not.toContain('wake the worker')
     expect(brief).not.toContain('Worker last message:')
@@ -3947,6 +3999,60 @@ describe('the next slice is dispatched when its predecessor settles, mid-turn or
     expect(sent.isDelivered).toBe(false)
     expect(sent.reason).toContain(REFUSED_STALL)
     expect(toMain(seen)).toEqual([])
+  })
+
+  test('the last slice dispatched at the settle between the worker\'s Stop and its turn end carries the wake line and the worker last message, and its Stalled note is let through', ON, async ($, on) => {
+    const seen = engine(on)
+    await recordPrompts($, 1, 6, 12_000)
+    await $.classic.Stop({ ...QUIET_STOP, last_assistant_message: 'All finished.' })
+    expect(seen.conversation.midTurn).toBe(true)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.sends.length).toBe(1)
+    const brief = seen.sends[0].text
+    expect(holds(brief)).toEqual([4, 6])
+    expect(brief.split('\n')[0]).toBe('The worker finished a turn.')
+    expect(brief).toContain(NOTHING)
+    expect(brief).toContain('Worker last message:\nAll finished.')
+    expect(seen.conversation.review.nothingWakes).toBe(true)
+    const sent = await noteSent($, STALL_NOTE)
+    expect(sent.isDelivered).toBe(true)
+    expect(toMain(seen)).toEqual([FRAMED(2, STALL_NOTE)])
+    // The turn's end dispatches nothing more: review 2 is open and holds the whole record.
+    await mainTurnEnd($)
+    expect(seen.sends.length).toBe(1)
+    expect(seen.spawns.length).toBe(1)
+  })
+
+  describe('from the state as it was stored', () => {
+    // Review 1 open on entries 1-3 with entries 4-6 behind it, the worker mid-turn, and the worker's latest stop kept: the state as it stands at a settle.
+    const STORED = {
+      dispatches: 1,
+      midTurn: true,
+      lastMessage: 'All finished.',
+      wake: { tasks: [], crons: 0 },
+      reviewer: { id: 'ag1', model: 'm' },
+      reviewerIds: ['ag1'],
+      review: { number: 1, record: ['[1] USER: one\n\n', '[2] USER: two\n\n', '[3] USER: three\n\n'], dispatchedAt: 1000, nothingWakes: false, backlog: 3 },
+      record: { blocks: ['[4] USER: four\n\n', '[5] USER: five\n\n', '[6] USER: six\n\n'] },
+    }
+
+    for (const [what, marked, carries] of [
+      ['a state stored before the stopped mark existed reads as not stopped', {}, false],
+      ['a worker marked not stopped', { stopped: false }, false],
+      ['a worker marked stopped', { stopped: true }, true],
+    ] as const) {
+      test(`${what}: the last slice dispatched at the settle ${carries ? 'carries' : 'carries no'} wake line and worker last message`, ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: { ...STORED, ...marked } })
+        await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+        expect(seen.sends.length).toBe(1)
+        const brief = seen.sends[0].text
+        expect(holds(brief)).toEqual([4, 6])
+        expect(brief.split('\n')[0]).toBe(carries ? 'The worker finished a turn.' : SLICE_WAITS)
+        expect(brief.includes(NOTHING)).toBe(carries)
+        expect(brief.includes('Worker last message:\nAll finished.')).toBe(carries)
+        expect(seen.conversation.review.nothingWakes).toBe(carries)
+      })
+    }
   })
 
   test('the last slice dispatched at the settle while the worker is idle carries the wake line and the worker last message, and its Stalled note is let through', ON, async ($, on) => {
@@ -8293,12 +8399,12 @@ describe('the brief of a shipping review', () => {
   // What the engine answers each Bash call with, by tool: a test sets it between calls.
   const answers = (text: string): Record<string, { text: string }> => ({ Bash: { text } })
   const linesOf = (brief: string): string[] => brief.split('\n')
-  // The brief's section: from the line that names the entries that ship to the line before the worker's last message.
+  // The brief's section: from the line that names the entries that ship to the line before the worker's last message, or to the brief's end where it has none.
   const sectionOf = (brief: string): string[] => {
     const lines = linesOf(brief)
     const start = lines.findIndex(line => line.startsWith(SHIPS))
     const end = lines.indexOf('Worker last message:')
-    return start < 0 ? [] : lines.slice(start, end)
+    return start < 0 ? [] : lines.slice(start, end < 0 ? undefined : end)
   }
   const run = ($: any, args: string) => $.command.run({ command: 'auditor', args } as any)
 
@@ -8442,12 +8548,6 @@ describe('the brief of a shipping review', () => {
 
   describe('across the slices of one record', () => {
     const GAP = 'smoke run skipped: microphone permission denied'
-    // The brief's section from the line that names the entries that ship to the brief's end: a slice sent while the worker is mid-turn has no last message after it.
-    const sectionToEnd = (brief: string): string[] => {
-      const lines = linesOf(brief)
-      const start = lines.findIndex(line => line.startsWith(SHIPS))
-      return start < 0 ? [] : lines.slice(start)
-    }
     // Entry 1 a run with a gap line, entry 2 a prompt that fills the first slice, entry 3 a prompt that does not fit beside it, entry 4 a push: the first slice is entries 1-2, and entries 3-4 wait behind it.
     const shipsInSecondSlice = async ($: any, on: any, reviewerIds?: string[]) => {
       const tools = answers(GAP)
@@ -8468,7 +8568,7 @@ describe('the brief of a shipping review', () => {
       await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
       expect(seen.conversation.gapLines).toEqual([{ review: 1, line: GAP }])
       expect(holds(seen.sends[0].text)).toEqual([3, 4])
-      expect(sectionToEnd(seen.sends[0].text)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 1: ${GAP}`])
+      expect(sectionOf(seen.sends[0].text)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 1: ${GAP}`])
     })
 
     test('a first slice whose review fails adds no gap line; the review that carries it again adds its line once, and the slice after lists it once', ON, async ($, on) => {
@@ -8486,7 +8586,7 @@ describe('the brief of a shipping review', () => {
       expect(seen.conversation.gapLines).toEqual([{ review: 2, line: GAP }])
       const brief = seen.sends.at(-1).text
       expect(holds(brief)[0]).toBe(3)
-      expect(sectionToEnd(brief)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 2: ${GAP}`])
+      expect(sectionOf(brief)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 2: ${GAP}`])
     })
   })
 
