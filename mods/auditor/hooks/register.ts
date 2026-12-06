@@ -14,7 +14,7 @@ import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
 import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
 import type { Beneath } from './ping'
 import { REVIEWER_PROMPT } from './prompt'
-import { clip, editedLines, isUserKind, markedLive, pageFrom, pageOf, promptEntry, rangeOf, shipLines, sliceOf, toolLine, withEntry, withGapLines } from './record'
+import { clip, editedLines, isUserKind, markedLive, pageFrom, pageOf, promptEntry, rangeOf, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
 import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
@@ -326,9 +326,6 @@ const logIncomplete = ($: Scope, sessionId: string, log: boolean, review: OpenRe
 const logDropped = async ($: Scope, sessionId: string, log: boolean, c: Conversation, reason: string): Promise<void> => {
   if (c.review !== undefined) await logIncomplete($, sessionId, log, c.review, reviewModels(c, c.review.number), reason)
 }
-
-// The entries of a review that ended without an answer go back to the front of the record, ahead of its backlog and the entries recorded since. They keep their numbers, which are all below those of the entries behind them, so the record is in order with no number twice.
-const withEntriesFirst = (entries: readonly string[], record: TurnRecord): TurnRecord => ({ blocks: [...entries, ...record.blocks] })
 
 // The conversation as it is now: read through a change, which writes the state back unchanged. A plain get answers the dispatch's starting moment; no read in the dispatch sees the writes made since it began, its own or another dispatch's, except a change.
 const currentConversation = ($: Pick<Scope, 'state'>): Promise<Conversation> => change($, c => c)
@@ -727,7 +724,7 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
     const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(c, turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined })))
     if (after.epoch !== epoch) return
     await leftIdle($, after, released)
-    // An idle worker gets the next brief at once; a busy one's turn end dispatches, unless the review left a backlog: the next slice is history, nothing in it waits on the worker's turn, so it goes out now, whether or not the worker is mid-turn, and a backlog does not grow for as long as the worker keeps working. midTurn is read through a change (currentConversation), since a plain get answers the dispatch's starting moment and misses a prompt that entered while this settle ran, a note's own among them.
+    // An idle worker gets the next brief at once; a busy one's turn end dispatches, unless the review left a backlog: the next slice starts with the backlog, which is history; a backlog shorter than a slice is followed in it by what the worker has recorded since, so the slice may end inside a turn that is still running, and the entries after it are reviewed next. It goes out now, whether or not the worker is mid-turn, so a backlog does not grow for as long as the worker keeps working. midTurn is read through a change (currentConversation), since a plain get answers the dispatch's starting moment and misses a prompt that entered while this settle ran, a note's own among them.
     if ((review.backlog ?? 0) > 0 || !(await currentConversation($)).midTurn) await dispatchIdle($, log, true)
   } finally {
     await stopReviewer($, released, true)
@@ -792,15 +789,15 @@ const sentTo = (messaged: readonly string[], tool: string, input: Record<string,
 // What a brief says of the worker's latest stop: its last message, and what will wake it.
 type LatestStop = { lastMessage: string; wake: Wake | null }
 
-// What the review is told: the reviewer's memory first when it holds any (`renderMemory`), the same for every reviewer, then its number, the entries its slice of the record covers under the numbers they were recorded with, whether `backlog` entries wait behind them, how to fetch them and the entries recorded since, the paths the slice edits when it edits any, the section on its ship entries and gap lines (`shipLines`, with the lines `gaps` keeps from earlier records) when it ships, and, where the brief reaches the worker's latest stop (`stop`), the wake-up line and the worker's last message.
+// What the review is told: the reviewer's memory first when it holds any (`renderMemory`), the same for every reviewer, then that the worker finished a turn where the brief reaches that stop (`stop`), else that a slice of its record waits, since a settle may dispatch one while the worker is mid-turn, then its number, the entries its slice of the record covers under the numbers they were recorded with, whether `backlog` entries wait behind them, how to fetch them and the entries recorded since, the paths the slice edits when it edits any, the section on its ship entries and gap lines (`shipLines`, with the lines `gaps` keeps from earlier records) when it ships, and, where the brief reaches the worker's latest stop (`stop`), the wake-up line and the worker's last message.
 const briefOf = (number: number, slice: readonly string[], backlog: number, stop: LatestStop | undefined, memory: string, gaps: readonly GapLine[]): string => {
   const behind = backlog === 1 ? 'the entry after them is' : `the ${backlog} entries after them are`
-  const covers = backlog === 0 ? 'everything recorded since the previous review was dispatched' : `the oldest of what was recorded since the previous review was dispatched; ${behind} the backlog, reviewed next`
+  const covers = backlog === 0 ? 'everything recorded that no earlier review covered' : `the oldest of what was recorded that no earlier review covered; ${behind} the backlog, reviewed next`
   return [
     ...(memory === '' ? [] : [memory, '']),
-    'The worker finished a turn.',
+    stop === undefined ? "A slice of the worker's record waits for review." : 'The worker finished a turn.',
     `Review ${number}. Its record holds entries ${rangeOf(slice)}, ${covers}. Fetch it with the ${ENTRIES} tool, which: 'record', page by page as each page's header says.`,
-    `The worker may have kept working since this dispatch. Its later entries come from the same tool, which: 'live', read as they are at each call.`,
+    `The worker may have kept working since this dispatch. Its later entries come from the same tool, which: 'live', read as they are at each call${backlog === 0 ? '' : ', after the backlog, which that list holds first'}.`,
     ...editedLines(slice),
     ...shipLines(slice, gaps),
     ...(stop === undefined ? [] : [...wakeLines(stop.wake), 'Worker last message:', stop.lastMessage === '' ? '(none)' : stop.lastMessage]),

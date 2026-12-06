@@ -3579,19 +3579,21 @@ describe('the entries tool', () => {
   })
 })
 
+// The helpers of the slice tests below.
+const sliceBytes = (text: string) => new TextEncoder().encode(text).length
+// The text of a user prompt whose entry, its number, its label and its blank line included, is exactly `size` bytes.
+const promptOf = (n: number, size: number): string => 'x'.repeat(size - sliceBytes(`[${n}] USER: `) - 2)
+// `count` user prompts recorded one after another, as entries `from` on, each `size` bytes.
+const recordPrompts = async ($: any, from: number, count: number, size: number) => {
+  for (let n = from; n < from + count; n++) await $.prompt.submit(COMPOSER(promptOf(n, size)))
+}
+// The first and last entry a brief says its record holds.
+const holds = (brief: string): number[] => (/Its record holds entries (\d+)-(\d+)/.exec(brief)?.slice(1) ?? []).map(Number)
+
 describe('a record is reviewed in slices of at most 40,000 bytes', () => {
   const STOPPED_TEAMMATE = 'Teammate "auditor-reviewer" was not messaged: the session was stopped and nobody has sent input since.'
   const GIVEN_BACK = 'given back: the session was stopped'
   const EDIT = 'TOOL Edit(file_path="p.ts" {}) -> ran Edit'
-  const bytes = (text: string) => new TextEncoder().encode(text).length
-  // The text of a user prompt whose entry, its number, its label and its blank line included, is exactly `size` bytes.
-  const promptOf = (n: number, size: number): string => 'x'.repeat(size - bytes(`[${n}] USER: `) - 2)
-  // `count` user prompts recorded one after another, as entries `from` on, each `size` bytes.
-  const recordPrompts = async ($: any, from: number, count: number, size: number) => {
-    for (let n = from; n < from + count; n++) await $.prompt.submit(COMPOSER(promptOf(n, size)))
-  }
-  // The first and last entry a brief says its record holds.
-  const holds = (brief: string): number[] => (/Its record holds entries (\d+)-(\d+)/.exec(brief)?.slice(1) ?? []).map(Number)
   const numbersOf = (blocks: string[]): number[] => blocks.map(block => Number(/^\[(\d+)[ \]]/.exec(block)?.[1]))
   const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i)
   const compacting = (agentId: string) => ({ trigger: 'auto' as const, messages: [{ role: 'user' as const, text: 'fix the parser', toolUses: [] }], agentId }) as any
@@ -3649,21 +3651,23 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
     expect(holds(seen.sends[1].text)).toEqual([3, 3])
   })
 
-  test('a record within the budget is one review, with no backlog: the brief says its record is everything recorded since the previous review was dispatched', ON, async ($, on) => {
+  test('a record within the budget is one review, with no backlog: the brief says its record is everything recorded that no earlier review covered', ON, async ($, on) => {
     const seen = engine(on)
     await recordPrompts($, 1, 3, 12_000)
     await $.classic.Stop(stop)
     expect(holds(seen.spawns[0].prompt)).toEqual([1, 3])
-    expect(seen.spawns[0].prompt).toContain('Its record holds entries 1-3, everything recorded since the previous review was dispatched.')
+    expect(seen.spawns[0].prompt).toContain('Its record holds entries 1-3, everything recorded that no earlier review covered.')
+    expect(seen.spawns[0].prompt).toContain("Its later entries come from the same tool, which: 'live', read as they are at each call.")
     expect(seen.conversation.record.blocks).toEqual([])
   })
 
-  test('the brief of a slice says its record is the oldest of what was recorded, and how many entries wait behind it as the backlog', ON, async ($, on) => {
+  test('the brief of a slice says its record is the oldest of what was recorded, how many entries wait behind it as the backlog, and that live lists the backlog first', ON, async ($, on) => {
     const seen = engine(on)
     await recordPrompts($, 1, 9, 12_000)
     await $.classic.Stop(stop)
-    expect(seen.spawns[0].prompt).toContain('Its record holds entries 1-3, the oldest of what was recorded since the previous review was dispatched; the 6 entries after them are the backlog, reviewed next.')
-    expect(seen.spawns[0].prompt).not.toContain('everything recorded since the previous review was dispatched')
+    expect(seen.spawns[0].prompt).toContain('Its record holds entries 1-3, the oldest of what was recorded that no earlier review covered; the 6 entries after them are the backlog, reviewed next.')
+    expect(seen.spawns[0].prompt).not.toContain('everything recorded that no earlier review covered')
+    expect(seen.spawns[0].prompt).toContain("Its later entries come from the same tool, which: 'live', read as they are at each call, after the backlog, which that list holds first.")
   })
 
   test('a slice is paged as its recorded entries: entries 41-80 are served from 41, a from below 41 gives the first page, and a from past 80 says what the list holds', ON, async ($, on) => {
@@ -3785,6 +3789,9 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
       expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 10))
       expect(seen.conversation.record.blocks).toEqual(before)
       expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', reason: GIVEN_BACK, record_entries: 3 })
+      await mainTurnEnd($)
+      expect(seen.sends.length).toBe(1)
+      expect(seen.spawns.length).toBe(1)
     })
 
     test('a slice of entries 4-6 whose review lapses is given back ahead of its backlog and the entries since, and the next review covers it again as entries 4-6', ON, async ($, on) => {
@@ -3798,6 +3805,43 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
       expect(holds(seen.spawns[1].prompt)).toEqual([4, 6])
       expect(numbersOf(seen.conversation.review.record)).toEqual([4, 5, 6])
       expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(7, 10))
+    })
+
+    test('a slice of entries 4-6 whose brief cannot be delivered at the settle goes back ahead of its backlog under its numbers, and nothing is dispatched until a turn the user starts ends', ON, async ($, on) => {
+      const seen = await nineEntries($, on, { sendThrows: 'ag1', reviewerIds: ['ag1', 'ag2'] })
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      await drained()
+      expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
+      expect(seen.conversation.review).toBeUndefined()
+      expect(seen.conversation.failing).toBeTruthy()
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 9))
+      expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', record_entries: 3 })
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      await mainTurnEnd($)
+      expect(seen.spawns.length).toBe(1)
+      expect(seen.sends.length).toBe(1)
+      await $.prompt.submit(COMPOSER('go on'))
+      await workerTurn($)
+      expect(seen.spawns.length).toBe(2)
+      expect(holds(seen.spawns[1].prompt)).toEqual([4, 6])
+    })
+
+    test('a /clear while the slice of entries 1-3 is open and entries 4-9 wait starts the record at 1, and the late end of the cleared review gives back or dispatches nothing into it', ON, async ($, on) => {
+      const seen = await nineEntries($, on, { reviewerIds: ['ag1', 'ag2'] })
+      expect(numbersOf(seen.conversation.review.record)).toEqual([1, 2, 3])
+      await cleared($, seen)
+      expect(seen.conversation.review).toBeUndefined()
+      expect(seen.conversation.record.blocks).toEqual([])
+      await $.prompt.submit(COMPOSER('fresh'))
+      expect(seen.conversation.record.blocks).toEqual(['[1] USER: fresh\n\n'])
+      await turnFailed($, 'ag1')
+      await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+      await drained()
+      expect(seen.conversation.record.blocks).toEqual(['[1] USER: fresh\n\n'])
+      expect(seen.conversation.review).toBeUndefined()
+      expect(seen.spawns.length).toBe(1)
+      expect(seen.sends).toEqual([])
     })
   })
 
@@ -3821,13 +3865,9 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
 
 describe('the next slice is dispatched when its predecessor settles, mid-turn or not', () => {
   const NOTHING = 'Nothing will wake the worker: no background task or scheduled wake-up is in flight.'
-  const bytes = (text: string) => new TextEncoder().encode(text).length
-  const promptOf = (n: number, size: number): string => 'x'.repeat(size - bytes(`[${n}] USER: `) - 2)
-  const recordPrompts = async ($: any, from: number, count: number, size: number) => {
-    for (let n = from; n < from + count; n++) await $.prompt.submit(COMPOSER(promptOf(n, size)))
-  }
-  const holds = (brief: string): number[] => (/Its record holds entries (\d+)-(\d+)/.exec(brief)?.slice(1) ?? []).map(Number)
   const REFUSED_STALL = 'did not say nothing will wake the worker'
+  // The opening line of a brief that does not reach the worker's latest stop: a settle may send one while the worker is mid-turn.
+  const SLICE_WAITS = "A slice of the worker's record waits for review."
 
   test('a complete review with a backlog waiting is followed at its settle by the next slice while the worker is mid-turn', ON, async ($, on) => {
     const seen = engine(on)
@@ -3861,6 +3901,7 @@ describe('the next slice is dispatched when its predecessor settles, mid-turn or
     await $.classic.Stop({ ...QUIET_STOP, last_assistant_message: 'All finished.' })
     const brief = seen.spawns[0].prompt
     expect(holds(brief)).toEqual([1, 3])
+    expect(brief.split('\n')[0]).toBe(SLICE_WAITS)
     expect(brief).not.toContain('wake the worker')
     expect(brief).not.toContain('Worker last message:')
     expect(brief).not.toContain('All finished.')
@@ -3897,6 +3938,7 @@ describe('the next slice is dispatched when its predecessor settles, mid-turn or
     expect(seen.sends.length).toBe(1)
     const brief = seen.sends[0].text
     expect(holds(brief)).toEqual([4, 6])
+    expect(brief.split('\n')[0]).toBe(SLICE_WAITS)
     expect(brief).not.toContain('wake the worker')
     expect(brief).not.toContain('Worker last message:')
     expect(brief).not.toContain('All finished.')
@@ -3916,6 +3958,7 @@ describe('the next slice is dispatched when its predecessor settles, mid-turn or
     expect(seen.sends.length).toBe(1)
     const brief = seen.sends[0].text
     expect(holds(brief)).toEqual([4, 6])
+    expect(brief.split('\n')[0]).toBe('The worker finished a turn.')
     expect(brief).toContain(NOTHING)
     expect(brief).toContain('Worker last message:\nDone.')
     expect(seen.conversation.review.nothingWakes).toBe(true)
@@ -8395,6 +8438,56 @@ describe('the brief of a shipping review', () => {
     expect(seen.conversation.gapLines).toEqual([])
     await $.turn.complete(TURN_END('ag2', 'Nothing to note.', USAGE))
     expect(seen.conversation.gapLines).toEqual([{ review: 2, line: 'smoke run skipped: microphone permission denied' }])
+  })
+
+  describe('across the slices of one record', () => {
+    const GAP = 'smoke run skipped: microphone permission denied'
+    // The brief's section from the line that names the entries that ship to the brief's end: a slice sent while the worker is mid-turn has no last message after it.
+    const sectionToEnd = (brief: string): string[] => {
+      const lines = linesOf(brief)
+      const start = lines.findIndex(line => line.startsWith(SHIPS))
+      return start < 0 ? [] : lines.slice(start)
+    }
+    // Entry 1 a run with a gap line, entry 2 a prompt that fills the first slice, entry 3 a prompt that does not fit beside it, entry 4 a push: the first slice is entries 1-2, and entries 3-4 wait behind it.
+    const shipsInSecondSlice = async ($: any, on: any, reviewerIds?: string[]) => {
+      const tools = answers(GAP)
+      const seen = engine(on, { tools, ...(reviewerIds === undefined ? {} : { reviewerIds }) })
+      await $.tool.call(WORKER_CALL('Bash', { command: './smoke' }))
+      await $.prompt.submit(COMPOSER(promptOf(2, 39_000)))
+      await $.prompt.submit(COMPOSER(promptOf(3, 2_000)))
+      tools['Bash'] = { text: 'ok' }
+      await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
+      await $.classic.Stop(stop)
+      expect(holds(seen.spawns[0].prompt)).toEqual([1, 2])
+      expect(seen.spawns[0].prompt).not.toContain(SHIPS)
+      return seen
+    }
+
+    test('the second slice\'s brief lists the gap line of the first slice\'s completed review once, under that review\'s number', ON, async ($, on) => {
+      const seen = await shipsInSecondSlice($, on)
+      await $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+      expect(seen.conversation.gapLines).toEqual([{ review: 1, line: GAP }])
+      expect(holds(seen.sends[0].text)).toEqual([3, 4])
+      expect(sectionToEnd(seen.sends[0].text)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 1: ${GAP}`])
+    })
+
+    test('a first slice whose review fails adds no gap line; the review that carries it again adds its line once, and the slice after lists it once', ON, async ($, on) => {
+      const seen = await shipsInSecondSlice($, on, ['ag1', 'ag2'])
+      await turnFailed($, 'ag1')
+      await drained()
+      expect(seen.conversation.gapLines).toEqual([])
+      expect(seen.sends).toEqual([])
+      await $.prompt.submit(COMPOSER('again'))
+      await workerTurn($, 'Again.')
+      expect(seen.spawns.length).toBe(2)
+      expect(holds(seen.spawns[1].prompt)).toEqual([1, 2])
+      expect(seen.conversation.gapLines).toEqual([])
+      await $.turn.complete(TURN_END('ag2', 'Nothing to note.', USAGE))
+      expect(seen.conversation.gapLines).toEqual([{ review: 2, line: GAP }])
+      const brief = seen.sends.at(-1).text
+      expect(holds(brief)[0]).toBe(3)
+      expect(sectionToEnd(brief)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 2: ${GAP}`])
+    })
   })
 
   test('a brief the stopped session refuses is given back, and its lines are not added', ON, async ($, on) => {

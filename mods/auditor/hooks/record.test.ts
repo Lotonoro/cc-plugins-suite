@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -151,6 +151,19 @@ describe('withEntry', () => {
   test('with no review open, an entry is numbered after the record it joins, and an empty record starts again at 1', () => {
     expect(withEntry(recording({ record: { blocks: numbered(13, 14) } }), 'x').record.blocks.at(-1)).toBe('[15] x\n\n')
     expect(withEntry(recording({ record: { blocks: [] } }), 'x').record.blocks).toEqual(['[1] x\n\n'])
+  })
+})
+
+describe('withEntriesFirst', () => {
+  const numbered = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => entryBlock(from + i, `entry ${from + i}`))
+
+  test('a slice of entries 4-6 goes back ahead of its backlog and the entries since, each under the number it was recorded with', () => {
+    expect(withEntriesFirst(numbered(4, 6), { blocks: numbered(7, 10) })).toEqual({ blocks: numbered(4, 10) })
+    expect(withEntriesFirst(numbered(4, 6), { blocks: [] })).toEqual({ blocks: numbered(4, 6) })
+  })
+
+  test('entries a state stored before entries kept their numbers counted from 1 while review entries 1-12 were open are numbered on as 13 and 14, no number twice', () => {
+    expect(withEntriesFirst(numbered(1, 12), { blocks: ['[1] TOOL Edit({}) -> ok\n\n', '[2] ASSISTANT: later\n\n'] })).toEqual({ blocks: [...numbered(1, 12), '[13] TOOL Edit({}) -> ok\n\n', '[14] ASSISTANT: later\n\n'] })
   })
 })
 

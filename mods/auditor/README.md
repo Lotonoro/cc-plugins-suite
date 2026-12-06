@@ -67,9 +67,11 @@ at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
   activity since the previous review in pages of at most 16,000 bytes. The
   reviewer looks up older transcript entries as needed. Turns that finish
   during a review are batched into the next one. A review covers at most
-  40,000 bytes of that activity, the oldest first, so a large backlog is
-  reviewed in 40,000-byte slices, one after another: the next slice starts
-  as soon as the one before it ends, even while the agent is still working.
+  40,000 bytes of that activity, the oldest first, or one larger entry on its
+  own, so a large backlog is reviewed in 40,000-byte slices, one after another:
+  the next slice starts as soon as the one before it completes, even while the
+  agent is still working. A slice whose review fails goes back ahead of the
+  backlog and waits for the end of the next turn you start with a prompt.
 - **Reuse the warm cache.** A reviewer stays around between turns while its
   context is within the limit below, so later reviews can reuse its prompt
   cache. After five minutes idle, the cache expires and Auditor retires the

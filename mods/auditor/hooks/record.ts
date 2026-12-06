@@ -1,4 +1,4 @@
-import type { Conversation, GapLine } from '../types/index'
+import type { Conversation, GapLine, TurnRecord } from '../types/index'
 import { QUIET } from './notes'
 import { hasHandBackFrame } from './reviewer'
 
@@ -385,6 +385,13 @@ const nextNumber = (c: Conversation): number => {
 // Appends one entry to the record, in the order the entries happen, under the next number (`nextNumber`); a switched-off reviewer records nothing, and neither does a turn a reviewer's task notification started.
 export const withEntry = (c: Conversation, body: string): Conversation =>
   c.off || c.turnStart === 'notice' ? c : { ...c, record: { blocks: [...c.record.blocks, entryBlock(nextNumber(c), body)] } }
+
+// The entries of a review that ended without an answer, put back at the front of the record, ahead of its backlog and the entries recorded since. Entries keep their numbers, which are all below those of the entries behind them, so the record is in order with no number twice. A state stored while a review was open, before entries kept their numbers, counted the entries recorded since from 1: those are numbered on after the review's, in order.
+export const withEntriesFirst = (entries: readonly string[], record: TurnRecord): TurnRecord => {
+  const last = numberOf(entries.at(-1))
+  const behind = record.blocks.length === 0 || numberOf(record.blocks[0]) > last ? record.blocks : record.blocks.map((block, i) => block.replace(ENTRY_START, `[${last + i + 1}] `))
+  return { blocks: [...entries, ...behind] }
+}
 
 // Whether a prompt is the user's own: typed at the terminal, sent from a Remote Control client, or a headless run's.
 export const isUserKind = (kind: string): boolean => kind === 'composer' || kind === 'bridge' || kind === 'sdk'
