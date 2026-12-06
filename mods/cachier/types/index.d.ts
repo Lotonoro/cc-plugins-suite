@@ -89,7 +89,7 @@ export type StatsState = {
 
 // What forks cost, as reported by each fork's usage: the pings sent, and what they read and wrote.
 export type Tally = { pings: number; spend: Spend }
-// The tallies kept for the details pane and the bare command: this pause (since the user's last prompt) and this session, and
+// The tallies kept for the details pane and the status answer: this pause (since the user's last prompt) and this session, and
 // the lead a slow ping raised this session, if one did. `epoch` is the keepalive pause epoch this tally counts for.
 export type TallyState = { pause: Tally; session: Tally; raisedMs: number | null; epoch: number }
 

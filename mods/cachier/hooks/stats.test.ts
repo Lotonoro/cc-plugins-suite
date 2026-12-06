@@ -206,7 +206,7 @@ describe('the fold keeps its counters across reads', () => {
   })
 })
 
-describe('the details pane\'s session line, and the bare command', () => {
+describe('the details pane\'s session line, and the status answer', () => {
   test('with no session refresh the session line is empty', () => {
     expect(sessionLineOf(tally(0, 0), TOKENS)).toBe('')
   })
@@ -216,14 +216,14 @@ describe('the details pane\'s session line, and the bare command', () => {
     expect(sessionLineOf(t, TOKENS)).toBe('session: 3 refreshes · ~60k read')
   })
 
-  test('the bare command names what each wasted pause was, with a hint for the larger kind', () => {
+  test('the status answer names what each wasted pause was, with a hint for the larger kind', () => {
     const s: StatsState = { ...INITIAL_STATS, ranOut: { count: 2, spend: r(2000) }, notNeeded: { count: 1, spend: r(1000) } }
     expect(carries(rundownSections(tally(0, 0), s, TOKENS).keepalive, 'most wasted pauses ran out: pauses outlast refreshes')).toBe(true)
     const other: StatsState = { ...INITIAL_STATS, ranOut: { count: 1, spend: r(1000) }, notNeeded: { count: 3, spend: r(3000) } }
     expect(carries(rundownSections(tally(0, 0), other, TOKENS).keepalive, 'most wasted pauses not needed: refreshes fire just before you return')).toBe(true)
   })
 
-  test('the bare command prints no stat that has nothing to report: a session with none has empty sections', () => {
+  test('the status answer prints no stat that has nothing to report: a session with none has empty sections', () => {
     expect(rundownSections(ZERO_TALLY_TALLY, INITIAL_STATS, TOKENS)).toEqual({ keepalive: [], advice: [] })
     const saved = rundownSections(tally(0, 0), { ...INITIAL_STATS, saved: { count: 1, spend: r(0), avoided: w(0) } }, TOKENS)
     expect(carries([...saved.keepalive, ...saved.advice], 'wasted')).toBe(false)

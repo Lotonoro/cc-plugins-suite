@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
+import { LIST } from './command'
 import { assistant, CHUNK_BYTES, drawnLabels, fakeFiles, LABELS, lines, mislabelled, UNLABELLED, user, withoutLabel } from './fixture'
 import { HISTORY_BOUND, keyOf } from './history'
 import { INITIAL as INITIAL_KEEPALIVE } from './keepalive'
@@ -233,14 +234,14 @@ const debugOf = (rec: { logs: string[] }, marker: string): any[] =>
 
 // Everything the footer line draws, as text: the pie and its time, and the details pane's lines. Off, paused or stopped the pie is still
 // drawn, and no refresh is drawn beyond its hover. The pie is green with keepalive on, paused or stopped as well as refreshing, and is not
-// green off. The drawing cannot tell paused from stopped, so the bare command does.
+// green off. The drawing cannot tell paused from stopped, so the status answer does.
 const expectCountdownOnly = async ($: any, state: 'off' | 'stopped' | 'paused') => {
   const drawn = await drawnHint($)
   expect(drawn).toContain('"key":"pie"')
   expect(drawn).not.toContain('ping')
   if (state === 'off') expect(drawn).not.toContain('"color":"success"')
   else expect(drawn).toContain('"color":"success"')
-  expect(await toggle($, '')).toContain(`Keepalive  ${state}`)
+  expect(await toggle($, 'status')).toContain(`Keepalive  ${state}`)
 }
 // The details pane, as a click on the line opens it: its id and the props its mount takes, the title the plugin gives it.
 const PANE_ID = 'cachier-details'
@@ -1486,7 +1487,7 @@ const mainStep = async ($: any) => {
 const turnEnd = ($: any, agentId?: string) => $.turn.complete({ answer: 'x', durationMs: 1, isAborted: false, turnId: lastTurnId, reason: 'answer', agentId } as any)
 // The command's text read as one line: an answer wraps its sections, so a figure is matched whole. Structure is read from `commandText`.
 const toggle = async ($: any, args: string) => (await commandText($, args)).replace(/\n\s*/g, ' ')
-const commandText = async ($: any, args: string): Promise<string> => (await $.command.run({ command: 'keepalive', args, origin: { kind: 'composer' } } as any)).text
+const commandText = async ($: any, args: string): Promise<string> => (await $.command.run({ command: 'cachier', args, origin: { kind: 'composer' } } as any)).text
 const userPrompt = ($: any) => $.prompt.submit({ text: 'next', origin: { kind: 'composer' } } as any)
 
 describe('keepalive', () => {
@@ -1497,7 +1498,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
@@ -1511,16 +1512,16 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 9')
+    await toggle($, 'keepalive on 60 9')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
-    expect(await toggle($, '')).toContain('Keepalive  on, refreshing')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing')
     doc.fork = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_read_input_tokens: 336000 } }
     await clock.advance(241000)
     expect(lastStatus(rec)).toBeUndefined()
     expect(debugOf(rec, 'cachier ping').at(-1).usage).toMatchObject({ read: 336000 })
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, refreshing')
     expect(text).toContain('next in ')
     expect(text).toMatch(/Cache ● warm · (4:\d\d|5:00) left · 5m TTL/)
@@ -1532,14 +1533,14 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 9')
+    await toggle($, 'keepalive on 60 9')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
     doc.fork = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_read_input_tokens: 336000 } }
     await clock.advance(241000)
     expect(debugOf(rec, 'cachier ping').at(-1)).toMatchObject({ outcome: 'empty reply', usage: { read: 336000 } })
-    expect(await toggle($, '')).toContain('Keepalive  on, refreshing')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing')
   })
 
   test('a response stamped 20 s ahead of the clock counts as now: the countdown and the next refresh read the same time', { options: { keepalive_lead_s: 60, keepalive_count: 2 } }, async ($, on) => {
@@ -1549,10 +1550,10 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
     expect(await hint($)).toBe('4:59')
-    expect(await toggle($, '')).toContain('next in 3:59')
+    expect(await toggle($, 'status')).toContain('next in 3:59')
   })
 
   test('a reread before the clock catches up with a stamp ahead of it keeps the touch the first read gave', { options: { keepalive_lead_s: 60, keepalive_count: 2 } }, async ($, on) => {
@@ -1592,9 +1593,49 @@ describe('keepalive', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    expect(await toggle($, 'on')).toMatch(/^usage:/)
+    expect(await toggle($, 'keepalive on')).toBe(await toggle($, ''))
     await clock.advance(1000)
     await expectCountdownOnly($, 'off')
+  })
+
+  test('a call that is no valid command answers the list a bare call does, and changes no state', async ($, on) => {
+    const sets: string[] = []
+    const writes: string[] = []
+    let counting = false
+    on('config.set', (_$: any, e: any) => {
+      if (counting) sets.push(e.key)
+      return { value: e.value }
+    })
+    on('state.set', (_$: any, e: any, next: any) => {
+      if (counting) writes.push(e.key)
+      return next(e)
+    })
+    kaWorld(on, cached())
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    const list = await commandText($, '')
+    expect(list).toBe(LIST)
+    counting = true
+    for (const args of ['keepalive', 'foo', 'status extra', 'keepalive on', 'keepalive on abc', 'keepalive on 30 0', 'keepalive default maybe', 'unit dollars']) {
+      expect(await commandText($, args)).toBe(list)
+    }
+    expect(writes).toEqual([])
+    expect(sets).toEqual([])
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+  })
+
+  test('a call that fails answers that the command failed, and the error goes to the debug log', async ($, on) => {
+    const rec = kaWorld(on, cached())
+    let failing = false
+    on('state.get', (_$: any, e: any, next: any) => (failing && e.key === 'touch' ? { deny: 'touch refused' } : next(e)))
+    mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    failing = true
+    expect(await commandText($, 'status')).toBe('cachier: the command failed; the error is in the debug log')
+    expect(rec.logs.filter((l: string) => l.includes('touch refused'))).toHaveLength(1)
+    failing = false
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
   })
 
   test('enabling without pings sends the break-even count, and with no price for the model the fixed count', async ($, on) => {
@@ -1602,7 +1643,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    expect(await toggle($, 'on 60')).toContain('keepalive on: lead 60 s, 3 refreshes.')
+    expect(await toggle($, 'keepalive on 60')).toContain('keepalive on: lead 60 s, 3 refreshes.')
   })
 
   test('enabling shows keepalive on with its cost, the tokens each ping reads and how often, and starts no fork', async ($, on) => {
@@ -1610,7 +1651,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    const text = await toggle($, 'on 60 2')
+    const text = await toggle($, 'keepalive on 60 2')
     expect(text).toContain('keepalive on: lead 60 s, 2 refreshes.')
     expect(text).toContain('A refresh reads the warm cache: ~19k cached')
     expect(text).toContain('if it goes cold, your next prompt rebuilds it: ~19k written')
@@ -1626,7 +1667,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -1637,7 +1678,7 @@ describe('keepalive', () => {
     expect(rec.forks.length).toBe(2)
     await clock.advance(600000)
     expect(rec.forks.length).toBe(2)
-    expect(await toggle($, '')).toContain('Keepalive  paused count used · resumes on next prompt')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused count used · resumes on next prompt')
   })
 
   test('no fork starts during a turn: a due ping waits for the turn to end', async ($, on) => {
@@ -1645,11 +1686,11 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(240000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('refresh due · waits for turn end')
+    expect(await toggle($, 'status')).toContain('refresh due · waits for turn end')
     await turnEnd($)
     await clock.advance(1000)
     expect(rec.forks.length).toBe(1)
@@ -1659,7 +1700,7 @@ describe('keepalive', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(240000)
     await turnEnd($, 'sub9')
@@ -1672,13 +1713,13 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(310000)
     await turnEnd($)
     await clock.advance(1000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('Keepalive  paused cache expired · resumes on next prompt')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused cache expired · resumes on next prompt')
   })
 
   test('a failed ping shows its reason and sends no further fork until a user prompt re-arms it with the full count', async ($, on) => {
@@ -1688,7 +1729,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -1702,7 +1743,7 @@ describe('keepalive', () => {
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('2 left')
+    expect(await toggle($, 'status')).toContain('2 left')
   })
 
   test('a ping that throws stops keepalive, and is not retried on the next tick', async ($, on) => {
@@ -1712,7 +1753,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -1728,7 +1769,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -1743,14 +1784,14 @@ describe('keepalive', () => {
     const rec = kaWorld(on, { text: '', exists: false })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(600000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('Keepalive  on, no count no live cache · nothing scheduled')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache · nothing scheduled')
     // The footer's word and the heading's state name one state: the heading's line is `on, ` and the footer's word.
     const word = await hint($)
     expect(word).toBe('no count')
-    const heading = (await commandText($, '')).split('\n').find((l: string) => l.startsWith('Keepalive'))
+    const heading = (await commandText($, 'status')).split('\n').find((l: string) => l.startsWith('Keepalive'))
     expect(heading).toBe(`Keepalive  on, ${word}`)
   })
 
@@ -1758,7 +1799,7 @@ describe('keepalive', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup' } as any)
-    expect(await toggle($, 'on 60 2')).toContain('No live cache to count from yet, so nothing is scheduled until there is one.')
+    expect(await toggle($, 'keepalive on 60 2')).toContain('No live cache to count from yet, so nothing is scheduled until there is one.')
     await clock.advance(600000)
     expect(rec.forks).toEqual([])
   })
@@ -1768,12 +1809,12 @@ describe('keepalive', () => {
     const rec = kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(600000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('Keepalive  on, no count no live cache · nothing scheduled')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache · nothing scheduled')
   })
 
   test('a /clear with keepalive on: the line under the on, no count heading says there is no cache until the next reply, and no sentence', async ($, on) => {
@@ -1783,8 +1824,8 @@ describe('keepalive', () => {
     await clock.settle()
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60 2')
-    const text = await toggle($, '')
+    await toggle($, 'keepalive on 60 2')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
     expect(text).not.toContain('pie: amber')
   })
@@ -1794,8 +1835,8 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60 2')
-    const text = await toggle($, '')
+    await toggle($, 'keepalive on 60 2')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
     expect(text).not.toContain('pie: amber')
   })
@@ -1805,8 +1846,8 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60 2')
-    const text = await toggle($, '')
+    await toggle($, 'keepalive on 60 2')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, no count no live cache · nothing scheduled')
     expect(text).not.toContain('there is no cache until the next reply')
   })
@@ -1816,11 +1857,11 @@ describe('keepalive', () => {
     kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(600000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, no count no live cache · nothing scheduled')
     expect(text).not.toContain('there is no cache until the next reply')
   })
@@ -1830,19 +1871,19 @@ describe('keepalive', () => {
     const rec = kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 400 2')
+    await toggle($, 'keepalive on 400 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  on, refreshing refresh ~19k cached · every')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing refresh ~19k cached · every')
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('next in ')
+    expect(await toggle($, 'status')).toContain('next in ')
     doc.text = cached().text
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
     expect(lastStatus(rec)).toContain('keepalive paused: lead 400s ≥ 300s TTL')
-    expect(await toggle($, '')).toContain('Keepalive  paused lead 400s ≥ 300s TTL')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused lead 400s ≥ 300s TTL')
     await clock.advance(600000)
     expect(rec.forks).toEqual([])
   })
@@ -1851,13 +1892,13 @@ describe('keepalive', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.advance(240000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
   })
 
   test('a compaction leaves the cache cold: no ping is sent until a main-thread write lands', async ($, on) => {
@@ -1865,13 +1906,13 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
     await clock.advance(240000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -1883,14 +1924,14 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(100000)
     await mainStep($)
     await clock.advance(240000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('refresh due · waits for turn end')
+    expect(await toggle($, 'status')).toContain('refresh due · waits for turn end')
   })
 
   test('a ping still running is not joined by a second one from a later tick', async ($, on) => {
@@ -1903,7 +1944,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 30000)
@@ -1923,12 +1964,12 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 30000)
     expect(rec.forks.length).toBe(1)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(text).toContain('\nKeepalive  on, refreshing\n  refresh ~19k cached · every 4 min\n  if cold: rebuild ~19k written')
     expect(text.split('\n').filter((line: string) => line.startsWith('Keepalive'))).toEqual(['Keepalive  on, refreshing'])
     expect(text).not.toContain('refresh due')
@@ -1954,7 +1995,7 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 500)
@@ -1963,14 +2004,14 @@ describe('keepalive', () => {
     await clock.settle()
     try {
       expect(holding).toBe(true)
-      expect(await toggle($, '')).toContain('Keepalive  paused count used · resumes on next prompt')
+      expect(await toggle($, 'status')).toContain('Keepalive  paused count used · resumes on next prompt')
       expect((await pieDrawn($)).pie).toContain('"color":"success"')
     } finally {
       release()
     }
     await advancing
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  paused count used · resumes on next prompt')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused count used · resumes on next prompt')
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
   })
 
@@ -1993,13 +2034,13 @@ describe('keepalive', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
     expect(held).toBe(true)
     // The user's own toggle writes the state while the commit waits: the commit's version is now stale.
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     release()
     await clock.settle()
     expect(rec.forks.length).toBe(0)
@@ -2015,7 +2056,7 @@ describe('keepalive', () => {
     on('state.set', (_$: any, e: any, next: any) => (failing && e.key === 'keepalive' ? { value: { isSet: false } } : next(e)))
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     failing = true
     await mainStep($)
     expect(rec.logs.some((l) => l.includes('keepalive state changed on every write attempt'))).toBe(true)
@@ -2031,8 +2072,8 @@ describe('keepalive', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    const text = (await $.command.run({ command: 'keepalive', args: 'on 60 2', origin: { kind: 'plugin', name: 'other' } } as any)).text
-    expect(text).toBe("keepalive stays off: only the user's own /keepalive turns it on.")
+    const text = (await $.command.run({ command: 'cachier', args: 'keepalive on 60 2', origin: { kind: 'plugin', name: 'other' } } as any)).text
+    expect(text).toBe("keepalive stays off: only the user's own /cachier keepalive turns it on.")
     await clock.advance(1000)
     await expectCountdownOnly($, 'off')
   })
@@ -2041,7 +2082,7 @@ describe('keepalive', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await $.session.end({ reason: 'exit', sessionId: 's' } as any)
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
@@ -2056,11 +2097,11 @@ describe('keepalive', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.advance(600000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     expect(await hint($)).toBe('')
   })
 })
@@ -2100,7 +2141,7 @@ const armedRun = async ($: any, on: any, command: string, sends: { reply: unknow
 // Keepalive's refresh is due at the expiry less the lead: at T0 + 285 s for the 15 s lead of these tests, sent on the tick at that moment.
 describe('keepalive: a refresh refused as a rate limit is retried until shortly before the cache expires', () => {
   test('the retry goes at the first tick after the refusal\'s reply; the refusal writes no stop; an answered retry moves the touch and leaves the count one less', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(), delayMs: 1500 }, { reply: ANSWERED, delayMs: 1500 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(), delayMs: 1500 }, { reply: ANSWERED, delayMs: 1500 }])
     await clock.advance(285000)
     expect(rec.forks.length).toBe(1)
     await clock.advance(1000)
@@ -2115,7 +2156,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
     expect(lastStatus(rec)).toBeUndefined()
     expect(state('touch')).toBe(T0 + 287000)
     expect(state('keepalive')).toMatchObject({ remaining: 1, stop: null })
-    expect(await toggle($, '')).toContain('next in 4:43 · 1 left')
+    expect(await toggle($, 'status')).toContain('next in 4:43 · 1 left')
     expect(debugOf(rec, 'cachier ping').map((l) => l.retry)).toEqual(['allowed', null])
     // The next refresh is due at the expiry from the new touch less the lead (572 s), and none is sent before it.
     await clock.advance(282000)
@@ -2125,7 +2166,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('with every attempt refused, the run ends at the window\'s close with its stop, its count given back, and no send later than half the lead before the expiry', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [1, 2, 3, 4].map(() => ({ reply: LIMITED(), delayMs: 1500 })))
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [1, 2, 3, 4].map(() => ({ reply: LIMITED(), delayMs: 1500 })))
     await clock.advance(300000)
     expect(rec.forks.length).toBe(4)
     const sent = debugOf(rec, 'cachier ping')
@@ -2135,7 +2176,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
     expect(Math.max(...sent.map((l) => Date.parse(l.time)))).toBeLessThanOrEqual(T0 + 292500)
     expect(state('keepalive')).toMatchObject({ remaining: 2, stop: "API error 429 (rate_limit), no retry before expiry" })
     expect(lastStatus(rec)).toContain("keepalive stopped: API error 429 (rate_limit), no retry before expiry")
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  stopped')
     expect(text).toContain("API error 429 (rate_limit), no retry before expiry · restarts on next prompt")
     expect(text).toContain('pause: 4 refreshes · ')
@@ -2143,7 +2184,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('at a 60 s lead the same refusals are retried 14 times, and the fifteenth ends the run', async ($, on) => {
-    const { rec, clock } = await armedRun($, on, 'on 60 2', Array.from({ length: 15 }, () => ({ reply: LIMITED(), delayMs: 1500 })))
+    const { rec, clock } = await armedRun($, on, 'keepalive on 60 2', Array.from({ length: 15 }, () => ({ reply: LIMITED(), delayMs: 1500 })))
     await clock.advance(300000)
     expect(rec.forks.length).toBe(15)
     const sent = debugOf(rec, 'cachier ping')
@@ -2153,7 +2194,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('a refusal with no response is retried as one with status 429', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(null), delayMs: 1500 }, { reply: ANSWERED, delayMs: 1500 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(null), delayMs: 1500 }, { reply: ANSWERED, delayMs: 1500 }])
     await clock.advance(290000)
     expect(rec.forks.length).toBe(2)
     expect(state('keepalive')).toMatchObject({ stop: null })
@@ -2161,18 +2202,18 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('a refusal with no response and no retry left stops with that reason, with no response named', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(null), delayMs: 8000 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(null), delayMs: 8000 }])
     // The reply lands at 293 s, 8 s after the send; the stop is written then, with the count given back.
     await clock.advance(293000)
     expect(state('keepalive')).toMatchObject({ remaining: 2, stop: "API error, no response (rate_limit), no retry before expiry" })
-    expect(await toggle($, '')).toContain('Keepalive  stopped')
+    expect(await toggle($, 'status')).toContain('Keepalive  stopped')
     await clock.advance(7000)
     expect(rec.forks.length).toBe(1)
     expect(lastStatus(rec)).toContain("keepalive stopped: API error, no response (rate_limit), no retry before expiry")
   })
 
   test('a refusal does not raise the lead, whatever its round trip: one past half the TTL ends the run with its own stop', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(), delayMs: 160000 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(), delayMs: 160000 }])
     await clock.advance(450000)
     expect(rec.forks.length).toBe(1)
     expect(state('keepalive')).toMatchObject({ config: { leadMs: 15000, count: 2 }, stop: "API error 429 (rate_limit), no retry before expiry" })
@@ -2181,7 +2222,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('a refusal leaves the last refresh\'s read and the count where they were', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 3', [{ reply: ANSWERED, delayMs: 1500 }, { reply: LIMITED(), delayMs: 1500 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 3', [{ reply: ANSWERED, delayMs: 1500 }, { reply: LIMITED(), delayMs: 1500 }])
     await clock.advance(286500)
     expect(state('keepalive')).toMatchObject({ remaining: 2, last: { read: 18551, write: 0 } })
     // The next refresh is due at 570 s: the expiry from the answered refresh's touch at 285 s, less the lead.
@@ -2189,27 +2230,27 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
     expect(rec.forks.length).toBe(2)
     await clock.advance(1500)
     expect(state('keepalive')).toMatchObject({ remaining: 2, stop: null, last: { read: 18551, write: 0 } })
-    expect(await toggle($, '')).toContain('last refresh: 18551 read · 0 written')
+    expect(await toggle($, 'status')).toContain('last refresh: 18551 read · 0 written')
   })
 
   test('with the last count pinned, between attempts the heading reads on, refreshing', async ($, on) => {
-    const { rec, clock } = await armedRun($, on, 'on 15 1', [{ reply: LIMITED(), delayMs: 1500 }, { reply: ANSWERED, delayMs: 1500 }])
+    const { rec, clock } = await armedRun($, on, 'keepalive on 15 1', [{ reply: LIMITED(), delayMs: 1500 }, { reply: ANSWERED, delayMs: 1500 }])
     await clock.advance(286500)
     expect(rec.forks.length).toBe(1)
-    expect(await toggle($, '')).toContain('Keepalive  on, refreshing')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing')
   })
 
-  test('after a refusal that allowed a retry, /keepalive off sends no fork', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
+  test('after a refusal that allowed a retry, /cachier keepalive off sends no fork', async ($, on) => {
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
     await clock.advance(286500)
     expect(state('keepalive')).toMatchObject({ stop: null, remaining: 2 })
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(10000)
     expect(rec.forks.length).toBe(1)
   })
 
   test('after a refusal that allowed a retry, a session start other than a compaction sends no fork', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
     await clock.advance(286500)
     expect(state('keepalive')).toMatchObject({ stop: null, remaining: 2 })
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
@@ -2218,7 +2259,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('after a refusal that allowed a retry, a compaction sends no fork', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
     await clock.advance(286500)
     expect(state('keepalive')).toMatchObject({ stop: null, remaining: 2 })
     await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
@@ -2227,7 +2268,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('a user prompt and its turn send no retry: the run waits for its own schedule from the turn\'s touch', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(), delayMs: 1500 }])
     await clock.advance(286500)
     expect(state('keepalive')).toMatchObject({ stop: null, remaining: 2 })
     await userPrompt($)
@@ -2243,7 +2284,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
   })
 
   test('a refusal whose reply comes after a user prompt moved the generation gives no count back, writes no stop and leaves the state as it was', async ($, on) => {
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply: LIMITED(), delayMs: 3000 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply: LIMITED(), delayMs: 3000 }])
     await clock.advance(286000)
     await userPrompt($)
     await mainStep($)
@@ -2257,7 +2298,7 @@ describe('keepalive: a refresh refused as a rate limit is retried until shortly 
 
   test('a refusal of any other kind stops keepalive at once, whatever its status', async ($, on) => {
     const reply = { isAnswered: false, reason: 'api-error', status: null, error: 'server_error', usage: ZERO }
-    const { rec, clock, state } = await armedRun($, on, 'on 15 2', [{ reply, delayMs: 1500 }])
+    const { rec, clock, state } = await armedRun($, on, 'keepalive on 15 2', [{ reply, delayMs: 1500 }])
     await clock.advance(286500)
     expect(state('keepalive')).toMatchObject({ stop: 'API error, no response (server_error)' })
     await clock.advance(20000)
@@ -2278,7 +2319,7 @@ describe('keepalive: the queue and the race', () => {
     await clock.advance(1000)
     expect(rec.status.length).toBeGreaterThan(0)
     expect(lastStatus(rec)).toBeUndefined()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
     expect(lastStatus(rec)).toBeUndefined()
     await clock.advance(240000)
@@ -2292,7 +2333,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -2308,7 +2349,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -2328,34 +2369,34 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
-    expect(await toggle($, '')).toContain('Keepalive  on, no count no live cache')
+    await toggle($, 'keepalive on 60 2')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
     await turnEnd($)
     await clock.advance(100000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('refresh ~19k cached')
+    expect(await toggle($, 'status')).toContain('refresh ~19k cached')
     expect(rec.toasts).toEqual([])
     await clock.advance(150000)
     expect(rec.forks.length).toBe(1)
     expect(rec.toasts).toEqual([])
   })
 
-  test('/keepalive on while the cost is known states the cost in its answer, and the first ping follows with no hint drawn', async ($, on) => {
+  test('/cachier keepalive on while the cost is known states the cost in its answer, and the first ping follows with no hint drawn', async ($, on) => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    expect(await toggle($, 'on 60 2')).toContain('A refresh reads the warm cache: ~19k cached')
+    expect(await toggle($, 'keepalive on 60 2')).toContain('A refresh reads the warm cache: ~19k cached')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
     expect(rec.forks.length).toBe(1)
   })
 
-  test('a /keepalive answer while a cold mark is being written says the cache reset is being recorded, and keeps the running figure', async ($, on) => {
+  test('a /cachier keepalive answer while a cold mark is being written says the cache reset is being recorded, and keeps the running figure', async ($, on) => {
     const doc: any = { text: '', exists: false }
     const rec = kaWorld(on, doc)
     let release: () => void = () => {}
@@ -2373,7 +2414,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -2381,8 +2422,8 @@ describe('keepalive: the queue and the race', () => {
     const switching = $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.settle()
     expect(holding).toBe(true)
-    expect(await toggle($, '')).toContain('paused recording cache reset')
-    expect(await toggle($, '')).toContain('refresh ~19k cached · every 4 min')
+    expect(await toggle($, 'status')).toContain('paused recording cache reset')
+    expect(await toggle($, 'status')).toContain('refresh ~19k cached · every 4 min')
     release()
     await switching
     await clock.advance(1000)
@@ -2391,7 +2432,7 @@ describe('keepalive: the queue and the race', () => {
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('refresh ~19k cached')
+    expect(await toggle($, 'status')).toContain('refresh ~19k cached')
   })
 
   test('a cold mark whose write throws before the mark is set keeps the running figure under the pending reason until the next turn begins', async ($, on) => {
@@ -2403,20 +2444,20 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     failing = true
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     failing = false
     await clock.advance(1000)
-    const held = await toggle($, '')
+    const held = await toggle($, 'status')
     expect(held).toContain('Keepalive  paused recording cache reset refresh ~19k cached · every 4 min')
     expect(held).not.toContain('next in ')
     expect(lastStatus(rec)).toContain('a state write failed')
     await mainStep($)
     await clock.advance(1000)
-    expect(await toggle($, '')).not.toContain('recording cache reset')
+    expect(await toggle($, 'status')).not.toContain('recording cache reset')
   })
 
   test('a cost not yet shown with figures does not hold the first refresh: it is sent when due, and no tick toasts', async ($, on) => {
@@ -2424,7 +2465,7 @@ describe('keepalive: the queue and the race', () => {
     const rec = kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.settle()
     doc.exists = undefined
     doc.text = cached().text
@@ -2445,7 +2486,7 @@ describe('keepalive: the queue and the race', () => {
     const rec = kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.settle()
     await clock.advance(250000)
     // The cache appears only now, so its first read is after the lead has begun.
@@ -2462,7 +2503,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    const text = await toggle($, 'on 60 2')
+    const text = await toggle($, 'keepalive on 60 2')
     expect(text).toContain('A refresh reads the warm cache: ~19k cached')
     expect(rec.forks).toEqual([])
   })
@@ -2472,13 +2513,13 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 3')
-    await toggle($, 'off')
+    await toggle($, 'keepalive on 15 3')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     await pressPie($)
     await clock.advance(1000)
-    await toggle($, 'off')
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive off')
+    await toggle($, 'keepalive on 15 3')
     await clock.advance(1000)
     expect(rec.logs.filter((l: string) => l.includes('cachier cost'))).toEqual([])
   })
@@ -2491,7 +2532,7 @@ describe('keepalive: the queue and the race', () => {
     await clock.settle()
     await clock.advance(5000)
     expect(rec.toasts).toEqual([])
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(5000)
     expect(rec.toasts).toEqual([])
     doc.exists = undefined
@@ -2504,7 +2545,7 @@ describe('keepalive: the queue and the race', () => {
     expect(rec.toasts).toEqual([])
     await clock.advance(200000)
     expect(rec.toasts).toEqual([])
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(5000)
     expect(rec.toasts).toEqual([])
   })
@@ -2513,7 +2554,7 @@ describe('keepalive: the queue and the race', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await submit($, 'composer')
@@ -2528,7 +2569,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await submit($, 'composer')
@@ -2543,7 +2584,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await submit($, 'composer').then(
@@ -2561,7 +2602,7 @@ describe('keepalive: the queue and the race', () => {
     on('state.set', (_$: any, e: any, next: any) => (failing && e.key === 'keepalive' ? { value: { isSet: false } } : next(e)))
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     failing = true
     await $.session.end({ reason: 'exit', sessionId: 's' } as any)
     expect(rec.logs.some((l) => l.includes('keepalive state changed on every write attempt'))).toBe(true)
@@ -2578,7 +2619,7 @@ describe('keepalive: the queue and the race', () => {
     on('state.set', (_$: any, e: any, next: any) => (failing && e.key === 'keepalive' ? { value: { isSet: false } } : next(e)))
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
     failing = true
     await mainStep($)
@@ -2607,7 +2648,7 @@ describe('keepalive: the queue and the race', () => {
     })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     watching = true
@@ -2643,7 +2684,7 @@ describe('keepalive: the queue and the race', () => {
     })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     // The turn stays open: the gap stays shut, so no refresh goes out before the expiry, and the tick past it has a stop to write.
     await mainStep($)
     watching = true
@@ -2667,7 +2708,7 @@ describe('keepalive: the queue and the race', () => {
     })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     const switching = $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
@@ -2688,7 +2729,7 @@ describe('keepalive: the queue and the race', () => {
     })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     const compacting = $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
@@ -2712,7 +2753,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     failing = true
@@ -2734,7 +2775,7 @@ describe('keepalive: the queue and the race', () => {
     on('state.set', (_$: any, e: any, next: any) => (failing && e.key === 'keepalive' ? { value: { isSet: false } } : next(e)))
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     failing = true
@@ -2761,7 +2802,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 10000)
@@ -2785,7 +2826,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 10000)
@@ -2809,7 +2850,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -2838,7 +2879,7 @@ describe('keepalive: the queue and the race', () => {
       const clock = mock.clock(on, { now: T0 })
       await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
       await clock.settle()
-      await toggle($, 'on 60 2')
+      await toggle($, 'keepalive on 60 2')
       await mainStep($)
       await turnEnd($)
       await clock.advance(240000)
@@ -2866,7 +2907,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -2880,7 +2921,7 @@ describe('keepalive: the queue and the race', () => {
     expect(pings[pings.length - 1]).toMatchObject({ stale: true })
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('2 left')
+    expect(await toggle($, 'status')).toContain('2 left')
   })
 
   test('a slow ping raises the lead to twice its round trip, and the pane and the debug log name the raise', async ($, on) => {
@@ -2893,7 +2934,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 2')
+    await toggle($, 'keepalive on 15 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
@@ -2905,10 +2946,10 @@ describe('keepalive: the queue and the race', () => {
     expect(debugOf(rec, 'cachier lead')[0].to_s).toBeGreaterThanOrEqual(16)
     expect(lastStatus(rec) ?? '').not.toContain('keepalive stopped')
     await clock.advance(1000)
-    const answer = await toggle($, '')
+    const answer = await toggle($, 'status')
     expect(answer).toContain('lead raised to 16s (slow refresh)')
     // The Settings row names the same raise, beside the Keepalive section's row, in the answer and in the pane.
-    const row = 'lead: 16s (raised: slow refresh) · /keepalive on <lead_s>'
+    const row = 'lead: 16s (raised: slow refresh) · /cachier keepalive on <lead_s>'
     expect(answer).toContain(row)
     expect(await drawnPane($)).toContain(row)
     expect(await drawnPane($)).toContain('lead raised to 16s (slow refresh)')
@@ -2924,7 +2965,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
@@ -2940,7 +2981,7 @@ describe('keepalive: the queue and the race', () => {
     expect(debugOf(rec, 'cachier lead')).toHaveLength(1)
   })
 
-  test('a new /keepalive on clears the raised-lead note from the details pane', async ($, on) => {
+  test('a new /cachier keepalive on clears the raised-lead note from the details pane', async ($, on) => {
     let release: () => void = () => {}
     const doc: any = cached()
     doc.forkHold = new Promise<void>((resolve) => {
@@ -2950,23 +2991,23 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
     await clock.advance(8000)
     release()
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('lead raised to 16s (slow refresh)')
+    expect(await toggle($, 'status')).toContain('lead raised to 16s (slow refresh)')
     const raised = await drawnPane($)
-    expect(await toggle($, 'on 30 3')).toContain('lead 30 s')
+    expect(await toggle($, 'keepalive on 30 3')).toContain('lead 30 s')
     await clock.advance(1000)
     expect(await drawnHint($)).not.toContain('lead raised')
     // The Settings row goes with the note: the new lead and no raise, where the row before it named one.
     const cleared = await drawnPane($)
     expect(cleared).not.toContain('raised')
-    expect(cleared).toContain('lead: 30s · /keepalive on <lead_s>')
-    expect(raised).toContain('lead: 16s (raised: slow refresh) · /keepalive on <lead_s>')
+    expect(cleared).toContain('lead: 30s · /cachier keepalive on <lead_s>')
+    expect(raised).toContain('lead: 16s (raised: slow refresh) · /cachier keepalive on <lead_s>')
     expect(rec.forks.length).toBe(1)
   })
 
@@ -2980,7 +3021,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 2')
+    await toggle($, 'keepalive on 15 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
@@ -3005,7 +3046,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 160 2')
+    await toggle($, 'keepalive on 160 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(140000)
@@ -3028,7 +3069,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 2')
+    await toggle($, 'keepalive on 15 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
@@ -3049,7 +3090,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 2')
+    await toggle($, 'keepalive on 15 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
@@ -3061,7 +3102,7 @@ describe('keepalive: the queue and the race', () => {
     await clock.advance(1000)
     const pings = debugOf(rec, 'cachier ping')
     expect(pings[pings.length - 1]).toMatchObject({ stale: true, outcome: 'answered' })
-    expect(await toggle($, '')).toContain('session: 1 refresh · ~19k read')
+    expect(await toggle($, 'status')).toContain('session: 1 refresh · ~19k read')
     expect(debugOf(rec, 'cachier lead')).toEqual([])
   })
 
@@ -3075,14 +3116,14 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
     await userPrompt($)
     release()
     await clock.advance(1000)
-    const status = await toggle($, '')
+    const status = await toggle($, 'status')
     expect(status).not.toMatch(/(^|\s)pause: /)
     expect(status).toContain('session: 1 refresh · ~19k read')
     // The Settings row `refreshes/pause: …` is no pause tally: the anchor wants a space or the start before `pause:`.
@@ -3094,7 +3135,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -3111,12 +3152,12 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
     expect(rec.forks.length).toBe(1)
-    expect(await toggle($, '')).toContain('pause: 1 refresh · ~19k read')
+    expect(await toggle($, 'status')).toContain('pause: 1 refresh · ~19k read')
     expect(await drawnPane($)).toContain('session: 1 refresh · ~19k read')
     await userPrompt($)
     await clock.advance(1000)
@@ -3130,7 +3171,7 @@ describe('keepalive: the queue and the race', () => {
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
@@ -3141,18 +3182,18 @@ describe('keepalive: the queue and the race', () => {
     await expectCountdownOnly($, 'paused')
     await submit($, 'bridge')
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('1 left')
+    expect(await toggle($, 'status')).toContain('1 left')
   })
 
-  test('the bare command reads the state, and off turns keepalive off', async ($, on) => {
+  test('the status answer reads the state, and off turns keepalive off', async ($, on) => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     await clock.settle()
-    await toggle($, 'on 60 2')
-    expect(await toggle($, '')).toContain('keepalive on')
-    expect(await toggle($, 'off')).toBe('keepalive off')
+    await toggle($, 'keepalive on 60 2')
+    expect(await toggle($, 'status')).toContain('keepalive on')
+    expect(await toggle($, 'keepalive off')).toBe('keepalive off')
     await clock.advance(1000)
     await expectCountdownOnly($, 'off')
   })
@@ -3161,7 +3202,7 @@ describe('keepalive: the queue and the race', () => {
     const rec = kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await $.classic.SessionStart({ source: 'compact', transcript_path: PATH })
     await clock.advance(1000)
     expect(await drawnHint($)).toContain('keep warm ~19k read/refresh')
@@ -3301,7 +3342,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 1')
+    await toggle($, 'keepalive on 15 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
@@ -3317,19 +3358,19 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 1')
+    await toggle($, 'keepalive on 15 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
     expect(rec.forks.length).toBe(1)
     await clock.advance(2000)
-    expect(await toggle($, '')).toContain('Keepalive  paused count used')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused count used')
     expect(lastStatus(rec)).toBeUndefined()
     const m = await mountHint($)
     expect(await drawnPane($)).toContain('Keepalive  paused count used')
     await pressPie($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     await m.unmount()
   })
 
@@ -3338,16 +3379,16 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 1')
+    await toggle($, 'keepalive on 15 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(285000)
     expect(rec.forks.length).toBe(1)
     await clock.advance(2000)
-    expect(await toggle($, '')).toContain('Keepalive  paused count used')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused count used')
     await userPrompt($)
-    expect(await toggle($, '')).not.toContain('paused')
-    expect(await toggle($, '')).toContain('keepalive on')
+    expect(await toggle($, 'status')).not.toContain('paused')
+    expect(await toggle($, 'status')).toContain('keepalive on')
   })
 
   test('a press whose lead began before the press refreshes at the next tick, with no stop for a cost shown late', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
@@ -3380,10 +3421,10 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     expect(rec.toasts).toEqual([])
     expect(await drawnPane($)).toContain('Keepalive  paused ')
     expect(lastStatus(rec)).toContain('keepalive paused: lead 300s ≥ 300s TTL')
-    expect(await toggle($, '')).toContain('Keepalive  paused lead 300s ≥ 300s TTL')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused lead 300s ≥ 300s TTL')
     await pressPie($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     await m.unmount()
   })
 
@@ -3427,10 +3468,10 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     // The model is switched before any refresh: the cache is cold, and the count the run sends was worked out for the warm cache.
     await $.classic.PostModelSwitch({ from_model: 'claude-opus-5-5', to_model: 'claude-sonnet-5-5', requested_model: 'claude-sonnet-5-5', source: 'command', prompt_cache_warm: false, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).not.toContain('kept from pause start')
     expect(text).toContain('refreshes/pause: break-even')
   })
@@ -3448,7 +3489,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await turnEnd($)
     await clock.advance(1000)
     const drawn = JSON.stringify(await m.drawn()) + (await drawnPane($))
-    expect(await toggle($, '')).toContain('misses: 1 (lapse 1) · ~20k tokens rewritten')
+    expect(await toggle($, 'status')).toContain('misses: 1 (lapse 1) · ~20k tokens rewritten')
     // Off, the line names no refresh figure; the pane's Keepalive section states it is off, and its Cache section the miss.
     expect(await hintOf(m)).not.toContain('refresh')
     expect(await drawnPane($)).toContain('misses: 1 (lapse 1) · ~20k tokens rewritten')
@@ -3457,7 +3498,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     expect(lastStatus(rec)).toBeUndefined()
   })
 
-  test('a whole-context write after a model switch is a cold miss, named by the bare command', async ($, on) => {
+  test('a whole-context write after a model switch is a cold miss, named by the status answer', async ($, on) => {
     const doc: any = cached()
     const rec = kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
@@ -3472,7 +3513,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('misses: 1 (switch/compaction 1) · ~20k tokens rewritten')
+    expect(await toggle($, 'status')).toContain('misses: 1 (switch/compaction 1) · ~20k tokens rewritten')
     const misses = debugOf(rec, 'cachier miss')
     expect(misses.map((m: any) => m.cause)).toEqual(['cold'])
     expect(Object.keys(misses[0])).not.toContain('tokens')
@@ -3488,10 +3529,10 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('misses: 1')
+    expect(await toggle($, 'status')).toContain('misses: 1')
     await $.classic.SessionStart({ source: 'resume', transcript_path: '/other/session.jsonl' })
     await clock.advance(1000)
-    expect(await toggle($, '')).not.toContain('misses:')
+    expect(await toggle($, 'status')).not.toContain('misses:')
   })
 
   test('a model switch during a pinged pause is a cold miss, and the pause is not counted as ran out', { options: { keepalive_lead_s: 60, keepalive_count: 3 } }, async ($, on) => {
@@ -3499,7 +3540,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 3')
+    await toggle($, 'keepalive on 60 3')
     await clock.advance(320000)
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.advance(1000)
@@ -3508,7 +3549,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    const status = await toggle($, '')
+    const status = await toggle($, 'status')
     expect(status).toContain('misses: 1 (switch/compaction 1)')
     expect(status).not.toContain('ran out')
     expect(status).not.toContain('earlier:')
@@ -3520,7 +3561,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 3')
+    await toggle($, 'keepalive on 60 3')
     await clock.advance(320000)
     expect(rec.forks.length).toBeGreaterThan(0)
     await userPrompt($)
@@ -3532,7 +3573,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('1 saved')
+    expect(await toggle($, 'status')).toContain('1 saved')
   })
 
   test('a press while the cache is cold turns a running keepalive off, since the pie is green for it',{ options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
@@ -3548,7 +3589,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     expect(JSON.stringify(await m.drawn())).toContain('"color":"success"')
     await pressPie($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     expect(JSON.stringify(await m.drawn())).not.toContain('"color":"success"')
     await m.unmount()
   })
@@ -3583,7 +3624,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await pressPie($)
     await clock.advance(1000)
     expect(JSON.stringify(await m.drawn())).toContain('keep warm ~19k read/refresh')
-    expect(await toggle($, '')).toContain('3 left')
+    expect(await toggle($, 'status')).toContain('3 left')
     expect(rec.toasts).toEqual([])
     expect(rec.forks).toEqual([])
     await pressPie($)
@@ -3605,8 +3646,8 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await pressPie($)
     await clock.advance(1000)
     expect(rec.toasts).toEqual([])
-    expect(await toggle($, '')).toContain('5 left')
-    expect(await toggle($, '')).toContain('lead: 30s')
+    expect(await toggle($, 'status')).toContain('5 left')
+    expect(await toggle($, 'status')).toContain('lead: 30s')
     await m.unmount()
   })
 
@@ -3615,16 +3656,16 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 30 5')
-    await toggle($, 'off')
+    await toggle($, 'keepalive on 30 5')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     const m = await mountHint($)
     await pressPie($)
     await clock.advance(1000)
     await m.drawn()
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('5 left')
-    expect(await toggle($, '')).toContain('lead: 30s')
+    expect(await toggle($, 'status')).toContain('5 left')
+    expect(await toggle($, 'status')).toContain('lead: 30s')
     expect(rec.toasts).toEqual([])
     await m.unmount()
   })
@@ -3634,7 +3675,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(400000)
     expect(await hint($)).toBe('no count')
     expect(rec.forks).toEqual([])
@@ -3662,7 +3703,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    expect(await toggle($, 'on 60 2')).toContain('No live cache')
+    expect(await toggle($, 'keepalive on 60 2')).toContain('No live cache')
     doc.text = cached().text
     await mainStep($)
     await turnEnd($)
@@ -3691,7 +3732,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -3722,7 +3763,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -3842,7 +3883,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     doc.fork = { isAnswered: false, reason: 'nothing-to-fork' }
     await turnEnd($)
@@ -3850,7 +3891,7 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     expect(rec.forks.length).toBe(1)
     expect(lastStatus(rec)).toContain('keepalive stopped: nothing to fork yet')
     await expectCountdownOnly($, 'stopped')
-    expect(await toggle($, '')).toContain('Keepalive  stopped nothing to fork yet · restarts on next prompt')
+    expect(await toggle($, 'status')).toContain('Keepalive  stopped nothing to fork yet · restarts on next prompt')
     doc.fork = ANSWERED
     await userPrompt($)
     await mainStep($)
@@ -3871,9 +3912,9 @@ const paneRows = async ($: any): Promise<string[]> => {
 }
 // The columns a pane asks for: its longest row.
 const widthOf = (rows: string[]) => Math.max(...rows.map((row) => row.length))
-// The rows and columns the pane asks for: the bare command's answer, its row count and longest row, for the same content.
+// The rows and columns the pane asks for: the status answer's, its row count and longest row, for the same content.
 const answerSize = async ($: any) => {
-  const rows = (await commandText($, '')).split('\n')
+  const rows = (await commandText($, 'status')).split('\n')
   return { rows: rows.length, columns: widthOf(rows) }
 }
 // Rows or lines as the words they hold: the pane draws whole sentences and the command wraps them, so the two are compared joined on whitespace.
@@ -4036,7 +4077,7 @@ describe('the details pane: a click on the time opens it at its size, a second c
     expect(rec.opens[0]).toMatchObject({ title: 'Prompt cache', closeOnEscape: true })
     expect(rows.length).toBeGreaterThan(0)
     expect(rec.opens[0]).toMatchObject(await answerSize($))
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     await m.unmount()
   })
 
@@ -4077,7 +4118,7 @@ describe('the details pane: a click on the time opens it at its size, a second c
     expect(rec.opens.map((o: any) => o.id)).toEqual([PANE_ID])
     expect(rec.closes.map((c: any) => c.id)).toEqual([PANE_ID])
     expect(rec.panes.size).toBe(0)
-    expect(await toggle($, '')).toContain('keepalive on')
+    expect(await toggle($, 'status')).toContain('keepalive on')
     await m.unmount()
   })
 
@@ -4125,7 +4166,7 @@ describe('the details pane: a click on the time opens it at its size, a second c
     const opened = rec.opens.length
     await m.press({ key: 'details' })
     expect(rec.opens.slice(opened).map((o: any) => o.id)).toEqual([PANE_ID])
-    expect(await toggle($, '')).toContain('keepalive on')
+    expect(await toggle($, 'status')).toContain('keepalive on')
     await m.unmount()
   })
 
@@ -4147,13 +4188,13 @@ describe('the details pane: a click on the time opens it at its size, a second c
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     await pressPie($)
-    expect(await toggle($, '')).toContain('keepalive on')
+    expect(await toggle($, 'status')).toContain('keepalive on')
     const pane = await mountPane($)
     expect(JSON.stringify(await pane.drawn())).not.toContain('Turn keepalive')
     expect(await pane.find({ type: 'Button', key: 'keepalive' })).toBeUndefined()
     await pane.unmount()
     await pressPie($)
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
   })
 
   test('while keepalive is off the pane\'s Settings state the lead the last run used', async ($, on) => {
@@ -4161,10 +4202,10 @@ describe('the details pane: a click on the time opens it at its size, a second c
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, 'on 240 3')).toContain('keepalive on')
-    expect(await toggle($, 'off')).toContain('keepalive off')
+    expect(await toggle($, 'keepalive on 240 3')).toContain('keepalive on')
+    expect(await toggle($, 'keepalive off')).toContain('keepalive off')
     await clock.advance(1000)
-    expect(await drawnPane($)).toContain('lead: 240s · /keepalive on <lead_s>')
+    expect(await drawnPane($)).toContain('lead: 240s · /cachier keepalive on <lead_s>')
   })
 
   test('after a pie press, the next tick re-opens an open pane at the rows and columns its new draw took', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
@@ -4197,7 +4238,7 @@ describe('the details pane: a click on the time opens it at its size, a second c
     await clock.advance(1000)
     expect(rec.opens.length).toBe(2)
     expect(rec.opens[1]).toMatchObject({ id: PANE_ID, ...offSize })
-    expect(await toggle($, 'on 15 3')).toContain('keepalive on')
+    expect(await toggle($, 'keepalive on 15 3')).toContain('keepalive on')
     await clock.advance(1000)
     const on3 = await paneRows($)
     const onSize = await answerSize($)
@@ -4338,27 +4379,27 @@ const withoutTones = (tree: any): any[] => {
 }
 const NO_TONE = /"color"|"dimColor"|"backgroundColor"/
 
-describe('the details pane draws the sections /keepalive answers with, built by its draw alone', () => {
+describe('the details pane draws the sections /cachier status answers with, built by its draw alone', () => {
   const opts = { options: { keepalive_lead_s: 15, keepalive_count: 3 } }
 
-  test('open, it shows the rows /keepalive answers, in the same order with the same words, in each state keepalive is in', opts, async ($, on) => {
+  test('open, it shows the rows /cachier status answers, in the same order with the same words, in each state keepalive is in', opts, async ($, on) => {
     const doc: any = cached()
     kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     const pane = await mountPane($)
-    for (const args of ['off', 'on 15 3', 'on 400 3']) {
+    for (const args of ['keepalive off', 'keepalive on 15 3', 'keepalive on 400 3']) {
       await toggle($, args)
       await clock.settle()
-      const answer = (await commandText($, '')).split('\n')
+      const answer = (await commandText($, 'status')).split('\n')
       expect(wordsOf(await rowsOf(pane))).toBe(wordsOf(answer))
       expect(answer[0]).toBe('Cache')
     }
     await clock.advance(400000)
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     await clock.settle()
-    expect(wordsOf(await rowsOf(pane))).toBe(wordsOf((await commandText($, '')).split('\n')))
+    expect(wordsOf(await rowsOf(pane))).toBe(wordsOf((await commandText($, 'status')).split('\n')))
     await pane.unmount()
   })
 
@@ -4404,7 +4445,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
       pie: { glyph: '●', props: { color: 'success' } },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 15')
+        await toggle($, 'keepalive on 15')
         await clock.advance(1000)
       },
     },
@@ -4414,7 +4455,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
       pie: null,
       reach: async ($, on) => {
         const clock = await startedWorld($, on, { text: '', exists: false })
-        await toggle($, 'on 15')
+        await toggle($, 'keepalive on 15')
         await clock.advance(1000)
       },
     },
@@ -4424,7 +4465,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
       pie: { glyph: '●', props: { color: 'success' } },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 400')
+        await toggle($, 'keepalive on 400')
         await clock.advance(1000)
       },
     },
@@ -4436,7 +4477,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
         const doc: any = opusCached()
         doc.fork = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_creation_input_tokens: 18000 } }
         const clock = await startedWorld($, on, doc)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await mainStep($)
         await turnEnd($)
         await clock.advance(241000)
@@ -4478,8 +4519,8 @@ describe('the details pane draws the sections /keepalive answers with, built by 
       // The learned rest's row stands in every state, with the label dim: with no pause stored it says none is seen.
       expect(labels.map(([label]) => label)).toContain('rest:')
       expect(tree.children.map(textOf)).toContain('rest: 0 of 7 seen')
-      // The bare answer names the state in the same words, as plain text, and states the row once in its Keepalive section.
-      const answer = await commandText($, '')
+      // The status answer names the state in the same words, as plain text, and states the row once in its Keepalive section.
+      const answer = await commandText($, 'status')
       expect(answer.split('\n')).toContain(`Keepalive  ${s.word}`)
       expect(sectionLines(answer, 'Keepalive')?.filter((line) => line === 'rest: 0 of 7 seen')).toHaveLength(1)
       await pane.unmount()
@@ -4492,7 +4533,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     const rows = await paneRows($)
-    expect(wordsOf(rows)).toBe(wordsOf((await commandText($, '')).split('\n')))
+    expect(wordsOf(rows)).toBe(wordsOf((await commandText($, 'status')).split('\n')))
   })
 
   test('with the pane shut, a footer draw, a tick and a pie press build no section text; the pane\'s draw does', opts, async ($, on) => {
@@ -4568,7 +4609,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
     expect(Object.keys(stored).sort()).toEqual(['cost', 'offer', 'reading'])
     expect(stored.cost).toBeNull()
     expect(stored.offer).toEqual({ label: 'keep warm ~19k read/refresh · if cold ~19k tokens rebuild' })
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     await clock.advance(1000)
     const running = latest
     expect(Object.keys(running).sort()).toEqual(['cost', 'offer', 'reading'])
@@ -4649,7 +4690,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
     expect(rows[heading]).toMatch(/^Keepalive  (paused|stopped)/)
     expect(rows[heading]).not.toContain('off')
     expect(rows[heading + 1]!.trim()).not.toBe('')
-    expect(wordsOf(rows)).toBe(wordsOf((await commandText($, '')).split('\n')))
+    expect(wordsOf(rows)).toBe(wordsOf((await commandText($, 'status')).split('\n')))
     await pane.unmount()
   })
 
@@ -4665,7 +4706,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
     await pressPie($)
     const rows = await rowsOf(pane)
     expect(rows.some((row) => row === 'Keepalive  off')).toBe(true)
-    expect(wordsOf(rows)).toBe(wordsOf((await commandText($, '')).split('\n')))
+    expect(wordsOf(rows)).toBe(wordsOf((await commandText($, 'status')).split('\n')))
     await pane.unmount()
   })
 
@@ -4676,7 +4717,7 @@ describe('the details pane draws the sections /keepalive answers with, built by 
     await clock.advance(1000)
     const pane = await mountPane($)
     const seen: string[] = []
-    for (const args of ['off', 'on 15 3', 'on 400 3', 'on 15 3']) {
+    for (const args of ['keepalive off', 'keepalive on 15 3', 'keepalive on 400 3', 'keepalive on 15 3']) {
       await toggle($, args)
       await clock.advance(1000)
       const rows = await rowsOf(pane)
@@ -4825,7 +4866,7 @@ describe('the details pane: the flag follows the engine\'s record of the pane', 
     const { rec, clock, m } = await opened($, on, doc)
     await m.unmount()
     doc.openThrows = true
-    expect(await toggle($, 'on 15 3')).toContain('keepalive on')
+    expect(await toggle($, 'keepalive on 15 3')).toContain('keepalive on')
     await paneRows($)
     await clock.advance(1000)
     const refused = rec.opens.length
@@ -4836,7 +4877,7 @@ describe('the details pane: the flag follows the engine\'s record of the pane', 
   })
 })
 
-describe('the words the user reads: no /keepalive answer, status line or pane says ping, armed, cold or par', () => {
+describe('the words the user reads: no /cachier answer, status line or pane says ping, armed, cold or par', () => {
   test('across the states keepalive is in, none of them says those words', { options: { keepalive_lead_s: 60, keepalive_count: 1 } }, async ($, on) => {
     const doc: any = cached()
     const rec = kaWorld(on, doc)
@@ -4844,32 +4885,32 @@ describe('the words the user reads: no /keepalive answer, status line or pane sa
     const said: string[] = []
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    said.push(await toggle($, ''))
-    said.push(await toggle($, 'on 60 1'))
+    said.push(await toggle($, 'status'))
+    said.push(await toggle($, 'keepalive on 60 1'))
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
-    said.push(await toggle($, ''))
+    said.push(await toggle($, 'status'))
     doc.fork = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: ZERO }
     await userPrompt($)
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
     said.push(lastStatus(rec) ?? '')
-    said.push(await toggle($, ''))
+    said.push(await toggle($, 'status'))
     said.push(await drawnHint($))
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.advance(1000)
-    said.push(await toggle($, 'on 60 1'))
-    said.push(await toggle($, ''))
+    said.push(await toggle($, 'keepalive on 60 1'))
+    said.push(await toggle($, 'status'))
     said.push(await drawnHint($))
     // A fresh reply re-warms the cache and lifts the cold mark; `on 300` re-arms the run at a lead at the TTL.
     await userPrompt($)
     await mainStep($)
     await turnEnd($)
-    said.push(await toggle($, 'on 300'))
-    said.push(await toggle($, ''))
+    said.push(await toggle($, 'keepalive on 300'))
+    said.push(await toggle($, 'status'))
     // Each state was reached, so the scan below covers it.
     expect(said[0]).toMatch(/Keepalive {2}off/)
     expect(said[2]).toContain('count used · resumes on next prompt')
@@ -4926,7 +4967,7 @@ describe('live check 7: a real model switch records a cold miss', () => {
     await clock.advance(1000)
     const misses = debugOf(rec, 'cachier miss')
     expect(misses.map((m: any) => m.cause)).toEqual(['cold'])
-    expect(await toggle($, '')).toContain('misses:')
+    expect(await toggle($, 'status')).toContain('misses:')
   })
 
   test("a reply written after the turn's last read is folded on the next tick, with no further event", async ($, on) => {
@@ -4960,7 +5001,7 @@ describe('live check 7: a real model switch records a cold miss', () => {
     const rec = kaWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(1000)
     const running = rec.runs
@@ -5004,7 +5045,7 @@ describe('long pauses: the debug line, and the pane ping count from the lead in 
     on('state.set', (_$: any, e: any, next: any) => (e.key === 'stats' ? { value: { isSet: false } } : next(e)))
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(250000)
     expect(rec.forks.length).toBeGreaterThan(0)
     expect(lastStatus(rec)).toContain('stats write failed')
@@ -5024,7 +5065,7 @@ describe('long pauses: the debug line, and the pane ping count from the lead in 
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('misses: 1 (lapse 1)')
+    expect(await toggle($, 'status')).toContain('misses: 1 (lapse 1)')
     // The switch to the new path: its reset is refused, so the path is unlearned and the alarm says so.
     refuse = true
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog', transcript_path: PATH2 } as any)
@@ -5043,10 +5084,10 @@ describe('long pauses: the debug line, and the pane ping count from the lead in 
     const clock = mock.clock(on, { now: T0 + 400000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain('Keepalive  paused cache expired · resumes on next prompt refresh ~19k cached every 4 min')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused cache expired · resumes on next prompt refresh ~19k cached every 4 min')
   })
 
 })
@@ -5168,14 +5209,14 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
 
   test('the hover, the section, the enable text and the footer quote one warm figure and one rebuild figure', opts, async ($, on) => {
     const clock = await started($, on, opusCached())
-    const enabled = await toggle($, 'on 15 3')
+    const enabled = await toggle($, 'keepalive on 15 3')
     expect(enabled).toContain('A refresh reads the warm cache: $0.004 (~19k cached), every 4:45')
     expect(enabled).toContain('if it goes cold, your next prompt rebuilds it: ~$0.09 (~19k written)')
-    const section = (await toggle($, '')).replace(/\n\s*/g, ' ')
+    const section = (await toggle($, 'status')).replace(/\n\s*/g, ' ')
     expect(section).toContain('refresh $0.004 (~19k cached) · every 4:45 if cold: rebuild ~$0.09 (~19k written) next in')
     const m = await mountHint($)
     expect(JSON.stringify(await m.drawn())).toContain(WARM)
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(310000)
     expect(JSON.stringify(await m.drawn())).toContain('~$0.09 to rebuild')
     await m.unmount()
@@ -5185,7 +5226,7 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
     await started($, on, opusCached())
     const m = await mountHint($)
     expect(JSON.stringify(await m.drawn())).toContain('keep warm ~19k read/refresh · if cold ~19k tokens rebuild')
-    const text = await toggle($, 'on 15 3')
+    const text = await toggle($, 'keepalive on 15 3')
     expect(text).toContain('if it goes cold, your next prompt rebuilds it: ~19k written')
     expect(text).not.toContain('$')
     await m.unmount()
@@ -5201,7 +5242,7 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
     await started($, on, fable)
     const m = await mountHint($)
     expect(JSON.stringify(await m.drawn())).toContain('keep warm ~19k read/refresh · if cold ~19k tokens rebuild')
-    expect(await toggle($, 'on 15 3')).toContain('if it goes cold, your next prompt rebuilds it: ~19k written')
+    expect(await toggle($, 'keepalive on 15 3')).toContain('if it goes cold, your next prompt rebuilds it: ~19k written')
     await m.unmount()
   })
 
@@ -5232,16 +5273,16 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
     await m.unmount()
   })
 
-  test('/keepalive on over an expired cache answers as before', opts, async ($, on) => {
+  test('/cachier keepalive on over an expired cache answers as before', opts, async ($, on) => {
     await started($, on, opusCached(), T0 + 400000)
-    expect(await toggle($, 'on 15 3')).toBe(
+    expect(await toggle($, 'keepalive on 15 3')).toBe(
       'keepalive on: lead 15 s, 3 refreshes. Each refresh costs $0.004 (reads ~19k cached). Paused: the cache expired; it resumes after your next prompt.',
     )
   })
 
-  test('/keepalive on at a lead at the TTL over an expired cache states the head and the lead sentence alone', { options: { keepalive_lead_s: 300 } }, async ($, on) => {
+  test('/cachier keepalive on at a lead at the TTL over an expired cache states the head and the lead sentence alone', { options: { keepalive_lead_s: 300 } }, async ($, on) => {
     await started($, on, opusCached(), T0 + 400000)
-    expect(await toggle($, 'on 300')).toBe('keepalive on: lead 300 s, 24 refreshes. Paused: lead 300s ≥ 300s TTL.')
+    expect(await toggle($, 'keepalive on 300')).toBe('keepalive on: lead 300 s, 24 refreshes. Paused: lead 300s ≥ 300s TTL.')
   })
 
   test('a lead at the TTL on a warm cache offers no refresh: with keepalive off the hover states the rebuild alone, with it on nothing, and the section the rebuild line alone', { options: { keepalive_lead_s: 300 } }, async ($, on) => {
@@ -5249,13 +5290,13 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
     const m = await mountHint($)
     expect(JSON.stringify(await m.drawn())).toContain('if cold ~$0.09 rebuild')
     expect(JSON.stringify(await m.drawn())).not.toContain('keep warm')
-    const off = await toggle($, '')
+    const off = await toggle($, 'status')
     expect(off).not.toMatch(/(^|\s)(refresh [$~]|if cold:|every \d)/)
     expect(off).toContain('pie: amber ≤¼ TTL left, red ≤⅒')
-    expect(await toggle($, 'on 300')).toBe(
+    expect(await toggle($, 'keepalive on 300')).toBe(
       'keepalive on: lead 300 s, 24 refreshes. Paused: lead 300s ≥ 300s TTL. If it goes cold, your next prompt rebuilds it: ~$0.09 (~19k written).',
     )
-    const section = (await toggle($, '')).replace(/\n\s*/g, ' ')
+    const section = (await toggle($, 'status')).replace(/\n\s*/g, ' ')
     expect(section).toContain('lead 300s ≥ 300s TTL')
     expect(section).toContain('if cold: rebuild ~$0.09 (~19k written)')
     expect(section).not.toMatch(/ refresh [$~]| next refresh /)
@@ -5274,10 +5315,10 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
     expect(JSON.stringify(await m.drawn())).not.toContain('keep warm')
     expect(latest.cost).toBeNull()
     expect(latest.offer).toEqual({ label: 'if cold ~$0.09 rebuild' })
-    const learned0 = await toggle($, '')
+    const learned0 = await toggle($, 'status')
     expect(learned0).not.toMatch(/(^|\s)(refresh [$~]|if cold:|every \d)/)
     expect(learned0).toContain('pie: amber ≤¼ TTL left, red ≤⅒')
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await clock.advance(1000)
     expect(JSON.stringify(await m.drawn())).not.toMatch(/keep warm|if cold/)
     await m.unmount()
@@ -5285,12 +5326,12 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
 
   test('under a cold mark, no refresh price and no rebuild price is stated, and the Cache section states the rebuild as before', opts, async ($, on) => {
     const clock = await started($, on, opusCached())
-    await toggle($, 'on 15 3')
+    await toggle($, 'keepalive on 15 3')
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.advance(1000)
     const m = await mountHint($)
     expect(JSON.stringify(await m.drawn())).not.toMatch(/keep warm|if cold/)
-    const text = (await toggle($, '')).replace(/\n\s*/g, ' ')
+    const text = (await toggle($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).not.toMatch(/ refresh [$~]| if cold:| every \d/)
     expect(text).toContain('Cache ○ reset · rebuild')
     await m.unmount()
@@ -5298,10 +5339,10 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
 
   test('under a recorded cold mark at a lead at or above the TTL, the Keepalive section adds no rebuild price and the Cache section states the rebuild as before', { options: { keepalive_lead_s: 300, keepalive_count: 3 } }, async ($, on) => {
     const clock = await started($, on, opusCached())
-    await toggle($, 'on 300 3')
+    await toggle($, 'keepalive on 300 3')
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.advance(1000)
-    const text = (await toggle($, '')).replace(/\n\s*/g, ' ')
+    const text = (await toggle($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).toContain('Keepalive  on, no count')
     expect(text).not.toMatch(/ refresh [$~]| if cold:| every \d/)
     expect(text).toMatch(/Cache ○ reset · rebuild ~\$[\d.]+/)
@@ -5549,14 +5590,14 @@ describe('the cost unit: dollars at list prices, or tokens, as the cost_unit opt
       await m.press({ key: 'details' })
       expect(rec.opens.map((o: any) => o.id)).toEqual([PANE_ID])
       await m.press({ key: 'pie' })
-      expect(await toggle($, '')).toContain('Keepalive  on')
+      expect(await toggle($, 'status')).toContain('Keepalive  on')
       release()
       await clock.advance(10)
       await m.unmount()
     })
   })
 
-  test('a unit argument answers the usage and changes nothing, and the retired unit key is neither read nor written', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
+  test('a unit argument answers the list and changes nothing, and the retired unit key is neither read nor written', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
     const rec = kaWorld(on, { ...opusCached() })
     // Nothing reads the key an older load wrote the unit under, so a state that holds one cannot change the figures; nothing writes it either.
     const touched: string[] = []
@@ -5574,10 +5615,10 @@ describe('the cost unit: dollars at list prices, or tokens, as the cost_unit opt
     const m = await mountHint($)
     await pressPie($)
     await clock.advance(1000)
-    const before = await toggle($, '')
+    const before = await toggle($, 'status')
     const fetches = rec.fetches.length
-    for (const unit of ['unit dollars', 'unit tokens', 'unit', 'unit euros', 'unit tokens extra']) expect(await toggle($, unit)).toMatch(/^usage: /)
-    expect(await toggle($, '')).toBe(before)
+    for (const unit of ['unit dollars', 'unit tokens', 'unit', 'unit euros', 'unit tokens extra']) expect(await commandText($, unit)).toBe(LIST)
+    expect(await toggle($, 'status')).toBe(before)
     expect(JSON.stringify(await m.drawn())).toContain('keep warm $0.004/refresh')
     expect(rec.fetches.length).toBe(fetches)
     expect(touched).toEqual([])
@@ -5614,7 +5655,7 @@ describe('the cost unit: dollars at list prices, or tokens, as the cost_unit opt
     const drawn = JSON.stringify(await m.drawn()) + (await drawnPane($))
     expect(drawn).toContain('keep warm ~19k read/refresh')
     // The reason is a row of its own in the Advice section.
-    expect(sectionLines(await commandText($, ''), 'Advice')).toContain('in tokens: no price for claude-nonesuch-1')
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toContain('in tokens: no price for claude-nonesuch-1')
     await m.unmount()
   })
 
@@ -5639,7 +5680,7 @@ describe('the cost unit: dollars at list prices, or tokens, as the cost_unit opt
     await clock.settle()
     expect(rec.fetches).toEqual([])
     // The fold's write is priced at the stored $10 per million, not the built-in $5: 20,000 tokens cost $0.20.
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1) · $0.20 rewritten')
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1) · $0.20 rewritten')
   })
 
   test('an unreadable price record prices the first fold at the built-in table and logs why', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
@@ -5662,7 +5703,7 @@ describe('the cost unit: dollars at list prices, or tokens, as the cost_unit opt
     await clock.settle()
     expect(rec.fetches).toEqual([])
     expect(rec.logs.join('\n')).toContain('read refused')
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1) · $0.10 rewritten')
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1) · $0.10 rewritten')
   })
 })
 
@@ -5818,7 +5859,7 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
   })
 })
 
-describe('the default mode: the one a session starts in, set by /keepalive default and nothing else', () => {
+describe('the default mode: the one a session starts in, set by /cachier keepalive default and nothing else', () => {
   const DEFAULT_ON = { options: { keepalive_lead_s: 60, keepalive_default: 'on' } }
 
   test('with the default on, a session starts on and refreshes when due, with no toast', DEFAULT_ON, async ($, on) => {
@@ -5826,7 +5867,7 @@ describe('the default mode: the one a session starts in, set by /keepalive defau
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toMatch(/Keepalive {2}on, refreshing/)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
     await mainStep($)
     await turnEnd($)
     const m = await mountHint($)
@@ -5859,17 +5900,17 @@ describe('the default mode: the one a session starts in, set by /keepalive defau
     kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    expect(await toggle($, 'off')).toBe('keepalive off')
+    expect(await toggle($, 'keepalive off')).toBe('keepalive off')
     await $.classic.SessionStart({ source: 'compact', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toMatch(/Keepalive {2}off/)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toMatch(/Keepalive {2}on, refreshing/)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
     expect(sets).toEqual([])
   })
 
-  test('/keepalive default sets the option through /config, leaves this session as it is, and says a refusal', async ($, on) => {
+  test('/cachier keepalive default sets the option through /config, leaves this session as it is, and says a refusal', async ($, on) => {
     const sets: [string, unknown][] = []
     on('config.set', (_$: any, e: any) => {
       sets.push([e.key, e.value])
@@ -5879,10 +5920,10 @@ describe('the default mode: the one a session starts in, set by /keepalive defau
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toMatch(/start mode: off \(keepalive_default\)/)
-    expect(await toggle($, 'default on')).toBe('keepalive default: on. Sessions started from now on start with keepalive on; this one stays as it is.')
-    expect(await toggle($, '')).toMatch(/Keepalive {2}off/)
-    expect(await toggle($, 'default off')).toBe('keepalive default unchanged: policy')
+    expect(await toggle($, 'status')).toMatch(/start mode: off \(keepalive_default\)/)
+    expect(await toggle($, 'keepalive default on')).toBe('keepalive default: on. Sessions started from now on start with keepalive on; this one stays as it is.')
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    expect(await toggle($, 'keepalive default off')).toBe('keepalive default unchanged: policy')
     expect(sets).toEqual([['cachier.keepalive_default', 'on'], ['cachier.keepalive_default', 'off']])
   })
 
@@ -5894,9 +5935,9 @@ describe('the default mode: the one a session starts in, set by /keepalive defau
     })
     kaWorld(on, cached())
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    const run = async (args: string) => (await $.command.run({ command: 'keepalive', args, origin: { kind: 'plugin', name: 'other' } } as any)).text
-    expect(await run('default on')).toBe("keepalive default stays: only the user's own /keepalive sets it on.")
-    expect(await run('default off')).toMatch(/keepalive\ default:\ off\./)
+    const run = async (args: string) => (await $.command.run({ command: 'cachier', args, origin: { kind: 'plugin', name: 'other' } } as any)).text
+    expect(await run('keepalive default on')).toBe("keepalive default stays: only the user's own /cachier keepalive sets it on.")
+    expect(await run('keepalive default off')).toContain('keepalive default: off.')
     expect(sets).toEqual(['off'])
   })
 
@@ -5904,9 +5945,9 @@ describe('the default mode: the one a session starts in, set by /keepalive defau
     kaWorld(on, { ...opusCached() })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    expect(await toggle($, 'on 60')).toContain('3 refreshes')
+    expect(await toggle($, 'keepalive on 60')).toContain('3 refreshes')
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain(' · 24 left')
+    expect(await toggle($, 'status')).toContain(' · 24 left')
   })
 })
 
@@ -6052,7 +6093,7 @@ describe('the pause history: this load\'s pauses and the store agree at quiescen
       const own = storedOf(keyOf(current)) + (lost.get(keyOf(current)) ?? 0)
       const all = [...rec.store.keys()].reduce((n, key) => n + storedOf(key), 0) + lostTotal
       const want = own >= 5 ? { n: own, source: 'session' } : all >= 5 ? { n: Math.min(all, 50), source: 'recent' } : null
-      const text = (await commandText($, '')).replace(/\n\s*/g, ' ')
+      const text = (await commandText($, 'status')).replace(/\n\s*/g, ' ')
       const m = /\((\d+) (pauses this session|recent pauses)/.exec(text)
       const got = m === null ? null : { n: Number(m[1]), source: m[2] === 'recent pauses' ? 'recent' : 'session' }
       expect({ row: row.join(', '), got }).toEqual({ row: row.join(', '), got: want })
@@ -6087,7 +6128,7 @@ describe('the pause history: this load\'s pauses and the store agree at quiescen
     // 300 s and 362 s, 24 ratio units each at 18,559 x $0.20 per MTok, $0.0891 each; the 1 h TTL expires none. The first pause's growth is
     // 18,559 tokens: $0.0928 at 5 m, $0.1485 at 1 h. Saving: 0.1781 + 0.0928 - 0.1485 = $0.1225, shown $0.12. Had the sixth grown from the
     // whole context, it would add $0.0928 at 5 m and $0.1485 at 1 h, a net of -$0.0557, and the line would show $0.07.
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/other TTL: 1h\/off · would have saved \$0\.12 \(6 priced pauses, all sessions\)/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/other TTL: 1h\/off · would have saved \$0\.12 \(6 priced pauses, all sessions\)/)
   })
 })
 
@@ -6100,12 +6141,12 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  paused 0 refreshes this pause (learned: pauses rarely outlast TTL) · resumes on next prompt')
-    expect(await toggle($, '')).toContain('learned: 0 refreshes · 0/10 pauses within 5:00 TTL')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused 0 refreshes this pause (learned: pauses rarely outlast TTL) · resumes on next prompt')
+    expect(await toggle($, 'status')).toContain('learned: 0 refreshes · 0/10 pauses within 5:00 TTL')
     await clock.advance(10 * MIN)
     expect(rec.forks).toEqual([])
   })
@@ -6115,26 +6156,26 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain(' · 2 left')
+    expect(await toggle($, 'status')).toContain(' · 2 left')
     expect(await drawnHint($)).not.toContain('learned')
-    expect(await toggle($, '')).toContain('max 2 refreshes/pause (pinned)')
+    expect(await toggle($, 'status')).toContain('max 2 refreshes/pause (pinned)')
     await clock.advance(239000)
     expect(rec.forks.length).toBe(1)
   })
 
-  test('after /keepalive off, the pane names the count the next /keepalive on runs: the pinned one, not the learned count', { options: { keepalive_lead_s: 60 } }, async ($, on) => {
+  test('after /cachier keepalive off, the pane names the count the next /cachier keepalive on runs: the pinned one, not the learned count', { options: { keepalive_lead_s: 60 } }, async ($, on) => {
     kaWorld(on, { ...opusCached(), store: LONG })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60 2')
-    await toggle($, 'off')
+    await toggle($, 'keepalive on 60 2')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('max 2 refreshes/pause (pinned)')
+    expect(await toggle($, 'status')).toContain('max 2 refreshes/pause (pinned)')
     expect(await drawnHint($)).not.toContain('learned')
   })
 
@@ -6145,7 +6186,7 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
@@ -6156,12 +6197,12 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('refreshes/pause: 1 (kept from pause start; recounted next prompt)')
+    expect(await toggle($, 'status')).toContain('refreshes/pause: 1 (kept from pause start; recounted next prompt)')
     // The whole row, in the pane and in the answer; the answer wraps the long source and moves the command whole to the row after it.
-    const row = 'refreshes/pause: 1 (kept from pause start; recounted next prompt) · /keepalive on <lead_s> <count> or keepalive_count'
-    expect(await toggle($, '')).toContain(row)
+    const row = 'refreshes/pause: 1 (kept from pause start; recounted next prompt) · /cachier keepalive on <lead_s> <count> or keepalive_count'
+    expect(await toggle($, 'status')).toContain(row)
     expect(await drawnPane($)).toContain(row)
-    expect(await commandText($, '')).toContain(['  refreshes/pause: 1 (kept from pause start;', '    recounted next prompt) ·', '    /keepalive on <lead_s> <count> or', '    keepalive_count'].join('\n'))
+    expect(await commandText($, 'status')).toContain(['  refreshes/pause: 1 (kept from pause start;', '    recounted next prompt) ·', '    /cachier keepalive on <lead_s> <count> or', '    keepalive_count'].join('\n'))
   })
 
   test('the count line says the count a pause started with when the learned count now differs from it, as Settings does', { timeoutMs: 60000, options: { keepalive_lead_s: 60, keepalive_count: 1 } }, async ($, on) => {
@@ -6172,7 +6213,7 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
@@ -6182,7 +6223,7 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('max 1 refresh/pause (kept from pause start; recounted next prompt)')
     expect(text).toContain('refreshes/pause: 1 (kept from pause start; recounted next prompt)')
   })
@@ -6195,7 +6236,7 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
@@ -6205,7 +6246,7 @@ describe('the learned count: an unpinned run sends what the stored pauses say, a
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('max 24 refreshes/pause (kept from pause start; recounted next prompt)')
     expect(text).toContain('refreshes/pause: 24 (kept from pause start; recounted next prompt)')
   })
@@ -6226,20 +6267,20 @@ describe('the learned rest: the Keepalive section states the daily rest the paus
 
   test('6 rests of one habit are 6 of the 7 a window needs: the row counts them, in the answer and in the pane', async ($, on) => {
     await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': startsOf(6, T0 - DAY_MS).flatMap(restAt) } })
-    expect(sectionLines(await commandText($, ''), 'Keepalive')).toContain('rest: 6 of 7 seen')
+    expect(sectionLines(await commandText($, 'status'), 'Keepalive')).toContain('rest: 6 of 7 seen')
     expect(await drawnPane($)).toContain('rest: 6 of 7 seen')
   })
 
   test('7 rests of one habit give the window the figures name, from the pauses of two sessions read as one timeline', async ($, on) => {
     // Each night's last pause is one session's and the morning's first another's: neither key holds a gap of 5 hours alone.
     await startedWorld($, on, { ...opusCached(), store: { 'pauses/evenings': seven.map((s) => activeAt(s - MIN)), 'pauses/mornings': seven.map((s) => activeAt(s + SEVEN_HOURS)) } })
-    expect(sectionLines(await commandText($, ''), 'Keepalive')).toContain(SEVEN)
+    expect(sectionLines(await commandText($, 'status'), 'Keepalive')).toContain(SEVEN)
     expect(await drawnPane($)).toContain(SEVEN)
   })
 
   test('the row stands after the break-even row and before the balance row, in the answer and in the pane', async ($, on) => {
     await withMiss($, on)
-    const answer = sectionLines(await commandText($, ''), 'Keepalive') ?? []
+    const answer = sectionLines(await commandText($, 'status'), 'Keepalive') ?? []
     const pane = (await paneRows($)).map((row) => row.trim())
     for (const rows of [answer, pane]) {
       const at = (start: string) => rows.findIndex((row) => row.startsWith(start))
@@ -6257,7 +6298,7 @@ describe('the learned rest: the Keepalive section states the daily rest the paus
     const seen = 'rest: 6 of 7 seen'
     for (let i = 0; i < 3; i++) {
       expect(flatOf(await rowsOf(pane))).toContain(seen)
-      expect(await toggle($, '')).toContain(seen)
+      expect(await toggle($, 'status')).toContain(seen)
       await clock.advance(1000)
     }
     await mainStep($)
@@ -6268,7 +6309,7 @@ describe('the learned rest: the Keepalive section states the daily rest the paus
     const row = `rest: from ≤${hhmm(evening)} · back ≥${hhmm(T0)} · 7 rests`
     for (let i = 0; i < 3; i++) {
       expect(flatOf(await rowsOf(pane))).toContain(row)
-      expect(await toggle($, '')).toContain(row)
+      expect(await toggle($, 'status')).toContain(row)
       await clock.advance(1000)
     }
     expect(flatOf(await rowsOf(pane))).not.toContain(seen)
@@ -6280,11 +6321,11 @@ describe('the learned rest: the Keepalive section states the daily rest the paus
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain(SEVEN)
+    expect(await toggle($, 'status')).toContain(SEVEN)
     rec.store.delete('pauses/old')
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('rest: 0 of 7 seen')
+    expect(await toggle($, 'status')).toContain('rest: 0 of 7 seen')
     expect(await drawnPane($)).toContain('rest: 0 of 7 seen')
   })
 })
@@ -6391,7 +6432,7 @@ const longNight = async ($: any, on: any, doc: any = nightDoc(FIVE)) => {
 }
 
 // The Keepalive section's lines as the answer states them, and the pane's rows trimmed.
-const keepaliveRows = async ($: any): Promise<string[]> => sectionLines(await commandText($, ''), 'Keepalive') ?? []
+const keepaliveRows = async ($: any): Promise<string[]> => sectionLines(await commandText($, 'status'), 'Keepalive') ?? []
 const paneLines = async ($: any): Promise<string[]> => (await paneRows($)).map((row) => row.trim())
 // The rest row and the overnight row as the answer and the pane state them.
 const expectRows = async ($: any, rest: string, overnight: string) => {
@@ -6407,7 +6448,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     // Refreshes were answered since the request, and nothing has stopped them yet.
     const sent = rec.forks.length
     expect(sent).toBeGreaterThanOrEqual(6)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(journal).toEqual([])
     expect(debugOf(rec, 'cachier overnight')).toEqual([])
     await clk.to(NIGHT + 2000)
@@ -6416,7 +6457,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(step).toBeLessThan(NIGHT + 3000)
     expect(journal).toEqual(['stop', 'mark'])
     expect(debugOf(rec, 'cachier overnight')).toEqual([{ time: iso(step), window: WINDOW, idle_ms: step - REQ, newest_prompt: null }])
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     expect(await drawnPane($)).toContain('paused overnight · resumes on next prompt')
     expect(lastStatus(rec)).toBeUndefined()
     // The next refresh was due at 03:02, and the cache would have lapsed at 03:03: none is sent.
@@ -6427,7 +6468,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
   test("the user's return after the rest ends the stop and keepalive resumes; the rest's pause is counted as one whose refreshes ran out", { options: OVERNIGHT_ON, timeoutMs: 60000 }, async ($, on) => {
     const { rec, clk, doc } = await longNight($, on)
     await clk.to(NIGHT + 2000)
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     const sent = rec.forks.length
     await clk.to(NIGHT + 15 * MIN)
     expect(rec.forks.length).toBe(sent)
@@ -6436,7 +6477,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     await mainStep($)
     await turnEnd($)
     await clk.by(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(RUNNING)
     expect(text).not.toContain('overnight · resumes')
     expect(text).toContain('1 wasted, ran out')
@@ -6460,12 +6501,12 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(rec.store.has('overnight/s1')).toBe(false)
     expect(debugOf(rec, 'cachier overnight')).toEqual([])
     // The pane states the decision the tick is to take again, and the row has no step to report.
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     expect(await keepaliveRows($)).toContain(OVERNIGHT_ROW)
     await clk.by(1000)
     expect(journal).toEqual(['stop', 'mark'])
     expect(debugOf(rec, 'cachier overnight')).toHaveLength(1)
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     expect(await keepaliveRows($)).toContain(`overnight: done ${hhmm(rec.store.get('overnight/s1') as number)}`)
   })
 
@@ -6479,7 +6520,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(rec.store.has('overnight/s1')).toBe(false)
     expect(journal).toContain('stop')
     expect(debugOf(rec, 'cachier overnight')).toHaveLength(1)
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     // A start resets keepalive to on with no stop: the mark the load holds in memory ends the day's step, so the held fact stops it again and nothing is stepped or written anew.
     const stops = journal.filter((entry) => entry === 'stop').length
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
@@ -6487,7 +6528,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(journal.filter((entry) => entry === 'stop')).toHaveLength(stops + 1)
     expect(debugOf(rec, 'cachier overnight')).toHaveLength(1)
     expect(refused()).toBe(1)
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
   })
 
   test('after the step, a keepalive state reset to on with no stop is stopped again by the next tick, with no second step, until a user prompt', { options: OVERNIGHT_ON }, async ($, on) => {
@@ -6501,12 +6542,12 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(journal).toEqual(['stop', 'mark', 'stop'])
     expect(rec.store.get('overnight/s1')).toBe(step)
     expect(debugOf(rec, 'cachier overnight')).toHaveLength(1)
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     await clk.by(30 * 1000)
     expect(journal).toEqual(['stop', 'mark', 'stop'])
     await userPrompt($)
     await clk.by(10 * 1000)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(journal).toEqual(['stop', 'mark', 'stop', 'action'])
   })
 
@@ -6525,7 +6566,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
       const at = clk.now()
       await $.prompt.submit({ text: 'next', origin } as any)
       await clk.by(5000)
-      const text = await toggle($, '')
+      const text = await toggle($, 'status')
       if (ends) {
         expect(text).toContain(RUNNING)
         expect(text).not.toContain('overnight · resumes')
@@ -6554,7 +6595,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     await clk.to(OTHER + IDLE - 1000)
     expect(reads()).toBe(loaded + 1)
     expect(journal).toEqual([])
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(await keepaliveRows($)).toContain(OVERNIGHT_ROW)
     await clk.to(OTHER + IDLE + 2000)
     expect(reads()).toBe(loaded + 2)
@@ -6563,16 +6604,16 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(debugOf(rec, 'cachier overnight')).toEqual([{ time: iso(step), window: WINDOW, idle_ms: step - REQ, newest_prompt: iso(OTHER) }])
   })
 
-  test("the user's /keepalive on after the step leaves keepalive on through the next ten ticks and writes the session's action time", { options: OVERNIGHT_ON }, async ($, on) => {
+  test("the user's /cachier keepalive on after the step leaves keepalive on through the next ten ticks and writes the session's action time", { options: OVERNIGHT_ON }, async ($, on) => {
     const { rec, clk, journal } = await nearNight($, on)
     await clk.to(NIGHT + 2000)
     const at = clk.now()
-    await toggle($, 'on 60 24')
+    await toggle($, 'keepalive on 60 24')
     await clk.by(1000)
     expect(rec.store.get('prompted/s1')).toBe(at)
     for (let i = 0; i < 10; i++) {
       await clk.by(1000)
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
     }
     expect(journal).toEqual(['stop', 'mark', 'action'])
   })
@@ -6582,7 +6623,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     await clk.to(NIGHT + 2000)
     await pressPie($)
     await clk.by(1000)
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     expect(rec.store.has('prompted/s1')).toBe(false)
     const at = clk.now()
     await pressPie($)
@@ -6590,7 +6631,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(rec.store.get('prompted/s1')).toBe(at)
     for (let i = 0; i < 10; i++) {
       await clk.by(1000)
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
     }
     expect(journal).toEqual(['stop', 'mark', 'action'])
   })
@@ -6608,7 +6649,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     await userPrompt($)
     for (let i = 0; i < 10; i++) {
       await clk.by(1000)
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
     }
     expect(rec.store.has('prompted/s1')).toBe(false)
     expect(journal).toEqual(['stop', 'mark'])
@@ -6639,7 +6680,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
       await userPrompt($)
       for (let i = 0; i < 10; i++) {
         await clk.by(1000)
-        expect(await toggle($, '')).toContain(RUNNING)
+        expect(await toggle($, 'status')).toContain(RUNNING)
       }
       expect(rec.store.get('prompted/s1')).toBe(at)
       expect(journal).toEqual(['stop', 'mark', 'action'])
@@ -6653,7 +6694,7 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
       const out = await next(e)
       if (seen.armed && e.key === 'keepalive' && e.value?.stop === null && seen.drawn === undefined) {
         seen.drawn = ''
-        seen.drawn = await toggle($, '')
+        seen.drawn = await toggle($, 'status')
       }
       return out
     }
@@ -6670,12 +6711,12 @@ describe("the rest stop: inside the learned window, once a local day, keepalive 
     expect(seen.drawn).not.toContain('overnight · resumes')
   })
 
-  test("the action time is in memory before /keepalive on's edit: a draw made as the edit lands reads the stop gone and the step over", { options: OVERNIGHT_ON }, async ($, on) => {
+  test("the action time is in memory before /cachier keepalive on's edit: a draw made as the edit lands reads the stop gone and the step over", { options: OVERNIGHT_ON }, async ($, on) => {
     const { seen, around } = drawnAtEdit($)
     const { clk } = await nearNight($, on, nightDoc(ONE_HOUR), NIGHT - 5000, around)
     await clk.to(NIGHT + 2000)
     seen.armed = true
-    await toggle($, 'on 60 24')
+    await toggle($, 'keepalive on 60 24')
     expect(seen.drawn).toContain(RUNNING)
     expect(seen.drawn).not.toContain('overnight · resumes')
   })
@@ -6699,7 +6740,7 @@ describe('the rest stop across a reload, and the times it keeps in the store', (
     expect(rec.store.get('overnight/s1')).toBe(NIGHT)
     expect(debugOf(rec, 'cachier overnight')).toEqual([])
     expect(rec.forks).toEqual([])
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     expect(await keepaliveRows($)).toContain(`overnight: done ${hhmm(NIGHT)}`)
     expect(await paneLines($)).toContain(`overnight: done ${hhmm(NIGHT)}`)
   })
@@ -6709,7 +6750,7 @@ describe('the rest stop across a reload, and the times it keeps in the store', (
     await clk.by(10 * 1000)
     expect(journal).toEqual([])
     expect(rec.store.get('overnight/s1')).toBe(NIGHT)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(await keepaliveRows($)).toContain(`overnight: done ${hhmm(NIGHT)}`)
     expect(await paneLines($)).toContain(`overnight: done ${hhmm(NIGHT)}`)
     // Idle in the window all the while, with the day's step taken: later ticks take no second step.
@@ -6751,7 +6792,7 @@ describe('the rest stop across a reload, and the times it keeps in the store', (
     await clk.by(3000)
     expect(rec.store.get('prompted/s1')).toBe(NOW)
     expect(journal).toEqual(['action'])
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(await keepaliveRows($)).toContain(`overnight: done ${hhmm(NIGHT)}`)
   })
 
@@ -6769,7 +6810,7 @@ describe('the rest stop across a reload, and the times it keeps in the store', (
     const rec = kaWorld(on, nightDoc(ONE_HOUR))
     namesTranscript(on)
     const clk = timed(mock.clock(on, { now: NIGHT }), NIGHT)
-    await toggle($, 'on 60 24')
+    await toggle($, 'keepalive on 60 24')
     await clk.by(1000)
     expect(rec.store.get('prompted/s1')).toBe(NIGHT)
   })
@@ -6838,7 +6879,7 @@ describe('the rest stop across a reload, and the times it keeps in the store', (
     doc.getDenied.add('prompted/other')
     const refused = () => rec.logs.filter((l) => l.includes('read refused')).length
     const agree = async () => {
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
       expect(await keepaliveRows($)).toContain(OVERNIGHT_ROW)
       expect(await drawnPane($)).toContain(OVERNIGHT_ROW)
       expect(journal).toEqual([])
@@ -6861,7 +6902,7 @@ describe('the rest stop across a reload, and the times it keeps in the store', (
     doc.getDenied.clear()
     await clk.by(2000)
     expect(journal).toEqual(['stop', 'mark'])
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
   })
 })
 
@@ -6881,7 +6922,7 @@ describe('the rest stop at the 1 h TTL acts only where the refreshes it saves re
     expect(debugOf(rec, 'cachier overnight')).toEqual([])
     expect(rec.store.has('overnight/s1')).toBe(false)
     expect(nightReads()).toBe(reads)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(await keepaliveRows($)).toContain(REST_ROW)
     expect(await paneLines($)).toContain(REST_ROW)
     await noOvernightRow($)
@@ -6894,7 +6935,7 @@ describe('the rest stop at the 1 h TTL acts only where the refreshes it saves re
     await clk.to(NIGHT + 5 * MIN)
     expect(journal).toEqual([])
     expect(rec.store.has('overnight/s1')).toBe(false)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     await noOvernightRow($)
   })
 
@@ -6904,7 +6945,7 @@ describe('the rest stop at the 1 h TTL acts only where the refreshes it saves re
       await clk.to(dueAt + 10000)
       expect(journal).toEqual(steps ? ['stop', 'mark'] : [])
       expect(debugOf(rec, 'cachier overnight')).toHaveLength(steps ? 1 : 0)
-      expect(await toggle($, '')).toContain(steps ? STOPPED : RUNNING)
+      expect(await toggle($, 'status')).toContain(steps ? STOPPED : RUNNING)
       await expectRows($, REST_ROW, steps ? `overnight: done ${hhmm(dueAt)}` : OVERNIGHT_ROW)
     })
   }
@@ -6949,7 +6990,7 @@ describe('the rest stop reads the window the pane shows, and acts only where it 
     await clk.to(clk.now() + IDLE + 10000)
     expect(journal).toEqual(['action'])
     expect(debugOf(rec, 'cachier overnight')).toEqual([])
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
   })
 
   test('with the option off, no tick in the window stops keepalive, writes a step or reads the store for one, and no row or Settings value says it is on', { options: { ...OVERNIGHT_ON, overnight: 'off' } }, async ($, on) => {
@@ -6961,7 +7002,7 @@ describe('the rest stop reads the window the pane shows, and acts only where it 
     expect(debugOf(rec, 'cachier overnight')).toEqual([])
     expect(rec.store.has('overnight/s1')).toBe(false)
     expect(nightReads()).toBe(reads)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(RUNNING)
     expect(text).toContain('night stop: off (overnight) · overnight')
     expect((await keepaliveRows($)).some((row) => row.startsWith('overnight:'))).toBe(false)
@@ -6970,7 +7011,7 @@ describe('the rest stop reads the window the pane shows, and acts only where it 
 
   test('with a stop held, no tick reads the store for a scan, though every other condition of a step holds', { options: { ...OVERNIGHT_ON, keepalive_count: 1 }, timeoutMs: 60000 }, async ($, on) => {
     const { rec, clk, journal } = await longNight($, on, nightDoc(FIVE, { 'prompted/other': NIGHT - 3 * 60 * MIN }))
-    expect(await toggle($, '')).toContain('Keepalive  paused count used')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused count used')
     const reads = () => rec.gets.filter((key) => key === 'prompted/other').length
     const loaded = reads()
     // 03:00 is inside the window and the last request is 30 minutes old: with no stop held, a tick would scan now.
@@ -6978,7 +7019,7 @@ describe('the rest stop reads the window the pane shows, and acts only where it 
     expect(reads()).toBe(loaded)
     expect(journal).toEqual([])
     expect(rec.store.has('overnight/s1')).toBe(false)
-    expect(await toggle($, '')).toContain('Keepalive  paused count used')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused count used')
   })
 
   test('with keepalive off, no tick in the window stops anything or writes a step, and the row says the window acts only with keepalive on', { options: { keepalive_lead_s: 60 } }, async ($, on) => {
@@ -6989,7 +7030,7 @@ describe('the rest stop reads the window the pane shows, and acts only where it 
     expect(journal).toEqual([])
     expect(debugOf(rec, 'cachier overnight')).toEqual([])
     expect(nightReads()).toBe(reads)
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     expect(await keepaliveRows($)).toContain(`${OVERNIGHT_ROW} · only with keepalive on`)
     expect(await paneLines($)).toContain(`${OVERNIGHT_ROW} · only with keepalive on`)
   })
@@ -7026,7 +7067,7 @@ describe('the rest stop reads the window the pane shows, and acts only where it 
       return ['success', 'warning', 'error'].filter((tone) => pie.includes(`"color":"${tone}"`))
     }
     const says = async () => {
-      expect(await toggle($, '')).toContain(STOPPED)
+      expect(await toggle($, 'status')).toContain(STOPPED)
       expect(await keepaliveRows($)).toContain(`overnight: done ${hhmm(NIGHT)}`)
     }
     // Keepalive is on through the stop, so the pie is green at every step of the time left.
@@ -7041,11 +7082,11 @@ describe('the rest stop reads the window the pane shows, and acts only where it 
     await says()
     await clk.to(NIGHT + 62 * MIN)
     expect(await tones()).toEqual(['success'])
-    expect(await toggle($, '')).toContain('Cache ○ expired')
+    expect(await toggle($, 'status')).toContain('Cache ○ expired')
     await says()
     await userPrompt($)
     await clk.by(3000)
-    expect(await toggle($, '')).not.toContain('overnight · resumes')
+    expect(await toggle($, 'status')).not.toContain('overnight · resumes')
   })
 })
 
@@ -7139,7 +7180,7 @@ describe('the overnight notices: the user is told once per install, when the sto
   test('a load that reads the first line written, a reload or a session started after another wrote it, writes none, and leaves the record as it was', { options: OVERNIGHT_ON }, async ($, on) => {
     const { rec, clk } = await watched($, on, nightDoc(ONE_HOUR, { [NOTICES_KEY]: { window: true, step: false } }, EARLY))
     await clk.by(30 * 1000)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(await keepaliveRows($)).toContain(OVERNIGHT_ROW)
     expect(noticesOf(rec)).toEqual([])
     expect(rec.store.get(NOTICES_KEY)).toEqual({ window: true, step: false })
@@ -7148,11 +7189,11 @@ describe('the overnight notices: the user is told once per install, when the sto
   test('with keepalive off a learned window writes no line and leaves the record unspent; turning keepalive on writes the first line at the next tick', { options: { keepalive_lead_s: 60 } }, async ($, on) => {
     const { rec, clk } = await watched($, on, nightDoc(ONE_HOUR, {}, EARLY))
     await clk.by(20 * 1000)
-    expect(await toggle($, '')).toContain('Keepalive  off')
+    expect(await toggle($, 'status')).toContain('Keepalive  off')
     expect(await keepaliveRows($)).toContain(`${OVERNIGHT_ROW} · only with keepalive on`)
     expect(noticesOf(rec)).toEqual([])
     expect(rec.store.has(NOTICES_KEY)).toBe(false)
-    await toggle($, 'on 60 24')
+    await toggle($, 'keepalive on 60 24')
     await clk.by(2000)
     expect(noticesOf(rec)).toEqual([WINDOW_NOTICE])
     expect(rec.store.get(NOTICES_KEY)).toEqual({ window: true, step: false })
@@ -7161,7 +7202,7 @@ describe('the overnight notices: the user is told once per install, when the sto
   test('with the option off a learned window writes no line and leaves the record unspent', { options: { ...OVERNIGHT_ON, overnight: 'off' } }, async ($, on) => {
     const { rec, clk } = await watched($, on, nightDoc(ONE_HOUR, {}, EARLY))
     await clk.by(30 * 1000)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(await keepaliveRows($)).toContain(REST_ROW)
     expect(noticesOf(rec)).toEqual([])
     expect(rec.store.has(NOTICES_KEY)).toBe(false)
@@ -7170,7 +7211,7 @@ describe('the overnight notices: the user is told once per install, when the sto
   test("at the 1 h TTL on Opus 5.5's own page, where no stop repays its rewrite, no line is written and the record is unspent", { options: OVERNIGHT_ON }, async ($, on) => {
     const { rec, clk } = await watched($, on, nightDoc(ONE_HOUR, {}, EARLY, PRICING_PAGE))
     await clk.by(30 * 1000)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(await keepaliveRows($)).toContain(REST_ROW)
     expect((await keepaliveRows($)).some((row) => row.startsWith('overnight:'))).toBe(false)
     expect(noticesOf(rec)).toEqual([])
@@ -7195,7 +7236,7 @@ describe('the overnight notices: the user is told once per install, when the sto
 
   test('a stop already held does not hold the first line back: a window learned while the run stands paused is told at the next tick, and the run stays paused', { options: { ...OVERNIGHT_ON, keepalive_count: 1 }, timeoutMs: 60000 }, async ($, on) => {
     const { rec, clk } = await longNight($, on, nightDoc(FIVE, { 'pauses/old': startsOf(6, NIGHT - 120 * MIN - DAY_MS).flatMap(restAt) }))
-    expect(await toggle($, '')).toContain('Keepalive  paused count used')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused count used')
     expect(await keepaliveRows($)).toContain('rest: 6 of 7 seen')
     expect(noticesOf(rec)).toEqual([])
     // The seventh rest completes the window, and a resume reads the pauses again.
@@ -7203,7 +7244,7 @@ describe('the overnight notices: the user is told once per install, when the sto
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clk.by(5000)
     expect(await keepaliveRows($)).toContain(OVERNIGHT_ROW)
-    expect(await toggle($, '')).toContain('Keepalive  paused')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused')
     expect(noticesOf(rec)).toEqual([WINDOW_NOTICE])
   })
 
@@ -7245,7 +7286,7 @@ describe('the overnight notices: the user is told once per install, when the sto
     expect(journal).toEqual(['stop'])
     expect(rec.store.has('overnight/s1')).toBe(false)
     expect(debugOf(rec, 'cachier overnight')).toHaveLength(1)
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     expect(noticesOf(rec)).toEqual([WINDOW_NOTICE])
     expect(rec.store.get(NOTICES_KEY)).toEqual({ window: true, step: false })
     await clk.by(10 * MIN)
@@ -7286,13 +7327,13 @@ describe('the overnight notices: the user is told once per install, when the sto
     expect(rec.store.get(NOTICES_KEY)).toEqual({ window: true, step: true })
   })
 
-  test('a draw writes neither line: the pane and the bare answer drawn again and again before a tick write nothing, and the next tick writes the first line', { options: OVERNIGHT_ON }, async ($, on) => {
+  test('a draw writes neither line: the pane and the status answer drawn again and again before a tick write nothing, and the next tick writes the first line', { options: OVERNIGHT_ON }, async ($, on) => {
     const rec = kaWorld(on, nightDoc(FIVE, {}, EARLY))
     const clock = mock.clock(on, { now: NIGHT - 5000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
     for (let i = 0; i < 5; i++) {
-      await toggle($, '')
+      await toggle($, 'status')
       await drawnPane($)
     }
     // The stop can act here, so a draw that wrote the line would have written it.
@@ -7311,7 +7352,7 @@ describe('the overnight notices: the user is told once per install, when the sto
     expect(rec.logs.filter((l) => l.includes('write refused'))).toHaveLength(1)
     expect(noticesOf(rec)).toEqual([])
     expect(rec.store.has(NOTICES_KEY)).toBe(false)
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
   })
 
   test('a failed read of the record is reported once and writes no line; the tick after a read that lands writes the first line', { options: OVERNIGHT_ON }, async ($, on) => {
@@ -7386,7 +7427,7 @@ describe('the overnight notices: the user is told once per install, when the sto
 
   // A load that could not read the record at its learn is asked for it again by each tick. Refused until 03:00, it is read by the tick at 03:00:00.5, whose step is due and whose price list
   // came in long before: that tick asks for the first line and waits on the write of the record, or on the fresh read before it, which a test changes as another session would. The body
-  // is what the user does in that wait, and the tick then goes on. `holdEdits` makes the next edit that leaves keepalive with no stop, which /keepalive on makes after it has noted
+  // is what the user does in that wait, and the tick then goes on. `holdEdits` makes the next edit that leaves keepalive with no stop, which /cachier keepalive on makes after it has noted
   // its time, wait for `edit`. Both waits are let go however the body ends, so that a failed assertion leaves nothing parked for the tests after it.
   type Due = Awaited<ReturnType<typeof beforeFirstTick>> & { notice: ReturnType<typeof gateOf>; edit: ReturnType<typeof gateOf>; holdEdits: () => void }
   const atDue = async ($: any, on: any, wait: 'write' | 'read', body: (due: Due) => Promise<void>) => {
@@ -7418,10 +7459,10 @@ describe('the overnight notices: the user is told once per install, when the sto
     }
   }
 
-  test("a /keepalive on made while the first line's record is written is seen by the step: no stop, mark or second line follows it, and the day's step is still to come", { options: OVERNIGHT_ON, timeoutMs: 60000 }, async ($, on) => {
+  test("a /cachier keepalive on made while the first line's record is written is seen by the step: no stop, mark or second line follows it, and the day's step is still to come", { options: OVERNIGHT_ON, timeoutMs: 60000 }, async ($, on) => {
     await atDue($, on, 'write', async ({ rec, clk, journal, notice, edit, holdEdits }) => {
       holdEdits()
-      const toggled = toggle($, 'on 60 24')
+      const toggled = toggle($, 'keepalive on 60 24')
       await clk.by(0)
       expect(journal).toEqual(['action'])
       notice.release()
@@ -7432,7 +7473,7 @@ describe('the overnight notices: the user is told once per install, when the sto
       expect(debugOf(rec, 'cachier overnight')).toEqual([])
       edit.release()
       await toggled
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
       expect(journal).toEqual(['action'])
       // The user acted at 03:00:00.51 and the session is idle again from there: the step is taken half an hour on.
       await clk.to(NIGHT + 31 * MIN)
@@ -7443,10 +7484,10 @@ describe('the overnight notices: the user is told once per install, when the sto
     })
   })
 
-  test("a /keepalive on made while the record is read fresh is seen by the step too, when the read finds both lines told since by another session: nothing follows the user's action", { options: OVERNIGHT_ON }, async ($, on) => {
+  test("a /cachier keepalive on made while the record is read fresh is seen by the step too, when the read finds both lines told since by another session: nothing follows the user's action", { options: OVERNIGHT_ON }, async ($, on) => {
     await atDue($, on, 'read', async ({ rec, clk, journal, notice, edit, holdEdits }) => {
       holdEdits()
-      const toggled = toggle($, 'on 60 24')
+      const toggled = toggle($, 'keepalive on 60 24')
       await clk.by(0)
       expect(journal).toEqual(['action'])
       rec.store.set(NOTICES_KEY, { window: true, step: true })
@@ -7458,7 +7499,7 @@ describe('the overnight notices: the user is told once per install, when the sto
       expect(debugOf(rec, 'cachier overnight')).toEqual([])
       edit.release()
       await toggled
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
       expect(rec.store.get(NOTICES_KEY)).toEqual({ window: true, step: true })
     })
   })
@@ -7474,13 +7515,13 @@ describe('the overnight notices: the user is told once per install, when the sto
       expect(journal).toEqual(['action'])
       expect(rec.store.has('overnight/s1')).toBe(false)
       expect(debugOf(rec, 'cachier overnight')).toEqual([])
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
     })
   })
 
   test("keepalive turned off while the first line's record is written: the tick that asked decides nothing, and the line is told", { options: OVERNIGHT_ON }, async ($, on) => {
     await atDue($, on, 'write', async ({ rec, clk, journal, notice }) => {
-      expect(await toggle($, 'off')).toBe('keepalive off')
+      expect(await toggle($, 'keepalive off')).toBe('keepalive off')
       notice.release()
       await clk.by(0)
       expect(noticesOf(rec)).toEqual([WINDOW_NOTICE])
@@ -7488,7 +7529,7 @@ describe('the overnight notices: the user is told once per install, when the sto
       expect(rec.store.has('overnight/s1')).toBe(false)
       expect(debugOf(rec, 'cachier overnight')).toEqual([])
       expect(rec.logs.filter((l) => l.includes('TypeError'))).toEqual([])
-      expect(await toggle($, '')).toContain('Keepalive  off')
+      expect(await toggle($, 'status')).toContain('Keepalive  off')
     })
   })
 
@@ -7558,7 +7599,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
     expect(rec.compacts[0].instructions).toBeUndefined()
     expect(marked).toEqual([true])
     expect(journal).toEqual(['stop', 'mark'])
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     expect(await keepaliveRows($)).toContain(`overnight: done ${hhmm(NIGHT)}`)
   })
 
@@ -7567,7 +7608,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
     await clk.to(NIGHT + 2000)
     expect(rec.compacts).toEqual([])
     expect(journal).toEqual(['stop', 'mark'])
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     const [line, ...more] = debugOf(rec, 'cachier overnight')
     expect(more).toEqual([])
     expect('compaction' in line).toBe(false)
@@ -7589,7 +7630,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
     await clk.to(NIGHT + 2000)
     expect(journal).toEqual([])
     expect(rec.compacts).toEqual([])
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
   })
 
   test("a compaction that stood is stated in the step's debug line by its sizes and the summarizer's usage, and in the second line; nothing the conversation holds is logged", { options: OVERNIGHT_ON }, async ($, on) => {
@@ -7626,7 +7667,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
       expect(rec.compacts).toHaveLength(1)
       expect(journal).toEqual(['stop', 'mark'])
       expect(colds).toEqual([])
-      expect(await toggle($, '')).toContain(STOPPED)
+      expect(await toggle($, 'status')).toContain(STOPPED)
       const lines = debugOf(rec, 'cachier overnight')
       expect(lines).toHaveLength(1)
       expect(lines[0].compaction.kind).toBe(kind)
@@ -7677,7 +7718,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
       } finally {
         running.release()
       }
-      const text = await toggle($, '')
+      const text = await toggle($, 'status')
       expect(text).toContain('Cache ○ reset')
       expect(text).toContain(STOPPED)
       const pie = await pieDrawn($)
@@ -7699,7 +7740,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clk.by(3000)
     expect(journal).toEqual(['stop', 'mark', 'stop'])
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
     await clk.by(30 * 1000)
     expect(rec.forks.length).toBe(sent)
     expect(rec.compacts).toHaveLength(1)
@@ -7758,13 +7799,13 @@ describe('the night compaction: a step on a conversation at the floor also compa
       await clk.to(NIGHT + 2000)
       await userPrompt($)
       await clk.by(2000)
-      expect(await toggle($, '')).toContain(RUNNING)
+      expect(await toggle($, 'status')).toContain(RUNNING)
       running.release()
       await clk.by(5000)
     } finally {
       running.release()
     }
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     expect(journal).toEqual(['stop', 'mark', 'action'])
     expect(rec.compacts).toHaveLength(1)
   })
@@ -7802,7 +7843,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
     expect(journal).toEqual(['stop', 'action', 'mark'])
     expect(debugOf(rec, 'cachier overnight')).toMatchObject([{ time: iso(step), window: WINDOW, compaction: LEFT_ALONE }])
     expect(noticesOf(rec)).toEqual([WINDOW_NOTICE, stepNoticeOf(step, false)])
-    expect(await toggle($, '')).toContain(RUNNING)
+    expect(await toggle($, 'status')).toContain(RUNNING)
     // It was the day's try: no later tick asks again.
     await clk.by(10 * MIN)
     expect(rec.compacts).toEqual([])
@@ -7810,7 +7851,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
 
   test("keepalive turned on in the gap is the user's action too: no compaction is asked", { options: OVERNIGHT_ON }, async ($, on) => {
     const { rec, journal } = await inTheGap($, on, async () => {
-      expect(await toggle($, 'on 60')).toContain('keepalive on: lead')
+      expect(await toggle($, 'keepalive on 60')).toContain('keepalive on: lead')
     })
     expect(rec.compacts).toEqual([])
     expect(journal).toContain('action')
@@ -7863,7 +7904,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
     expect('compaction' in lines[0]).toBe(false)
     await clk.by(10 * MIN)
     expect(rec.compacts).toEqual([])
-    expect(await toggle($, '')).toContain(STOPPED)
+    expect(await toggle($, 'status')).toContain(STOPPED)
   })
 
   test('a tick whose stop commit loses its version check asks for no compaction, and the tick that steps asks for it', { options: OVERNIGHT_ON }, async ($, on) => {
@@ -7895,13 +7936,13 @@ describe('the night compaction: a step on a conversation at the floor also compa
   })
 })
 
-describe('the bare command says how many refreshes a pause sends, and why', () => {
+describe('the status answer says how many refreshes a pause sends, and why', () => {
   test('with nothing pinned or learned, the pane gives the break-even count and what it is', async ($, on) => {
     kaWorld(on, opusCached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('max 24 refreshes/pause (break-even)')
+    expect(await toggle($, 'status')).toContain('max 24 refreshes/pause (break-even)')
   })
 
   test('keepalive_count caps the break-even count, and the pane says so', { options: { keepalive_count: 6 } }, async ($, on) => {
@@ -7909,7 +7950,7 @@ describe('the bare command says how many refreshes a pause sends, and why', () =
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('max 6 refreshes/pause (keepalive_count cap; break-even 24)')
+    expect(await toggle($, 'status')).toContain('max 6 refreshes/pause (keepalive_count cap; break-even 24)')
   })
 
   test('a model with no price sends keepalive_count, or 3 while it is unset, and the pane says why', async ($, on) => {
@@ -7917,7 +7958,7 @@ describe('the bare command says how many refreshes a pause sends, and why', () =
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('max 3 refreshes/pause (default: model unpriced, keepalive_count unset)')
+    expect(await toggle($, 'status')).toContain('max 3 refreshes/pause (default: model unpriced, keepalive_count unset)')
   })
 })
 
@@ -7928,7 +7969,7 @@ describe("the pie's colour: keepalive's mode on the footer line", () => {
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     expect(await hint($)).toBe('4:59')
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await clock.advance(1000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
     await mainStep($)
@@ -7936,7 +7977,7 @@ describe("the pie's colour: keepalive's mode on the footer line", () => {
     await clock.advance(20 * MIN)
     expect(await drawnPane($)).toContain('Keepalive  paused ')
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     expect(await drawnHint($)).not.toContain('"color":"success"')
   })
@@ -7945,7 +7986,7 @@ describe("the pie's colour: keepalive's mode on the footer line", () => {
     const doc: any = opusCached()
     doc.fork = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_creation_input_tokens: 18000 } }
     const clock = await startedWorld($, on, doc)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
@@ -7956,7 +7997,7 @@ describe("the pie's colour: keepalive's mode on the footer line", () => {
     expect(propsOf(pieOfRow(cacheRow(stopped)))).toEqual({ color: 'success' })
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
     expect(pieLineRow(stopped)).toBeUndefined()
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     const off = await paneTree($)
     expect(propsOf(pieOfRow(cacheRow(off)))).toEqual({ color: 'warning' })
@@ -7978,7 +8019,7 @@ describe("the pie's colour: keepalive's mode on the footer line", () => {
   })
 })
 
-describe("the TTL advice: the bare command names the other TTL once the recorded pauses say it would have cost less", () => {
+describe("the TTL advice: the status answer names the other TTL once the recorded pauses say it would have cost less", () => {
   // Ten twenty-minute pauses on a 100k context that grew by 2k each: a lapse every time at 5m with keepalive off.
   const SIZED = {
     'pauses/old': Array.from({ length: 10 }, (_, i) => ({ startMs: 1000 + i, pausedMs: 20 * MIN, hour: 10, weekday: 2, ratio: 24, ttlMs: 300000, contextTokens: 100000, grownTokens: 2000 })),
@@ -7990,21 +8031,21 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     // The best-setup block shows too, so the TTL block's setup row is left out: one setup row, then each block's rows.
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual([
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual([
       'setup: 5m/off',
       'best: 1h/off · would have saved $4.74 (10 recent pauses)',
       'do: set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default)',
       'other TTL: 1h/off · would have saved $4.74 (10 priced pauses, all sessions)',
       'do: set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default)',
     ])
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('other TTL: 1h/off · would have saved $0.74 (10 priced pauses, all sessions)')
-    expect(sectionLines(await commandText($, ''), 'Advice')?.[0]).toBe('setup: 5m/on')
-    await toggle($, 'on 15 3')
+    expect(await toggle($, 'status')).toContain('other TTL: 1h/off · would have saved $0.74 (10 priced pauses, all sessions)')
+    expect(sectionLines(await commandText($, 'status'), 'Advice')?.[0]).toBe('setup: 5m/on')
+    await toggle($, 'keepalive on 15 3')
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('other TTL: 1h/off · would have saved $5.34 (10 priced pauses, all sessions)')
-    expect(sectionLines(await commandText($, ''), 'Advice')?.[0]).toBe('setup: 5m/on')
+    expect(await toggle($, 'status')).toContain('other TTL: 1h/off · would have saved $5.34 (10 priced pauses, all sessions)')
+    expect(sectionLines(await commandText($, 'status'), 'Advice')?.[0]).toBe('setup: 5m/on')
   })
 
   test('keepalive on at a lead not below the TTL: the line names the setup you are on paused, with the reason the Keepalive section gives', async ($, on) => {
@@ -8012,13 +8053,13 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 300')
+    await toggle($, 'keepalive on 300')
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     const reason = 'lead 300s ≥ 300s TTL'
     expect(text).toContain(`Keepalive  paused`)
     expect(text).toContain(reason)
-    const advice = sectionLines(await commandText($, ''), 'Advice')
+    const advice = sectionLines(await commandText($, 'status'), 'Advice')
     expect(advice?.[0]).toBe(`setup: 5m/paused (${reason})`)
     expect(advice).toContain('other TTL: 1h/off · would have saved $4.74 (10 priced pauses, all sessions)')
     expect(advice?.filter((row) => row.startsWith('setup:'))).toHaveLength(1)
@@ -8045,19 +8086,19 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
       const from = rows.indexOf('Advice') + 1
       return rows.slice(from, rows.indexOf('', from))
     }
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(alone)
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(alone)
     expect(await drawn()).toEqual(alone)
     // A fifth pause, another session's, read on a resume: the best-setup block appears with the one setup row, and the TTL block loses its own.
     rec.store.set('pauses/other', [{ ...SIZED['pauses/old'][0]!, startMs: 5000 }])
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(both)
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(both)
     expect(await drawn()).toEqual(both)
     // The store drops it and the next load reads without it: the best-setup block goes, and the TTL block has its setup row again.
     rec.store.set('pauses/other', [])
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(alone)
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(alone)
     expect(await drawn()).toEqual(alone)
   })
 
@@ -8071,11 +8112,11 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     await clock.advance(1000)
     const target = 'other TTL: 5m/paused (lead 300s ≥ 300s TTL) · would have saved'
     const step = 'do: set "promptCacheTtl": "5m" in settings.json (new sessions start on: keepalive_default)'
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(target)
     expect(text).toContain(step)
     // The best-setup block runs the paused setup after its step; the TTL block's step is that row without the tail.
-    const advice = sectionLines(await commandText($, ''), 'Advice')
+    const advice = sectionLines(await commandText($, 'status'), 'Advice')
     expect(advice).toContain('do: set "promptCacheTtl": "5m" in settings.json (new sessions start on: keepalive_default, so run 5m/paused (lead 300s ≥ 300s TTL))')
     expect(advice?.some((row) => row.startsWith(target))).toBe(true)
     expect(advice).toContain(step)
@@ -8083,7 +8124,7 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     expect(pane.some((row) => row.startsWith(target))).toBe(true)
     expect(pane).toContain(step)
     // The command keeps every row within 48 columns, the paused setup whole on one of them; the pane carries each row whole.
-    const answer = (await commandText($, '')).split('\n')
+    const answer = (await commandText($, 'status')).split('\n')
     expect(widthOf(answer)).toBeLessThanOrEqual(48)
     expect(answer.some((row) => row.includes('5m/paused (lead 300s ≥ 300s TTL)'))).toBe(true)
   })
@@ -8095,7 +8136,7 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     await clock.advance(1000)
     const rows = await paneRows($)
     expect(rows).toContain('other TTL: 1h/off · would have saved $4.74 (10 priced pauses, all sessions)')
-    expect(widthOf((await commandText($, '')).split('\n'))).toBeLessThanOrEqual(48)
+    expect(widthOf((await commandText($, 'status')).split('\n'))).toBeLessThanOrEqual(48)
   })
 
   test('the other TTL is priced at the lead and pin a new session starts with, since switching TTL starts one', { options: { keepalive_count: 1, keepalive_default: 'on' } }, async ($, on) => {
@@ -8107,9 +8148,9 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, refreshing')
     expect(text).not.toContain('priced pause')
     expect(await drawnPane($)).not.toContain('priced pause')
@@ -8124,10 +8165,10 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     // The other TTL is named as the new session starts it, keepalive on, and its step is the setting with that start alone.
-    const advice = sectionLines(await commandText($, ''), 'Advice')
+    const advice = sectionLines(await commandText($, 'status'), 'Advice')
     const at = advice?.indexOf('other TTL: 1h/on · would have saved $4.40 (10 priced pauses, all sessions)') ?? -1
     expect(at).toBeGreaterThanOrEqual(0)
     expect(advice?.[at + 1]).toBe('do: set "promptCacheTtl": "1h" in settings.json (new sessions start on: keepalive_default)')
@@ -8139,9 +8180,9 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  paused')
     expect(text).not.toContain('priced pause')
     expect(await drawnPane($)).not.toContain('priced pause')
@@ -8153,18 +8194,18 @@ describe("the TTL advice: the bare command names the other TTL once the recorded
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).not.toContain('priced pause')
+    expect(await toggle($, 'status')).not.toContain('priced pause')
     expect(await drawnPane($)).not.toContain('priced pause')
   })
 })
 
-describe('the bare command answers five sections, in order: Cache, Keepalive, This session, Advice, Settings', () => {
+describe('the status answer has five sections, in order: Cache, Keepalive, This session, Advice, Settings', () => {
   test('the sections come in that order, each headed by its name on a line of its own, and the cache line comes first', async ($, on) => {
     kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     const headings = text.split('\n').filter((line: string) => ['Cache', 'This session', 'Advice', 'Settings'].includes(line) || line.startsWith('Keepalive'))
     expect(headings).toEqual(['Cache', 'Keepalive  off', 'This session', 'Advice', 'Settings'])
     expect(text.startsWith('Cache\n  ● warm · ')).toBe(true)
@@ -8175,7 +8216,7 @@ describe('the bare command answers five sections, in order: Cache, Keepalive, Th
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await commandText($, '')).not.toMatch(/(^|\n)Advice\n/)
+    expect(await commandText($, 'status')).not.toMatch(/(^|\n)Advice\n/)
   })
 
   test('the Settings section has the six settings, each with its value and how to change it, and the TTL and start mode say new sessions', async ($, on) => {
@@ -8183,11 +8224,11 @@ describe('the bare command answers five sections, in order: Cache, Keepalive, Th
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('TTL: 5m (last response) · set "promptCacheTtl": "1h" in settings.json for 1h (new sessions)')
-    expect(text).toContain('lead: 15s · /keepalive on <lead_s>')
-    expect(text).toContain('refreshes/pause: break-even · /keepalive on <lead_s> <count> or keepalive_count')
-    expect(text).toContain('start mode: off (keepalive_default) · /keepalive default on|off (new sessions)')
+    expect(text).toContain('lead: 15s · /cachier keepalive on <lead_s>')
+    expect(text).toContain('refreshes/pause: break-even · /cachier keepalive on <lead_s> <count> or keepalive_count')
+    expect(text).toContain('start mode: off (keepalive_default) · /cachier keepalive default on|off (new sessions)')
     expect(text).toContain('unit: dollars (cost_unit) · set cost_unit to tokens in /config')
     expect(text).toContain('night stop: on (overnight) · overnight')
   })
@@ -8197,8 +8238,8 @@ describe('the bare command answers five sections, in order: Cache, Keepalive, Th
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await toggle($, 'on 15 3')
-    const text = await commandText($, '')
+    await toggle($, 'keepalive on 15 3')
+    const text = await commandText($, 'status')
     expect(text.indexOf('Keepalive')).toBeLessThan(text.indexOf('refresh ~19k cached'))
     expect(text.indexOf('refresh ~19k cached')).toBeLessThan(text.indexOf('Settings'))
   })
@@ -8211,7 +8252,7 @@ describe('the bare command answers five sections, in order: Cache, Keepalive, Th
     await pressPie($)
     await clock.advance(10 * MIN)
     await userPrompt($)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toMatch(/balance vs other setting: (saved \$[\d.]+ net|\$[\d.]+ net more|even) \(1 pause\)/)
     expect(text.indexOf('Keepalive  on, refreshing')).toBeLessThan(text.indexOf('balance vs other setting'))
     expect(text.indexOf('balance vs other setting')).toBeLessThan(text.indexOf('Settings'))
@@ -8222,7 +8263,7 @@ describe('the bare command answers five sections, in order: Cache, Keepalive, Th
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(text.indexOf('Keepalive')).toBeLessThan(text.indexOf('refreshes/pause ('))
     expect(text).toContain('pays off if back in ')
   })
@@ -8252,11 +8293,11 @@ const withMiss = async ($: any, on: any, replyMs = T0 + 600000) => {
   const clock = mock.clock(on, { now: T0 })
   await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
   await clock.advance(1000)
-  await toggle($, 'on 60 2')
+  await toggle($, 'keepalive on 60 2')
   await mainStep($)
   await turnEnd($)
   await clock.advance(240500)
-  await toggle($, 'off')
+  await toggle($, 'keepalive off')
   await clock.advance(359000)
   await userPrompt($)
   doc.text += lines([assistant({ uuid: 'a2', parent: 'a1', ts: iso(replyMs), write: 20000, tags: FIVE, msg: 'm2', model: 'claude-opus-5-5', speed: 'standard' })])
@@ -8269,7 +8310,7 @@ const withMiss = async ($: any, on: any, replyMs = T0 + 600000) => {
 describe('the This session section: the session figures, copied from the Keepalive and Advice sections under a heading of its own', () => {
   test('at a fresh session start it reads that no refresh has been sent, after Keepalive, and Keepalive has no session line', async ($, on) => {
     await startedWorld($, on)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(headingsOf(text)).toEqual(['Cache', 'Keepalive  off', 'This session', 'Settings'])
     expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet'])
     expect(sectionLines(text, 'Keepalive')?.some((line) => line.startsWith('session:'))).toBe(false)
@@ -8278,12 +8319,12 @@ describe('the This session section: the session figures, copied from the Keepali
 
   test('after one refresh read in tokens, its first line is the Keepalive section\'s session line, and Keepalive still carries that line once', { options: { cost_unit: 'tokens' } }, async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
     await clock.advance(1000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     const session = 'session: 1 refresh · ~19k read'
     expect(sectionLines(text, 'This session')?.[0]).toBe(session)
     expect(sectionLines(text, 'Keepalive')?.filter((line) => line === session)).toHaveLength(1)
@@ -8291,12 +8332,12 @@ describe('the This session section: the session figures, copied from the Keepali
 
   test('with dollars chosen and no price for the model, the refreshes are stated in tokens', async ($, on) => {
     const clock = await startedWorld($, on, cached())
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
     await clock.advance(1000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(text).toContain('unit: dollars (cost_unit)')
     const session = 'session: 1 refresh · ~19k read'
     expect(sectionLines(text, 'This session')?.[0]).toBe(session)
@@ -8305,12 +8346,12 @@ describe('the This session section: the session figures, copied from the Keepali
 
   test('after two refreshes in dollars on a priced model, its first line is the Keepalive section\'s session line, the same text', async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 60 3')
+    await toggle($, 'keepalive on 60 3')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
     await clock.advance(240000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     const session = 'session: 2 refreshes · $0.007'
     expect(sectionLines(text, 'This session')?.[0]).toBe(session)
     expect(sectionLines(text, 'Keepalive')).toContain(session)
@@ -8320,7 +8361,7 @@ describe('the This session section: the session figures, copied from the Keepali
     const clock = await startedWorld($, on)
     await clock.advance(10 * MIN)
     await userPrompt($)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     const pointer = 'balance vs other setting: $ only, set cost_unit to dollars in /config (1 pause)'
     expect(sectionLines(text, 'Keepalive')).toContain(pointer)
     expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet', pointer])
@@ -8336,14 +8377,14 @@ describe('the This session section: the session figures, copied from the Keepali
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(sectionLines(text, 'Advice')).toContain(MISSES)
     expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet', MISSES])
   })
 
   test('a /clear starts the refreshes and the balance over, and a compaction keeps them', async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
@@ -8351,28 +8392,28 @@ describe('the This session section: the session figures, copied from the Keepali
     await clock.advance(20000)
     await userPrompt($)
     await clock.advance(1000)
-    const before = sectionLines(await commandText($, ''), 'This session')
+    const before = sectionLines(await commandText($, 'status'), 'This session')
     expect(before?.[0]).toBe('session: 2 refreshes · $0.007')
     expect(before?.[1]).toMatch(/^balance vs other setting/)
     await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
     await $.classic.SessionStart({ source: 'compact', transcript_path: PATH })
     await clock.advance(1000)
-    expect(sectionLines(await commandText($, ''), 'This session')).toEqual(before)
+    expect(sectionLines(await commandText($, 'status'), 'This session')).toEqual(before)
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.advance(1000)
-    const cleared = sectionLines(await commandText($, ''), 'This session')
+    const cleared = sectionLines(await commandText($, 'status'), 'This session')
     expect(cleared?.[0]).toBe('session: no refreshes yet')
     expect(cleared?.some((line) => line.startsWith('Over '))).toBe(false)
   })
 
   test('a resume of the same transcript starts the refreshes and the balance over, and keeps the misses the section ends with', async ($, on) => {
     const clock = await withMiss($, on)
-    const before = sectionLines(await commandText($, ''), 'This session')
+    const before = sectionLines(await commandText($, 'status'), 'This session')
     expect(before?.[0]).toBe('session: 1 refresh · $0.004')
     expect(before?.[2]).toBe(MISSES)
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
-    const after = await commandText($, '')
+    const after = await commandText($, 'status')
     expect(sectionLines(after, 'This session')).toEqual(['session: no refreshes yet', MISSES])
     expect(sectionLines(after, 'Advice')).toContain(MISSES)
     expect(sectionLines(after, 'Keepalive')?.some((line) => line.startsWith('Over '))).toBe(false)
@@ -8380,20 +8421,20 @@ describe('the This session section: the session figures, copied from the Keepali
 
   test('a session start on another transcript: neither the section nor Advice has the misses line', async ($, on) => {
     const clock = await withMiss($, on)
-    expect(await commandText($, '')).toContain(MISSES)
+    expect(await commandText($, 'status')).toContain(MISSES)
     await $.classic.SessionStart({ source: 'resume', transcript_path: '/other/session.jsonl' })
     await clock.advance(1000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet'])
     expect(text).not.toContain('misses:')
   })
 
   test('the section is shown with keepalive off, on and paused', async ($, on) => {
     const clock = await startedWorld($, on)
-    for (const args of ['off', 'on 60 2', 'on 300']) {
+    for (const args of ['keepalive off', 'keepalive on 60 2', 'keepalive on 300']) {
       await toggle($, args)
       await clock.advance(1000)
-      const text = await commandText($, '')
+      const text = await commandText($, 'status')
       expect(headingsOf(text)).toContain('This session')
       expect(sectionLines(text, 'This session')?.[0]).toMatch(/^session: /)
     }
@@ -8406,11 +8447,11 @@ describe('the This session section: the session figures, copied from the Keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(headingsOf(text)).toContain('Keepalive  stopped')
     expect(headingsOf(text)).toContain('This session')
     expect(sectionLines(text, 'This session')?.[0]).toMatch(/^session: /)
@@ -8418,17 +8459,17 @@ describe('the This session section: the session figures, copied from the Keepali
 
   test('the section is shown with no cache to count from', async ($, on) => {
     const clock = await startedWorld($, on, { text: '', exists: false })
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(1000)
-    const text = await commandText($, '')
+    const text = await commandText($, 'status')
     expect(headingsOf(text)).toContain('This session')
     expect(sectionLines(text, 'This session')?.[0]).toMatch(/^session: /)
   })
 })
 
-// The bare command's whole answer for fixed states: the text its sections lay out, headings and blank lines included. The cold-mark and
+// The status answer, whole, for fixed states: the text its sections lay out, headings and blank lines included. The cold-mark and
 // shared-price pins take the fixtures of the existing tests of those two scenes and pin their whole answers, not a phrase of them.
-describe('the bare command answers whole: the text its sections lay out, for fixed states', () => {
+describe('the status answer is whole: the text its sections lay out, for fixed states', () => {
   const expired = () => ({
     text: lines([
       user({ uuid: 'u1', parent: null, ts: iso(T0) }),
@@ -8440,9 +8481,9 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     kaWorld(on, opusCached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(1000)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ● warm · 4:59 left · 5m TTL',
@@ -8462,12 +8503,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
@@ -8480,7 +8522,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ● warm · 4:59 left · 5m TTL',
@@ -8501,12 +8543,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
@@ -8518,9 +8561,9 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     kaWorld(on, opusCached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ● warm · 4:59 left · 5m TTL',
@@ -8540,12 +8583,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 60s · /keepalive on <lead_s>',
+        '  lead: 60s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: 2, pinned ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
@@ -8558,7 +8602,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     const clock = mock.clock(on, { now: T0 + 400000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ○ expired · rebuild ~$0.13',
@@ -8578,12 +8622,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
@@ -8596,7 +8641,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     const clock = mock.clock(on, { now: T0 + 400000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ○ expired · rebuild ~26k tokens',
@@ -8619,12 +8664,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: tokens (cost_unit) ·',
         '    set cost_unit to dollars in /config',
         '  night stop: on (overnight) · overnight',
@@ -8650,7 +8696,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -8660,7 +8706,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     try {
       expect(holding).toBe(true)
       // The rows are compared joined: a row's 48-column wrap is not what this pins, only the rows and their order.
-      expect((await commandText($, '')).replace(/\n {4}/g, ' ')).toBe(
+      expect((await commandText($, 'status')).replace(/\n {4}/g, ' ')).toBe(
         [
           'Cache',
           '  ● warm · 5:00 left · 5m TTL',
@@ -8680,9 +8726,9 @@ describe('the bare command answers whole: the text its sections lay out, for fix
           '',
           'Settings',
           '  TTL: 5m (last response) · set "promptCacheTtl": "1h" in settings.json for 1h (new sessions)',
-          '  lead: 60s · /keepalive on <lead_s>',
-          '  refreshes/pause: 2, pinned · /keepalive on <lead_s> <count> or keepalive_count',
-          '  start mode: off (keepalive_default) · /keepalive default on|off (new sessions)',
+          '  lead: 60s · /cachier keepalive on <lead_s>',
+          '  refreshes/pause: 2, pinned · /cachier keepalive on <lead_s> <count> or keepalive_count',
+          '  start mode: off (keepalive_default) · /cachier keepalive default on|off (new sessions)',
           '  unit: dollars (cost_unit) · set cost_unit to tokens in /config',
           '  night stop: on (overnight) · overnight',
         ].join('\n'),
@@ -8727,7 +8773,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     await clock.settle()
     expect(injected).toBeGreaterThan(0)
     expect(rec.fetches).toEqual([])
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ○ expired · rebuild ~$0.20',
@@ -8754,12 +8800,14 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even (keepalive_count',
-        '    cap) · /keepalive on <lead_s> <count> or',
+        '    cap) ·',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
@@ -8774,7 +8822,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
     await clock.settle()
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Keepalive  off',
         '  pie: amber ≤¼ TTL left, red ≤⅒',
@@ -8787,12 +8835,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
@@ -8813,7 +8862,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
 
   test('a cold mark from a model switch held over a priced stored cache: the whole answer gives the rebuild figure in dollars', async ($, on) => {
     await coldHeld($, on)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ○ reset · rebuild ~$0.13',
@@ -8829,12 +8878,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: dollars (cost_unit) ·',
         '    set cost_unit to tokens in /config',
         '  night stop: on (overnight) · overnight',
@@ -8844,7 +8894,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
 
   test('a cold mark from a model switch held over a priced stored cache: the whole answer gives the rebuild figure in tokens', { options: { cost_unit: 'tokens' } }, async ($, on) => {
     await coldHeld($, on)
-    expect(await commandText($, '')).toBe(
+    expect(await commandText($, 'status')).toBe(
       [
         'Cache',
         '  ○ reset · rebuild ~26k tokens',
@@ -8860,12 +8910,13 @@ describe('the bare command answers whole: the text its sections lay out, for fix
         '  TTL: 5m (last response) · set',
         '    "promptCacheTtl": "1h" in settings.json for',
         '    1h (new sessions)',
-        '  lead: 15s · /keepalive on <lead_s>',
+        '  lead: 15s · /cachier keepalive on <lead_s>',
         '  refreshes/pause: break-even ·',
-        '    /keepalive on <lead_s> <count> or',
+        '    /cachier keepalive on <lead_s> <count> or',
         '    keepalive_count',
         '  start mode: off (keepalive_default) ·',
-        '    /keepalive default on|off (new sessions)',
+        '    /cachier keepalive default on|off (new',
+        '    sessions)',
         '  unit: tokens (cost_unit) ·',
         '    set cost_unit to dollars in /config',
         '  night stop: on (overnight) · overnight',
@@ -8877,7 +8928,7 @@ describe('the bare command answers whole: the text its sections lay out, for fix
 // The Settings lines as each surface states them: the command's, each line's wrapped rows joined back into one, and the pane's rows, each whole.
 const settingsLines = async ($: any): Promise<{ answer: string[]; pane: string[] }> => {
   const rows = await paneRows($)
-  return { answer: sectionLines(await commandText($, ''), 'Settings') ?? [], pane: rows.slice(rows.indexOf('Settings') + 1) }
+  return { answer: sectionLines(await commandText($, 'status'), 'Settings') ?? [], pane: rows.slice(rows.indexOf('Settings') + 1) }
 }
 // What no Settings row holds, tested on each row so that a row cannot hide in an answer joined into one string: a closing full stop, the
 // spelled-out placeholder `lead seconds`, the old name `refreshes a pause`, a source ending ` option)`, and a seconds figure spaced from its `s`.
@@ -8886,15 +8937,15 @@ const expectTerseRows = (rows: string[]) => {
   for (const old of [/lead seconds/, /refreshes a pause/, / option\)/, /\d s\b/]) expect(rows.some((row) => old.test(row))).toBe(false)
 }
 
-describe('the Settings rows: each is `name: value (source) · change`, the same in the pane and in the bare answer', () => {
+describe('the Settings rows: each is `name: value (source) · change`, the same in the pane and in the status answer', () => {
   const SET_1H = 'set "promptCacheTtl": "1h" in settings.json for 1h (new sessions)'
   const SET_5M = 'set "promptCacheTtl": "5m" in settings.json for 5m (new sessions)'
-  const COUNT = '/keepalive on <lead_s> <count> or keepalive_count'
+  const COUNT = '/cachier keepalive on <lead_s> <count> or keepalive_count'
   const DEFAULT_ROWS = [
     `TTL: 5m (last response) · ${SET_1H}`,
-    'lead: 15s · /keepalive on <lead_s>',
+    'lead: 15s · /cachier keepalive on <lead_s>',
     `refreshes/pause: break-even · ${COUNT}`,
-    'start mode: off (keepalive_default) · /keepalive default on|off (new sessions)',
+    'start mode: off (keepalive_default) · /cachier keepalive default on|off (new sessions)',
     'unit: dollars (cost_unit) · set cost_unit to tokens in /config',
     'night stop: on (overnight) · overnight',
   ]
@@ -8916,7 +8967,7 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     {
       // The lead reads the options' here too: it stands until a command sets one, so no state of the command reads `lead: not set`.
       name: 'before any session has started: the TTL is not read yet',
-      rows: [`TTL: not read yet · ${SET_1H}`, 'lead: 15s · /keepalive on <lead_s>'],
+      rows: [`TTL: not read yet · ${SET_1H}`, 'lead: 15s · /cachier keepalive on <lead_s>'],
       run: async ($, on) => {
         kaWorld(on, opusCached())
         mock.clock(on, { now: T0 })
@@ -8924,16 +8975,16 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     },
     {
       name: 'a count pinned by a command: the command\'s lead and the pinned count',
-      rows: ['lead: 60s · /keepalive on <lead_s>', `refreshes/pause: 2, pinned · ${COUNT}`],
+      rows: ['lead: 60s · /cachier keepalive on <lead_s>', `refreshes/pause: 2, pinned · ${COUNT}`],
       run: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await clock.advance(1000)
       },
     },
     { name: 'a keepalive_count cap on the break-even count', options: { keepalive_count: 6 }, rows: [`refreshes/pause: break-even (keepalive_count cap) · ${COUNT}`], run: ($, on) => startedWorld($, on) },
     { name: 'a count learned from the stored pauses', rows: [`refreshes/pause: learned · ${COUNT}`], run: ($, on) => startedWorld($, on, { ...opusCached(), store: LONG_PAUSES }) },
-    { name: 'new sessions that start on', options: { keepalive_default: 'on' }, rows: ['start mode: on (keepalive_default) · /keepalive default on|off (new sessions)'], run: ($, on) => startedWorld($, on) },
+    { name: 'new sessions that start on', options: { keepalive_default: 'on' }, rows: ['start mode: on (keepalive_default) · /cachier keepalive default on|off (new sessions)'], run: ($, on) => startedWorld($, on) },
     { name: 'a unit the cost_unit option sets', options: { cost_unit: 'tokens' }, rows: ['unit: tokens (cost_unit) · set cost_unit to dollars in /config'], run: ($, on) => startedWorld($, on) },
     { name: 'the overnight option off', options: { overnight: 'off' }, rows: ['night stop: off (overnight) · overnight'], run: ($, on) => startedWorld($, on) },
     // Only `off` turns it off: a value the engine hands unset or another word leaves it on.
@@ -8952,24 +9003,27 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
       }
       expectTerseRows(answer)
       expectTerseRows(pane)
-      expect(widthOf((await commandText($, '')).split('\n'))).toBeLessThanOrEqual(48)
+      expect(widthOf((await commandText($, 'status')).split('\n'))).toBeLessThanOrEqual(48)
     })
   }
 
-  test('the usage line and the command\'s argument hint keep their placeholders, `<lead seconds> [refreshes]`', async ($, on) => {
+  test('the one command registered is cachier, the old name reaches no hook of the mod, and the argument hint and the list keep their placeholders, `<lead_s> [count]`', async ($, on) => {
     const rec = kaWorld(on, opusCached())
     mock.clock(on, { now: T0 })
     await $.session.start({ cwd: '/home/test', surface: 'terminal', isInteractive: true } as any)
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    expect(rec.commands.map((c) => c.argumentHint)).toEqual(['<lead seconds> [refreshes] | off | default on|off'])
-    expect(await commandText($, 'nonsense')).toBe(
-      'usage: /keepalive on <lead seconds> [refreshes], /keepalive off, or /keepalive default on|off. Without refreshes, each run sends the count learned from your pauses, else the break-even count. The default is the mode new sessions start in.',
-    )
+    expect(rec.commands.map((c) => c.name)).toEqual(['cachier'])
+    expect(rec.commands.map((c) => c.argumentHint)).toEqual(['status | keepalive on <lead_s> [count] | keepalive off | keepalive default on|off'])
+    expect(rec.commands.map((c) => c.description)).toEqual(['A bare call lists what is available: status shows the figures, keepalive refreshes the prompt cache before it lapses.'])
+    expect(await commandText($, '')).toContain('/cachier keepalive on <lead_s> [count]')
+    expect(await commandText($, 'nonsense')).toBe(await commandText($, ''))
+    // The old name is gone, with no alias: the matcher takes the one name, so a call under another reaches no hook of the mod.
+    await expect($.command.run({ command: 'keepalive', args: '', origin: { kind: 'composer' } } as any)).rejects.toThrow('command.run')
   })
 })
 
 // The reads a status call makes of the states it states: each is read once per call, so its figures are one reading.
-describe('the bare command reads each state it states once per call', () => {
+describe('the status answer reads each state it states once per call', () => {
   test('one status call reads the cache view and the cold mark once each', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
     kaWorld(on, opusCached())
     let counting = false
@@ -8982,7 +9036,7 @@ describe('the bare command reads each state it states once per call', () => {
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     counting = true
-    await commandText($, '')
+    await commandText($, 'status')
     counting = false
     const count = (key: string) => reads.filter((read) => read === key).length
     expect({ view: count('view'), cold: count('cold'), hint: count('hint') }).toEqual({ view: 1, cold: 1, hint: 0 })
@@ -9026,75 +9080,75 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
   test('keepalive off, in the last quarter: the sentence follows the heading, then the offer, ahead of the section\'s other lines', async ($, on) => {
     const clock = await started($, on)
     await clock.advance(240000)
-    expect(await toggle($, '')).toContain(`Keepalive  off ${SENTENCE} refresh $0.004 (~19k cached) every 4:45 if cold: rebuild ~$0.09 (~19k written) max 24 refreshes/pause`)
+    expect(await toggle($, 'status')).toContain(`Keepalive  off ${SENTENCE} refresh $0.004 (~19k cached) every 4:45 if cold: rebuild ~$0.09 (~19k written) max 24 refreshes/pause`)
   })
 
   test('keepalive off, in the last tenth: the sentence is there', async ($, on) => {
     const clock = await started($, on)
     await clock.advance(280000)
-    expect(await toggle($, '')).toContain(`Keepalive  off ${SENTENCE} `)
+    expect(await toggle($, 'status')).toContain(`Keepalive  off ${SENTENCE} `)
   })
 
   test('keepalive off, before the last quarter: the sentence is there too, though the pie is the normal colour', async ($, on) => {
     const clock = await started($, on)
     await clock.advance(100000)
-    expect(await toggle($, '')).toContain(`Keepalive  off ${SENTENCE} refresh $0.004 (~19k cached) every 4:45 if cold: rebuild ~$0.09 (~19k written)`)
+    expect(await toggle($, 'status')).toContain(`Keepalive  off ${SENTENCE} refresh $0.004 (~19k cached) every 4:45 if cold: rebuild ~$0.09 (~19k written)`)
   })
 
   test('keepalive on and refreshing, in the last quarter: no sentence, the pie is green', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(240000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, refreshing')
     expect(text).not.toContain('pie: amber')
   })
 
   test('keepalive on with a lead at the TTL, in the last quarter: the pie is green and the reason line is followed by the rebuild line, with no sentence', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 300')
+    await toggle($, 'keepalive on 300')
     await clock.advance(240000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(`Keepalive  paused lead 300s ≥ 300s TTL · sends nothing ${REBUILD}`)
     expect(text).not.toContain(SENTENCE)
   })
 
   test('keepalive stopped with its count used, in the last quarter: the pie is green and the last-refresh line follows the reason, with no sentence between', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 500)
     await clock.advance(1000)
     await clock.advance(240000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toMatch(/Keepalive  paused count used · resumes on next prompt \S/)
     expect(text).not.toContain(SENTENCE)
   })
 
   test('keepalive on with a learned count of none, in the last quarter: the pie is green and the figure follows the reason, with no sentence between', async ($, on) => {
     const clock = await started($, on, { ...opusCached(), store: LONG })
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(250000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  paused 0 refreshes this pause (learned: pauses rarely outlast TTL) · resumes on next prompt refresh ')
     expect(text).not.toContain(SENTENCE)
   })
 
   test('an expired cache with keepalive on: the pie is green, and the figure follows the reason, with no sentence', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(310000)
     await turnEnd($)
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Cache ○ expired · rebuild')
     expect(text).toContain(`Keepalive  paused cache expired · resumes on next prompt ${EXPIRED_REFRESH}`)
     expect(text).not.toContain(SENTENCE)
@@ -9104,7 +9158,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
   test('an expired cache with keepalive off: the sentence is there once, as the pane has it', async ($, on) => {
     const clock = await started($, on)
     await clock.advance(20 * MIN)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Cache ○ expired · rebuild')
     expect(text).toContain(`Keepalive  off ${SENTENCE}`)
     expect(text.split(SENTENCE).length - 1).toBe(1)
@@ -9112,10 +9166,10 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
 
   test('with no reading to count from, keepalive off: the sentence is there once, and there is no cache line', async ($, on) => {
     await started($, on, { text: '', exists: false })
-    const lines = (await commandText($, '')).split('\n')
+    const lines = (await commandText($, 'status')).split('\n')
     expect(lines.filter((line: string) => line === 'Cache' || /^\s*([○◔◑◕●] )?(warm|expired|reset)\b/.test(line))).toEqual([])
     expect(lines.join('\n')).not.toMatch(/[○◔◑◕●]/)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(`Keepalive  off ${SENTENCE}`)
     expect(text.split(SENTENCE).length - 1).toBe(1)
   })
@@ -9138,7 +9192,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 20 2')
+    await toggle($, 'keepalive on 20 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -9148,7 +9202,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     await clock.settle()
     try {
       expect(holding).toBe(true)
-      const text = await toggle($, '')
+      const text = await toggle($, 'status')
       expect(text).toContain('Cache ◕ warm · 0:50 left · 5m TTL')
       expect(text).toContain('Keepalive  paused recording cache reset')
       expect(text).not.toContain('pie: amber')
@@ -9177,7 +9231,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 20 2')
+    await toggle($, 'keepalive on 20 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -9187,7 +9241,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     await clock.settle()
     try {
       expect(holding).toBe(true)
-      const text = await toggle($, '')
+      const text = await toggle($, 'status')
       expect(text).toContain('Cache ○ reset')
       expect(text).toContain('Keepalive  paused recording cache reset')
       expect(text).not.toContain(SENTENCE)
@@ -9218,7 +9272,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 300 2')
+    await toggle($, 'keepalive on 300 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -9228,7 +9282,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     await clock.settle()
     try {
       expect(holding).toBe(true)
-      expect(await toggle($, '')).toContain(
+      expect(await toggle($, 'status')).toContain(
         'Keepalive  paused recording cache reset lead 300s ≥ 300s TTL · sends nothing if cold: rebuild ~19k written',
       )
     } finally {
@@ -9255,7 +9309,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 20 2')
+    await toggle($, 'keepalive on 20 2')
     doc.exists = undefined
     doc.text = cached().text
     await mainStep($)
@@ -9265,7 +9319,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     await clock.settle()
     try {
       expect(holding).toBe(true)
-      expect(await toggle($, '')).toContain('Keepalive  paused recording cache reset no live cache · nothing scheduled · cache from next reply')
+      expect(await toggle($, 'status')).toContain('Keepalive  paused recording cache reset no live cache · nothing scheduled · cache from next reply')
     } finally {
       release()
     }
@@ -9289,7 +9343,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 500)
@@ -9298,7 +9352,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     await clock.settle()
     try {
       expect(holding).toBe(true)
-      const text = await toggle($, '')
+      const text = await toggle($, 'status')
       expect(text).toContain('Keepalive  paused count used')
       expect(text).not.toContain('pie: amber')
       expect((await pieDrawn($)).pie).toContain('"color":"success"')
@@ -9310,7 +9364,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
 
   test('keepalive off with an offer: the section and the pane give the same explanation and figures', async ($, on) => {
     await started($, on)
-    expect(await toggle($, '')).toContain('refresh $0.004 (~19k cached) every 4:45 if cold: rebuild ~$0.09 (~19k written)')
+    expect(await toggle($, 'status')).toContain('refresh $0.004 (~19k cached) every 4:45 if cold: rebuild ~$0.09 (~19k written)')
     const pane = await drawnPane($)
     expect(pane).toContain('refresh $0.004 (~19k cached)')
     expect(pane).toContain('every 4:45')
@@ -9319,7 +9373,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
 
   test('keepalive off with no cache to offer from: the sentence is there, and neither the explanation nor the figures', async ($, on) => {
     await started($, on, { text: '', exists: false })
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(`Keepalive  off ${SENTENCE}`)
     expect(text).not.toMatch(/(^|\s)(refresh [$~]|if cold:|every \d)/)
   })
@@ -9327,14 +9381,14 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
   test('keepalive off with a lead at the TTL, which offers no refresh: the hover states the rebuild, the sentence is there, and neither the explanation nor the figures', { options: { keepalive_lead_s: 300 } }, async ($, on) => {
     await started($, on)
     expect(await drawnHint($)).toContain('if cold ~$0.09 rebuild')
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(`Keepalive  off ${SENTENCE}`)
     expect(text).not.toMatch(/(^|\s)(refresh [$~]|if cold:|every \d)/)
   })
 
   test('keepalive off: the sentence is there exactly once on a calm, an amber and a red pie', async ($, on) => {
     const clock = await started($, on)
-    const once = async () => (await toggle($, '')).split(SENTENCE).length - 1
+    const once = async () => (await toggle($, 'status')).split(SENTENCE).length - 1
     expect(await once()).toBe(1)
     await clock.advance(239000)
     expect((await pieDrawn($)).pie).toContain('"color":"warning"')
@@ -9346,23 +9400,23 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
 
   test('keepalive on and paused with a calm cache: the pie is green, and the reason line is followed by the rebuild line, with no sentence', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 300')
+    await toggle($, 'keepalive on 300')
     await clock.advance(1000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain(`Keepalive  paused lead 300s ≥ 300s TTL · sends nothing ${REBUILD}`)
     expect(text).not.toContain(SENTENCE)
   })
 
   test('keepalive on, paused after its count is used: the section gives the interval row, and no next-refresh line', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 500)
     await clock.advance(1000)
     await clock.advance(240000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  paused count used')
     expect(text).toContain('every 4 min')
     expect(text).toContain('if cold: rebuild ~$0.09 (~19k written)')
@@ -9371,29 +9425,29 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
 
   test('keepalive on and refreshing: the section names the next refresh\'s cost and interval, and gives no offer', async ($, on) => {
     await started($, on)
-    await toggle($, 'on 15')
-    const text = await toggle($, '')
+    await toggle($, 'keepalive on 15')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, refreshing refresh $0.004 (~19k cached) · every 4:45 if cold: rebuild ~$0.09 (~19k written)')
     expect(text).not.toMatch(/\) every \d/)
   })
 
   test('keepalive on and refreshing on a calm cache: the sentence is absent', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(1000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    expect((await toggle($, '')).split(SENTENCE).length - 1).toBe(0)
+    expect((await toggle($, 'status')).split(SENTENCE).length - 1).toBe(0)
   })
 
   test('a count used with its stop recorded: the refresh cost, and directly after it the interval row', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 500)
     await clock.advance(1000)
     await clock.advance(240000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  paused count used')
     expect(text).toContain(`${REFRESH} every 4 min ${REBUILD}`)
   })
@@ -9404,7 +9458,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000 + 500)
@@ -9413,24 +9467,24 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     let before = ''
     try {
       expect(held.holding).toBe(true)
-      before = await toggle($, '')
+      before = await toggle($, 'status')
     } finally {
       release()
     }
     await advancing
-    const after = await toggle($, '')
+    const after = await toggle($, 'status')
     expect(before).toContain(`${REFRESH} every 4 min ${REBUILD}`)
     expect(after).toContain(`${REFRESH} every 4 min ${REBUILD}`)
   })
 
   test('a cache expired, its stop recorded: the refresh cost, and directly after it the interval row', async ($, on) => {
     const clock = await started($, on)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(310000)
     await turnEnd($)
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  paused cache expired · resumes on next prompt')
     expect(text).toContain(`${EXPIRED_REFRESH} every 4 min`)
   })
@@ -9441,13 +9495,13 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     // The turn runs through the cache's expiry: the stop is written at that tick, and the hold keeps it unrecorded while the clock runs on.
     await clock.advance(310000)
     try {
       expect(held.holding).toBe(true)
-      expect(await toggle($, '')).toContain(`${EXPIRED_REFRESH} every 4 min`)
+      expect(await toggle($, 'status')).toContain(`${EXPIRED_REFRESH} every 4 min`)
     } finally {
       release()
       await clock.settle()
@@ -9456,12 +9510,12 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
 
   test('a learned count of none whose cache expired, its stop recorded: the refresh cost, and directly after it the interval row', async ($, on) => {
     const clock = await started($, on, { ...opusCached(), store: LONG })
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(310000)
     await clock.advance(1000)
-    const text = await toggle($, '')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  paused cache expired · resumes on next prompt')
     expect(text).toContain(`${EXPIRED_REFRESH} every 4 min`)
   })
@@ -9472,13 +9526,13 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(310000)
     try {
       expect(held.holding).toBe(true)
-      expect(await toggle($, '')).toContain(`${EXPIRED_REFRESH} every 4 min`)
+      expect(await toggle($, 'status')).toContain(`${EXPIRED_REFRESH} every 4 min`)
     } finally {
       release()
       await clock.settle()
@@ -9487,25 +9541,25 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
 
   test('keepalive on with no reading to count from: the sentence is absent', async ($, on) => {
     await started($, on, { text: '', exists: false })
-    await toggle($, 'on 15')
-    const text = await toggle($, '')
+    await toggle($, 'keepalive on 15')
+    const text = await toggle($, 'status')
     expect(text).toContain('Keepalive  on, no count')
     expect(text.split(SENTENCE).length - 1).toBe(0)
   })
 })
 
-describe('the best setup: one sentence, in the pane and in the bare command, priced over this session or recent pauses', () => {
+describe('the best setup: one sentence, in the pane and in the status answer, priced over this session or recent pauses', () => {
   // Ten ten-minute pauses, each with a million tokens written: on 5 m keepalive costs $5.04 a pause, off $5.48, 1 h $8.00.
   const pauseOf = (i: number, startMs = 1000 + i) => ({ startMs, pausedMs: 10 * MIN, hour: 10, weekday: 2, ratio: 24, ttlMs: 300000, contextTokens: 100000, grownTokens: 1000000 })
   // The block these pauses give while keepalive is off: the setup you are on, the change to keepalive on, and the click that makes it.
-  const CHANGE = ['setup: 5m/off', 'best: 5m/on · would have saved $4.40 (10 recent pauses)', 'do: /keepalive on 15 or click pie on']
+  const CHANGE = ['setup: 5m/off', 'best: 5m/on · would have saved $4.40 (10 recent pauses)', 'do: /cachier keepalive on 15 or click pie on']
 
-  test('the bare command opens its Advice section with the block, each row one line of the section', async ($, on) => {
+  test('the status answer opens its Advice section with the block, each row one line of the section', async ($, on) => {
     kaWorld(on, { ...opusCached(), store: { 'pauses/old': Array.from({ length: 10 }, (_, i) => pauseOf(i)) } })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(sectionLines(await commandText($, ''), 'Advice')?.slice(0, 3)).toEqual(CHANGE)
+    expect(sectionLines(await commandText($, 'status'), 'Advice')?.slice(0, 3)).toEqual(CHANGE)
     const rows = await paneRows($)
     expect(rows.slice(rows.indexOf('Advice') + 1, rows.indexOf('Advice') + 4)).toEqual(CHANGE)
   })
@@ -9515,10 +9569,10 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await commandText($, 'on 300')
+    await commandText($, 'keepalive on 300')
     await clock.advance(1000)
     // A run that sends nothing costs what keepalive off does, so the paused setup is optimal and the block states the baseline.
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(['setup: 5m/paused (lead 300s ≥ 300s TTL) (optimal)', '5m/off ≈ same cost (10 recent pauses)'])
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(['setup: 5m/paused (lead 300s ≥ 300s TTL) (optimal)', '5m/off ≈ same cost (10 recent pauses)'])
   })
 
   test('the details pane carries the block, each row whole, in its Advice section', async ($, on) => {
@@ -9532,7 +9586,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     expect(rows.slice(advice + 1, advice + 4)).toEqual(CHANGE)
     // The pane draws the best row whole, wider than the 48 columns the command wraps its rows to.
     expect(rows[advice + 2]!.length).toBeGreaterThan(48)
-    expect(widthOf((await commandText($, '')).split('\n'))).toBeLessThanOrEqual(48)
+    expect(widthOf((await commandText($, 'status')).split('\n'))).toBeLessThanOrEqual(48)
   })
 
   test('while keepalive is off, its "on" setups are priced at the lead and count a click on the pie would send', async ($, on) => {
@@ -9541,10 +9595,10 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     // One pinned refresh cannot hold a ten-minute pause, so a click that sends it would cost more than keepalive off.
-    await commandText($, 'on 30 1')
-    await commandText($, 'off')
+    await commandText($, 'keepalive on 30 1')
+    await commandText($, 'keepalive off')
     await clock.advance(1000)
-    const text = (await commandText($, '')).replace(/\n\s*/g, ' ')
+    const text = (await commandText($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).toContain('Advice ')
     // The click is the block's own words (the first test of this group draws it): none is advised here.
     expect(text).not.toContain('click pie on')
@@ -9558,13 +9612,13 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await commandText($, 'on 60 2')
-    await commandText($, 'off')
+    await commandText($, 'keepalive on 60 2')
+    await commandText($, 'keepalive off')
     await clock.advance(1000)
-    const text = (await commandText($, '')).replace(/\n\s*/g, ' ')
+    const text = (await commandText($, 'status')).replace(/\n\s*/g, ' ')
     // The count capped at 1 cannot hold the pauses at 1 h, so no row names 1h/on (the change test below, without the cap, draws it).
     expect(text).not.toContain('1h/on')
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(['setup: 5m/off (optimal)', 'saves ~$3.00 vs 1h/off (10 recent pauses)'])
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(['setup: 5m/off (optimal)', 'saves ~$3.00 vs 1h/off (10 recent pauses)'])
   })
 
   test('every session\'s pauses are read with at most eight store reads running, and all of them are priced', async ($, on) => {
@@ -9586,7 +9640,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     expect(most).toBe(8)
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $8.80 (20 recent pauses)', 'do: /keepalive on 15 or click pie on'])
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $8.80 (20 recent pauses)', 'do: /cachier keepalive on 15 or click pie on'])
   })
 
   test('a pause another session\'s key has since dropped is not brought back by a later load', async ($, on) => {
@@ -9594,13 +9648,13 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(6 recent pauses/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(6 recent pauses/)
     // The other session's key trims its oldest pauses at its own bound: the store keeps three.
     rec.store.set('pauses/x', Array.from({ length: 3 }, (_, i) => pauseOf(i)))
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
     // The three are too few to price, and the three dropped ones are not read back from memory.
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).not.toMatch(/recent pauses/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).not.toMatch(/recent pauses/)
   })
 
   test('a refused store read stops the history read: no reader takes another key once one is refused', async ($, on) => {
@@ -9625,18 +9679,18 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    await commandText($, 'on 15')
+    await commandText($, 'keepalive on 15')
     await clock.advance(1000)
-    const text = (await commandText($, '')).replace(/\n\s*/g, ' ')
+    const text = (await commandText($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).toContain('Keepalive  paused')
-    const step = `do: ${SET_1H} (new sessions start off: keepalive_default); then /keepalive default on before the new session, or in it /keepalive on 15 or click pie on`
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(['setup: 5m/on', TO_1H_ON, step])
+    const step = `do: ${SET_1H} (new sessions start off: keepalive_default); then /cachier keepalive default on before the new session, or in it /cachier keepalive on 15 or click pie on`
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(['setup: 5m/on', TO_1H_ON, step])
     expect(await paneRows($)).toContain(step)
-    const rows = (await commandText($, '')).split('\n')
+    const rows = (await commandText($, 'status')).split('\n')
     expect(rows.every((row) => row.length <= 48)).toBe(true)
-    expect(rows.some((row) => row.includes('/keepalive on 15'))).toBe(true)
-    expect(rows.some((row) => row.includes('/keepalive default on'))).toBe(true)
-    expect((await paneRows($)).some((row) => row.includes('/keepalive on 15') && row.includes('/keepalive default on'))).toBe(true)
+    expect(rows.some((row) => row.includes('/cachier keepalive on 15'))).toBe(true)
+    expect(rows.some((row) => row.includes('/cachier keepalive default on'))).toBe(true)
+    expect((await paneRows($)).some((row) => row.includes('/cachier keepalive on 15') && row.includes('/cachier keepalive default on'))).toBe(true)
   })
 
   test('a change of TTL needs no click when new sessions start keepalive as the change wants', { options: { keepalive_default: 'on' } }, async ($, on) => {
@@ -9645,7 +9699,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     // The step is the setting with the new-session start alone: no default to set and no click, as that start is the change's own.
-    expect(sectionLines(await commandText($, ''), 'Advice')?.slice(0, 3)).toEqual(['setup: 5m/on', TO_1H_ON, `do: ${SET_1H} (new sessions start on: keepalive_default)`])
+    expect(sectionLines(await commandText($, 'status'), 'Advice')?.slice(0, 3)).toEqual(['setup: 5m/on', TO_1H_ON, `do: ${SET_1H} (new sessions start on: keepalive_default)`])
   })
 
   test('with no recorded pause there is no sentence, in the pane or the command', async ($, on) => {
@@ -9654,7 +9708,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     // Every block opens with its setup row, which a block of `saves … vs` or `≈ same cost` rows has where `would have saved` is absent.
-    expect(await commandText($, '')).not.toMatch(/setup: |would have saved/)
+    expect(await commandText($, 'status')).not.toMatch(/setup: |would have saved/)
     expect(await drawnPane($)).not.toMatch(/setup: |would have saved/)
   })
 
@@ -9675,11 +9729,11 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $2.20 (5 pauses this session)', 'do: /keepalive on 15 or click pie on'])
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $2.20 (5 pauses this session)', 'do: /cachier keepalive on 15 or click pie on'])
     // A resume onto another transcript: a new session with no pauses under its key, and no cold mark as a clear would leave.
     await $.classic.SessionStart({ source: 'resume', transcript_path: '/home/test/.claude/projects/p/s3.jsonl' })
     await clock.advance(1000)
-    expect(sectionLines(await commandText($, ''), 'Advice')).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $2.20 (5 recent pauses)', 'do: /keepalive on 15 or click pie on'])
+    expect(sectionLines(await commandText($, 'status'), 'Advice')).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $2.20 (5 recent pauses)', 'do: /cachier keepalive on 15 or click pie on'])
   })
 
   test("a pause the last transcript's prompt ended is not counted in the pauses of a transcript learned while it was written", async ($, on) => {
@@ -9698,7 +9752,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     release()
     await prompted
     await clock.advance(1000)
-    const text = (await commandText($, '')).replace(/\n\s*/g, ' ')
+    const text = (await commandText($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).toMatch(/\(\d+ recent pauses/)
     expect(text).not.toMatch(/pauses this session/)
   })
@@ -9719,7 +9773,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await userPrompt($)
     release()
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
   })
 
   test("a pause a prompt ends while every session's pauses are still being read stays in the recent pauses once the read lands", { timeoutMs: 60000 }, async ($, on) => {
@@ -9735,7 +9789,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     release()
     await clock.advance(1000)
     // This session's one pause is too few to price alone: the sentence prices the recent pauses, the four read and the one ended.
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 recent pauses/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 recent pauses/)
   })
 
   test('a key read as stale is not deleted once a pause a prompt ended while the read ran is written under it', async ($, on) => {
@@ -9764,7 +9818,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     // A resume onto the same transcript reads every session's pauses again; the store never kept this one.
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 recent pauses/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 recent pauses/)
   })
 
   test("a pause held only in memory is kept when another session's pause read again starts at the same moment", async ($, on) => {
@@ -9778,7 +9832,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     rec.store.set('pauses/other', [{ ...pauseOf(0, T0), pausedMs: 3 * MIN, contextTokens: 50000 }])
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(6 recent pauses/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(6 recent pauses/)
   })
 
   test("after a reload, a pause a prompt ends before any path is learned stays this session's when the learn's read is answered before its write lands", async ($, on) => {
@@ -9808,7 +9862,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await clock.advance(1000)
     // The pause was recorded under this transcript's key, after the learn's read.
     expect(rec.store.get('pauses/s1')).toHaveLength(5)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
   })
 
   test("a pause kept before the first learn, under the transcript a reload's state names, is not carried onto another transcript learned first", async ($, on) => {
@@ -9833,7 +9887,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await $.classic.SessionStart({ source: 'resume', transcript_path: S3 })
     await clock.advance(1000)
     // s3's own four pauses are too few to price as this session's: the pause stayed with s1's key.
-    const text = (await commandText($, '')).replace(/\n\s*/g, ' ')
+    const text = (await commandText($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).not.toMatch(/pauses this session/)
   })
 
@@ -9860,7 +9914,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await clock.advance(1000)
     expect(rec.store.get('pauses/s1')).toBeUndefined()
     expect(rec.store.get('pauses/s3')).toHaveLength(5)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
   })
 
   test("this session's pauses are bounded as its key is: a pause past the bound drops the oldest, and the sentence prices all that are kept", async ($, on) => {
@@ -9871,7 +9925,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await userPrompt($)
     await clock.advance(1000)
     expect(rec.store.get('pauses/s1')).toHaveLength(HISTORY_BOUND)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(new RegExp(`\\(${HISTORY_BOUND} pauses this session`))
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(new RegExp(`\\(${HISTORY_BOUND} pauses this session`))
   })
 
   test("a failed read of this session's key is made again by a later tick, and the sentence then prices this session's pauses", async ($, on) => {
@@ -9880,10 +9934,10 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).not.toMatch(/pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).not.toMatch(/pauses this session/)
     getDenied.clear()
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
   })
 
   test("a read of this session's key that keeps failing is reported once, not on every tick that reads it again", async ($, on) => {
@@ -9899,7 +9953,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     expect(refused()).toBe(first)
     getDenied.clear()
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
   })
 
   test("an earlier transcript's read that fails after another is learned leaves the held one's failing retries reported once", async ($, on) => {
@@ -9933,13 +9987,13 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await clock.advance(10 * MIN)
     await userPrompt($)
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
     await $.classic.SessionStart({ source: 'resume', transcript_path: S3 })
     await clock.advance(1000)
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
     // The key holds four pauses; the fifth, whose write was refused, is the one this load held for the transcript.
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
   })
 
   test("a refused pause stays this session's after sixteen other transcripts are learned, as nothing drops a pause but a reload", async ($, on) => {
@@ -9956,7 +10010,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const back = async () => {
       await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
       await clock.advance(1000)
-      return (await commandText($, '')).replace(/\n\s*/g, ' ')
+      return (await commandText($, 'status')).replace(/\n\s*/g, ' ')
     }
     // Sixteen others learned after it: the refused pause is unsaved, so it is still this session's with the key's four.
     for (let n = 0; n < 16; n++) await visit(100 + n)
@@ -9970,7 +10024,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
     await $.classic.SessionStart({ source: 'resume', transcript_path: '/home/test/.claude/projects/p/s3.jsonl' })
     await clock.advance(1000)
     // While the other transcript is held, the first one's key gains a pause this load did not end.
@@ -9979,10 +10033,10 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
     // The read failed, and this session has no pause of its own to add to the key's: the sentence prices the recent pauses.
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).not.toMatch(/pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).not.toMatch(/pauses this session/)
     getDenied.clear()
     await clock.advance(1000)
-    expect((await commandText($, '')).replace(/\n\s*/g, ' ')).toMatch(/\(6 pauses this session/)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(6 pauses this session/)
   })
 
   test("a transcript learned again while its earlier read still runs is read once more, not again by each tick, when the earlier read fails", async ($, on) => {
@@ -10038,7 +10092,7 @@ describe('the best setup: one sentence, in the pane and in the bare command, pri
   })
 })
 
-describe('the rebuild figure: one figure on the footer, the pane and the bare command, over the prefix and the last reply\'s output', () => {
+describe('the rebuild figure: one figure on the footer, the pane and the status answer, over the prefix and the last reply\'s output', () => {
   const expired = () => ({
     text: lines([
       user({ uuid: 'u1', parent: null, ts: iso(T0) }),
@@ -10052,12 +10106,12 @@ describe('the rebuild figure: one figure on the footer, the pane and the bare co
     await clock.advance(1000)
   }
 
-  test('in dollars the footer, the pane and the bare /keepalive give the same figure, which prices the output too', async ($, on) => {
+  test('in dollars the footer, the pane and the status answer give the same figure, which prices the output too', async ($, on) => {
     await start($, on)
     // 18551 + 7000 tokens at the $5/M 5-minute write rate; the prefix alone would be ~$0.09.
     expect(await hint($)).toBe('~$0.13 to rebuild')
     expect(await drawnPane($)).toContain('expired · rebuild ~$0.13')
-    expect(await toggle($, '')).toContain('expired · rebuild ~$0.13')
+    expect(await toggle($, 'status')).toContain('expired · rebuild ~$0.13')
   })
 
   test('in tokens the three give the same figure, the prefix plus the output', { options: { cost_unit: 'tokens' } }, async ($, on) => {
@@ -10065,22 +10119,22 @@ describe('the rebuild figure: one figure on the footer, the pane and the bare co
     // 25551 tokens; the prefix alone would be ~19k.
     expect(await hint($)).toBe('~26k tokens to rebuild')
     expect(await drawnPane($)).toContain('expired · rebuild ~26k tokens')
-    expect(await toggle($, '')).toContain('expired · rebuild ~26k tokens')
+    expect(await toggle($, 'status')).toContain('expired · rebuild ~26k tokens')
   })
 })
 
 describe("a warm cache of 1h TTL", () => {
-  test('the Cache line reads its time left and `1h TTL`, on the pane and the bare answer', async ($, on) => {
+  test('the Cache line reads its time left and `1h TTL`, on the pane and the status answer', async ($, on) => {
     kaWorld(on, cached(ONE_HOUR))
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect((await commandText($, '')).split('\n').some((line: string) => /^ {2}● warm · \d+:\d\d:?\d* left · 1h TTL$/.test(line))).toBe(true)
+    expect((await commandText($, 'status')).split('\n').some((line: string) => /^ {2}● warm · \d+:\d\d:?\d* left · 1h TTL$/.test(line))).toBe(true)
     expect((await paneRows($)).some((row: string) => /^● warm · \d+:\d\d:?\d* left · 1h TTL$/.test(row))).toBe(true)
   })
 })
 
-describe("the rebuild figure under a cold mark: priced at the model that last wrote the cache, and the bare answer says why a figure is in tokens", () => {
+describe("the rebuild figure under a cold mark: priced at the model that last wrote the cache, and the status answer says why a figure is in tokens", () => {
   const SWITCH = { from_model: 'claude-opus-5-5', to_model: 'claude-opus-5-5-next', requested_model: 'x', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any
   // The stored cache: 18551 tokens written and 7000 output, so 25551 tokens to rebuild. A named model with a price, unless given.
   const stored = (o: { model?: string | null; speed?: string; tags?: { five: number; one: number } } = {}) => ({
@@ -10103,14 +10157,14 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
   const surfaces = async ($: any, figure: string) => {
     expect(await hint($)).toBe('reset')
     expect(await drawnPane($)).toContain(`reset · rebuild ${figure}`)
-    expect(await toggle($, '')).toContain(`reset · rebuild ${figure}`)
+    expect(await toggle($, 'status')).toContain(`reset · rebuild ${figure}`)
   }
 
-  test('a model switch held over a priced model: the pane and the bare answer give the figure in dollars', async ($, on) => {
+  test('a model switch held over a priced model: the pane and the status answer give the figure in dollars', async ($, on) => {
     await held($, on, stored())
     // 25551 tokens at Opus 5.5's $5/M 5-minute write rate.
     await surfaces($, '~$0.13')
-    expect(await toggle($, '')).not.toContain('in tokens:')
+    expect(await toggle($, 'status')).not.toContain('in tokens:')
   })
 
   test('a compaction held over a priced model: the same figure in dollars', async ($, on) => {
@@ -10118,14 +10172,14 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     await surfaces($, '~$0.13')
   })
 
-  test('a cold mark over an unread view has a reset Cache line with no figure, on the pane and the bare answer', async ($, on) => {
+  test('a cold mark over an unread view has a reset Cache line with no figure, on the pane and the status answer', async ($, on) => {
     kaWorld(on, { text: '', broken: true })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     await $.classic.PostModelSwitch(SWITCH)
     await clock.advance(1000)
-    expect((await commandText($, '')).split('\n')).toContain('  ○ reset')
+    expect((await commandText($, 'status')).split('\n')).toContain('  ○ reset')
     expect(await paneRows($)).toContain('○ reset')
   })
 
@@ -10140,7 +10194,7 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     const clock = mock.clock(on, { now: T0 + 400000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('expired · rebuild ~$0.13')
+    expect(await toggle($, 'status')).toContain('expired · rebuild ~$0.13')
     await $.classic.PostModelSwitch(SWITCH)
     await clock.advance(1000)
     await surfaces($, '~$0.13')
@@ -10150,16 +10204,16 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     // Sonnet 5.5 writes at $2.50/M, Opus 5.5 at $5/M; the stored cache was written by Opus.
     await held($, on, stored(), 'switch', 'claude-sonnet-5-5')
     await surfaces($, '~$0.13')
-    expect(await toggle($, '')).not.toContain('~$0.064')
+    expect(await toggle($, 'status')).not.toContain('~$0.064')
   })
 
-  test('in tokens the pane and the bare answer give the token figure', { options: { cost_unit: 'tokens' } }, async ($, on) => {
+  test('in tokens the pane and the status answer give the token figure', { options: { cost_unit: 'tokens' } }, async ($, on) => {
     await held($, on, stored())
     await surfaces($, '~26k tokens')
-    expect(await toggle($, '')).not.toContain('in tokens:')
+    expect(await toggle($, 'status')).not.toContain('in tokens:')
   })
 
-  describe('in dollars, a stored view with no price gives the token figure and the bare answer says why', () => {
+  describe('in dollars, a stored view with no price gives the token figure and the status answer says why', () => {
     const cases: [string, Parameters<typeof stored>[0], string][] = [
       ['a model with no price', { model: 'claude-nonesuch-1' }, 'no price for claude-nonesuch-1'],
       ['fast mode', { speed: 'fast' }, 'no price for fast mode'],
@@ -10169,7 +10223,7 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
       test(name, async ($, on) => {
         await held($, on, stored(o))
         await surfaces($, '~26k tokens')
-        expect(sectionLines(await commandText($, ''), 'Advice')).toContain(`in tokens: ${why}`)
+        expect(sectionLines(await commandText($, 'status'), 'Advice')).toContain(`in tokens: ${why}`)
       })
     }
   })
@@ -10179,10 +10233,10 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     const clock = mock.clock(on, { now: T0 + 400000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
-    const answer = await toggle($, '')
+    const answer = await toggle($, 'status')
     expect(answer).toContain('expired · rebuild ~26k tokens')
     expect(answer.split('in tokens:').length).toBe(2)
-    expect(sectionLines(await commandText($, ''), 'Advice')?.filter((row) => row === 'in tokens: no price for claude-nonesuch-1')).toHaveLength(1)
+    expect(sectionLines(await commandText($, 'status'), 'Advice')?.filter((row) => row === 'in tokens: no price for claude-nonesuch-1')).toHaveLength(1)
   })
 
   test('after /clear over a known stored view with no price: no Cache section, no pane warmth line and no reason line', async ($, on) => {
@@ -10192,7 +10246,7 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     await clock.advance(1000)
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.advance(1000)
-    const answer = await commandText($, '')
+    const answer = await commandText($, 'status')
     expect(answer.startsWith('Keepalive')).toBe(true)
     expect(answer).not.toContain('in tokens:')
     const rows = await paneRows($)
@@ -10368,7 +10422,7 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
     const { rec } = await scenario($, on, {
       afterMs: TTL + 10000,
       withReply: false,
-      setup: async () => void (await toggle($, 'on 60 3')),
+      setup: async () => void (await toggle($, 'keepalive on 60 3')),
     })
     expect(rec.forks).toEqual([])
   })
@@ -10433,7 +10487,7 @@ const coldWrite = (matches: (e: any) => boolean, mark: ($: any) => Promise<unkno
   const clock = mock.clock(on, { now: T0 })
   await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
   await clock.settle()
-  await toggle($, 'on 60 2')
+  await toggle($, 'keepalive on 60 2')
   await mainStep($)
   await turnEnd($)
   if (phase === 'scheduled') await clock.advance(100000)
@@ -10482,7 +10536,7 @@ const clearWrite = (matches: (e: any) => boolean, fail: boolean): Scenario['run'
   const clearing = $.classic.SessionStart({ source: 'clear', transcript_path: PATH } as any)
   await clock.settle()
   try {
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
     if (!fail) expect(held.holding).toBe(true)
     return await paneRows($)
@@ -10493,7 +10547,7 @@ const clearWrite = (matches: (e: any) => boolean, fail: boolean): Scenario['run'
   }
 }
 // A pause refreshed once, with the tally and the break-even line to show.
-const sessionRun = (then: ($: any, clock: any) => Promise<void>, args = 'on 60 2'): Scenario['run'] => async ($, on) => {
+const sessionRun = (then: ($: any, clock: any) => Promise<void>, args = 'keepalive on 60 2'): Scenario['run'] => async ($, on) => {
   const clock = await startedWorld($, on)
   await toggle($, args)
   await mainStep($)
@@ -10513,7 +10567,7 @@ const noStateRun = (args: string): Scenario['run'] => async ($, on) => {
 }
 const SCENARIOS: Scenario[] = [
   { name: 'keepalive off with an offer', heading: 'off', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'literal', run: async ($, on) => (await startedWorld($, on), paneRows($)) },
-  { name: 'keepalive off with the best setup advised over ten recent pauses', heading: 'off', old: { advice: 'setup: 5m/off best: 5m/on · would have saved $4.40 (10 recent pauses) do: /keepalive on 15 or click pie on', warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'literal', run: async ($, on) => {
+  { name: 'keepalive off with the best setup advised over ten recent pauses', heading: 'off', old: { advice: 'setup: 5m/off best: 5m/on · would have saved $4.40 (10 recent pauses) do: /cachier keepalive on 15 or click pie on', warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'literal', run: async ($, on) => {
     const pauses = Array.from({ length: 10 }, (_, i) => ({ startMs: 1000 + i, pausedMs: 10 * MIN, hour: 10, weekday: 2, ratio: 24, ttlMs: 300000, contextTokens: 100000, grownTokens: 1000000 }))
     await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': pauses } })
     return paneRows($)
@@ -10523,31 +10577,31 @@ const SCENARIOS: Scenario[] = [
   { name: 'keepalive off with a learned run count of 0', heading: 'off', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}` }, run: async ($, on) => (await startedWorld($, on, { ...opusCached(), store: LONG_PAUSES }), expect(await drawnHint($)).toContain('if cold ~$0.09 rebuild'), paneRows($)) },
   { name: 'keepalive on and refreshing', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'running', heading: 'on, refreshing', run: async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(1000)
     return paneRows($)
   } },
   { name: 'keepalive on with no cache to count from yet', heading: 'on, no count', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: async ($, on) => {
     const clock = await startedWorld($, on, { text: '', exists: false })
-    await toggle($, 'on 15')
+    await toggle($, 'keepalive on 15')
     await clock.advance(1000)
     return paneRows($)
   } },
   { name: 'keepalive on with a lead at the TTL', heading: 'paused', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is paused: lead 300s ≥ 300s TTL · sends nothing.', breakEven: 'never pays off on this context' }, reasonBy: ['lead 300s ≥ 300s TTL'], run: async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 300')
+    await toggle($, 'keepalive on 300')
     await clock.advance(1000)
     return paneRows($)
   } },
   { name: 'keepalive on with a lead above the TTL', heading: 'paused', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is paused: lead 400s ≥ 300s TTL · sends nothing.', breakEven: 'never pays off on this context' }, reasonBy: ['lead 400s ≥ 300s TTL'], run: async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 400')
+    await toggle($, 'keepalive on 400')
     await clock.advance(1000)
     return paneRows($)
   } },
   { name: 'keepalive stopped with its count used, the stop recorded', heading: 'paused', old: { warmth: 'warm · 0:59 left · 5m TTL', status: 'Keepalive is paused: count used · resumes on next prompt.', breakEven: 'pays off if back in 5:00–9:00', session: 'session: 1 refresh · $0.004' }, run: async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
@@ -10557,7 +10611,7 @@ const SCENARIOS: Scenario[] = [
   } },
   { name: 'keepalive stopped with its cache expired, the stop recorded', heading: 'paused', old: { warmth: 'expired · rebuild ~$0.09', status: 'Keepalive is paused: cache expired · resumes on next prompt.', breakEven: 'pays off if back in 5:00–13:00' }, run: async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(310000)
     await turnEnd($)
@@ -10566,7 +10620,7 @@ const SCENARIOS: Scenario[] = [
   } },
   { name: 'keepalive on with a learned run count of 0', heading: 'paused', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is paused: 0 refreshes this pause (learned: pauses rarely outlast TTL) · resumes on next prompt.' }, reasonBy: ['pauses rarely outlast TTL', 'resumes on next prompt'], run: async ($, on) => {
     const clock = await startedWorld($, on, { ...opusCached(), store: LONG_PAUSES })
-    await toggle($, 'on 60')
+    await toggle($, 'keepalive on 60')
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
@@ -10578,7 +10632,7 @@ const SCENARIOS: Scenario[] = [
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 1')
+    await toggle($, 'keepalive on 60 1')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
@@ -10611,11 +10665,11 @@ const SCENARIOS: Scenario[] = [
   { name: 'a cold mark from a compaction whose write is begun and the mark not yet set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, COMPACT, false) },
   { name: 'a cold mark from a compaction whose write failed before the mark was set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, COMPACT, true) },
   { name: 'a /clear cold mark whose write failed before the mark was set', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: clearWrite(isColdWrite, true) },
-  { name: 'keepalive turned off after a refresh, the session tally kept', heading: 'off', old: { warmth: 'warm · 4:58 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, figure: 'literal', run: sessionRun(async ($, clock) => { await toggle($, 'off'); await clock.advance(1000) }) },
+  { name: 'keepalive turned off after a refresh, the session tally kept', heading: 'off', old: { warmth: 'warm · 4:58 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, figure: 'literal', run: sessionRun(async ($, clock) => { await toggle($, 'keepalive off'); await clock.advance(1000) }) },
   { name: 'keepalive refreshing after a refresh, the session tally shown', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, figure: 'running', heading: 'on, refreshing', run: sessionRun(async () => {}) },
   { name: 'keepalive stopped with its cache expired after a refresh, the session tally shown', heading: 'paused', old: { warmth: 'expired · rebuild ~$0.09', status: 'Keepalive is paused: cache expired · resumes on next prompt.', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, run: sessionRun(async ($, clock) => { await mainStep($); await clock.advance(310000); await turnEnd($); await clock.advance(1000) }) },
-  { name: 'keepalive off before any session has started', heading: 'off', old: { status: `Keepalive is off. ${COLOUR}` }, run: noStateRun('off') },
-  { name: 'keepalive on before any session has started', heading: 'on, no count', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: noStateRun('on 60') },
+  { name: 'keepalive off before any session has started', heading: 'off', old: { status: `Keepalive is off. ${COLOUR}` }, run: noStateRun('keepalive off') },
+  { name: 'keepalive on before any session has started', heading: 'on, no count', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: noStateRun('keepalive on 60') },
 ]
 
 // The pane's rows as sections: each heading's row (the first row of a block), then the rows under it up to the blank row, joined with one space.
@@ -10711,7 +10765,7 @@ const pieDrawn = async ($: any) => {
 }
 // Keepalive on for one refresh, sent four minutes in: the stop for the count used stands once that refresh is in.
 const countUsed = async ($: any, clock: any) => {
-  await toggle($, 'on 60 1')
+  await toggle($, 'keepalive on 60 1')
   await mainStep($)
   await turnEnd($)
   await clock.advance(240500)
@@ -10729,17 +10783,17 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     expect(pie.words).toBe('reset')
     expect(pie.pie).toContain('"color":"success"')
     expect(pie.drawn).toContain('cache keepalive is paused')
-    expect(await toggle($, '')).toContain('Keepalive  paused')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused')
   })
 
   test('a cache-expired stop stands over a compaction: the pie is green beside reset, and the heading reads paused', async ($, on) => {
     const clock = await startedWorld($, on)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(310000)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  paused')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused')
     await COMPACT($)
     await clock.advance(1000)
     const pie = await pieDrawn($)
@@ -10752,11 +10806,11 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     const doc: any = opusCached()
     doc.fork = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_creation_input_tokens: 18000 } }
     const clock = await startedWorld($, on, doc)
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
-    expect(await toggle($, '')).toContain('Keepalive  stopped')
+    expect(await toggle($, 'status')).toContain('Keepalive  stopped')
     await SWITCH($)
     await clock.advance(1000)
     const pie = await pieDrawn($)
@@ -10785,7 +10839,7 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(100000)
@@ -10793,7 +10847,7 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     await SWITCH($)
     held.failing = false
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  on, no count')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count')
     const pie = await pieDrawn($)
     expect(pie.words).toBe('reset')
     expect(pie.pie).toContain('"color":"success"')
@@ -10805,7 +10859,7 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.settle()
-    await toggle($, 'on 60 2')
+    await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(100000)
@@ -10814,7 +10868,7 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     try {
       expect(held.holding).toBe(true)
       await clock.advance(1000)
-      expect(await toggle($, '')).toContain('Keepalive  paused')
+      expect(await toggle($, 'status')).toContain('Keepalive  paused')
       const pie = await pieDrawn($)
       expect(pie.words).toBe('reset')
       expect(pie.pie).toContain('"color":"success"')
@@ -10867,7 +10921,7 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     await clock.advance(310000)
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH } as any)
     await clock.advance(1000)
-    expect(await toggle($, '')).toContain('Keepalive  paused')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused')
     const pie = await pieDrawn($)
     expect(pie.words).toBe('no count')
     expect(pie.pie).toContain('"color":"success"')
@@ -10904,7 +10958,7 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     await SWITCH($)
     await clock.advance(1000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     const pie = await pieDrawn($)
     expect(pie.words).toBe('reset')
@@ -10921,7 +10975,7 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     await turnEnd($)
     await clock.advance(1000)
     expect((await pieDrawn($)).pie).toContain('"color":"success"')
-    await toggle($, 'off')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     const m = await mountHint($)
     expect(await m.find({ type: 'Button', key: 'pie' })).toBeUndefined()
@@ -10937,7 +10991,7 @@ const footerPie = async ($: any): Promise<{ glyph: string; props: Record<string,
   return pie === undefined ? undefined : { glyph: textOf(pie), props: propsOf(pie.children[0]) }
 }
 
-describe('the Cache line opens with the pie: the footer\'s glyph in the bare answer, and in the pane in the footer\'s colour, dim or plain', () => {
+describe('the Cache line opens with the pie: the footer\'s glyph in the status answer, and in the pane in the footer\'s colour, dim or plain', () => {
   // Each state names the glyph and the props the footer's pie is drawn in there as literals, so the pane and the footer are held to them, not only to each other.
   const STATES: { name: string; word: 'warm' | 'expired' | 'reset'; glyph: string; props: Record<string, string | boolean>; reach: ($: any, on: any) => Promise<unknown> }[] = [
     { name: 'a fresh warm cache, keepalive off: the full pie in the normal colour', word: 'warm', glyph: '●', props: {}, reach: ($, on) => startedWorld($, on) },
@@ -10976,7 +11030,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       props: { color: 'success' },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 15')
+        await toggle($, 'keepalive on 15')
         await clock.advance(1000)
       },
     },
@@ -10987,7 +11041,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       props: { color: 'success' },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 15')
+        await toggle($, 'keepalive on 15')
         await clock.advance(240000)
       },
     },
@@ -10998,7 +11052,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       props: { color: 'success' },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 60 1')
+        await toggle($, 'keepalive on 60 1')
         await mainStep($)
         await turnEnd($)
         await clock.advance(240500)
@@ -11012,7 +11066,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       props: { color: 'success' },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 300')
+        await toggle($, 'keepalive on 300')
         await clock.advance(1000)
       },
     },
@@ -11023,7 +11077,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       props: { color: 'success' },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 300')
+        await toggle($, 'keepalive on 300')
         await clock.advance(240000)
       },
     },
@@ -11035,7 +11089,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       props: { color: 'success' },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await mainStep($)
         await clock.advance(310000)
         await turnEnd($)
@@ -11060,7 +11114,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       props: { color: 'success' },
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await SWITCH($)
         await clock.advance(1000)
       },
@@ -11083,8 +11137,8 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       await s.reach($, on)
       const footer = await footerPie($)
       expect(footer).toEqual({ glyph: s.glyph, props: s.props })
-      // The bare answer: the line under the Cache heading opens with the glyph and a space, then the cache's state.
-      const answer = (await commandText($, '')).split('\n')
+      // The status answer: the line under the Cache heading opens with the glyph and a space, then the cache's state.
+      const answer = (await commandText($, 'status')).split('\n')
       expect(answer[0]).toBe('Cache')
       expect(answer[1]).toMatch(new RegExp(`^ {2}${s.glyph} ${s.word}\\b`))
       // The pane: the glyph in the footer's props, then the line's words, each its own Text and the words with no colour or dim.
@@ -11110,7 +11164,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
       footer: 'no count',
       reach: async ($, on) => {
         const clock = await startedWorld($, on, { text: '', exists: false })
-        await toggle($, 'on 15')
+        await toggle($, 'keepalive on 15')
         await clock.advance(1000)
       },
     },
@@ -11125,10 +11179,10 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the bare ans
     },
   ]
   for (const s of NONE) {
-    test(`with nothing to count (${s.name}) there is no Cache section and no glyph, in the bare answer or the pane`, async ($, on) => {
+    test(`with nothing to count (${s.name}) there is no Cache section and no glyph, in the status answer or the pane`, async ($, on) => {
       await s.reach($, on)
       expect((await pieDrawn($)).words).toBe(s.footer ?? '')
-      const answer = await commandText($, '')
+      const answer = await commandText($, 'status')
       expect(answer.split('\n')).not.toContain('Cache')
       expect(answer).not.toMatch(/[○◔◑◕●]/)
       const pane = await mountPane($)
@@ -11181,19 +11235,19 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
   const NOT_SERVED = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_creation_input_tokens: 18000 } }
 
   test('at a count of 6, two refreshes in with 4:00 of the TTL left, the pie is three quarters while the words read 4:00, and with keepalive off it is the TTL\'s full pie', async ($, on) => {
-    const { clock } = await armedRun($, on, 'on 15 6', [])
+    const { clock } = await armedRun($, on, 'keepalive on 15 6', [])
     // The refreshes at 4:45 and 9:30 moved the touch to 9:30. At 10:30, 4:00 of the TTL and four refreshes of 4:45 are 23:00 of 33:30.
     await clock.advance(630000)
     expect(await seen($)).toEqual(drawn('◕', '4:00'))
-    expect(await toggle($, '')).toContain('Cache ◕ warm · 4:00 left · 5m TTL')
-    await toggle($, 'off')
+    expect(await toggle($, 'status')).toContain('Cache ◕ warm · 4:00 left · 5m TTL')
+    await toggle($, 'keepalive off')
     await clock.advance(1000)
     expect(await seen($)).toEqual(drawn('●', '3:59', {}))
   })
 
   test('a refresh in flight is counted as still to come from its commit until its reply moves the touch, so sending it does not raise the pie: ◑ before the commit, while the fork is held and after the reply', async ($, on) => {
     const hold = holdWrite(isTally)
-    const { clock, doc } = await armedRun($, on, 'on 15 2', [], hold.before)
+    const { clock, doc } = await armedRun($, on, 'keepalive on 15 2', [], hold.before)
     // The first refresh at 4:45 moves the touch there, so the cache expires at 9:45 and the second refresh is due at 9:30. Its fork is held three seconds, and the work after its reply is held.
     await clock.advance(285000)
     hold.arm()
@@ -11214,7 +11268,7 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
 
   test('a refresh whose commit has not landed is not counted: the pie holds ◑ with the commit held, and after it lands', async ($, on) => {
     const hold = holdWrite((e) => e.key === 'keepalive' && e.value?.seq === 2)
-    const { clock } = await armedRun($, on, 'on 15 2', [], hold.before)
+    const { clock } = await armedRun($, on, 'keepalive on 15 2', [], hold.before)
     await clock.advance(285000)
     hold.arm()
     // The tick at 9:30 has looked at the state and waits on its commit. At 9:31 the state still holds both refreshes: 0:14 and one of 4:45 are 4:59 of 14:30.
@@ -11228,7 +11282,7 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
 
   test('a rate-limited refusal that is retried gives its refresh back, which the pie counts once, by the state alone: ◑ before the refusal, and after it with the work after it held', async ($, on) => {
     const hold = holdWrite(isTally)
-    const { clock, doc, state } = await armedRun($, on, 'on 15 2', [], hold.before)
+    const { clock, doc, state } = await armedRun($, on, 'keepalive on 15 2', [], hold.before)
     await clock.advance(285000)
     hold.arm()
     doc.forkSends.push({ reply: LIMITED(), delayMs: 1500 })
@@ -11245,7 +11299,7 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
 
   test('a user prompt alone, sent while a refresh is in flight, fills the pie at once, and the refresh its reply discards is not counted', async ($, on) => {
     const hold = holdWrite(isTally)
-    const { clock, doc } = await armedRun($, on, 'on 15 2', [], hold.before)
+    const { clock, doc } = await armedRun($, on, 'keepalive on 15 2', [], hold.before)
     await clock.advance(285000)
     doc.forkSends.push({ reply: ANSWERED, delayMs: 3000 })
     // The second refresh is sent at 9:30 and answered at 9:33. The prompt at 9:31 starts no request, so the touch stays at 4:45 and the count is filled again.
@@ -11265,10 +11319,10 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
 
   test('a toggle that gives the run a new count while a refresh is in flight does not leave that refresh counted, though the state holds its commit\'s seq and count', async ($, on) => {
     const hold = holdWrite(isTally)
-    const { clock } = await armedRun($, on, 'on 15 2', [{ reply: ANSWERED, delayMs: 3000 }], hold.before)
+    const { clock } = await armedRun($, on, 'keepalive on 15 2', [{ reply: ANSWERED, delayMs: 3000 }], hold.before)
     // The first refresh is sent at 4:45 and answered at 4:48. The toggle at 4:46 pins a count of 1: one refresh left again, as the commit left, and a new generation.
     await clock.advance(286000)
-    await toggle($, 'on 15 1')
+    await toggle($, 'keepalive on 15 1')
     hold.arm()
     await clock.advance(1000)
     // 4:47, the touch still at 0:00: 0:13 and one refresh of 4:45 are 4:58 of 9:45.
@@ -11281,7 +11335,7 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
   })
 
   test('a user prompt that starts a new pause fills the pie again: ◕ after two refreshes, ● after the prompt, and ● once its request has moved the touch', async ($, on) => {
-    const { clock } = await armedRun($, on, 'on 15 6', [])
+    const { clock } = await armedRun($, on, 'keepalive on 15 6', [])
     await clock.advance(630000)
     expect(await seen($)).toEqual(drawn('◕', '4:00'))
     await userPrompt($)
@@ -11294,13 +11348,13 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
   })
 
   test('at a count of 6 the pie keeps the span through the last TTL once the count is used, and is the TTL\'s own after a failure stop', { timeoutMs: 120000 }, async ($, on) => {
-    const { clock, doc, state } = await armedRun($, on, 'on 15 6', [])
+    const { clock, doc, state } = await armedRun($, on, 'keepalive on 15 6', [])
     // The sixth refresh went at 28:30 and the stop of the count was recorded at 28:31: at 28:32 4:58 of the TTL are 4:58 of 33:30, one quarter.
     await clock.advance(1712000)
     expect(state('keepalive')).toMatchObject({ remaining: 0, stop: 'count used' })
     expect(await seen($)).toEqual(drawn('◔', '4:58'))
     // A run that starts over at 28:32 sends its next refresh at 33:15, which is not served from the cache: it stops, its stop standing.
-    await toggle($, 'on 15 6')
+    await toggle($, 'keepalive on 15 6')
     doc.fork = NOT_SERVED
     await clock.advance(284000)
     expect(state('keepalive')).toMatchObject({ stop: 'reply not served from cache' })
@@ -11312,7 +11366,7 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
   })
 
   test('a stop of the count that stands over a request that is not a user prompt shows the span on the fresh cache', { timeoutMs: 120000 }, async ($, on) => {
-    const { clock, state } = await armedRun($, on, 'on 15 6', [])
+    const { clock, state } = await armedRun($, on, 'keepalive on 15 6', [])
     // The cache expired at 33:30 with the stop standing, and the pie is empty.
     await clock.advance(2050000)
     expect(state('keepalive')).toMatchObject({ stop: 'count used' })
@@ -11325,7 +11379,7 @@ describe('keepalive on: the pie\'s quarters count the span the planned refreshes
   })
 })
 
-describe('the pie line draws its label dim, amber in the warning colour and red in the error colour, in each state that shows it, and the bare answer states it as plain text', () => {
+describe('the pie line draws its label dim, amber in the warning colour and red in the error colour, in each state that shows it, and the status answer states it as plain text', () => {
   // The states that show the line, each with how a session reaches it. The line shows with keepalive off, whatever the pie's colour: a calm pie, an amber
   // one, a red one and a dim one stand beside the same two colour words.
   const STATES: { name: string; reach: ($: any, on: any) => Promise<unknown> }[] = [
@@ -11356,21 +11410,21 @@ describe('the pie line draws its label dim, amber in the warning colour and red 
       const toned = line.children[0].children.filter((piece: any) => Object.keys(propsOf(piece)).length > 0)
       expect(toned.map((piece: any) => [textOf(piece), propsOf(piece)])).toEqual([['pie:', { dimColor: true }], ['amber', { color: 'warning' }], ['red', { color: 'error' }]])
       expect(textOf(line.children[0].children[0])).toBe('pie:')
-      // The bare answer states the line once, as plain text in its one row.
-      const answer = (await commandText($, '')).split('\n')
+      // The status answer states the line once, as plain text in its one row.
+      const answer = (await commandText($, 'status')).split('\n')
       expect(answer.filter((row) => row.includes(PIE_LINE))).toEqual([`  ${PIE_LINE}`])
     })
   }
 })
 
-describe('the pie line is absent while keepalive is on, in every state, beside a green pie: the pane and the bare answer draw none', () => {
+describe('the pie line is absent while keepalive is on, in every state, beside a green pie: the pane and the status answer draw none', () => {
   // Each state has keepalive on, and how a session reaches it: paused by design, stopped by its count, by a lapsed cache and by a reset, and with nothing to count.
   const STATES: { name: string; reach: ($: any, on: any) => Promise<unknown> }[] = [
     {
       name: 'keepalive on with a lead at the TTL, so paused',
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 300')
+        await toggle($, 'keepalive on 300')
         await clock.advance(1000)
       },
     },
@@ -11379,7 +11433,7 @@ describe('the pie line is absent while keepalive is on, in every state, beside a
       name: 'keepalive on, an expired cache',
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await mainStep($)
         await clock.advance(310000)
         await turnEnd($)
@@ -11390,7 +11444,7 @@ describe('the pie line is absent while keepalive is on, in every state, beside a
       name: 'keepalive on, a reset cache',
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await SWITCH($)
         await clock.advance(1000)
       },
@@ -11399,7 +11453,7 @@ describe('the pie line is absent while keepalive is on, in every state, beside a
       name: 'keepalive on with nothing to count',
       reach: async ($, on) => {
         const clock = await startedWorld($, on, { text: '', exists: false })
-        await toggle($, 'on 15')
+        await toggle($, 'keepalive on 15')
         await clock.advance(1000)
       },
     },
@@ -11412,7 +11466,7 @@ describe('the pie line is absent while keepalive is on, in every state, beside a
       const tree = (await pane.drawn()) as any
       await pane.unmount()
       expect(pieLineRow(tree)).toBeUndefined()
-      expect(await commandText($, '')).not.toContain(PIE_LINE)
+      expect(await commandText($, 'status')).not.toContain(PIE_LINE)
     })
   }
 })
@@ -11463,7 +11517,7 @@ describe('the details pane draws each row label dim in the states that show it, 
       labels: ['setup:', 'saves', 'next best:'],
       reach: async ($, on) => {
         const clock = await startedWorld($, on, { ...opusCached(), store: pausesOf(6 * MIN, 6000) })
-        await toggle($, 'on 15 1')
+        await toggle($, 'keepalive on 15 1')
         await clock.advance(1000)
       },
     },
@@ -11473,7 +11527,7 @@ describe('the details pane draws each row label dim in the states that show it, 
       options: { keepalive_lead_s: 60 },
       reach: async ($, on) => {
         const clock = await startedWorld($, on, { ...opusCached(), store: LONG })
-        await toggle($, 'on 60')
+        await toggle($, 'keepalive on 60')
         await mainStep($)
         await turnEnd($)
         await clock.advance(1000)
@@ -11503,7 +11557,7 @@ describe('the details pane draws each row label dim in the states that show it, 
       unlabelled: ['refresh due · waits for turn end'],
       reach: async ($, on) => {
         const clock = await startedWorld($, on)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await mainStep($)
         await clock.advance(241000)
       },
@@ -11515,7 +11569,7 @@ describe('the details pane draws each row label dim in the states that show it, 
         const doc: any = opusCached()
         doc.fork = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_creation_input_tokens: 18000 } }
         const clock = await startedWorld($, on, doc)
-        await toggle($, 'on 60 2')
+        await toggle($, 'keepalive on 60 2')
         await mainStep($)
         await turnEnd($)
         await clock.advance(241000)

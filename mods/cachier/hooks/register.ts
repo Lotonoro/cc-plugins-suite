@@ -21,7 +21,6 @@ import {
   isUserPrompt,
   lapsedReason,
   off,
-  parseRequest,
   pingLine,
   plannedOf,
   pressOf,
@@ -55,6 +54,7 @@ import {
   type Pair,
   type Retry,
 } from './keepalive'
+import { ARGUMENT_HINT, COMMAND, DESCRIPTION, KEEPALIVE_COMMAND, LIST, parseRequest } from './command'
 import { singleFlight } from './guard'
 import { footerLine, paneOf } from './hint'
 import { followDraw, isPaneOpen, lastRows, paneAlarm, PANE, pressSize, readPane, recordRows, recordSize, syncPane, togglePane } from './pane'
@@ -100,7 +100,6 @@ const SHAPE = { plugin: 'cachier', key: 'shape' } as const
 // Attempts at one keepalive state write before it is given up, when other hooks keep beating it to the version.
 const WRITE_ATTEMPTS = 5
 const PING_PROMPT = 'ok'
-const COMMAND = 'keepalive'
 
 // Stamps, for the transcript they were read from. A row's raw time is kept; its label is worked out at draw time, so
 // a stamp is right after midnight. Null: the row has no time.
@@ -111,7 +110,7 @@ let defaultRun: Defaults | undefined
 const runOf = <D>(k: KeepaliveState, defaults: D) => k.config ?? k.lastUsed ?? defaults
 // The unit costs are shown in, from the plugin's `cost_unit` option.
 let costUnit: Unit = 'dollars'
-// The mode a session starts in, from the plugin's option; `/keepalive default` sets the option.
+// The mode a session starts in, from the plugin's option; `/cachier keepalive default` sets the option.
 let defaultMode: Mode = 'off'
 // Every session's pauses, oldest first: the store's as the last load read them, and each pause a prompt ended since.
 let history: PauseRecord[] = []
@@ -613,7 +612,7 @@ const editTally = async ($: Dollar, change: (t: TallyState) => TallyState): Prom
   throw new Error('cachier: the ping tallies changed on every write attempt; the change was not applied')
 }
 
-// A tally that cannot be written is logged with its stack. The tallies count for the details pane and the bare command; no ping waits on
+// A tally that cannot be written is logged with its stack. The tallies count for the details pane and the status answer; no ping waits on
 // them.
 const tallyWrite = async ($: Dollar, change: (t: TallyState) => TallyState) => {
   try {
@@ -895,7 +894,7 @@ const pieSpanOf = (k: KeepaliveState, counted: CacheView, shown: CacheView, live
   return { spanMs: runSpanMs(leadMs, shown.ttlMs, count), beyondMs: runSpanMs(leadMs, shown.ttlMs, left + (flying ? 1 : 0)) - shown.ttlMs }
 }
 
-// Turns keepalive off, as `/keepalive off` does.
+// Turns keepalive off, as `/cachier keepalive off` does.
 const turnOff = async ($: Dollar): Promise<string> => {
   await editKeepalive($, off)
   return 'keepalive off'
@@ -972,7 +971,7 @@ export const pressCountdown = async ($: Dollar, defaults: Defaults) => {
   }
 }
 
-// The settings the bare command names: each one's value, where the value came from when that is knowable, and what changes it. A
+// The settings the status answer names: each one's value, where the value came from when that is knowable, and what changes it. A
 // setting that changes only new sessions says so. `kept` is the count a run keeps where the reasons give another (keptOf), named as the one
 // the pause started with.
 const settingsOf = (raw: CacheView, run: { leadMs: number; count: number | null } | undefined, kept: number | null, tally: TallyState, view: CacheView, money: Money, nowMs: number): Setting[] => {
@@ -993,25 +992,25 @@ const settingsOf = (raw: CacheView, run: { leadMs: number; count: number | null 
       name: 'lead',
       value: run === undefined ? 'not set' : secsTerse(run.leadMs),
       source: tally.raisedMs === null ? null : `raised: ${SLOW_REFRESH}`,
-      change: spanOf('/keepalive on <lead_s>'),
+      change: spanOf(`${KEEPALIVE_COMMAND} on <lead_s>`),
     },
     {
       name: 'refreshes/pause',
       value: pinned !== null ? `${pinned}, pinned` : kept !== null ? `${kept}` : learned ? 'learned' : 'break-even',
       // The cap bounds the break-even and learned counts, never a pinned one (runCountOf) or a kept one.
       source: pinned !== null ? null : kept !== null ? KEPT_COUNT : defaultRun?.cap == null ? null : 'keepalive_count cap',
-      change: `${spanOf('/keepalive on <lead_s> <count>')} or keepalive_count`,
+      change: `${spanOf(`${KEEPALIVE_COMMAND} on <lead_s> <count>`)} or keepalive_count`,
     },
-    { name: 'start mode', value: defaultMode, source: 'keepalive_default', change: `${spanOf('/keepalive default on|off')} (new sessions)` },
+    { name: 'start mode', value: defaultMode, source: 'keepalive_default', change: `${spanOf(`${KEEPALIVE_COMMAND} default on|off`)} (new sessions)` },
     { name: 'unit', value: money.unit, source: 'cost_unit', change: unitSwitchOf(money.unit === 'dollars' ? 'tokens' : 'dollars') },
     { name: 'night stop', value: overnightOption, source: 'overnight', change: 'overnight' },
   ]
 }
 
-// The figures and sentences the bare command's sections state. The clock is read first, then each state key once, in sequence:
+// The figures and sentences the status answer's sections state. The clock is read first, then each state key once, in sequence:
 // not an atomic snapshot, so a write that lands between two reads can leave figures from two moments. The touch is read before keepalive's
 // state, which the pie's count of a refresh in flight needs (`inFlightFor`). A surface that states the
-// sections calls it: the bare command, which lays them out wrapped at 48 columns, and the details pane's draw, which lays them out for the engine to wrap.
+// sections calls it: the status answer, which lays them out wrapped at 48 columns, and the details pane's draw, which lays them out for the engine to wrap.
 const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
   const nowMs = await $.clock.now()
   const live = (await $.state.get(TOUCH)).value ?? null
@@ -1075,24 +1074,24 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
   }
 }
 
-const keepaliveCommand = async ($: Dollar, args: string, origin: { kind: string }): Promise<string> => {
+const cachierCommand = async ($: Dollar, args: string, origin: { kind: string }): Promise<string> => {
   const request = parseRequest(args)
   switch (request.kind) {
     case 'status':
       return answerOf(await snapshotNow($))
-    case 'usage':
-      return 'usage: /keepalive on <lead seconds> [refreshes], /keepalive off, or /keepalive default on|off. Without refreshes, each run sends the count learned from your pauses, else the break-even count. The default is the mode new sessions start in.'
+    case 'list':
+      return LIST
     case 'off':
       return turnOff($)
     case 'on': {
       // Only the user's own toggle turns keepalive on: a command from a plugin, a schedule or a peer is refused.
-      if (!isUserPrompt(origin)) return "keepalive stays off: only the user's own /keepalive turns it on."
+      if (!isUserPrompt(origin)) return `keepalive stays off: only the user's own ${KEEPALIVE_COMMAND} turns it on.`
       const { view, money, runCount, stop, warm } = await turnOn($, request.leadMs, request.count)
       return enableText(view, request.leadMs, runCount, stop, money, { warm, rebuild: view.kind === 'known' ? rebuildSpendOf(view, money) : null })
     }
     case 'default':
       // As with on, only the user's own command makes keepalive start on in later sessions.
-      if (request.mode === 'on' && !isUserPrompt(origin)) return "keepalive default stays: only the user's own /keepalive sets it on."
+      if (request.mode === 'on' && !isUserPrompt(origin)) return `keepalive default stays: only the user's own ${KEEPALIVE_COMMAND} sets it on.`
       return setDefault($, request.mode)
   }
 }
@@ -1115,7 +1114,7 @@ export const alarmOf = async ($: Dollar, view: CacheView): Promise<string | null
   return alarms.length === 0 ? null : alarms.join(' · ')
 }
 
-// The bare command's notes on the unit. In tokens, what a cache write costs in reads on this model, which no token count says by
+// The status answer's notes on the unit. In tokens, what a cache write costs in reads on this model, which no token count says by
 // itself. In dollars, why a figure is shown in tokens instead, once per reason. `rebuild` is the rebuild figure's spend, null where none is drawn.
 const unitNotes = (money: Money, view: CacheView, rebuild: Spend | null, tally: TallyState, stats: StatsState): Line[] => {
   if (money.unit === 'tokens') {
@@ -1339,7 +1338,7 @@ const learnedNow = (view: CacheView, money: Money, leadMs: number, nowMs: number
 const keptOf = (k: KeepaliveState, view: CacheView, money: Money, nowMs: number): number | null =>
   k.config === null ? null : keptCount(k, countNow(null, view, money, k.config.leadMs, nowMs))
 
-// The bare command's line on how many refreshes a pause sends: the learned count while one is in force and nothing is pinned, else why the
+// The status answer's line on how many refreshes a pause sends: the learned count while one is in force and nothing is pinned, else why the
 // count is what it is. The run is the one a click would start, or the running one, with its own lead and pin. A running run's line reports
 // the count it sends (`runCount`), not one worked out now: from a pause's first refresh that count is kept (recount). `kept` is keptOf's,
 // worked out once by the caller, so this line and the Settings line name the same count.
@@ -1391,7 +1390,7 @@ const ttlLineNow = (k: KeepaliveState, view: CacheView, money: Money, bestShown:
   return ttlLineMemo.value
 }
 
-// The best-setup block, as the details pane and bare /keepalive show it: no rows with no result. Pricing the history is the costly
+// The best-setup block, as the details pane and the status answer show it: no rows with no result. Pricing the history is the costly
 // part, so the block is memoised on the pauses and the inputs it prices, and every surface asks the same memo.
 const sentenceNow = (k: KeepaliveState, view: CacheView, money: Money): Line[] => {
   const inputs = adviceInputs(k, view, money)
@@ -1412,7 +1411,7 @@ const defaultsNow = (defaults: Defaults, view: CacheView, money: Money, nowMs: n
   count: learnedNow(view, money, defaults.leadMs, nowMs)?.count ?? null,
 })
 
-// Folds the pause a prompt ended into the session's net, which bare `/keepalive` shows (sessionBalanceLine). A failed write is only logged.
+// Folds the pause a prompt ended into the session's net, which the status answer shows (sessionBalanceLine). A failed write is only logged.
 const judgedWrite = async ($: Dollar, change: (j: Judged) => Judged) => {
   try {
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
@@ -1766,8 +1765,8 @@ export const register: Register = (on, options) => {
     inBackground($, loadHistoryOnce($))
     await $.command.register({
       name: COMMAND,
-      description: 'Refresh the prompt cache before it lapses: /keepalive on <lead seconds> [refreshes], off, or default on|off.',
-      argumentHint: '<lead seconds> [refreshes] | off | default on|off',
+      description: DESCRIPTION,
+      argumentHint: ARGUMENT_HINT,
       immediate: true,
     })
     // The engine's record of the pane, read once: a reload keeps the pane open, and the next click must close it. A failed read is
@@ -1792,10 +1791,10 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: COMMAND }, async ($, e) => {
     try {
-      return { text: await keepaliveCommand($, e.args, e.origin) }
+      return { text: await cachierCommand($, e.args, e.origin) }
     } catch (err) {
       report($, err)
-      return { text: 'keepalive: the toggle failed; the error is in the debug log' }
+      return { text: 'cachier: the command failed; the error is in the debug log' }
     }
   })
 
@@ -1873,7 +1872,7 @@ export const register: Register = (on, options) => {
     return t.Box({ flexDirection: 'row', children: [tree, ...separator, line] })
   })
 
-  // The details pane: the sections the bare command answers with, gathered and laid out by this draw alone, and the size it records for the press
+  // The details pane: the sections the status answer states, gathered and laid out by this draw alone, and the size it records for the press
   // and the tick. The hint state is read only to be redrawn with the tick's write each second, as the footer is: the countdown advances.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     await restoring?.catch(() => null)

@@ -3,7 +3,7 @@ import type { PauseRecord } from './history'
 import type { Run } from './countdown'
 import { adviceLine as adviceLineRaw, adviceOf as adviceOfRaw, bestSetupOf, newSessionClause, pricedOf, ratesOfView, ttlLine as ttlLineRaw, ttlLineOf as ttlLineOfRaw, type Inputs } from './advice'
 import { pieces } from './fixture'
-import { parseRequest } from './keepalive'
+import { parseRequest } from './command'
 import { PRICES } from './prices'
 import { plainOf, SPAN_SPACE, wrapLine, type Line } from './sections'
 import { sessionBalanceLine } from './verdict'
@@ -23,10 +23,10 @@ const printed = (rows: string[]): string[] => rows.map(plain)
 const stepOf = (rows: string[]): string => printed(rows).find((row) => row.startsWith('do: '))?.slice('do: '.length) ?? ''
 // A dollar figure in a text: a `$` before a digit, or the `<$` of a saving under a tenth of a cent. The pointer's own `$ only` is neither.
 const DOLLAR_FIGURE = /\$\d|<\$/
-// The /keepalive commands of a step, each up to the first ` or ` or ` before ` that follows it.
+// The /cachier keepalive commands of a step, each up to the first ` or ` or ` before ` that follows it.
 const commandsOf = (step: string): string[] => {
   const commands: string[] = []
-  for (let from = step.indexOf('/keepalive'); from !== -1; from = step.indexOf('/keepalive', from + 1)) {
+  for (let from = step.indexOf('/cachier keepalive'); from !== -1; from = step.indexOf('/cachier keepalive', from + 1)) {
     const ends = [step.indexOf(' or ', from), step.indexOf(' before ', from)].filter((i) => i !== -1)
     commands.push(step.slice(from, Math.min(...ends)))
   }
@@ -202,14 +202,14 @@ describe('adviceLine and adviceOf: the best-setup block of label rows, in the un
     expect(printed(adviceOf(inputs({ history, fresh: { on: true, leadMs: 15 * S, pinned: null } }), 'dollars'))).toEqual([
       'setup: 5m/on',
       'best: 1h/off · would have saved $1.20 (10 recent pauses)',
-      'do: set "promptCacheTtl": "1h" in settings.json (new sessions start on: keepalive_default); then /keepalive default off before the new session, or in it /keepalive off or click pie off',
+      'do: set "promptCacheTtl": "1h" in settings.json (new sessions start on: keepalive_default); then /cachier keepalive default off before the new session, or in it /cachier keepalive off or click pie off',
     ])
     // On 5 m with keepalive on and new sessions starting off, a change to 1 h with keepalive on needs the click though keepalive is on now.
     const to1hOn = { kind: 'change' as const, from: { ttl: '5m' as const, keepalive: true }, to: { ttl: '1h' as const, keepalive: true }, savedUsd: 0.5, of: 10, source: 'recent' as const, run: { leadMs: 15 * S, pinned: null } }
     expect(printed(adviceLine({ ...to1hOn, startsOn: false }, 'dollars', 15 * S))).toEqual([
       'setup: 5m/on',
       'best: 1h/on · would have saved $0.50 (10 recent pauses)',
-      'do: set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default); then /keepalive default on before the new session, or in it /keepalive on 15 or click pie on',
+      'do: set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default); then /cachier keepalive default on before the new session, or in it /cachier keepalive on 15 or click pie on',
     ])
     expect(adviceLine({ ...to1hOn, startsOn: true }, 'dollars', 15 * S)).toEqual([
       'setup: 5m/on',
@@ -233,12 +233,12 @@ describe('adviceLine and adviceOf: the best-setup block of label rows, in the un
 
   test('a change of keepalive alone gives the command beside the click', () => {
     const result = adviceLine({ kind: 'change', from: { ttl: '5m', keepalive: false }, to: { ttl: '5m', keepalive: true }, savedUsd: 0.5, of: 3, source: 'recent', startsOn: false, run: { leadMs: 15 * S, pinned: null } }, 'dollars', 15 * S)
-    expect(printed(result)).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $0.50 (3 recent pauses)', 'do: /keepalive on 15 or click pie on'])
+    expect(printed(result)).toEqual(['setup: 5m/off', 'best: 5m/on · would have saved $0.50 (3 recent pauses)', 'do: /cachier keepalive on 15 or click pie on'])
   })
 
   test('a same-TTL change from keepalive on to off ends with the off command and the click', () => {
     const result = adviceLine({ kind: 'change', from: { ttl: '5m', keepalive: true }, to: { ttl: '5m', keepalive: false }, savedUsd: 0.5, of: 3, source: 'recent', startsOn: true, run: { leadMs: 20 * S, pinned: 3 } }, 'dollars', 20 * S)
-    expect(printed(result).at(-1)).toBe('do: /keepalive off or click pie off')
+    expect(printed(result).at(-1)).toBe('do: /cachier keepalive off or click pie off')
   })
 
   test('the on-best block with keepalive on says what keepalive saves against having it off', () => {
@@ -637,19 +637,19 @@ describe('ttlLineOf: the TTL block names the setup you are on, the setup it is p
   })
 })
 
-describe('a change step gives the /keepalive command beside each click, at the run the target was priced at', () => {
+describe('a change step gives the /cachier keepalive command beside each click, at the run the target was priced at', () => {
   const SLOW = pauses(10, 10 * MIN, 1000000)
   const LONG = pauses(10, 90 * MIN)
   const asked = (rows: string[]) => {
     const command = commandsOf(stepOf(rows)).at(-1) ?? ''
-    return parseRequest(command.slice('/keepalive'.length))
+    return parseRequest(command.slice('/cachier'.length))
   }
 
   test('at the same TTL, keepalive on names this session\'s lead, and its pinned count when there is one', () => {
     const base = { leadMs: 20 * S, current: { ttl: '5m' as const, keepalive: false }, history: SLOW }
     expect(bestSetupOf(inputs(base))).toMatchObject({ kind: 'change', to: { ttl: '5m', keepalive: true }, run: { leadMs: 20 * S, pinned: null } })
-    expect(stepOf(adviceOf(inputs(base), 'dollars'))).toBe('/keepalive on 20 or click pie on')
-    expect(stepOf(adviceOf(inputs({ ...base, pinned: 3 }), 'dollars'))).toBe('/keepalive on 20 3 or click pie on')
+    expect(stepOf(adviceOf(inputs(base), 'dollars'))).toBe('/cachier keepalive on 20 or click pie on')
+    expect(stepOf(adviceOf(inputs({ ...base, pinned: 3 }), 'dollars'))).toBe('/cachier keepalive on 20 3 or click pie on')
     expect(asked(adviceOf(inputs({ ...base, pinned: 3 }), 'dollars'))).toEqual({ kind: 'on', leadMs: 20 * S, count: 3 })
   })
 
@@ -657,21 +657,21 @@ describe('a change step gives the /keepalive command beside each click, at the r
     const base = { leadMs: 20 * S, pinned: 3, current: { ttl: '5m' as const, keepalive: true }, history: LONG, fresh: { on: false, leadMs: 15 * S, pinned: null } }
     expect(bestSetupOf(inputs(base))).toMatchObject({ kind: 'change', to: { ttl: '1h', keepalive: true }, startsOn: false, run: { leadMs: 15 * S, pinned: null } })
     const rows = adviceOf(inputs(base), 'dollars')
-    expect(stepOf(rows)).toBe('set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default); then /keepalive default on before the new session, or in it /keepalive on 15 or click pie on')
-    expect(commandsOf(stepOf(rows)).map((c) => parseRequest(c.slice('/keepalive'.length)))).toEqual([{ kind: 'default', mode: 'on' }, { kind: 'on', leadMs: 15 * S, count: null }])
+    expect(stepOf(rows)).toBe('set "promptCacheTtl": "1h" in settings.json (new sessions start off: keepalive_default); then /cachier keepalive default on before the new session, or in it /cachier keepalive on 15 or click pie on')
+    expect(commandsOf(stepOf(rows)).map((c) => parseRequest(c.slice('/cachier'.length)))).toEqual([{ kind: 'default', mode: 'on' }, { kind: 'on', leadMs: 15 * S, count: null }])
     expect(asked(rows)).toEqual({ kind: 'on', leadMs: 15 * S, count: null })
   })
 
   test('a mismatch change of TTL to keepalive off gives the off command', () => {
     const rows = adviceOf(inputs({ history: pauses(10, 30 * MIN), fresh: { on: true, leadMs: 15 * S, pinned: null } }), 'dollars')
-    expect(stepOf(rows)).toBe('set "promptCacheTtl": "1h" in settings.json (new sessions start on: keepalive_default); then /keepalive default off before the new session, or in it /keepalive off or click pie off')
+    expect(stepOf(rows)).toBe('set "promptCacheTtl": "1h" in settings.json (new sessions start on: keepalive_default); then /cachier keepalive default off before the new session, or in it /cachier keepalive off or click pie off')
     expect(asked(rows)).toEqual({ kind: 'off' })
     expect(stepOf(adviceOf(inputs({ history: pauses(10, 30 * MIN) }), 'dollars'))).toMatch(/ \(new sessions start off: keepalive_default\)$/)
   })
 
   test('the command is followed by " or ", never by punctuation, and the span is joined by the span space', () => {
     const rows = adviceOf(inputs({ leadMs: 20 * S, pinned: 3, current: { ttl: '5m', keepalive: false }, history: SLOW }), 'dollars')
-    expect(rows.at(-1)).toBe(`do: ${['/keepalive', 'on', '20', '3'].join(SPAN_SPACE)} or click pie on`)
+    expect(rows.at(-1)).toBe(`do: ${['/cachier', 'keepalive', 'on', '20', '3'].join(SPAN_SPACE)} or click pie on`)
   })
 
   test('in tokens the block states no dollar figure, carries the dollar pointer once, and its step is as in dollars', () => {
@@ -680,14 +680,14 @@ describe('a change step gives the /keepalive command beside each click, at the r
     const joined = printed(tokens).join(' ')
     expect(joined).not.toMatch(DOLLAR_FIGURE)
     expect(joined.match(/\$ only, set cost_unit to dollars in \/config/g)).toHaveLength(1)
-    expect(stepOf(tokens)).toBe('/keepalive on 20 or click pie on')
+    expect(stepOf(tokens)).toBe('/cachier keepalive on 20 or click pie on')
     expect(stepOf(tokens)).toBe(stepOf(adviceOf(base, 'dollars')))
   })
 
   test('a pin on the new session\'s run is named in the command', () => {
     const rows = adviceOf(inputs({ current: { ttl: '5m', keepalive: false }, history: LONG, fresh: { on: false, leadMs: 15 * S, pinned: 2 } }), 'dollars')
     expect(bestSetupOf(inputs({ current: { ttl: '5m', keepalive: false }, history: LONG, fresh: { on: false, leadMs: 15 * S, pinned: 2 } }))).toMatchObject({ kind: 'change', to: { ttl: '1h', keepalive: true } })
-    expect(stepOf(rows).endsWith('/keepalive on 15 2 or click pie on')).toBe(true)
+    expect(stepOf(rows).endsWith('/cachier keepalive on 15 2 or click pie on')).toBe(true)
   })
 })
 
@@ -700,7 +700,7 @@ describe('a change of TTL where new sessions start keepalive on and the target h
   const MISMATCH = [
     'setup: 5m/on',
     'best: 1h/off · would have saved $1.20 (10 recent pauses)',
-    'do: set "promptCacheTtl": "1h" in settings.json (new sessions start on: keepalive_default); then /keepalive default off before the new session, or in it /keepalive off or click pie off',
+    'do: set "promptCacheTtl": "1h" in settings.json (new sessions start on: keepalive_default); then /cachier keepalive default off before the new session, or in it /cachier keepalive off or click pie off',
   ]
   const startsOn = { on: true, leadMs: 15 * S, pinned: null }
   const paused = (leadMs: number) =>
@@ -741,7 +741,7 @@ describe('a change of TTL where new sessions start keepalive on and the target h
       expect(commandsOf(step).length).toBeGreaterThan(0)
       for (const command of commandsOf(step)) {
         expect(step.includes(`${command} or `) || step.includes(`${command} before `)).toBe(true)
-        expect(parseRequest(command.slice('/keepalive'.length)).kind).not.toBe('usage')
+        expect(parseRequest(command.slice('/cachier'.length)).kind).not.toBe('list')
       }
     }
   })
@@ -807,6 +807,6 @@ describe('the labels of the Advice rows: each is the first, dim piece of its row
 
   test('the do: row of a command is its label, then the step as one untoned piece', () => {
     const row = adviceLineRaw({ kind: 'change', from: { ttl: '5m', keepalive: false }, to: { ttl: '5m', keepalive: true }, savedUsd: 0.5, of: 3, source: 'recent', startsOn: false, run: { leadMs: 15 * S, pinned: null } }, 'dollars', 15 * S).at(-1)
-    expect(printedPieces(row)).toEqual(pieces('do:', ' /keepalive on 15 or click pie on'))
+    expect(printedPieces(row)).toEqual(pieces('do:', ' /cachier keepalive on 15 or click pie on'))
   })
 })

@@ -5,9 +5,9 @@ import { answerOf, layoutOf, paneLayoutOf, plainOf, sectionsOf, spanOf, SPAN_SPA
 // The builder takes the figures and sentences as plain values: no engine, no `$`. A command in a setting's change is one span, as the command gives it.
 const SETTINGS: Setting[] = [
   { name: 'TTL', value: '5m', source: 'last response', change: 'set "promptCacheTtl": "1h" in settings.json for 1h (new sessions)' },
-  { name: 'lead', value: '15s', source: null, change: spanOf('/keepalive on <lead_s>') },
-  { name: 'refreshes/pause', value: 'break-even', source: 'keepalive_count cap', change: `${spanOf('/keepalive on <lead_s> <count>')} or keepalive_count` },
-  { name: 'start mode', value: 'off', source: 'keepalive_default', change: `${spanOf('/keepalive default on|off')} (new sessions)` },
+  { name: 'lead', value: '15s', source: null, change: spanOf('/cachier keepalive on <lead_s>') },
+  { name: 'refreshes/pause', value: 'break-even', source: 'keepalive_count cap', change: `${spanOf('/cachier keepalive on <lead_s> <count>')} or keepalive_count` },
+  { name: 'start mode', value: 'off', source: 'keepalive_default', change: `${spanOf('/cachier keepalive default on|off')} (new sessions)` },
   { name: 'unit', value: 'dollars', source: 'cost_unit', change: spanOf('set cost_unit to tokens in /config') },
 ]
 const FULL: Snapshot = {
@@ -39,8 +39,8 @@ describe('sectionsOf: the five sections in order, each with its lines', () => {
     const lines = sectionsOf({ ...EMPTY, settings: SETTINGS }).find((s) => s.title === 'Settings')!.lines
     expect(lines).toHaveLength(5)
     expect(plainOf(lines[0]!)).toBe('TTL: 5m (last response) · set "promptCacheTtl": "1h" in settings.json for 1h (new sessions)')
-    expect(plainOf(lines[1]!)).toBe(`lead: 15s · ${['/keepalive', 'on', '<lead_s>'].join(SPAN_SPACE)}`)
-    expect(plainOf(lines[2]!)).toBe(`refreshes/pause: break-even (keepalive_count cap) · ${['/keepalive', 'on', '<lead_s>', '<count>'].join(SPAN_SPACE)} or keepalive_count`)
+    expect(plainOf(lines[1]!)).toBe(`lead: 15s · ${['/cachier', 'keepalive', 'on', '<lead_s>'].join(SPAN_SPACE)}`)
+    expect(plainOf(lines[2]!)).toBe(`refreshes/pause: break-even (keepalive_count cap) · ${['/cachier', 'keepalive', 'on', '<lead_s>', '<count>'].join(SPAN_SPACE)} or keepalive_count`)
     expect(lines.some((line) => plainOf(line).endsWith('.'))).toBe(false)
   })
 
@@ -57,7 +57,7 @@ describe('sectionsOf: the five sections in order, each with its lines', () => {
     })
   })
 
-  test('a setting\'s pieces joined are the line the answer wraps, so the bare answer is as it was', () => {
+  test('a setting\'s pieces joined are the line the answer wraps, so the status answer is as it was', () => {
     const lines = sectionsOf({ ...EMPTY, settings: SETTINGS }).find((s) => s.title === 'Settings')!.lines
     lines.forEach((line, i) => {
       const setting = SETTINGS[i]!
@@ -72,12 +72,14 @@ describe('sectionsOf: the five sections in order, each with its lines', () => {
       '  TTL: 5m (last response) · set',
       '    "promptCacheTtl": "1h" in settings.json for',
       '    1h (new sessions)',
-      '  lead: 15s · /keepalive on <lead_s>',
+      '  lead: 15s · /cachier keepalive on <lead_s>',
       '  refreshes/pause: break-even (keepalive_count',
-      '    cap) · /keepalive on <lead_s> <count> or',
+      '    cap) ·',
+      '    /cachier keepalive on <lead_s> <count> or',
       '    keepalive_count',
       '  start mode: off (keepalive_default) ·',
-      '    /keepalive default on|off (new sessions)',
+      '    /cachier keepalive default on|off (new',
+      '    sessions)',
       '  unit: dollars (cost_unit) ·',
       '    set cost_unit to tokens in /config',
     ])
@@ -86,21 +88,22 @@ describe('sectionsOf: the five sections in order, each with its lines', () => {
 
 describe('spanOf: the words of a command or a setup token joined into one unbreakable span', () => {
   test('each space becomes the span space, and a text with none is unchanged', () => {
-    expect(spanOf('/keepalive on <lead_s> <count>')).toBe(['/keepalive', 'on', '<lead_s>', '<count>'].join(SPAN_SPACE))
+    expect(spanOf('/cachier keepalive on <lead_s> <count>')).toBe(['/cachier', 'keepalive', 'on', '<lead_s>', '<count>'].join(SPAN_SPACE))
     expect(spanOf('5m/paused (lead 300s ≥ 300s TTL)')).toBe(['5m/paused', '(lead', '300s', '≥', '300s', 'TTL)'].join(SPAN_SPACE))
     expect(spanOf('keepalive_count')).toBe('keepalive_count')
   })
 
   test('a span moves whole to the next row where the same words, unjoined, would break between them', () => {
     const lead = 'refreshes/pause: break-even · '
-    expect(wrapLine(`${lead}${spanOf('/keepalive on <lead_s> <count>')} or keepalive_count`)).toEqual([
+    expect(wrapLine(`${lead}${spanOf('/cachier keepalive on <lead_s> <count>')} or keepalive_count`)).toEqual([
       '  refreshes/pause: break-even ·',
-      '    /keepalive on <lead_s> <count> or',
+      '    /cachier keepalive on <lead_s> <count> or',
       '    keepalive_count',
     ])
-    expect(wrapLine(`${lead}/keepalive on <lead_s> <count> or keepalive_count`)).toEqual([
-      '  refreshes/pause: break-even · /keepalive on',
-      '    <lead_s> <count> or keepalive_count',
+    expect(wrapLine(`${lead}/cachier keepalive on <lead_s> <count> or keepalive_count`)).toEqual([
+      '  refreshes/pause: break-even · /cachier',
+      '    keepalive on <lead_s> <count> or',
+      '    keepalive_count',
     ])
   })
 })
@@ -122,16 +125,16 @@ describe('wrapLine: at the wrap width, continuation lines indented, no word lost
   })
 
   test('a span joined by the span space stays whole on one row, moves whole to the next row, and prints with plain spaces', () => {
-    const command = ['/keepalive', 'on', '15'].join(SPAN_SPACE)
+    const command = ['/cachier', 'keepalive', 'on', '15'].join(SPAN_SPACE)
     const text = `Over ten pauses this session, keepalive run ${command} or click the pie on.`
     const lines = wrapLine(text)
-    expect(lines).toEqual(['  Over ten pauses this session, keepalive run', '    /keepalive on 15 or click the pie on.'])
+    expect(lines).toEqual(['  Over ten pauses this session, keepalive run', '    /cachier keepalive on 15 or click the pie', '    on.'])
     for (const line of lines) expect(line).not.toContain(SPAN_SPACE)
   })
 
   test('a line with no span wraps as before, and a span that fits stays where it is', () => {
     expect(wrapLine('one two three', 10)).toEqual(['  one two', '    three'])
-    expect(wrapLine(`run ${['/keepalive', 'off'].join(SPAN_SPACE)} now`)).toEqual(['  run /keepalive off now'])
+    expect(wrapLine(`run ${['/cachier', 'keepalive', 'off'].join(SPAN_SPACE)} now`)).toEqual(['  run /cachier keepalive off now'])
   })
 
   test('a short line is one line, indented two', () => {
@@ -139,7 +142,7 @@ describe('wrapLine: at the wrap width, continuation lines indented, no word lost
   })
 })
 
-describe('answerOf: the sections as the bare command answers them', () => {
+describe('answerOf: the sections as the status answer states them', () => {
   test('each section is its name on a line of its own, then its lines, and sections are separated by a blank line', () => {
     const text = answerOf({ ...EMPTY, cache: ['warm'], keepalive: { state: 'paused', tone: 'warning', lines: ['why'] } })
     expect(text).toBe('Cache\n  warm\n\nKeepalive  paused\n  why')
@@ -201,7 +204,7 @@ describe('layoutOf: the rows the answer is joined from, a heading row marked and
   })
 })
 
-const CMD = `run /keepalive${SPAN_SPACE}on${SPAN_SPACE}15 or click the pie on, and /keepalive${SPAN_SPACE}default${SPAN_SPACE}on for new sessions`
+const CMD = `run /cachier${SPAN_SPACE}keepalive${SPAN_SPACE}on${SPAN_SPACE}15 or click the pie on, and /cachier${SPAN_SPACE}keepalive${SPAN_SPACE}default${SPAN_SPACE}on for new sessions`
 
 describe('paneLayoutOf: the pane\'s rows, kinded and unwrapped, with the size it asks for', () => {
   test('a heading, each line whole, and one blank between sections, each with its kind and no indent', () => {
@@ -234,8 +237,8 @@ describe('paneLayoutOf: the pane\'s rows, kinded and unwrapped, with the size it
   test('the 48-column layout is unchanged in text: indents, wrap and commands whole', () => {
     const text = layoutOf({ ...EMPTY, cache: [CMD] }).map((row) => row.text)
     expect(text.every((row) => row.length <= WRAP)).toBe(true)
-    expect(text.some((row) => row.includes('/keepalive on 15'))).toBe(true)
-    expect(text.some((row) => row.includes('/keepalive default on'))).toBe(true)
+    expect(text.some((row) => row.includes('/cachier keepalive on 15'))).toBe(true)
+    expect(text.some((row) => row.includes('/cachier keepalive default on'))).toBe(true)
   })
 
   test('the two row types are not assignable to each other', () => {
@@ -300,8 +303,8 @@ describe('paneLayoutOf: toned runs, the pieces of a row\'s text each drawn in a 
 const run = (text: string, tone: Tone = 'quiet'): Run => ({ text, tone })
 const joined = (runs: Run[]): string => runs.map((r) => r.text).join('')
 const tail = (command: string) => `run ${command} or click the pie on`
-const SPANNED = tail(spanOf('/keepalive on 15'))
-const PLAIN_TAIL = tail('/keepalive on 15')
+const SPANNED = tail(spanOf('/cachier keepalive on 15'))
+const PLAIN_TAIL = tail('/cachier keepalive on 15')
 const CACHE_RUNS = [run('◕', 'on'), run(` warm · 3:12 left · 5m TTL · ${SPANNED}`)]
 const KEEPALIVE_RUNS = [run('pie: '), run('amber', 'warning'), run(` ≤¼ TTL left, red ≤⅒, ${SPANNED}`)]
 const SESSION_RUNS = [run('session: '), run('2 refreshes', 'on'), run(` · $0.007 · ${SPANNED}`)]
@@ -337,7 +340,7 @@ describe('lines given as runs: the pieces of a line, each in a tone, in the Cach
     expect(lines('Advice')).toEqual([ADVICE_RUNS])
   })
 
-  test('the bare answer draws a line given as runs as its plain text: the answer, its rows and the pane\'s text and size are those of the same lines as plain text', () => {
+  test('the status answer draws a line given as runs as its plain text: the answer, its rows and the pane\'s text and size are those of the same lines as plain text', () => {
     expect(answerOf(BY_RUNS)).toBe(answerOf(BY_TEXT))
     expect(layoutOf(BY_RUNS)).toEqual(layoutOf(BY_TEXT))
     expect(paneLayoutOf(BY_RUNS).rows.map((row) => row.text)).toEqual(paneLayoutOf(BY_TEXT).rows.map((row) => row.text))
@@ -397,7 +400,7 @@ describe('lines given as runs: the pieces of a line, each in a tone, in the Cach
 
   test('a command inside a line given as runs stays whole on one row of the 48-column answer, in each part, and prints with plain spaces', () => {
     const rows = layoutOf(BY_RUNS).map((row) => row.text)
-    expect(rows.filter((row) => row.includes('/keepalive on 15'))).toEqual(Array(4).fill('    /keepalive on 15 or click the pie on'))
+    expect(rows.filter((row) => row.includes('/cachier keepalive on 15'))).toEqual(Array(4).fill('    /cachier keepalive on 15 or click the pie on'))
     expect(rows.every((row) => row.length <= WRAP)).toBe(true)
     expect(rows.some((row) => row.includes(SPAN_SPACE))).toBe(false)
   })
@@ -424,7 +427,7 @@ describe('plainOf: a line\'s text, in one place', () => {
   test('a plain line is itself and a line of pieces is its pieces joined, the marks of its spans kept', () => {
     expect(plainOf('why')).toBe('why')
     expect(plainOf([])).toBe('')
-    const command = spanOf('/keepalive on 15')
+    const command = spanOf('/cachier keepalive on 15')
     expect(plainOf([{ text: 'do:', tone: 'gone' }, { text: ` ${command}`, tone: 'quiet' }])).toBe(`do: ${command}`)
     expect(plainOf([{ text: 'do:', tone: 'gone' }, { text: ` ${command}`, tone: 'quiet' }])).toContain(SPAN_SPACE)
   })

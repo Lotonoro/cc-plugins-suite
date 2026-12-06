@@ -23,8 +23,6 @@ import {
   ZERO_TALLY,
   restartPause,
   off,
-  parseRequest,
-  printRequest,
   pingLine,
   plannedOf,
   pressOf,
@@ -68,7 +66,7 @@ const stepWith = (k: KeepaliveState, view: CacheView, live: number | null, gap: 
 const costWith = (...args: Parameters<typeof costRaw>) => readFigure(costRaw(...args))
 const offerWith = (...args: Parameters<typeof offerRaw>) => readFigure(offerRaw(...args))
 const pressOfferWith = (...args: Parameters<typeof pressOfferRaw>) => readFigure(pressOfferRaw(...args))
-// The figures each surface wraps: the Keepalive section's rows, and the sentences `/keepalive on` answers with.
+// The figures each surface wraps: the Keepalive section's rows, and the sentences `/cachier keepalive on` answers with.
 const CACHED = '~33k cached'
 const WRITTEN = '~33k written'
 const F = `refresh ${CACHED} · every 4 min`
@@ -100,59 +98,6 @@ const on = (leadMs: number, count: number, extra: Partial<KeepaliveState> = {}):
   ...extra,
 })
 const zero = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-
-describe('printRequest: the request the best-setup sentence names, as the parser reads it', () => {
-  test('off, and on with and without a count', () => {
-    expect(printRequest({ kind: 'off' })).toBe('/keepalive off')
-    expect(printRequest({ kind: 'on', leadMs: 15000, count: null })).toBe('/keepalive on 15')
-    expect(printRequest({ kind: 'on', leadMs: 15000, count: 2 })).toBe('/keepalive on 15 2')
-  })
-
-  test('default on and default off', () => {
-    expect(printRequest({ kind: 'default', mode: 'on' })).toBe('/keepalive default on')
-    expect(printRequest({ kind: 'default', mode: 'off' })).toBe('/keepalive default off')
-    for (const mode of ['on', 'off'] as const) {
-      expect(parseRequest(printRequest({ kind: 'default', mode }).slice('/keepalive'.length))).toEqual({ kind: 'default', mode })
-    }
-  })
-
-  test('the parser given a printed request returns it unchanged', () => {
-    const args = (text: string) => text.slice('/keepalive'.length)
-    for (const lead of ['15', '300', '15.5', '1.005']) {
-      for (const count of ['', ' 2']) {
-        const request = parseRequest(`on ${lead}${count}`)
-        if (request.kind !== 'on') throw new Error(`not an on request: ${lead}${count}`)
-        expect(parseRequest(args(printRequest(request)))).toEqual(request)
-      }
-    }
-    expect(parseRequest(args(printRequest({ kind: 'off' })))).toEqual({ kind: 'off' })
-  })
-})
-
-describe('parseRequest', () => {
-  test('a bare command reads the status; off and on are the two toggles', () => {
-    expect(parseRequest('')).toEqual({ kind: 'status' })
-    expect(parseRequest('off')).toEqual({ kind: 'off' })
-    expect(parseRequest('on 60 3')).toEqual({ kind: 'on', leadMs: 60000, count: 3 })
-  })
-
-  test('enabling without a lead is refused, and without pings sends the break-even count', () => {
-    expect(parseRequest('on 60')).toEqual({ kind: 'on', leadMs: 60000, count: null })
-    for (const bad of ['on', 'on x 3', 'on -5 3', 'on 0 3', 'on 60 0', 'on 60 2.5', 'on 60 3 extra', 'bogus']) {
-      expect(parseRequest(bad)).toEqual({ kind: 'usage' })
-    }
-  })
-
-  test('default takes on or off, nothing else', () => {
-    expect(parseRequest('default on')).toEqual({ kind: 'default', mode: 'on' })
-    expect(parseRequest('default off')).toEqual({ kind: 'default', mode: 'off' })
-    for (const bad of ['default', 'default auto', 'default on 3']) expect(parseRequest(bad)).toEqual({ kind: 'usage' })
-  })
-
-  test('a lead is in seconds and may be fractional', () => {
-    expect(parseRequest('on 1.5 2')).toEqual({ kind: 'on', leadMs: 1500, count: 2 })
-  })
-})
 
 describe('the idle gap and turn bookkeeping', () => {
   test('the gap is a boolean: open at rest, closed by a turn starting or a prompt entering, reopened by a turn ending', () => {
@@ -1066,7 +1011,7 @@ describe('the pair: the warm refresh price and the cold rebuild price, stated wh
   const expired = T + 300000
   const lines = (k: KeepaliveState, now: number, view: CacheView = known) => step(k, view, null, true, now).lines
 
-  test('the section and the /keepalive on answer wrap one figure: the section\'s refresh, next refresh and rebuild rows hold the answer\'s figure, in dollars and in tokens', () => {
+  test('the section and the /cachier keepalive on answer wrap one figure: the section\'s refresh, next refresh and rebuild rows hold the answer\'s figure, in dollars and in tokens', () => {
     for (const money of [TOKENS, DOLLARS]) {
       const rebuild = rebuildOf(known, money)
       const sectionLines = (k: KeepaliveState, now: number) => stepWith(k, known, null, true, now, money, rebuild).lines

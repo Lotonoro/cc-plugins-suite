@@ -10,7 +10,7 @@ export const PANE = 'cachier-details'
 const PANE_TITLE = 'Prompt cache'
 const PANE_FAILED = 'the details pane did not open; see the debug log'
 
-// The size a press opens the pane at before any draw this session has recorded one: 12 rows by the command's wrap width.
+// The size a press opens the pane at before any draw this session has recorded one: 12 rows by the status answer's wrap width.
 const PROVISIONAL: PaneSize = { rows: 12, columns: WRAP }
 
 // Whether the pane is open and drawn, as the mod last knows it. The mod's own open sets it and its own close clears it; a read of the engine's
