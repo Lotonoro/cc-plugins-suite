@@ -112,11 +112,14 @@ export const splitPages = (blocks: readonly string[], header: (first: number, la
   return pages
 }
 
-// The first page of the entries from `from` (1-based) on, as a tool result: a header naming the list, the entries it holds and the total, then a line for the next page's `from` while entries remain. The caller checks `from` is within the entries.
-export const pageOf = (title: string, blocks: readonly string[], from: number): string => {
+// The first page of the entries from `from` (1-based) on: the numbers of its first and last entries as the whole list numbers them, and its text, which is the tool result: a header naming the list, the entries it holds and the total, then a line for the next page's `from` while entries remain. Undefined where `from` is past the last entry.
+export const pageFrom = (title: string, blocks: readonly string[], from: number): Page | undefined => {
   const total = blocks.length
   const header = (first: number, last: number): string =>
     `${title}: entries ${first}-${last} of ${total}\n${last < total ? `next page: from=${last + 1}\n` : ''}\n`
   const [page] = splitPages(blocks.slice(from - 1), (first, last) => header(first + from - 1, last + from - 1), PAGE_BYTES)
-  return page?.text ?? ''
+  return page === undefined ? undefined : { first: page.first + from - 1, last: page.last + from - 1, text: page.text }
 }
+
+// The text of that page, empty where there is none. The caller checks `from` is within the entries.
+export const pageOf = (title: string, blocks: readonly string[], from: number): string => pageFrom(title, blocks, from)?.text ?? ''
