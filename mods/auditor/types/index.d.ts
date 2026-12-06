@@ -117,9 +117,9 @@ export type Conversation = {
   spawnsInFlight: { brief: string; epoch: number; number: number; startedAt: number; choice?: string; id?: string; model?: string }[]
   // Why the last review failed, while none has succeeded since: no review is dispatched until a turn the user's own prompt started ends. Absent means not failing. A state stored before causes existed holds `true` (read as the unknown cause) or `false` (not failing).
   failing?: FailCause | boolean
-  // The gate's verdict at the latest dispatch attempt, which is the verdict of the events file's latest attempt line: an attempt that gets the same verdict writes no line, unless it dispatches (`attemptOf` in gate.ts). Absent until the first attempt of this conversation, so the first attempt after a restart writes a line; not kept while the `log` option is off.
+  // The gate's verdict at the latest dispatch attempt, which is the verdict of the events file's latest attempt line: an attempt that gets the same verdict writes no line, unless it dispatches (`attemptOf` in gate.ts). Absent until the first attempt of this conversation, so the first attempt after a restart writes a line. Recorded only while the `log` option is on.
   lastVerdict?: GateVerdict
-  // The dispatch attempts since the events file's latest attempt line, not counting an attempt that writes a line: that line states how many there were, and the count starts again from it. Zero while the `log` option is off.
+  // The dispatch attempts since the events file's latest attempt line, not counting an attempt that writes a line: that line states how many there were, and the count starts again from it. Counted only while the `log` option is on.
   attempts: number
   // What started the worker's latest turn. A turn a reviewer's task notification started records nothing and dispatches nothing at its end.
   turnStart: TurnStart | null
