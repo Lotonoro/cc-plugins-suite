@@ -1,13 +1,13 @@
 import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, Timer, TurnRefusal, TurnUsage } from 'claude-code'
 import { update } from 'claude-code'
-import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
+import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, Silence, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
-import { attemptOf, causeOf, errorLine, failedLine, heldSinceOf, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withoutFailure, withSilenceSeen } from './gate'
+import { attemptOf, causeOf, errorLine, failedLine, failingToTell, heldSinceOf, heldToTell, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withoutFailure, withSilenceSeen, withTold } from './gate'
 import type { EventLine } from './gate'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, MEMORY_LOG_CHARS, REVIEW_ENDED, WHY_CHARS, bounded, changeMemory, printMemory, renderMemory, withNote } from './memory'
 import type { MemoryChange } from './memory'
-import { answerOf, buttonOf, footerWordsOf, modelAnswerOf, modelFiguresOf } from './button'
+import { answerOf, buttonOf, footerWordsOf, modelAnswerOf, modelFiguresOf, silenceWords } from './button'
 import type { Figures } from './button'
 import { MAIN, admitSend, committedNudge, countsForPrompt, decideRefusal, endClassOf, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, settleOutcome } from './notes'
 import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
@@ -92,10 +92,10 @@ type Plan = { number: number; brief: string; send: string | undefined; epoch: nu
 
 const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, stopped: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, heldTurnEnds: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0, gapLines: [] })
 
-// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark, the time of the latest dispatch and the count of held turn ends. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
+// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark, the time of the latest dispatch, the count of held turn ends and the mark that the held gate's silence was told (`heldTold`; on also clears a failing run's, `withoutFailure`), so a silence after a switch is told again. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
 const switched = (c: Conversation, off: boolean): Release => {
   if (c.off === off) return { next: c, released: undefined }
-  const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [], lastDispatchAt: undefined, heldTurnEnds: 0 }
+  const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [], lastDispatchAt: undefined, heldTurnEnds: 0, heldTold: undefined }
   if (!off) return { next: { ...withoutFailure(purged(moved)), off: false, record: EMPTY_RECORD, memory: [], interrupted: false }, released: undefined }
   const { next, released } = letGo(moved, 'switch off', moved.reviewer?.id)
   return { next: { ...purged(next), off: true, review: undefined, pendingNotes: [] }, released }
@@ -165,7 +165,7 @@ const figuresAt = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>, c: Conversa
 // The footer words last drawn: by the render hook each time it draws, and by the minute tick each time it asks for a redraw. Undefined until either has. The tick compares its own judgement with it and asks for a redraw only where the words would differ.
 type Drawn = { words: string | undefined }
 
-// One tick of the minute timer (`startTick`): the footer's words are judged again at the clock's time, since a held gate's silence and a failure's age are words that change with time alone, and a redraw is asked for only where they differ from the ones drawn. A conversation that holds entries with no time stored to count its silence from has its first sight of it stored here, so a state stored before the time was kept, or a gate held before any dispatch, is counted from the first tick that sees it (`withSilenceSeen`). The conversation is read raw, so an empty state, which a /clear leaves between its session end and its start, is told from a fresh one: the tick judges nothing and writes nothing then, nor while the auditor is off or the clock cannot be read. `memo` gives the memo as it stands at the tick, since a refresh replaces it.
+// One tick of the minute timer (`startTick`): the footer's words are judged again at the clock's time, since a held gate's silence and a failure's age are words that change with time alone, and a redraw is asked for only where they differ from the ones drawn. A conversation that holds entries with no time stored to count its silence from has its first sight of it stored here, so a state stored before the time was kept, or a gate held before any dispatch, is counted from the first tick that sees it (`withSilenceSeen`). A gate that has held for long enough is told here too when no worker turn end has told it (`heldToTell`): the mark and the judgement are one change, and the toast and the push follow it once it lands. The conversation is read raw, so an empty state, which a /clear leaves between its session end and its start, is told from a fresh one: the tick judges nothing and writes nothing then, nor while the auditor is off or the clock cannot be read. `memo` gives the memo as it stands at the tick, since a refresh replaces it.
 const tick = async ($: Scope, memo: () => Memo, drawn: Drawn): Promise<void> => {
   const read = await $.state.get(CONV)
   if (read.value === undefined) return
@@ -173,7 +173,17 @@ const tick = async ($: Scope, memo: () => Memo, drawn: Drawn): Promise<void> => 
   if (c.off) return
   const now = await readNow($)
   if (now === undefined) return
-  if (c.lastDispatchAt === undefined && silentAt(c, now, LIMITS)) c = await change($, d => (d.lastDispatchAt === undefined && silentAt(d, now, LIMITS) ? withSilenceSeen(d, now) : d))
+  if ((c.lastDispatchAt === undefined && silentAt(c, now, LIMITS)) || heldToTell(c, now, LIMITS) !== undefined) {
+    // Set by the change's last run alone: a compare-and-set retry judges again from the state it read, and may find the gate told by then.
+    const told: { silence?: Silence } = {}
+    c = await change($, d => {
+      told.silence = undefined
+      const seen = d.lastDispatchAt === undefined && silentAt(d, now, LIMITS) ? withSilenceSeen(d, now) : d
+      told.silence = heldToTell(seen, now, LIMITS)
+      return told.silence === undefined ? seen : withTold(seen, told.silence)
+    })
+    if (told.silence !== undefined) announceSilence($, told.silence, now)
+  }
   const words = footerWordsOf(await figuresAt($, c, memo(), now))
   if (words === drawn.words) return
   drawn.words = words
@@ -626,10 +636,20 @@ const appendEntry = async ($: Pick<Scope, 'state'>, body: string): Promise<void>
 // Applies `fn` only while the conversation is still at the epoch the caller read (`epoch`).
 const inEpoch = (epoch: number, fn: (c: Conversation) => Conversation) => (c: Conversation): Conversation => (c.epoch !== epoch ? c : fn(c))
 
-// A review that fails: the footer reads `auditor failing` until a review succeeds, with the cause in the popup (`cause`), what its reviewer's transcript or refusal said where it said anything (`fault`; none clears an earlier failure's) and the raw reason in the debug log. The failure counts in its run, at the clock's time `at`, with the entries `slice` that came back to the record, if they did (`withFailure`), so the gate retries it by its class and the next slice is cut smaller. A review taken or planned under an older epoch (`epoch`) does not fail.
-const markFailed = async ($: Pick<Scope, 'state' | 'ui'>, reason: string, epoch: number, cause: FailCause, fault: Fault | undefined, at: number, slice: readonly string[] | undefined, also: (c: Conversation) => Conversation = c => c): Promise<Conversation> => {
-  const after = await change($, inEpoch(epoch, c => also(withFailure(c, cause, fault, at, slice))))
+// A review `number` that fails: the footer reads `auditor failing` until a review succeeds, with the cause in the popup (`cause`), what its reviewer's transcript or refusal said where it said anything (`fault`; none clears an earlier failure's) and the raw reason in the debug log. The failure counts in its run, at the clock's time `at`, with the entries `slice` that came back to the record, if they did (`withFailure`), so the gate retries it by its class and the next slice is cut smaller. A review taken or planned under an older epoch (`epoch`) does not fail. The user is told where the failure begins a silence (`failingToTell`): the mark and the judgement are one change, and the toast and the push follow it once it lands, so the failure of a run that is told already tells nothing.
+const markFailed = async ($: Scope, reason: string, epoch: number, number: number, cause: FailCause, fault: Fault | undefined, at: number, slice: readonly string[] | undefined, also: (c: Conversation) => Conversation = c => c): Promise<Conversation> => {
+  // Set by the change's last run alone: a compare-and-set retry judges again from the state it read.
+  const told: { silence?: Silence } = {}
+  const after = await change($, c => {
+    told.silence = undefined
+    return inEpoch(epoch, s => {
+      const failed = also(withFailure(s, cause, fault, at, slice))
+      told.silence = failingToTell(failed, number, at)
+      return told.silence === undefined ? failed : withTold(failed, told.silence)
+    })(c)
+  })
   $.ui.log(`${PLUGIN}: review failed: ${reason}`, { to: 'debug' })
+  if (told.silence !== undefined) announceSilence($, told.silence, at)
   return after
 }
 
@@ -670,6 +690,13 @@ const announce = ($: Scope, sent: Sent): void => {
   $.ui.toast(ESCALATED)
   const message = clip(`auditor escalated: ${firstLine(sent.body)}`, PUSH_CHARS)
   void $.tool.call({ tool: 'PushNotification', message, status: 'proactive' }).catch((err: unknown) => recordFailed($, 'escalation push', err))
+}
+
+// The user is told of a silence once, when it begins: a toast, and a push of the same words, cut as an escalation's is. The call that judged it has written its told mark already (`withTold`), so this runs once for each episode. `now` is the clock's time the words' times are judged against (`silenceWords`). A push that fails is recorded and changes nothing else.
+const announceSilence = ($: Scope, silence: Silence, now: number): void => {
+  const message = clip(silenceWords(silence, now), PUSH_CHARS)
+  $.ui.toast(message)
+  void $.tool.call({ tool: 'PushNotification', message, status: 'proactive' }).catch((err: unknown) => recordFailed($, 'silence push', err))
 }
 
 // What a note's booking writes into the conversation, delivered or held: one more note given, then the marks from the send's own read: a stall note arms the stall guard and adds no memory entry, since once the worker moves on there is nothing to dispute; any other note, an escalation included, adds one.
@@ -792,7 +819,7 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
         ended = await change($, inEpoch(epoch, c => withTurnEnd(c, agentId, turnEnd.at)))
         $.ui.log(`${PLUGIN}: review ${review.number} was interrupted, not failed: ${reason}`, { to: 'debug' })
       } else {
-        ended = await markFailed($, reason, epoch, end, fault, turnEnd.at, review.record, c => withTurnEnd(c, agentId, turnEnd.at))
+        ended = await markFailed($, reason, epoch, review.number, end, fault, turnEnd.at, review.record, c => withTurnEnd(c, agentId, turnEnd.at))
         await logEvent($, sessionId, log, failedLine(turnEnd.at, review.number, reason))
       }
       // A reviewer kept (its turn was aborted) idles from here.
@@ -944,19 +971,20 @@ const dispatchIdle = async ($: Scope, log: boolean, at: DispatchPoint): Promise<
 }
 
 // The dispatch of `dispatchIdle`, at the clock reading `now`, in the session `sessionId`, asked at `at`.
-// The gate (`verdictOf`) is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it. The same change keeps the attempt's count (`attemptOf`), so two attempts at once count each other's, and the line the attempt writes, if any, is appended once the change has landed. It also keeps the silence the footer names: a dispatch stores its time and zeroes the count of turn ends the gate held entries at (`withDispatched`), and a worker's turn end the gate holds at counts one (`withHeldTurnEnd`), so the count is the gate's own judgement of the turn end and no second reading of it.
+// The gate (`verdictOf`) is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it. The same change keeps the attempt's count (`attemptOf`), so two attempts at once count each other's, and the line the attempt writes, if any, is appended once the change has landed. It also keeps the silence the footer names: a dispatch stores its time, zeroes the count of turn ends the gate held entries at and ends the held gate's episode (`withDispatched`), and a worker's turn end the gate holds at counts one (`withHeldTurnEnd`), so the count is the gate's own judgement of the turn end and no second reading of it. And it tells the silence it begins, in the change that judged it (`withTold`), once the change has landed: a review it gives up for a lapse is a failure that may begin a failing run's silence (`failingToTell`), and a worker's turn end that finds the gate held for long enough begins a held one (`heldToTell`).
 const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number, at: DispatchPoint): Promise<void> => {
   const atSettle = at === 'settle'
   // The stored ids the model-switch check may need, read before the change, whose callback is synchronous.
   const ids = await idsForSwitch($)
   // Set by the change's last run alone: a compare-and-set retry plans again from the state it read.
-  const planned: { plan?: Plan; lapsed?: Lapsed; bound?: { aged: number; evicted: number }; switched?: string; attempt?: EventLine } = {}
+  const planned: { plan?: Plan; lapsed?: Lapsed; bound?: { aged: number; evicted: number }; switched?: string; attempt?: EventLine; told?: Silence } = {}
   await change($, c => {
     planned.plan = undefined
     planned.bound = undefined
     planned.lapsed = undefined
     planned.switched = undefined
     planned.attempt = undefined
+    planned.told = undefined
     // The one place an open review is given up, its entries put back: one still open with no reviewer stored SPAWN_TIMEOUT_MS after its dispatch has no spawn left that will stand one in; one whose stored reviewer has not ended its turn REVIEW_TIMEOUT_MS after it never will, so that reviewer is let go (the caller stops it), and its late turn end, sends and tool calls match no open review.
     const open = c.review
     const cause = lapseOf(c, now, LIMITS)
@@ -965,12 +993,22 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
       const gone = cause === 'no finish' ? letGo(c, 'lapsed', c.reviewer?.id) : { next: c, released: undefined }
       planned.lapsed = { review: open, cause, reason: cause === 'no finish' ? REVIEW_LAPSED : SPAWN_LAPSED, models: reviewModels(c, open.number), released: gone.released, before: c }
       d = { ...withFailure(gone.next, cause, undefined, now, open.record), review: undefined, record: withEntriesFirst(open.record, c.record) }
+      // A lapse is a failure like any other, and begins a silence like one (`failingToTell`).
+      planned.told = failingToTell(d, open.number, now)
+      if (planned.told !== undefined) d = withTold(d, planned.told)
     }
     const verdict = verdictOf(d, now, atSettle)
     // The attempt is counted only while the events file is kept.
     const attempt = log ? attemptOf(d, verdict, now) : undefined
     planned.attempt = attempt?.line
-    if (verdict.kind !== 'dispatch') return { ...(at === 'turn end' ? withHeldTurnEnd(d, verdict, now, LIMITS) : d), ...attempt?.kept }
+    if (verdict.kind !== 'dispatch') {
+      const counted = at === 'turn end' ? withHeldTurnEnd(d, verdict, now, LIMITS) : d
+      // A worker's turn end that finds the gate held for long enough tells it (`heldToTell`), in the change that counts the turn end.
+      const held = at === 'turn end' ? heldToTell(counted, now, LIMITS) : undefined
+      if (held === undefined) return { ...counted, ...attempt?.kept }
+      planned.told = held
+      return { ...withTold(counted, held), ...attempt?.kept }
+    }
     // A stored reviewer takes the brief only while it runs the model the conversation's choice names: one that does not is let go in this change, and the brief goes to a spawn (`letGoSwitched`). It covers what the switch itself could not let go: a reviewer that was mid-review at the switch, and a spawn in flight at the switch that landed on the old model.
     const switched = letGoSwitched(d, ids)
     planned.switched = switched.released
@@ -987,7 +1025,9 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     planned.plan = { number, brief: briefOf(number, slice, rest.length, stop, renderMemory(memory), d.gapLines), send: d.reviewer?.id, epoch: d.epoch, at: now }
     return { ...withDispatched(d, now), ...attempt?.kept, memory, dispatches: number, review: blankReview(number, now, slice, stop !== undefined && wakesNothing(stop.wake), rest.length), record: { blocks: rest } }
   })
-  const { plan, lapsed, bound } = planned
+  const { plan, lapsed, bound, told } = planned
+  // The silence the change began is told once it has landed, before the lapse's diagnostics wait on the engine.
+  if (told !== undefined) announceSilence($, told, now)
   if (lapsed !== undefined) {
     // The stop is issued last whatever the log does: a reviewer let go is never left running by a throw. The agent list is read here, after the lapse is decided, so a dispatch that lapses nothing never reads it, and before the stop, so the status is the one the lapse found.
     try {
@@ -1307,7 +1347,7 @@ const failReview = async ($: Scope, sessionId: string, log: boolean, plan: Plan,
   const taken = await takeReview($, r => r.number === plan.number, () => true, () => false, () => true)
   // As in settle, the stop is issued last whatever the bookkeeping does: a reviewer let go is never left running by a throw.
   try {
-    await markFailed($, reason, plan.epoch, 'not dispatched', undefined, plan.at, taken?.review.record)
+    await markFailed($, reason, plan.epoch, plan.number, 'not dispatched', undefined, plan.at, taken?.review.record)
     await logEvent($, sessionId, log, failedLine(plan.at, plan.number, reason))
     if (taken === undefined) return
     await logIncomplete($, sessionId, log, taken.review, taken.models, reason)

@@ -1,4 +1,4 @@
-import type { Conversation, FailCause, Fault, GateVerdict, OpenReview } from '../types/index'
+import type { Conversation, FailCause, Fault, GateVerdict, OpenReview, Silence } from '../types/index'
 import { bytesOfEntries, clip } from './record'
 import { lapseOf } from './reviewer'
 import type { Limits } from './reviewer'
@@ -69,8 +69,8 @@ export const withFailure = (c: Conversation, cause: FailCause, fault: Fault | un
   ...(slice === undefined ? {} : { failedBytes: bytesOfEntries(slice) }),
 })
 
-// The conversation after a failure run ends: not failing, with the run's cause, reading, count, times and slice size gone. A completed review, the toggle's switch on and a /clear (`session.end` resets everything it does not carry) end it.
-export const withoutFailure = (c: Conversation): Conversation => ({ ...c, failing: undefined, fault: undefined, failures: undefined, failingSince: undefined, failedAt: undefined, failedBytes: undefined })
+// The conversation after a failure run ends: not failing, with the run's cause, reading, count, times, slice size and told mark gone (`failTold`: the run's episode is over, and the next run is told again). A completed review, the toggle's switch on and a /clear (`session.end` resets everything it does not carry) end it.
+export const withoutFailure = (c: Conversation): Conversation => ({ ...c, failing: undefined, fault: undefined, failures: undefined, failingSince: undefined, failedAt: undefined, failedBytes: undefined, failTold: undefined })
 
 // What makes a held gate's silence long enough to name: the worker turn ends it held entries at since the latest dispatch, or the time since it. Kept here, beside the verdict they qualify, so that whatever acts on a silence judges the same one as the footer.
 export const HELD_TURN_ENDS = 3
@@ -106,8 +106,8 @@ export const heldSinceOf = (c: Conversation, now: number, limits: Limits): numbe
   return since !== undefined && (c.heldTurnEnds >= HELD_TURN_ENDS || now - since >= HELD_AFTER_MS) ? since : undefined
 }
 
-// The conversation after a dispatch at the clock's time `now`: that time is the latest dispatch's, and no turn end has been counted since it.
-export const withDispatched = (c: Conversation, now: number): Conversation => ({ ...c, lastDispatchAt: now, heldTurnEnds: 0 })
+// The conversation after a dispatch at the clock's time `now`: that time is the latest dispatch's, no turn end has been counted since it, and the held gate's episode is over, so its silence is told again if the gate holds again (`heldTold`).
+export const withDispatched = (c: Conversation, now: number): Conversation => ({ ...c, lastDispatchAt: now, heldTurnEnds: 0, heldTold: undefined })
 
 // The conversation with the time of its silence stored where it has none, as the first sight of the silence at `now` gives it (the caller has judged the gate a silence, `silentAt`): the open review's own dispatch, which is the latest, or else `now`. A state stored before the time was kept, and a conversation that holds before its first dispatch, have none; `c` itself where one is stored.
 export const withSilenceSeen = (c: Conversation, now: number): Conversation => (c.lastDispatchAt === undefined ? { ...c, lastDispatchAt: c.review?.dispatchedAt ?? now } : c)
@@ -115,6 +115,54 @@ export const withSilenceSeen = (c: Conversation, now: number): Conversation => (
 // The conversation after a worker's turn end at `now`, at which the gate gave `verdict`: one more turn end counted where the verdict is a silence (`isSilent`), with the time of the silence stored where it has none, and `c` itself where it is not, so a turn that recorded nothing, a dispatch and a review at work count none.
 export const withHeldTurnEnd = (c: Conversation, verdict: GateVerdict, now: number, limits: Limits): Conversation =>
   isSilent(c, verdict, now, limits) ? { ...withSilenceSeen(c, now), heldTurnEnds: c.heldTurnEnds + 1 } : c
+
+// The user is told once when a silence begins, a failing run's and a held gate's each by an episode of its own. The decision is pure and over one conversation, which carries the mark that says its episode is told (`failTold`, `heldTold`): the change that judges a silence is the change that writes the mark (`withTold`), so two judgements of the same entry at once tell once, the one that lands first.
+
+// The failing silence the failure of review `review`, written at the clock's time `at` (`withFailure`), enters while its episode is not told, or none. The gate's own retry judges it at that moment, whatever started the turn: a failure it retries at once is no silence yet, so a run enters failing at its second failure, a usage limit at its first (`waitAfter`: its retry is an hour on) and a failure that will not clear on its own at its first (`stuck`). A run told as waiting that fails with a class that will not clear on its own is told again, since the next try its earlier words named is no more; nothing else is told within the run.
+export const failingToTell = (c: Conversation, review: number, at: number): Silence | undefined => {
+  const cause = causeOf(c)
+  if (cause === undefined) return undefined
+  const retry = retryVerdictOf(c, at, true)
+  if (retry.kind === 'stuck') return c.failTold === 'stuck' ? undefined : { kind: 'stuck', review, fault: c.fault }
+  if (retry.kind !== 'backoff' || c.failTold !== undefined) return undefined
+  return cause === 'usage limit' ? { kind: 'usage limit', review, next: retry.next } : { kind: 'waiting', since: c.failingSince ?? at, cause, fault: c.fault, next: retry.next }
+}
+
+// The held silence a conversation is in at the clock's time `now` while its episode is not told, or none: the gate is held (`heldSinceOf`: the thresholds are its own) by what its verdict names, the user's Esc, the notes held for the user's next prompt, or a review open past its bound. A gate nothing holds, a review within its bound and a failing run, which has its own silence, give none.
+export const heldToTell = (c: Conversation, now: number, limits: Limits): Silence | undefined => {
+  const since = heldSinceOf(c, now, limits)
+  if (since === undefined || c.heldTold === true) return undefined
+  const verdict = verdictOf(c, now)
+  switch (verdict.kind) {
+    case 'interrupt mark':
+      return { kind: 'esc', since }
+    case 'held notes':
+      return { kind: 'notes', since, count: verdict.count }
+    case 'review open':
+      return { kind: 'open', since, review: verdict.number }
+    case 'dispatch':
+    case 'off':
+    case 'nothing recorded':
+    case 'backoff':
+    case 'stuck':
+      return undefined
+  }
+}
+
+// The conversation with `silence` marked told, so that the rest of its episode is not: a failing run's mark names the kind of its words, `waiting` for a run that retries on its own, a usage limit's included, and `stuck`; a held gate's is one flag.
+export const withTold = (c: Conversation, silence: Silence): Conversation => {
+  switch (silence.kind) {
+    case 'waiting':
+    case 'usage limit':
+      return { ...c, failTold: 'waiting' }
+    case 'stuck':
+      return { ...c, failTold: 'stuck' }
+    case 'esc':
+    case 'notes':
+    case 'open':
+      return { ...c, heldTold: true }
+  }
+}
 
 // A verdict in words: `dispatch`, or `holds:` and the condition; a backoff names the time of the next try, marked where the clock could not be read, so the wait may be over (`clockRead`).
 const verdictWords = (v: GateVerdict, clockRead: boolean): string => {

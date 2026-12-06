@@ -1,11 +1,11 @@
 import type { BoxProps, ButtonProps, ElementConstructor, RenderElement, TextProps } from 'claude-code'
-import type { FailCause, Fault, GateVerdict, LastReview } from '../types/index'
+import type { FailCause, Fault, GateVerdict, LastReview, Silence } from '../types/index'
 import { idOf, isFable } from './models'
 import type { Choices, ModelIds } from './models'
 import { faultKey } from './notes'
 import { centsOf, entryOf, percentOf, shareOf, wholeOf } from './pricing'
 
-// The button's words and drawing: the footer label, the hover popup's rows as an ordered list, and `/auditor`'s answer, all from the same plain figures so they cannot drift apart.
+// The button's words and drawing: the footer label, the hover popup's rows as an ordered list, and `/auditor`'s answer, all from the same plain figures so they cannot drift apart; and the words a silence is told in by a toast and a push, which name its cause as the failing row does.
 
 // The elements the button is built from, as the surface's table hands them out.
 type Table = {
@@ -182,6 +182,24 @@ const liftOf = (f: Figures): string | undefined => {
 
 // What `/auditor` answers: the footer's words, then the line that says what lifts the state.
 export const answerOf = (f: Figures): string => [footerWordsOf(f), liftOf(f)].filter((line): line is string => line !== undefined).join('\n')
+
+// The words a silence is told in, by a toast and a push, with its times judged against the clock's time `now` (`timeOf`: a time that is not today's carries its date). They say what began, since when and what lifts it, in at most 180 characters for a review number of two digits and dated times, so a push keeps them whole (`PUSH_CHARS` in register.ts cuts the words of a fault of unusual length). A failing run's cause is worded as the failing row words it. One text for each kind of silence: a kind added to `Silence` fails the type check until it has its words here.
+export const silenceWords = (s: Silence, now: number): string => {
+  switch (s.kind) {
+    case 'waiting':
+      return `auditor: reviews failing since ${timeOf(s.since, now)}: ${CAUSE_WORDS[s.cause](s.fault)}. Next try ${timeOf(s.next, now)}, or at your next prompt.`
+    case 'usage limit':
+      return `auditor: reviews paused: review ${s.review} hit the usage limit. Next try ${timeOf(s.next, now)}, or at your next prompt.`
+    case 'stuck':
+      return `auditor: reviews stopped: review ${s.review} hit ${faultKey(s.fault) ?? 'an error'}, which will not clear on its own. Type a prompt or switch the auditor off and on.`
+    case 'esc':
+      return `auditor: no review since ${timeOf(s.since, now)}: held after your Esc. Your next prompt resumes reviews.`
+    case 'notes':
+      return `auditor: no review since ${timeOf(s.since, now)}: ${s.count} ${s.count === 1 ? 'note waits' : 'notes wait'} for your next prompt.`
+    case 'open':
+      return `auditor: no review since ${timeOf(s.since, now)}: review ${s.review} has been open since ${timeOf(s.since, now)}.`
+  }
+}
 
 // What `/auditor model` shows of one choice: its name, and what is worth marking beside it.
 export type ChoiceFigure = { name: string; isCurrent: boolean; isDefault: boolean; isFable: boolean; costUnknown: boolean }

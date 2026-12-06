@@ -657,6 +657,11 @@ const isNote = (answer: string): boolean => answer.trim() !== '' && answer.trim(
 
 const ESCALATED_TOAST = 'auditor: the reviewer escalated a disagreement; see its note to the worker'
 
+// The words a run's second failure with the engine-error class is told in, for a test whose clock is the engine's own: its two times of day are the host's time zone's.
+const FAILING_TOLD = /^auditor: reviews failing since \d\d:\d\d: the review stopped on an engine error, no code\. Next try \d\d:\d\d, or at your next prompt\.$/
+// The PushNotification calls the plugin has made, as the mock recorded them.
+const pushesOf = (seen: { toolCalls: any[] }): any[] => seen.toolCalls.filter(call => call.tool === 'PushNotification')
+
 // A named agent's end-of-run status notice as the team mailbox carries it to session.receive, in the shape measured live.
 const END_NOTICE = (from: string, result = 'Nothing to note.') => JSON.stringify({ type: 'idle_notification', from, timestamp: '2026-10-28T07:55:44.204Z', idleReason: 'available', result })
 
@@ -4430,24 +4435,27 @@ describe('the transcript tool', () => {
     expect(seen.conversation.record.blocks.length).toBe(0)
   })
 
-  test('each failure of a run is logged with its reason, toasts nothing, and leaves the footer reading auditor failing', ON, async ($, on) => {
+  test('each failure of a run is logged with its reason, the run\'s second failure tells the user once by a toast and a push of the same words, and the footer reads auditor failing', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     otherMods(on)
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await turnFailed($, 'ag1')
+    expect(seen.toasts).toEqual([])
     await $.prompt.submit(COMPOSER('retry'))
     await workerTurn($)
     expect(seen.spawns.length).toBe(2)
     // The record tool serves only an open review, so it is read while review 2 is open, before its failure.
     expect(await entriesOf($, { which: 'record' }, 'ag2')).toBe(RECORD_OF(2, 'USER: first'))
     await turnFailed($, 'ag2')
-    expect(seen.toasts).toEqual([])
+    expect(seen.toasts).toHaveLength(1)
+    expect(seen.toasts[0]).toMatch(FAILING_TOLD)
+    expect(pushesOf(seen)).toMatchObject([{ message: seen.toasts[0], status: 'proactive' }])
     expect(debugLines(seen, TURN_FAILURE).length).toBe(2)
     await buttonReads(await mountMode($), 'failing')
   })
 
-  test('a successful review ends the failing run, and the next failure is logged and reads auditor failing again', ON, async ($, on) => {
+  test('a successful review ends the failing run, and the next failure is logged and reads auditor failing again, though it is a new run\'s first and tells nothing', ON, async ($, on) => {
     const seen = engine(on)
     otherMods(on)
     await $.prompt.submit(COMPOSER('first'))
@@ -4456,6 +4464,8 @@ describe('the transcript tool', () => {
     await $.prompt.submit(COMPOSER('retry'))
     await workerTurn($)
     await turnFailed($, 'ag1')
+    // The first run's second failure told the user.
+    expect(seen.toasts).toHaveLength(1)
     await $.prompt.submit(COMPOSER('again'))
     await workerTurn($)
     await turnEnded($, 'ag1', 'Nothing to note.')
@@ -4465,7 +4475,8 @@ describe('the transcript tool', () => {
     await workerTurn($)
     await turnFailed($, 'ag1')
     await buttonReads(ui, 'failing')
-    expect(seen.toasts).toEqual([])
+    expect(seen.toasts).toHaveLength(1)
+    expect(pushesOf(seen)).toHaveLength(1)
     expect(debugLines(seen, TURN_FAILURE).length).toBe(3)
   })
 
@@ -4536,7 +4547,8 @@ describe('the transcript tool', () => {
     await $.prompt.submit(HELPER)
     await workerTurn($)
     expect(seen.spawns.length).toBe(2)
-    expect(seen.toasts).toEqual([])
+    // The run's second failure told the user, and the run's end with the /clear clears the mark, so the failure after it, a new run's first, tells nothing.
+    expect(seen.toasts).toHaveLength(1)
     expect(debugLines(seen, TURN_FAILURE).length).toBe(2)
     const ui = await mountMode($)
     await buttonReads(ui, 'failing')
@@ -4545,7 +4557,7 @@ describe('the transcript tool', () => {
     await workerTurn($)
     expect(seen.spawns.length).toBe(3)
     await turnFailed($, 'ag1')
-    expect(seen.toasts).toEqual([])
+    expect(seen.toasts).toHaveLength(1)
     expect(debugLines(seen, TURN_FAILURE).length).toBe(3)
     await buttonReads(ui, 'failing')
   })
@@ -4705,7 +4717,8 @@ describe('the session mode button', () => {
     await turnFailed($, 'ag1')
     await $.prompt.submit(HELPER)
     await workerTurn($)
-    expect({ spawns: seen.spawns.length, sends: seen.sends.length, toasts: seen.toasts }).toEqual({ spawns: 2, sends: 0, toasts: [] })
+    expect({ spawns: seen.spawns.length, sends: seen.sends.length, toasts: seen.toasts.length }).toEqual({ spawns: 2, sends: 0, toasts: 1 })
+    expect(seen.toasts[0]).toMatch(FAILING_TOLD)
     const ui = await mountMode($)
     await buttonReads(ui, 'failing')
     await ui.press({ key: 'auditor-toggle' })
@@ -9628,6 +9641,11 @@ describe('the silence the footer names', () => {
     await drained()
     await drained()
   }
+  // A session start, and the load it begins (`leftIdleAtLoad`, which nothing awaits) let to finish, so the reads and writes counted after it are a tick's alone.
+  const started = async ($: any): Promise<void> => {
+    await $.session.start(START)
+    await drained()
+  }
 
   describe('the count of turn ends the gate held entries at', () => {
     test('three held worker turns, each with a Stop and a turn end, give a count of 3, and the next dispatch gives 0', ON, async ($, on) => {
@@ -9931,13 +9949,8 @@ describe('the silence the footer names', () => {
   })
 
   describe('the minute tick', () => {
-    // A session start, and the load it begins (`leftIdleAtLoad`, which nothing awaits) let to finish, so the reads and writes counted after it are a tick's alone.
-    const started = async ($: any): Promise<void> => {
-      await $.session.start(START)
-      await drained()
-    }
-    // NOTES_HELD with $0.50 spent and every model priced, so each tick's judgement reads the cost ledger and a count of the ledger's reads counts the ticks.
-    const SPENDING = { ...NOTES_HELD, spent: 0.5 }
+    // NOTES_HELD with $0.50 spent and every model priced, so each tick's judgement reads the cost ledger and a count of the ledger's reads counts the ticks; and its silence told already, so a tick that finds the gate held writes nothing.
+    const SPENDING = { ...NOTES_HELD, spent: 0.5, heldTold: true }
     // What the ticks have made of the engine, which tells how many ran: each reads the conversation and, with spend to show a share of, the ledger, and one that finds the words as drawn writes nothing.
     const worked = (seen: ReturnType<typeof engine>) => ({ conversation: seen.conversationReads, ledger: seen.ledgerReads, writes: seen.stateWriteAttempts })
 
@@ -10058,7 +10071,9 @@ describe('the silence the footer names', () => {
       await minutePasses(seen)
       expect(seen.invalidations).toEqual(['ui.render', 'ui.render'])
       await buttonReads(ui, 'held 31m')
-      expect(seen.stateWriteAttempts).toBe(writes)
+      // The one write is the tick that found the gate held: it marked its silence told.
+      expect(seen.stateWriteAttempts).toBe(writes + 1)
+      expect(seen.conversation.heldTold).toBe(true)
     })
 
     test('a tick whose label would not change asks for no redraw', ON, async ($, on) => {
@@ -10169,6 +10184,484 @@ describe('the silence the footer names', () => {
       await minutePasses(seen, 30 * MINUTE)
       await buttonReads(ui, 'held 30m')
       expect(seen.conversation.lastDispatchAt).toBe(seenAt)
+    })
+  })
+
+  // A silence is told by a toast and a push of the same words when it begins, once for each episode of it: a failing run's from its second failure (a usage limit's and a failure that will not clear on its own from its first), and a held gate's once it has held for long enough, at a worker's turn end or at the minute tick.
+  describe('the toast and the push when a silence begins', () => {
+    // The pushes the plugin has sent, as their messages.
+    const pushes = (seen: { toolCalls: any[] }): string[] => pushesOf(seen).map(call => call.message)
+    // A time `minutes` after MORNING.
+    const at = (minutes: number): number => MORNING + minutes * MINUTE
+    // Where the engine keeps the transcript of the reviewer `id`, and a transcript whose last line is the API error `error` gives.
+    const reviewerFile = (id: string): string => `/tmp/w/subagents/agent-${id}.jsonl`
+    const erroredTranscript = (error: { error: string; apiError?: string }): string => `${apiErrorLine({ ...error, at: '2026-12-02T10:00:05.000Z' })}\n`
+    // The turn of the open review's reviewer ends on an error.
+    const failOpen = ($: any, seen: ReturnType<typeof engine>) => turnFailed($, seen.conversation.reviewer.id)
+    const NOTES_TOLD = 'auditor: no review since 09:30: 1 note waits for your next prompt.'
+    // A run of two failures, the first at 09:30 and the second at 09:35: the first retried at once, the second waiting 10 minutes.
+    const WAITING_TOLD = 'auditor: reviews failing since 09:30: the review stopped on an engine error, no code. Next try 09:45, or at your next prompt.'
+    // A session that fails twice, the first failure at 09:30 and the second five minutes after it, and tells.
+    const failedTwice = async ($: any, seen: ReturnType<typeof engine>): Promise<void> => {
+      seen.clock = MORNING
+      await workerTurn($)
+      await failOpen($, seen)
+      seen.clock = at(5)
+      await failOpen($, seen)
+    }
+    // The open review completes quietly, and so does the one its settle dispatches at once for the backlog a failure left: a slice that failed is halved, so what it left behind is reviewed after it.
+    const completed = async ($: any, seen: ReturnType<typeof engine>): Promise<void> => {
+      for (let review = 0; review < 4 && seen.conversation.review !== undefined; review++) await turnEnded($, seen.conversation.reviewer.id, QUIET)
+      expect(seen.conversation.review).toBeUndefined()
+    }
+
+    describe('a failing run', () => {
+      test('a second consecutive failure shows one toast and sends one push, a third none, and a new second failure after a completed review another', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        seen.clock = MORNING
+        await workerTurn($)
+        await failOpen($, seen)
+        // The first failure is retried at once, and tells nothing.
+        expect(seen.conversation).toMatchObject({ failures: 1, dispatches: 2 })
+        expect(seen.toasts).toEqual([])
+        expect(pushes(seen)).toEqual([])
+        seen.clock = at(5)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failures: 2 })
+        expect(seen.toasts).toEqual([WAITING_TOLD])
+        expect(pushes(seen)).toEqual([WAITING_TOLD])
+        expect(pushesOf(seen)).toMatchObject([{ status: 'proactive' }])
+        // The next try, at 09:45, fails too: the run is told already.
+        seen.clock = seen.conversation.failedAt + 10 * MINUTE
+        await peerTurn($)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failures: 3 })
+        expect(seen.toasts).toEqual([WAITING_TOLD])
+        expect(pushes(seen)).toEqual([WAITING_TOLD])
+        // A review that completes ends the run; its next run is told from its second failure.
+        seen.clock = seen.conversation.failedAt + 20 * MINUTE
+        await peerTurn($)
+        await completed($, seen)
+        expect(seen.conversation.failing).toBeUndefined()
+        expect(seen.conversation.failTold).toBeUndefined()
+        seen.clock = at(120)
+        await peerTurn($)
+        await failOpen($, seen)
+        expect(pushes(seen)).toEqual([WAITING_TOLD])
+        seen.clock = at(125)
+        await failOpen($, seen)
+        const again = 'auditor: reviews failing since 11:30: the review stopped on an engine error, no code. Next try 11:45, or at your next prompt.'
+        expect(seen.toasts).toEqual([WAITING_TOLD, again])
+        expect(pushes(seen)).toEqual([WAITING_TOLD, again])
+      })
+
+      test('a usage-limit failure shows its toast and sends its push at the first failure, and the failures after it send none', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        seen.clock = MORNING
+        seen.files[reviewerFile('ag1')] = erroredTranscript({ error: 'rate_limit', apiError: 'usage_limit_reached' })
+        await workerTurn($)
+        await turnFailed($, 'ag1')
+        const told = 'auditor: reviews paused: review 1 hit the usage limit. Next try 10:30, or at your next prompt.'
+        expect(seen.conversation).toMatchObject({ failing: 'usage limit', failures: 1 })
+        expect(seen.toasts).toEqual([told])
+        expect(pushes(seen)).toEqual([told])
+        // Its retry, an hour on, hits the limit again.
+        seen.files[reviewerFile('ag2')] = erroredTranscript({ error: 'rate_limit', apiError: 'usage_limit_reached' })
+        seen.clock = seen.conversation.failedAt + 60 * MINUTE
+        await peerTurn($)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failing: 'usage limit', failures: 2 })
+        expect(seen.toasts).toEqual([told])
+        expect(pushes(seen)).toEqual([told])
+      })
+
+      test('a failure that will not clear on its own shows its toast and sends its push at the first failure, naming its class', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        seen.clock = MORNING
+        seen.files[reviewerFile('ag1')] = erroredTranscript({ error: 'billing_error' })
+        await workerTurn($)
+        await turnFailed($, 'ag1')
+        const told = 'auditor: reviews stopped: review 1 hit billing_error, which will not clear on its own. Type a prompt or switch the auditor off and on.'
+        expect(seen.conversation).toMatchObject({ failing: 'stuck', failures: 1 })
+        expect(seen.toasts).toEqual([told])
+        expect(pushes(seen)).toEqual([told])
+      })
+
+      test('a run told as waiting that fails with a class that will not clear on its own is told again, with the words of that class, and nothing more is told after it', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        await failedTwice($, seen)
+        expect(pushes(seen)).toEqual([WAITING_TOLD])
+        seen.files[reviewerFile('ag3')] = erroredTranscript({ error: 'billing_error' })
+        seen.clock = seen.conversation.failedAt + 10 * MINUTE
+        await peerTurn($)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failing: 'stuck', failures: 3 })
+        const stuck = 'auditor: reviews stopped: review 3 hit billing_error, which will not clear on its own. Type a prompt or switch the auditor off and on.'
+        expect(seen.toasts).toEqual([WAITING_TOLD, stuck])
+        expect(pushes(seen)).toEqual([WAITING_TOLD, stuck])
+        // The user's prompt retries it: it fails with the same class, and then with a class that waits, and neither is told.
+        seen.files[reviewerFile('ag4')] = erroredTranscript({ error: 'billing_error' })
+        await $.prompt.submit(COMPOSER('try again'))
+        await workerTurn($)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failing: 'stuck', failures: 4 })
+        await $.prompt.submit(COMPOSER('and again'))
+        await workerTurn($)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 5 })
+        expect(seen.toasts).toEqual([WAITING_TOLD, stuck])
+        expect(pushes(seen)).toEqual([WAITING_TOLD, stuck])
+      })
+
+      test('a lapsed review is a failure like any other: the second one tells', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        seen.clock = MORNING
+        await $.prompt.submit(COMPOSER('first'))
+        await $.classic.Stop(stop)
+        await mainTurnEnd($)
+        seen.clock = at(11)
+        await $.prompt.submit(HELPER)
+        await $.classic.Stop(stop)
+        await drained()
+        expect(seen.conversation).toMatchObject({ failing: 'no finish', failures: 1, dispatches: 2 })
+        expect(pushes(seen)).toEqual([])
+        seen.clock = seen.conversation.failedAt + 11 * MINUTE
+        await $.prompt.submit(HELPER)
+        await $.classic.Stop(stop)
+        await drained()
+        expect(seen.conversation).toMatchObject({ failing: 'no finish', failures: 2 })
+        const told = 'auditor: reviews failing since 09:41: the reviewer did not finish in 10 minutes. Next try 10:02, or at your next prompt.'
+        expect(seen.toasts).toEqual([told])
+        expect(pushes(seen)).toEqual([told])
+      })
+
+      test('a review whose dispatch failed twice is told as the second failure', ON, async ($, on) => {
+        const seen = engine(on, { spawnThrows: 'spawn broke' })
+        seen.clock = MORNING
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+        expect(seen.conversation).toMatchObject({ failing: 'not dispatched', failures: 1 })
+        expect(pushes(seen)).toEqual([])
+        await mainTurnEnd($)
+        expect(seen.conversation).toMatchObject({ failing: 'not dispatched', failures: 2 })
+        const told = 'auditor: reviews failing since 09:30: a review could not be handed to a reviewer. Next try 09:40, or at your next prompt.'
+        expect(seen.toasts).toEqual([told])
+        expect(pushes(seen)).toEqual([told])
+      })
+
+      test('the toggle ends the episode: a run after it is told from its second failure', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        await failedTwice($, seen)
+        expect(pushes(seen)).toEqual([WAITING_TOLD])
+        expect(seen.conversation.failTold).toBe('waiting')
+        await run($, 'off')
+        await run($, 'on')
+        expect(seen.conversation.failTold).toBeUndefined()
+        seen.clock = at(60)
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+        await failOpen($, seen)
+        expect(pushes(seen)).toEqual([WAITING_TOLD])
+        await mainTurnEnd($)
+        seen.clock = at(65)
+        await failOpen($, seen)
+        const again = 'auditor: reviews failing since 10:30: the review stopped on an engine error, no code. Next try 10:45, or at your next prompt.'
+        expect(pushes(seen)).toEqual([WAITING_TOLD, again])
+        expect(seen.toasts).toEqual([WAITING_TOLD, again])
+      })
+
+      test('a /clear ends the episode: it carries no mark', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        await failedTwice($, seen)
+        expect(seen.conversation.failTold).toBe('waiting')
+        await cleared($, seen)
+        expect(seen.conversation.failTold).toBeUndefined()
+        expect(seen.conversation.heldTold).toBeUndefined()
+      })
+
+      test('a second failure whose write the switch off overtook counts nothing and tells nothing: the change that judged it runs again and finds the epoch moved', ON, async ($, on) => {
+        const armed = { on: false }
+        const landed = gate()
+        const reached = gate()
+        // The write of the failure, which follows the take of the review that failed.
+        const seen = engine(on, { reviewerIds: IDS, holdWrite: { when: () => armed.on && seen.conversation.review === undefined, until: landed.until, reached: reached.open } })
+        seen.clock = MORNING
+        await workerTurn($)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failures: 1 })
+        armed.on = true
+        const failing = failOpen($, seen)
+        await reached.until
+        // Off keeps the failure it finds, so the second one would tell were it judged on the state the switch left.
+        await run($, 'off')
+        landed.open()
+        await failing
+        await drained()
+        expect(seen.conversation).toMatchObject({ off: true, failing: 'engine error', failures: 1 })
+        expect(seen.conversation.failTold).toBeUndefined()
+        expect(seen.toasts).toEqual([])
+        expect(pushes(seen)).toEqual([])
+      })
+
+      test('a push is cut at 180 characters as an escalation\'s is, and the toast says the same words', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        seen.clock = MORNING
+        for (const id of ['ag1', 'ag2']) seen.files[reviewerFile(id)] = erroredTranscript({ error: 'e'.repeat(300) })
+        await workerTurn($)
+        await failOpen($, seen)
+        seen.clock = at(5)
+        await failOpen($, seen)
+        const full = `auditor: reviews failing since 09:30: the review stopped on an engine error: ${'e'.repeat(300)}. Next try 09:45, or at your next prompt.`
+        const told = `${Array.from(full).slice(0, 180).join('')} …+${Array.from(full).length - 180} characters`
+        expect(pushes(seen)).toEqual([told])
+        expect(seen.toasts).toEqual([told])
+      })
+    })
+
+    describe('a held gate', () => {
+      test('tells once at the tick when no turn end comes, and the ticks and turn ends after it tell nothing', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: NOTES_HELD })
+        seen.clock = at(28) + 30_000
+        await started($)
+        await minutePasses(seen)
+        // 29 minutes and a half: not held yet.
+        expect(pushes(seen)).toEqual([])
+        expect(seen.toasts).toEqual([])
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        expect(seen.toasts).toEqual([NOTES_TOLD])
+        expect(seen.toolCalls.filter((call: { tool: string }) => call.tool === 'PushNotification')).toMatchObject([{ status: 'proactive' }])
+        expect(seen.conversation.heldTold).toBe(true)
+        for (let minute = 0; minute < 3; minute++) await minutePasses(seen)
+        for (let turn = 0; turn < 4; turn++) await peerTurn($)
+        expect(seen.conversation.heldTurnEnds).toBe(4)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        expect(seen.toasts).toEqual([NOTES_TOLD])
+      })
+
+      test('tells at the third turn end it held entries at, and not at the first two', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: NOTES_HELD })
+        seen.clock = at(5)
+        await peerTurn($)
+        await peerTurn($)
+        expect(pushes(seen)).toEqual([])
+        expect(seen.toasts).toEqual([])
+        await peerTurn($)
+        expect(seen.conversation.heldTurnEnds).toBe(3)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        expect(seen.toasts).toEqual([NOTES_TOLD])
+        await peerTurn($)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+      })
+
+      test('held after the Esc says so, and that the user\'s next prompt resumes the reviews', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [], interrupted: true } })
+        seen.clock = at(30) - 30_000
+        await started($)
+        await minutePasses(seen)
+        const told = 'auditor: no review since 09:30: held after your Esc. Your next prompt resumes reviews.'
+        expect(pushes(seen)).toEqual([told])
+        expect(seen.toasts).toEqual([told])
+      })
+
+      test('several held notes are counted in the words', ON, async ($, on) => {
+        const notes = [1, 2, 3].map(number => ({ number, text: BODY }))
+        const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: notes, notes: 3 } })
+        seen.clock = at(30) - 30_000
+        await started($)
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual(['auditor: no review since 09:30: 3 notes wait for your next prompt.'])
+      })
+
+      test('a review open past its bound is a silence the tick tells: the review and the time it has been open since', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: REVIEWING })
+        seen.clock = at(30) - 30_000
+        await started($)
+        await minutePasses(seen)
+        const told = 'auditor: no review since 09:30: review 1 has been open since 09:30.'
+        expect(pushes(seen)).toEqual([told])
+        expect(seen.toasts).toEqual([told])
+      })
+
+      test('a review open for 314 seconds in a session of frequent turn ends sends nothing, and the same review open for 30 minutes sends its push', ON, async ($, on) => {
+        const seen = engine(on)
+        seen.clock = MORNING
+        await workerTurn($)
+        const dispatchedAt = seen.conversation.review.dispatchedAt
+        for (let turn = 0; turn < 4; turn++) await peerTurn($)
+        seen.clock = dispatchedAt + 254_000
+        await started($)
+        await minutePasses(seen)
+        expect(seen.clock - dispatchedAt).toBeGreaterThanOrEqual(314_000)
+        expect(seen.conversation).toMatchObject({ heldTurnEnds: 0 })
+        expect(pushes(seen)).toEqual([])
+        expect(seen.toasts).toEqual([])
+        seen.clock = dispatchedAt + 29 * MINUTE
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual(['auditor: no review since 09:30: review 1 has been open since 09:30.'])
+        expect(seen.toasts).toEqual(['auditor: no review since 09:30: review 1 has been open since 09:30.'])
+      })
+
+      test('a gate held with no time of its latest dispatch stored tells 30 minutes after the first tick that saw it holding, and not at that tick', ON, async ($, on) => {
+        const { lastDispatchAt: _time, heldTurnEnds: _count, ...stored } = NOTES_HELD
+        const seen = engine(on, { stateSeed: stored })
+        seen.clock = at(5 * 60)
+        await started($)
+        await minutePasses(seen)
+        // The first tick saw the silence at 14:31, and counts from there.
+        expect(seen.conversation.lastDispatchAt).toBeGreaterThanOrEqual(at(5 * 60 + 1))
+        expect(seen.conversation.lastDispatchAt).toBeLessThan(at(5 * 60 + 2))
+        expect(pushes(seen)).toEqual([])
+        await minutePasses(seen, 29 * MINUTE)
+        expect(pushes(seen)).toEqual([])
+        await minutePasses(seen)
+        const told = 'auditor: no review since 14:31: 1 note waits for your next prompt.'
+        expect(pushes(seen)).toEqual([told])
+        expect(seen.toasts).toEqual([told])
+      })
+
+      test('a gate held and told, then dispatched, is told again at its next silence', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: NOTES_HELD, reviewerIds: IDS })
+        seen.clock = at(28) + 30_000
+        await started($)
+        await minutePasses(seen)
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        // The user's prompt takes the held note, and the turn's Stop dispatches review 2, which completes.
+        seen.clock = at(40)
+        await $.prompt.submit(COMPOSER('carry on'))
+        await workerTurn($)
+        expect(seen.conversation).toMatchObject({ dispatches: 2 })
+        expect(seen.conversation.heldTold).toBeUndefined()
+        await turnEnded($, 'ag1', QUIET)
+        await mainTurnEnd($)
+        // An Esc holds the gate again, and a silence of 30 minutes since review 2's dispatch is told again.
+        await $.prompt.submit(COMPOSER('go on'))
+        await step($, 'working')
+        await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+        expect(seen.conversation).toMatchObject({ interrupted: true })
+        seen.clock = at(68) + 30_000
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        await minutePasses(seen)
+        const told = 'auditor: no review since 10:10: held after your Esc. Your next prompt resumes reviews.'
+        expect(pushes(seen)).toEqual([NOTES_TOLD, told])
+        expect(seen.toasts).toEqual([NOTES_TOLD, told])
+      })
+
+      test('a held episode ended by a dispatch whose review then fails twice sends the held push and then the failing push', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: NOTES_HELD, reviewerIds: IDS })
+        seen.clock = at(28) + 30_000
+        await started($)
+        await minutePasses(seen)
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        seen.clock = at(40)
+        await $.prompt.submit(COMPOSER('carry on'))
+        await workerTurn($)
+        expect(seen.conversation).toMatchObject({ dispatches: 2 })
+        expect(seen.conversation.heldTold).toBeUndefined()
+        await failOpen($, seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        await mainTurnEnd($)
+        seen.clock = at(45)
+        await failOpen($, seen)
+        const failing = 'auditor: reviews failing since 10:10: the review stopped on an engine error, no code. Next try 10:25, or at your next prompt.'
+        expect(seen.conversation).toMatchObject({ failures: 2 })
+        expect(pushes(seen)).toEqual([NOTES_TOLD, failing])
+        expect(seen.toasts).toEqual([NOTES_TOLD, failing])
+      })
+
+      for (const [word, stored] of [['off', {}], ['on', { off: true }]] as const) {
+        test(`the toggle ends the episode: switching ${word} clears the mark`, ON, async ($, on) => {
+          const seen = engine(on, { stateSeed: { ...NOTES_HELD, ...stored, heldTold: true } })
+          await run($, word)
+          expect(seen.conversation).toMatchObject({ off: word === 'off' })
+          expect(seen.conversation.heldTold).toBeUndefined()
+        })
+      }
+
+      test('a /clear ends the episode: it carries no mark', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: { ...NOTES_HELD, heldTold: true } })
+        await cleared($, seen)
+        expect(seen.conversation.heldTold).toBeUndefined()
+      })
+
+      test('a tick and a turn end that judge the same entry into the episode at once send one push: the tick\'s write, held while the turn end lands, misses and finds the gate told', ON, async ($, on) => {
+        const armed = { on: false }
+        const landed = gate()
+        const reached = gate()
+        const seen = engine(on, { stateSeed: { ...NOTES_HELD, heldTurnEnds: 2 }, holdWrite: { when: () => armed.on, until: landed.until, reached: reached.open } })
+        seen.clock = at(31)
+        await started($)
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+        armed.on = true
+        seen.clock += MINUTE
+        for (const tick of seen.ticks.splice(0)) tick.fire()
+        await reached.until
+        await mainTurnEnd($)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        landed.open()
+        await drained()
+        await drained()
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        expect(seen.toasts).toEqual([NOTES_TOLD])
+        expect(seen.conversation).toMatchObject({ heldTold: true, heldTurnEnds: 3 })
+      })
+
+      test('a turn end and a tick that judge the same entry into the episode at once send one push: the turn end\'s write, held while the tick lands, misses and finds the gate told', ON, async ($, on) => {
+        const armed = { on: false }
+        const landed = gate()
+        const reached = gate()
+        // The turn end's first write ends the turn's mid-turn; the next is the dispatch's.
+        const seen = engine(on, { stateSeed: { ...NOTES_HELD, heldTurnEnds: 2 }, holdWrite: { when: () => armed.on && seen.conversation.midTurn === false, until: landed.until, reached: reached.open } })
+        seen.clock = at(31)
+        await started($)
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+        armed.on = true
+        const ending = mainTurnEnd($)
+        await reached.until
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        landed.open()
+        await ending
+        await drained()
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        expect(seen.toasts).toEqual([NOTES_TOLD])
+        expect(seen.conversation).toMatchObject({ heldTold: true, heldTurnEnds: 3 })
+      })
+    })
+
+    describe('a push that throws', () => {
+      test('is recorded and changes nothing else: the toast shows, the gate is told, and the held gate\'s state is what it was', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: NOTES_HELD, toolThrows: 'PushNotification' })
+        seen.clock = at(30) - 30_000
+        await started($)
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        expect(debugLines(seen, 'silence push failed')).toHaveLength(1)
+        expect(seen.toasts).toEqual([NOTES_TOLD])
+        expect(seen.conversation).toMatchObject({ ...NOTES_HELD, heldTold: true })
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([NOTES_TOLD])
+        expect(debugLines(seen, 'silence push failed')).toHaveLength(1)
+      })
+
+      test('a failing run\'s is recorded too, and the failure settles as it does when the push arrives: the review is logged, its reviewer stopped, and the retry comes at its time', ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS, toolThrows: 'PushNotification' })
+        await failedTwice($, seen)
+        expect(pushes(seen)).toEqual([WAITING_TOLD])
+        expect(debugLines(seen, 'silence push failed')).toHaveLength(1)
+        expect(seen.toasts).toEqual([WAITING_TOLD])
+        expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 2, failTold: 'waiting' })
+        expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete' })
+        expect(seen.stops.map(s => s.task_id)).toEqual(['ag1', 'ag2'])
+        seen.clock = seen.conversation.failedAt + 10 * MINUTE
+        await peerTurn($)
+        expect(seen.conversation.review).toMatchObject({ number: 3 })
+      })
     })
   })
 })
@@ -12584,7 +13077,9 @@ describe('the events file', () => {
     expect(eventsOf(seen)[0]).toMatchObject({ event: 'attempt', verdict: { kind: 'dispatch' }, review: 1 })
     expect(eventsOf(seen)[1]).toMatchObject({ event: 'failed', review: 1, reason: 'reviewer spawn refused: no' })
     expect(JSON.stringify(seen.logs)).toContain('review dispatch failed')
-    expect(seen.toasts).toEqual([])
+    // The turn end's retry failed too: the run's second failure tells the user, once.
+    expect(seen.toasts).toHaveLength(1)
+    expect(seen.toasts[0]).toMatch(/^auditor: reviews failing since \d\d:\d\d: a review could not be handed to a reviewer\. Next try \d\d:\d\d, or at your next prompt\.$/)
   })
 
   test('an error message of 1,000 characters is kept as its first 300, with the cut counted', ON, async ($, on) => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
-import type { Conversation, FailCause, GateVerdict, OpenReview } from '../types/index'
-import { HELD_AFTER_MS, HELD_TURN_ENDS, attemptOf, causeOf, errorLine, failedLine, heldSinceOf, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withSilenceSeen } from './gate'
+import type { Conversation, FailCause, Fault, GateVerdict, OpenReview, Silence } from '../types/index'
+import { HELD_AFTER_MS, HELD_TURN_ENDS, attemptOf, causeOf, errorLine, failedLine, failingToTell, heldSinceOf, heldToTell, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withSilenceSeen, withTold, withoutFailure } from './gate'
 
 // A conversation holding only what the gate, its printout and its events read, with nothing holding the gate: the auditor on, entries recorded, no review open, no interrupt mark, no note held, and the turn started by the user's own prompt; no attempt has been counted.
 const conversation = (over: Partial<Conversation> = {}): Conversation =>
@@ -589,5 +589,221 @@ describe('withSilenceSeen', () => {
   test('keeps a time already stored, and returns that conversation itself', () => {
     const c = dispatched()
     expect(withSilenceSeen(c, DISPATCHED_AT + HOUR)).toBe(c)
+  })
+})
+
+describe('failingToTell', () => {
+  // The classes whose first failure is retried at once.
+  const RETRIED: readonly FailCause[] = ['refused', 'context overflow', 'engine error', 'empty answer', 'not dispatched', 'no start', 'no finish', 'unknown']
+  const FAULT: Fault = { class: 'api_error', code: 'overloaded_error', text: 'Overloaded' }
+  // The failure of review 7, written at FAILED_AT, as it is judged where it is written.
+  const tell = (c: Conversation): Silence | undefined => failingToTell(c, 7, FAILED_AT)
+
+  test('the first failure of a class retried at once tells nothing, whatever started the turn: its retry comes at once', () => {
+    for (const cause of RETRIED) {
+      for (const turnStart of ['user', 'other', 'notice', null] as const) expect(tell(failed(cause, 1, { turnStart }))).toBeUndefined()
+    }
+  })
+
+  test('the second failure of such a class is the run entering failing: it names the first failure\'s time, the cause, what the reviewer left of why, and the next try, 10 minutes on', () => {
+    for (const cause of RETRIED) expect(tell(failed(cause, 2, { fault: FAULT }))).toEqual({ kind: 'waiting', since: FAILED_AT - 90 * MINUTE, cause, fault: FAULT, next: FAILED_AT + 10 * MINUTE })
+  })
+
+  test('the next try is the wait of the failure that tells: a run not told before its third failure tells then, 20 minutes on', () => {
+    expect(tell(failed('engine error', 3))).toMatchObject({ kind: 'waiting', next: FAILED_AT + 20 * MINUTE })
+    expect(tell(failed('engine error', 9))).toMatchObject({ kind: 'waiting', next: FAILED_AT + 60 * MINUTE })
+  })
+
+  test('a second failure the user\'s own prompt started is judged as any other: that prompt lifts the wait at the gate, not the fact that two reviews failed', () => {
+    expect(tell(failed('engine error', 2, { turnStart: 'user' }))).toMatchObject({ kind: 'waiting', next: FAILED_AT + 10 * MINUTE })
+  })
+
+  test('a run with no time of its first failure stored counts from the failure itself', () => {
+    expect(tell(failed('engine error', 2, { failingSince: undefined }))).toMatchObject({ kind: 'waiting', since: FAILED_AT })
+  })
+
+  test('a failure tells nothing once its run is told as waiting, whatever its class or how long the run is', () => {
+    for (const cause of [...RETRIED, 'usage limit'] as const) {
+      for (const failures of [2, 3, 4, 9]) expect(tell(failed(cause, failures, { failTold: 'waiting' }))).toBeUndefined()
+    }
+  })
+
+  test('a usage limit tells at its first failure: the review that hit it and the next try, 60 minutes on', () => {
+    expect(tell(failed('usage limit', 1))).toEqual({ kind: 'usage limit', review: 7, next: FAILED_AT + 60 * MINUTE })
+    expect(tell(failed('usage limit', 1, { turnStart: 'user' }))).toEqual({ kind: 'usage limit', review: 7, next: FAILED_AT + 60 * MINUTE })
+  })
+
+  test('a usage limit after earlier failures of another class tells, with the next try of its own class, and one in a run told as waiting does not', () => {
+    expect(tell(failed('usage limit', 2))).toEqual({ kind: 'usage limit', review: 7, next: FAILED_AT + 120 * MINUTE })
+    expect(tell(failed('usage limit', 2, { failTold: 'waiting' }))).toBeUndefined()
+  })
+
+  test('a failure that will not clear on its own tells at its first failure: the review, and what its reviewer left of why', () => {
+    const fault: Fault = { class: 'invalid_request', code: 'billing_error', text: null }
+    expect(tell(failed('stuck', 1, { fault }))).toEqual({ kind: 'stuck', review: 7, fault })
+    expect(tell(failed('stuck', 4))).toEqual({ kind: 'stuck', review: 7, fault: undefined })
+  })
+
+  test('a stuck failure in a run told as waiting tells again, since its "next try" has become false, and one in a run told as stuck does not', () => {
+    expect(tell(failed('stuck', 3, { failTold: 'waiting' }))).toMatchObject({ kind: 'stuck', review: 7 })
+    expect(tell(failed('stuck', 3, { failTold: 'stuck' }))).toBeUndefined()
+  })
+
+  test('a failure that waits after one told as stuck tells nothing: nothing else is told within the episode', () => {
+    for (const cause of [...RETRIED, 'usage limit'] as const) expect(tell(failed(cause, 3, { failTold: 'stuck' }))).toBeUndefined()
+  })
+
+  test('a conversation that is not failing tells nothing', () => {
+    expect(tell(conversation())).toBeUndefined()
+    expect(tell(conversation({ failing: false, failures: 5 }))).toBeUndefined()
+  })
+
+  test('over a run of failures of one class, exactly one is told: the second', () => {
+    let c = conversation()
+    const told: (string | undefined)[] = []
+    for (let failure = 1; failure <= 5; failure++) {
+      const at = FAILED_AT + failure * MINUTE
+      c = withFailure(c, 'engine error', undefined, at, undefined)
+      const silence = failingToTell(c, failure, at)
+      if (silence !== undefined) c = withTold(c, silence)
+      told.push(silence?.kind)
+    }
+    expect(told).toEqual([undefined, 'waiting', undefined, undefined, undefined])
+  })
+
+  test('over a run that moves from a waiting class to a stuck one and back, the second failure and the first stuck one are told', () => {
+    let c = conversation()
+    const told: (string | undefined)[] = []
+    const run: readonly FailCause[] = ['engine error', 'engine error', 'stuck', 'stuck', 'engine error', 'stuck']
+    run.forEach((cause, i) => {
+      const at = FAILED_AT + i * MINUTE
+      c = withFailure(c, cause, undefined, at, undefined)
+      const silence = failingToTell(c, i + 1, at)
+      if (silence !== undefined) c = withTold(c, silence)
+      told.push(silence?.kind)
+    })
+    expect(told).toEqual([undefined, 'waiting', 'stuck', undefined, undefined, undefined])
+  })
+
+  test('a run ended and begun again is told again: the end of the run clears the mark', () => {
+    let c = withTold(failed('engine error', 2), { kind: 'waiting', since: 1, cause: 'engine error', fault: undefined, next: 2 })
+    c = withoutFailure(c)
+    c = withFailure(withFailure(c, 'engine error', undefined, FAILED_AT, undefined), 'engine error', undefined, FAILED_AT + MINUTE, undefined)
+    expect(failingToTell(c, 3, FAILED_AT + MINUTE)).toMatchObject({ kind: 'waiting', next: FAILED_AT + 11 * MINUTE })
+  })
+})
+
+describe('heldToTell', () => {
+  // Each condition that holds a gate in a silence, with the silence it tells and the time past the dispatch where it holds: a review past its bound holds from its 11th minute.
+  const HELD: readonly { name: string; over: Partial<Conversation>; told: Silence; from: number }[] = [
+    { name: 'the interrupt mark', over: { interrupted: true }, told: { kind: 'esc', since: DISPATCHED_AT }, from: 0 },
+    { name: 'held notes', over: { pendingNotes: A_NOTE }, told: { kind: 'notes', since: DISPATCHED_AT, count: 1 }, from: 0 },
+    { name: 'a review open past its bound', over: { review: open(7, DISPATCHED_AT), reviewer: REVIEWER }, told: { kind: 'open', since: DISPATCHED_AT, review: 7 }, from: 11 * MINUTE },
+  ]
+
+  for (const { name, over, told, from } of HELD) {
+    describe(`with ${name} holding the gate`, () => {
+      test('it tells nothing below both thresholds of a held gate', () => {
+        expect(heldToTell(dispatched({ ...over, heldTurnEnds: HELD_TURN_ENDS - 1 }), DISPATCHED_AT + from, LIMITS)).toBeUndefined()
+      })
+
+      test('it tells at the third turn end the gate held entries at, naming what holds it and the time of the dispatch', () => {
+        expect(heldToTell(dispatched({ ...over, heldTurnEnds: HELD_TURN_ENDS }), DISPATCHED_AT + from, LIMITS)).toEqual(told)
+      })
+
+      test('it tells at the thirtieth minute since the dispatch with no turn end at all, and not a millisecond before', () => {
+        expect(heldToTell(dispatched(over), DISPATCHED_AT + HELD_AFTER_MS - 1, LIMITS)).toBeUndefined()
+        expect(heldToTell(dispatched(over), DISPATCHED_AT + HELD_AFTER_MS, LIMITS)).toEqual(told)
+      })
+
+      test('it tells nothing once the held gate is told, at any later turn end or time', () => {
+        expect(heldToTell(dispatched({ ...over, heldTurnEnds: 40, heldTold: true }), DISPATCHED_AT + 400 * HOUR, LIMITS)).toBeUndefined()
+      })
+    })
+  }
+
+  test('the Esc is the reason named where notes are held too, as the gate\'s verdict names it', () => {
+    expect(heldToTell(dispatched({ interrupted: true, pendingNotes: A_NOTE, heldTurnEnds: 3 }), DISPATCHED_AT, LIMITS)).toEqual({ kind: 'esc', since: DISPATCHED_AT })
+  })
+
+  test('a count of held notes is the notes\' own', () => {
+    const notes = [...A_NOTE, { number: 4, text: 'b' }, { number: 5, text: 'c' }]
+    expect(heldToTell(dispatched({ pendingNotes: notes, heldTurnEnds: 3 }), DISPATCHED_AT, LIMITS)).toEqual({ kind: 'notes', since: DISPATCHED_AT, count: 3 })
+  })
+
+  test('a review open within its bound tells nothing, however many turn ends it was open at: 314 seconds, and the bound itself', () => {
+    const reviewing = { review: open(7, DISPATCHED_AT), reviewer: REVIEWER, heldTurnEnds: 9 }
+    expect(heldToTell(dispatched(reviewing), DISPATCHED_AT + 314_000, LIMITS)).toBeUndefined()
+    expect(heldToTell(dispatched(reviewing), DISPATCHED_AT + 10 * MINUTE, LIMITS)).toBeUndefined()
+  })
+
+  test('a gate nothing holds tells nothing, however long since the dispatch: a worker mid-turn for 45 minutes is no silence', () => {
+    expect(heldToTell(dispatched({ heldTurnEnds: 9, midTurn: true }), DISPATCHED_AT + 45 * MINUTE, LIMITS)).toBeUndefined()
+    expect(heldToTell(dispatched(), DISPATCHED_AT + 400 * HOUR, LIMITS)).toBeUndefined()
+  })
+
+  test('a failing conversation tells no held silence, whatever holds its gate: its own silence is the failing run\'s', () => {
+    const silent = { heldTurnEnds: 9, lastDispatchAt: DISPATCHED_AT }
+    expect(heldToTell(failed('engine error', 2, { ...silent, pendingNotes: A_NOTE }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+    expect(heldToTell(failed('stuck', 1, { ...silent, interrupted: true }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+  })
+
+  test('a gate held for want of entries or by the toggle tells nothing', () => {
+    expect(heldToTell(dispatched({ record: { blocks: [] }, heldTurnEnds: 9, pendingNotes: A_NOTE }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+    expect(heldToTell(dispatched({ off: true, heldTurnEnds: 9, pendingNotes: A_NOTE }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+  })
+
+  test('with no time stored for the latest dispatch nothing is held yet, so nothing is told', () => {
+    expect(heldToTell(conversation({ pendingNotes: A_NOTE, heldTurnEnds: 3 }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+  })
+})
+
+describe('withTold', () => {
+  // Each silence with the mark that records it told.
+  const TOLD: readonly { told: Silence; marks: Partial<Conversation> }[] = [
+    { told: { kind: 'waiting', since: 1, cause: 'engine error', fault: undefined, next: 2 }, marks: { failTold: 'waiting' } },
+    { told: { kind: 'usage limit', review: 7, next: 2 }, marks: { failTold: 'waiting' } },
+    { told: { kind: 'stuck', review: 7, fault: undefined }, marks: { failTold: 'stuck' } },
+    { told: { kind: 'esc', since: 1 }, marks: { heldTold: true } },
+    { told: { kind: 'notes', since: 1, count: 2 }, marks: { heldTold: true } },
+    { told: { kind: 'open', since: 1, review: 7 }, marks: { heldTold: true } },
+  ]
+
+  test('sets the mark of the silence\'s episode and changes nothing else', () => {
+    const c = dispatched({ pendingNotes: A_NOTE, heldTurnEnds: 4 })
+    for (const { told, marks } of TOLD) expect(withTold(c, told)).toEqual({ ...c, ...marks })
+  })
+
+  test('a failing silence leaves the held mark as it was, and a held one the failing mark', () => {
+    expect(withTold(dispatched({ heldTold: true }), TOLD[0]?.told as Silence)).toMatchObject({ heldTold: true, failTold: 'waiting' })
+    expect(withTold(dispatched({ failTold: 'stuck' }), TOLD[3]?.told as Silence)).toMatchObject({ failTold: 'stuck', heldTold: true })
+  })
+
+  test('a stuck failure raises the failing mark a waiting one set', () => {
+    expect(withTold(dispatched({ failTold: 'waiting' }), TOLD[2]?.told as Silence).failTold).toBe('stuck')
+  })
+})
+
+describe('the marks of a told silence', () => {
+  test('a dispatch ends the held episode: it clears the held mark, and leaves the failing run\'s', () => {
+    const after = withDispatched(dispatched({ heldTold: true, failTold: 'stuck' }), DISPATCHED_AT + HOUR)
+    expect(after.heldTold).toBeUndefined()
+    expect(after.failTold).toBe('stuck')
+  })
+
+  test('a held gate told, then dispatched, is told again at its next silence', () => {
+    const held = { pendingNotes: A_NOTE, heldTurnEnds: HELD_TURN_ENDS }
+    const first = dispatched(held)
+    const silence = heldToTell(first, DISPATCHED_AT, LIMITS) as Silence
+    const told = withTold(first, silence)
+    expect(heldToTell(told, DISPATCHED_AT, LIMITS)).toBeUndefined()
+    const again = { ...withDispatched(told, DISPATCHED_AT + HOUR), ...held }
+    expect(heldToTell(again, DISPATCHED_AT + HOUR, LIMITS)).toEqual({ kind: 'notes', since: DISPATCHED_AT + HOUR, count: 1 })
+  })
+
+  test('the end of a failing run clears the failing mark, and leaves the held one', () => {
+    const after = withoutFailure(failed('engine error', 2, { failTold: 'waiting', heldTold: true }))
+    expect(after.failTold).toBeUndefined()
+    expect(after.heldTold).toBe(true)
   })
 })

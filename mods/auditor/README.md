@@ -132,7 +132,15 @@ from the repository root.
   its date (`Dec 2 08:29`), the last review’s included. Run `/auditor` for the
   same information on surfaces without the footer. It ends with a line that
   says what lifts the state: the time of the next try, your next prompt, or
-  `/auditor on` when Auditor is off.
+  `/auditor on` when Auditor is off. When a silence begins, Auditor also shows a
+  toast and sends a push notification with the same words (cut at 180
+  characters), once for each silence. Failing is told at the second failure in
+  a row, at the first when it is a usage limit or a stuck class, and again if a
+  run told as failing then turns stuck. Held is told when the gate becomes held,
+  which is judged as each of the agent’s turns ends and at each minute of the
+  timer. A held silence ends when the next review goes out and a failing one
+  when a review completes; `/auditor off` followed by `/auditor on`, and
+  `/clear`, end either, so the next silence is told again.
 - **Toggle it.** Click the footer label or run `/auditor on` or `/auditor off`
   to control the current session. `/clear` keeps the toggle as it was. Each
   new session starts on while the plugin is enabled.

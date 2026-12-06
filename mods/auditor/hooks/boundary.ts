@@ -7,7 +7,7 @@ export const PLUGIN = 'auditor'
 // How long a call to the session's cost ledger, the plugin's own store, the engine's model catalog or the settings may take to answer before it counts as failed: a local read that answers at all answers well within it, and each is one engine call on the redraw or start path.
 export const BOUND_MS = 1000
 
-// A failed call must not fail the worker's turn or re-run its call: log it with its stack. Nothing is shown: only an escalation and a failing reviewer (the footer label) reach the user.
+// A failed call must not fail the worker's turn or re-run its call: log it with its stack. Nothing is shown: only an escalation, the toast and push of a silence's beginning and a failing reviewer (the footer label) reach the user.
 export function recordFailed($: Pick<CoreEngineInterface, 'ui'>, what: string, err: unknown): void {
   $.ui.log(`${PLUGIN}: ${what} failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`, { to: 'debug' })
 }
