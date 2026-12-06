@@ -1490,6 +1490,60 @@ const toggle = async ($: any, args: string) => (await commandText($, args)).repl
 const commandText = async ($: any, args: string): Promise<string> => (await $.command.run({ command: 'cachier', args, origin: { kind: 'composer' } } as any)).text
 const userPrompt = ($: any) => $.prompt.submit({ text: 'next', origin: { kind: 'composer' } } as any)
 
+// A classic tool hook that carries a transcript path: one of the hooks that teaches the mod its path, neither the prompt's nor a session start.
+const toolHook = ($: any, path: string) => $.classic.PostToolUse({ transcript_path: path, tool_name: 'Read', tool_input: {}, tool_response: {}, tool_use_id: 'tool1' } as any)
+
+// The world of the transcript learn's tests: a transcript beneath the mod (`world`), the `transcript` state's reads scripted and counted, and every write to the mod's state that went through noted.
+// `nextRead` shapes the next read of the `transcript` state alone: refused with a reason, held until a promise settles, or held and then refused. `refuseReads` refuses every read until it is
+// cleared. `refuseWrite` refuses the next write of a key, with a reason. `kept` is what a state key holds until the mod first writes it, as a reload leaves it.
+type StateRead = { deny?: string; hold?: Promise<void> }
+const learnWorld = (on: any, doc: any = cached(), kept: Record<string, unknown> = {}) => {
+  on('classic.PostToolUse', () => ({}))
+  const rec = world(on, doc)
+  const seen = {
+    nextRead: undefined as StateRead | undefined,
+    refuseReads: undefined as string | undefined,
+    refuseWrite: new Map<string, string>(),
+    // The reads of the `transcript` state, and how many of them began held.
+    reads: 0,
+    held: 0,
+    writes: [] as { key: string; value: any }[],
+  }
+  on('state.get', async (_$: any, e: any, next: any) => {
+    if (e.plugin === 'cachier' && e.key === 'transcript') {
+      seen.reads++
+      const read = seen.nextRead
+      seen.nextRead = undefined
+      if (read?.hold !== undefined) {
+        seen.held++
+        await read.hold
+      }
+      if (read?.deny !== undefined) return { deny: read.deny }
+      if (seen.refuseReads !== undefined) return { deny: seen.refuseReads }
+    }
+    const got = await next(e)
+    return e.plugin === 'cachier' && e.key in kept && got.value?.value === undefined ? { value: { ...got.value, value: kept[e.key] } } : got
+  })
+  on('state.set', (_$: any, e: any, next: any) => {
+    const refusal = e.plugin === 'cachier' ? seen.refuseWrite.get(e.key) : undefined
+    if (refusal !== undefined) {
+      seen.refuseWrite.delete(e.key)
+      return { deny: refusal }
+    }
+    if (e.plugin === 'cachier') seen.writes.push({ key: e.key, value: e.value })
+    return next(e)
+  })
+  return { rec, seen }
+}
+// What the state key was last written, once it has been.
+const lastWrite = (seen: { writes: { key: string; value: any }[] }, key: string) => seen.writes.filter((w) => w.key === key).at(-1)?.value
+// A read held until the test releases it.
+const heldRead = () => {
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => (release = resolve))
+  return { hold, release }
+}
+
 // Each writer's failure reports are bounded by its own budget: 20 lines a load, then one `cachier faults` line naming it, then nothing. A report line carries no writer name, so a writer's reports are
 // counted by an error text only its reports carry, which each test's fault gives.
 describe('a fault that lasts: each writer\'s reports are bounded by its own budget', () => {
@@ -1575,25 +1629,43 @@ describe('a fault that lasts: each writer\'s reports are bounded by its own budg
     expect(told(rec)).toEqual([...reports(20), muted('stats write')])
   })
 
-  test('a learn whose transcript state read is denied once, and 25 later hooks that carry its path, write 20 reports, one muted line for the transcript learn, then nothing', { timeoutMs: 60000 }, async ($, on) => {
-    on('classic.UserPromptSubmit', () => ({}))
-    const rec = world(on, cached())
+  test('a learn whose transcript state read is denied once is run again by the next hook that carries its path, writes one report and no muted line, and the hook after that runs no learn', async ($, on) => {
+    const { rec, seen } = learnWorld(on)
     const clock = mock.clock(on, { now: T0 })
-    let denying = true
-    on('state.get', (_$: any, e: any, next: any) => {
-      if (denying && e.key === 'transcript') {
-        denying = false
-        return { deny: REFUSED }
-      }
-      return next(e)
-    })
-    // The first hook's learn is rejected by the denial and kept, so every later hook that carries the path waits on it and is rejected with the same error.
-    for (let hook = 1; hook <= 26; hook++) {
-      await $.classic.UserPromptSubmit({ transcript_path: PATH, prompt: 'hi' } as any)
+    seen.nextRead = { deny: REFUSED }
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(told(rec)).toEqual(['report'])
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(PATH)
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+    expect(told(rec)).toEqual(['report'])
+    // The learn has landed, so a third hook waits on nothing: it reads no transcript state and starts no cache read.
+    const reads = seen.reads
+    const runs = rec.runs
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(seen.reads).toBe(reads)
+    expect(rec.runs).toBe(runs)
+  })
+
+  test('a learn whose transcript state read is denied on every call, through 25 hooks that carry its path, writes one report, and the next hook once the denial lifts names the transcript and reads it', { timeoutMs: 60000 }, async ($, on) => {
+    const { rec, seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    seen.refuseReads = REFUSED
+    for (let hook = 1; hook <= 25; hook++) {
+      await toolHook($, PATH)
       await clock.settle()
     }
-    expect(denying).toBe(false)
-    expect(told(rec)).toEqual([...reports(20), muted('transcript learn')])
+    expect(told(rec)).toEqual(['report'])
+    expect(lastWrite(seen, 'transcript')).toBeUndefined()
+    seen.refuseReads = undefined
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(PATH)
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+    expect(told(rec)).toEqual(['report'])
   })
 
   test("a decision's own step failing on every deciding prompt writes 20 reports, one muted line for the auto switch, then nothing", { options: { keepalive_default: 'auto' }, timeoutMs: 60000 }, async ($, on) => {
@@ -1627,6 +1699,169 @@ describe('a fault that lasts: each writer\'s reports are bounded by its own budg
       await userPrompt($)
     }
     expect(told(rec)).toEqual([...reports(20), muted('auto switch')])
+  })
+})
+
+// A learn whose state work throws is run again, its state work alone, by the next hook that carries its path: one retry at a time, and the failures of one path's learn are one run, reported
+// once, until that learn lands or another path is held.
+describe('a transcript learn that fails is run again by the next hook that carries its path', () => {
+  const OTHER = '/home/test/.claude/projects/p/s2.jsonl'
+  const DENIED_A = 'transcript-read-denied-for-a-5c1e'
+  const DENIED_B = 'transcript-read-denied-for-b-5c1e'
+  const DENIED_STATS = 'stats-write-denied-5c1e'
+  // The debug lines that carry `reason`: a report is one line holding its error's text.
+  const reported = (rec: { logs: string[] }, reason: string) =>
+    rec.logs
+      .map((l) => JSON.parse(l) as { text: string; to: string })
+      .filter((e) => e.to === 'debug' && e.text.includes(reason)).length
+
+  test('a learn of a new path, run again once its read is let through, forgets the earlier transcript\'s live touch and cold mark, bumps the keepalive generation and names the path in the stats', async ($, on) => {
+    const GENERATION = 7
+    // Another transcript is named, with a live touch, a cold mark and a generation, as a reload leaves them.
+    const { seen } = learnWorld(on, cached(), {
+      transcript: OTHER,
+      touch: T0 - 1000,
+      cold: { reason: 'cleared', atMs: T0 - 2000 },
+      keepalive: { ...INITIAL_KEEPALIVE, generation: GENERATION },
+    })
+    const clock = mock.clock(on, { now: T0 })
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(PATH)
+    expect(lastWrite(seen, 'touch')).toBeNull()
+    expect(lastWrite(seen, 'cold')).toBeNull()
+    expect(lastWrite(seen, 'keepalive')).toMatchObject({ generation: GENERATION + 1 })
+    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: PATH })
+  })
+
+  test('a retry superseded while it runs frees the retry for the next path: the other path, whose learn failed meanwhile, is run again by its next hook and lands', async ($, on) => {
+    const { seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    const { hold, release } = heldRead()
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    // The first path's retry: its read is held in flight.
+    seen.nextRead = { hold }
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(seen.held).toBe(1)
+    // The other path arrives meanwhile and its learn fails, so it is pending beside a retry that is still running; the retry ends, superseded.
+    seen.nextRead = { deny: DENIED_B }
+    await toolHook($, OTHER)
+    await clock.settle()
+    release()
+    await clock.settle()
+    await toolHook($, OTHER)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(OTHER)
+  })
+
+  test('a hook that arrives while a pending path\'s retry runs waits for it: it reads no transcript state of its own, and the transcript is written once', async ($, on) => {
+    const { rec, seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    const { hold, release } = heldRead()
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    // The retry's read is held in flight; a second hook that carries the path arrives meanwhile.
+    seen.nextRead = { hold }
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(seen.held).toBe(1)
+    const reads = seen.reads
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(seen.reads).toBe(reads)
+    release()
+    await clock.settle()
+    expect(seen.writes.filter((w) => w.key === 'transcript')).toHaveLength(1)
+    expect(reported(rec, DENIED_A)).toBe(1)
+  })
+
+  test('a pending path left for another learned path is learned as a new one when it returns: its session key and pause read run again, and its failure is a second report', async ($, on) => {
+    const { rec, seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    await toolHook($, OTHER)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(OTHER)
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(rec.gets.filter((key) => key === keyOf(PATH))).toHaveLength(2)
+    expect(reported(rec, DENIED_A)).toBe(2)
+  })
+
+  test('a learn that fails and whose retry lands, then another path learned, then the first path failing again, are two runs: two reports', async ($, on) => {
+    const { rec, seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(PATH)
+    await toolHook($, OTHER)
+    await clock.settle()
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(reported(rec, DENIED_A)).toBe(2)
+  })
+
+  test('a retry whose stats reset is refused lands the learn and leaves the reset to the next hook: one report for the learn, one for the stats write', async ($, on) => {
+    const { rec, seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    seen.nextRead = { deny: DENIED_A }
+    await toolHook($, PATH)
+    await clock.settle()
+    seen.refuseWrite.set('stats', DENIED_STATS)
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(PATH)
+    expect(reported(rec, DENIED_STATS)).toBe(1)
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: PATH })
+    expect(reported(rec, DENIED_A)).toBe(1)
+  })
+
+  for (const [ends, fails] of [['fails', true], ['lands', false]] as const) {
+    test(`a path's learn in flight, then another path's learn that fails, then the first path's learn ${ends}: the other path is run again by its next hook, and each failed learn is reported once`, async ($, on) => {
+      const { rec, seen } = learnWorld(on)
+      const clock = mock.clock(on, { now: T0 })
+      const { hold, release } = heldRead()
+      seen.nextRead = fails ? { hold, deny: DENIED_A } : { hold }
+      await toolHook($, PATH)
+      await clock.settle()
+      expect(seen.held).toBe(1)
+      seen.nextRead = { deny: DENIED_B }
+      await toolHook($, OTHER)
+      await clock.settle()
+      release()
+      await clock.settle()
+      await toolHook($, OTHER)
+      await clock.settle()
+      expect(lastWrite(seen, 'transcript')).toBe(OTHER)
+      expect(reported(rec, DENIED_B)).toBe(1)
+      expect(reported(rec, DENIED_A)).toBe(fails ? 1 : 0)
+    })
+  }
+
+  test('a /clear start whose transcript read is denied still writes the cold mark, with reason cleared', async ($, on) => {
+    const { seen } = learnWorld(on)
+    const clock = mock.clock(on, { now: T0 })
+    // Every read is refused: the session start's own call of the learn, whether it is the first, a retry or a wait on either, ends not learned, and none of them rejects.
+    seen.refuseReads = DENIED_A
+    await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
+    await clock.settle()
+    expect(seen.writes.filter((w) => w.key === 'cold' && w.value !== null).map((w) => w.value.reason)).toEqual(['cleared'])
   })
 })
 
@@ -10909,6 +11144,19 @@ describe('the best setup: one sentence, in the pane and in the status answer, pr
     getDenied.clear()
     await clock.advance(1000)
     expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(6 pauses this session/)
+  })
+
+  test("a learn that fails and is run again reads this session's key once across both attempts, and the pauses that read landed are still this session's after the retry", async ($, on) => {
+    const { rec, seen } = learnWorld(on, { ...opusCached(), store: { 'pauses/s1': Array.from({ length: 5 }, (_, i) => pauseOf(i)) } })
+    const clock = mock.clock(on, { now: T0 })
+    seen.nextRead = { deny: 'transcript-read-denied-5c1e' }
+    await toolHook($, PATH)
+    await clock.settle()
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'transcript')).toBe(PATH)
+    expect(rec.gets.filter((key) => key === keyOf(PATH))).toHaveLength(1)
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toMatch(/\(5 pauses this session/)
   })
 
   test("a transcript learned again while its earlier read still runs is read once more, not again by each tick, when the earlier read fails", async ($, on) => {

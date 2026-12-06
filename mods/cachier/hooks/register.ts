@@ -213,9 +213,9 @@ let sizeAtRead: number | undefined
 // A reply stamp read ahead of the clock, and the time it was first read at: a reread before the clock catches up keeps that time as the
 // touch, so the touch does not move later with each read.
 let aheadStamp: { stampMs: number; readMs: number } | undefined
-// The transcript path the mod last learned, and the learn in flight: a second hook waits for it.
+// The transcript path the mod last learned, and the learn in flight, which resolves to whether it landed: a second hook waits for it.
 let heldPath: string | undefined
-let learning: Promise<void> = Promise.resolve()
+let learning: Promise<boolean> = Promise.resolve(false)
 // The clock at the last tick; stamp labels are worked out from it at draw time.
 let lastNow: number | undefined
 let timer: { cancel: () => void } | undefined
@@ -398,20 +398,63 @@ const resetStats = async ($: Dollar, path: string): Promise<void> => {
   }
 }
 
-// Learns the transcript path a hook carries. Returns whether it is a new path. The decision is taken before the first
-// await, so two hooks in the same moment cannot both see a new path; a hook that does not win waits for the learn.
+// The path whose learn's state work threw and has not landed since. The next hook that carries it runs that work again, the learn's other steps having run. It names the held path alone, and it
+// stands, however many retries fail, until the learn of that path lands or another path is held: it is also the mark of the run of failures, so a failure while it stands is not reported again.
+let learnPending: string | undefined
+// Whether a retry of the pending learn is in flight: a hook that finds the learn pending and a retry running waits for it, so retries run one at a time. Cleared whenever a retry ends, whichever way.
+let retrying = false
+
+// The learn's state work for a path: names the transcript, forgets what the one before it left, and starts the stats. Resolves to whether it landed and never throws. A failure for the held path marks it
+// pending and is reported under the `transcript learn` budget unless the path is pending already, which makes it part of a run of failures reported once. A failure for a path no longer held is reported,
+// marks nothing and is no run, and a landing for one clears no mark.
+const learnState = async ($: Dollar, path: string): Promise<boolean> => {
+  try {
+    // A reload's module holds no path, so the transcript the state already names comes back here: its live touch and cold mark
+    // are that transcript's own and stay. Only a different transcript forgets them.
+    const named = (await $.state.get(TRANSCRIPT)).value ?? null
+    if (named !== path) {
+      await $.state.set(TRANSCRIPT, path)
+      await forgetLive($)
+      await hookWrite($, transcriptChanged)
+    }
+    await resetStats($, path)
+  } catch (err) {
+    const held = heldPath === path
+    if (!held || learnPending !== path) faultReport($, 'transcript learn', err)
+    if (held) learnPending = path
+    return false
+  }
+  if (learnPending === path) learnPending = undefined
+  return true
+}
+
+// Learns the transcript path a hook carries. Returns whether this call learned a new path: a hook that waits for another's learn returns false, and so does a learn whose state work failed. The decision is
+// taken before the first await, so two hooks in the same moment cannot both see a new path; a hook that does not win waits for the learn. A failed learn is run again, its state work alone, by the next hook that
+// carries the path, one retry at a time, and a retry that lands is a new path for that hook.
 export const learnTranscript = async ($: Dollar, path: string): Promise<boolean> => {
+  // A pending learn runs before a pending stats reset: its state work ends with that reset.
+  if (heldPath === path && learnPending === path) {
+    if (retrying) {
+      await learning
+      return false
+    }
+    retrying = true
+    learning = learnState($, path).finally(() => {
+      retrying = false
+    })
+    return learning
+  }
   if (heldPath === path && resetPending !== path) {
     await learning
     return false
   }
   if (heldPath === path) {
-    learning = resetStats($, path)
-    await learning
-    return true
+    learning = resetStats($, path).then(() => true)
+    return learning
   }
   heldPath = path
   resetPending = undefined
+  learnPending = undefined
   // This session's pauses are the appended ones under the path's key, pauses ended before any learn included, and the key's records once the
   // read below lands. The key is unread for this learn, even for a path read before: a tick reads it again should the read below fail.
   sessionKey = keyOf(path)
@@ -429,19 +472,8 @@ export const learnTranscript = async ($: Dollar, path: string): Promise<boolean>
       fresh.delete(id)
     }
   }
-  learning = (async () => {
-    // A reload's module holds no path, so the transcript the state already names comes back here: its live touch and cold mark
-    // are that transcript's own and stay. Only a different transcript forgets them.
-    const named = (await $.state.get(TRANSCRIPT)).value ?? null
-    if (named !== path) {
-      await $.state.set(TRANSCRIPT, path)
-      await forgetLive($)
-      await hookWrite($, transcriptChanged)
-    }
-    await resetStats($, path)
-  })()
-  await learning
-  return true
+  learning = learnState($, path)
+  return learning
 }
 
 const learnPath = async ($: Dollar, path: string) => {

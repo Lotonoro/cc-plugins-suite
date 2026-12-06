@@ -27,7 +27,7 @@ export const WRITERS = [
   'session',
   // A ping's fork that threw, a ping's settle that threw, and the runner's rejection of a late reply's apply.
   'refresh',
-  // The runner's rejection of a path learn or of a session start's learn, and the session start's restore and learn.
+  // A transcript learn's state work that threw, once for each run of its failures; the runner's rejection of a path learn or of a session start's learn, and the session start's restore and learn.
   'transcript learn',
   // The runner's rejection of a turn step's live touch.
   'live touch',
