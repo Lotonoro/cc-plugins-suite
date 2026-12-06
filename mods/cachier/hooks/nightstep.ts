@@ -5,12 +5,12 @@
 // (night.ts words them) and is written by nightNotice alone, from a fresh read of the record, outside the two families the clean-up scans. The compaction the step also asks of the engine,
 // unless its user has acted since the step, and its outcome as the step's debug line states it, are here too (nightCompact). The rules that decide from these times are night.ts's; this module
 // reads and writes them and holds the state, as pricesync.ts keeps its own: one object per load of the plugin, so a reload starts with none of it, taken by function declarations because the
-// engine follows `$` past an import only into those.
+// engine follows `$` past an import only into those. Every failure here is reported under the `night step` budget of the load's debug-log budget, which the state holds.
 
 import type { EngineInterface } from 'claude-code'
+import { report, type FaultBudget } from './debuglog'
 import { idOf } from './history'
 import { actedSince, type Scan } from './night'
-import { report } from './pricesync'
 
 type Dollar = EngineInterface
 
@@ -27,6 +27,8 @@ export type Notice = 'window' | 'step'
 export type Notices = Record<Notice, boolean>
 
 export type NightState = {
+  // The load's debug-log budget, which every report of this module spends from.
+  faults: FaultBudget
   // The session's id once its path is learned, null before.
   id: string | null
   // Whether this session's own two keys have been read, and their times as read or set: the step the session took and its user's last action.
@@ -39,9 +41,9 @@ export type NightState = {
   generation: number
   // The generation whose read of the own keys is running, null when none is.
   reading: number | null
-  // The id whose failed read was reported, so a retry that fails again is not reported again.
+  // The id whose failed read was reported under `night step`, so a retry that fails again is not reported again.
   failedId: string | null
-  // Whether the last scan failed, and that was reported.
+  // Whether the last scan failed, and that was reported under `night step`.
   scanReported: boolean
   // Whether an action set before any path was known waits to be written.
   unwritten: boolean
@@ -50,13 +52,14 @@ export type NightState = {
   // The install's record of the notices written, as read when the path was learned and as spent in memory since: null until read, and an unread record writes nothing. A notice
   // spent here asks the store nothing; one not spent here is read fresh before it is written.
   notices: Notices | null
-  // Whether the learn's read of the record is running, and whether the last read of it, the learn's or one before a write, failed and was reported: the tick reads the learn's again
+  // Whether the learn's read of the record is running, and whether the last read of it, the learn's or one before a write, failed and was reported under `night step`: the tick reads the learn's again
   // while it is unread and this is set.
   noticesReading: boolean
   noticesFailed: boolean
 }
 
-export const nightState = (): NightState => ({
+export const nightState = (faults: FaultBudget): NightState => ({
+  faults,
   id: null,
   read: false,
   stepMs: null,
@@ -78,19 +81,19 @@ const timeOf = (value: unknown, nowMs: number): number | null => (typeof value =
 
 const latest = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.max(a, b))
 
-// Writes one time and says whether it landed. A refusal is reported and the caller carries on: the time stays in memory, and is not written again.
-async function writeTime($: Dollar, key: string, ms: number): Promise<boolean> {
+// Writes one time and says whether it landed. A refusal is reported under `night step` and the caller carries on: the time stays in memory, and is not written again.
+async function writeTime($: Dollar, state: NightState, key: string, ms: number): Promise<boolean> {
   try {
     await $.store.set(key, ms)
     return true
   } catch (err) {
-    report($, err)
+    report($, state.faults, 'night step', err)
     return false
   }
 }
 
 // Reads the own keys of the id held now, the step mark first, and lands both together: a time held in memory meanwhile is not lowered by an older stored one. It never throws.
-// A refusal is reported once while it keeps failing for the id, and leaves the state unread, for the next call to read again. A result for an id that has since moved on lands
+// A refusal is reported under `night step` once while it keeps failing for the id, and leaves the state unread, for the next call to read again. A result for an id that has since moved on lands
 // nowhere.
 async function readOwn($: Dollar, state: NightState): Promise<void> {
   const { id, generation } = state
@@ -106,7 +109,7 @@ async function readOwn($: Dollar, state: NightState): Promise<void> {
     state.read = true
     state.failedId = null
   } catch (err) {
-    if (state.failedId !== id) report($, err)
+    if (state.failedId !== id) report($, state.faults, 'night step', err)
     if (state.generation === generation) state.failedId = id
   } finally {
     if (state.reading === generation) state.reading = null
@@ -119,14 +122,14 @@ const noticesOf = (value: unknown): Notices => {
   return { window: held.window === true, step: held.step === true }
 }
 
-// Reads the install's record as the store holds it now, null when the read is refused. A refusal is reported once while reads keep failing. It never throws.
+// Reads the install's record as the store holds it now, null when the read is refused. A refusal is reported under `night step` once while reads keep failing. It never throws.
 async function readRecord($: Dollar, state: NightState): Promise<Notices | null> {
   try {
     const record = noticesOf(await $.store.get(NOTICES_KEY))
     state.noticesFailed = false
     return record
   } catch (err) {
-    if (!state.noticesFailed) report($, err)
+    if (!state.noticesFailed) report($, state.faults, 'night step', err)
     state.noticesFailed = true
     return null
   }
@@ -157,7 +160,7 @@ export async function nightLearn($: Dollar, state: NightState, path: string): Pr
   state.cleaning = null
   if (state.unwritten && state.actionMs !== null) {
     state.unwritten = false
-    await writeTime($, ACTION_PREFIX + id, state.actionMs)
+    await writeTime($, state, ACTION_PREFIX + id, state.actionMs)
   } else {
     state.actionMs = null
   }
@@ -182,14 +185,14 @@ export async function nightAction($: Dollar, state: NightState, atMs: number): P
     state.unwritten = true
     return
   }
-  await writeTime($, ACTION_PREFIX + state.id, atMs)
+  await writeTime($, state, ACTION_PREFIX + state.id, atMs)
 }
 
 // Records the step the tick took at `atMs`, in memory at once and then in the session's key, with no read first, and says whether the mark landed in the store: it does not before
 // the session's path is known, nor when the write is refused. It is called once the stop's commit has landed.
 export async function nightStepped($: Dollar, state: NightState, atMs: number): Promise<boolean> {
   state.stepMs = atMs
-  return state.id !== null && (await writeTime($, STEP_PREFIX + state.id, atMs))
+  return state.id !== null && (await writeTime($, state, STEP_PREFIX + state.id, atMs))
 }
 
 // What a compaction came to, as the step's debug line states it. Nothing of the conversation is here, which the engine's result holds, and none of the words the engine or another plugin gave,
@@ -259,7 +262,7 @@ export const noticeOpen = (state: NightState, which: Notice): boolean => unspent
 // Spends a notice for the install and says whether its line may be written now. The notice is marked spent in memory first, so that no second ask of this load reaches the store
 // meanwhile; the record is then read fresh and written whole as that read found it with this one notice added, so a flag another session has spent since this load read the record
 // is kept, and a notice that session spent is not written again. The answer is yes only when the fresh record showed the notice unspent and the write has landed. A refused read
-// writes nothing, is reported once while reads keep failing and gives the notice back, for the next ask to try again. A refused write is reported and says no, and the notice stays
+// writes nothing, is reported under `night step` once while reads keep failing and gives the notice back, for the next ask to try again. A refused write is reported and says no, and the notice stays
 // spent for this load, so the line comes late (a later load reads the record unspent) and never twice. An unread record and a notice already spent say no. The engine's store has no
 // version check: two sessions meeting the same notice in the same moment, between one's read and its write, may both write it.
 export async function nightNotice($: Dollar, state: NightState, which: Notice): Promise<boolean> {
@@ -275,14 +278,14 @@ export async function nightNotice($: Dollar, state: NightState, which: Notice): 
   try {
     await $.store.set(NOTICES_KEY, { ...fresh, [which]: true })
   } catch (err) {
-    report($, err)
+    report($, state.faults, 'night step', err)
     return false
   }
   return true
 }
 
 // Scans every session's action key for the newest action, one key after another, and records the outcome and the time it was made. A refused list or read is a failed
-// scan with no time taken from the keys before it, reported once while scans keep failing; the next call scans again. It never throws.
+// scan with no time taken from the keys before it, reported under `night step` once while scans keep failing; the next call scans again. It never throws.
 export async function nightScan($: Dollar, state: NightState, nowMs: number): Promise<void> {
   try {
     const keys = (await $.store.keys()).filter((key) => key.startsWith(ACTION_PREFIX))
@@ -292,14 +295,14 @@ export async function nightScan($: Dollar, state: NightState, nowMs: number): Pr
     state.scanReported = false
   } catch (err) {
     state.scan = { kind: 'failed' }
-    if (!state.scanReported) report($, err)
+    if (!state.scanReported) report($, state.faults, 'night step', err)
     state.scanReported = true
   }
 }
 
 // Deletes the keys of the two families whose value is older than two days or not a time, this session's own excepted; a key of any other family is neither read nor
 // deleted, and a time later than now is kept, since a clock set back must not cost another session its times. Each key is read once and tried on its own: the first refusal
-// is reported, once, and a key left is cleaned by the next load. `keys` is the list the caller read. The session's own keys are known by its id: before any path is known nothing is
+// is reported under `night step`, once, and a key left is cleaned by the next load. `keys` is the list the caller read. The session's own keys are known by its id: before any path is known nothing is
 // deleted, and the list asked last waits for the learn, which cleans it.
 export async function nightClean($: Dollar, state: NightState, keys: readonly string[], nowMs: number): Promise<void> {
   if (state.id === null) {
@@ -318,5 +321,5 @@ export async function nightClean($: Dollar, state: NightState, keys: readonly st
       refusal ??= { err }
     }
   }
-  if (refusal !== undefined) report($, refusal.err)
+  if (refusal !== undefined) report($, state.faults, 'night step', refusal.err)
 }

@@ -70,7 +70,8 @@ import { stampLabel, withStamp } from './stamp'
 import { foldStatsEvents, INITIAL_STATS, noRefreshesLine, pendingFor, rundownSections, sessionLineOf, type MissEvent, type LongPauseEvent } from './stats'
 import { lookupRows, readCache, type History, type Host, type Row, type StampEnding, type StampUnread } from './transcript'
 import { NO_KINDS, spendOf, unitOf, unitSwitchOf, uponOf, writeReadRatio, type Money } from './prices'
-import { priceCheck, priceList, priceReady, priceSink, priceSync, report, type PriceEvent } from './pricesync'
+import { debugLine, faultBudget, faultLines, LINE_BUDGET, lineOf, report, spendLine, type Writer } from './debuglog'
+import { priceCheck, priceList, priceReady, priceSink, priceSync, type PriceEvent } from './pricesync'
 
 type Dollar = EngineInterface
 
@@ -151,13 +152,13 @@ const sessionPauses = (): readonly PauseRecord[] => {
 // later one began does not mark none running. `stored` is set only by a landed read of the held path and cleared by every learn, so while
 // it is unset the held path is unread, and a tick reads again (sessionRetry).
 let sessionReading: { path: string } | undefined
-// The transcript whose key's read has failed and been reported since its last learn or landed read: the tick's retries of it are not
+// The transcript whose key's read has failed and been reported under `pause store` since its last learn or landed read: the tick's retries of it are not
 // reported again.
 let sessionFailed: string | undefined
-// Whether the tick's last read of the engine's record of the pane failed and was reported: the ticks that fail after it are not reported
+// Whether the tick's last read of the engine's record of the pane failed and was reported under `pane read`: the ticks that fail after it are not reported
 // again, and a tick read that returns a record ends the run.
 let paneTickFailed = false
-// Whether the pane's last draw failed a state read: a run of failed draws is reported once.
+// Whether the pane's last draw failed a state read: a run of failed draws is reported once, under `pane draw`.
 let paneDrawFailed = false
 // A value memoised on the arrays it read and a key of its other inputs. `history`, the appended pauses and each read's records are replaced
 // on every change, never changed in place, so the arrays themselves say whether the pauses changed.
@@ -178,19 +179,17 @@ const wanted = new Map<string, string>()
 // Ids newly drawn since the last lookup pass.
 const fresh = new Set<string>()
 // Whether the transcript's size could not be read at the last tick: a failure is logged when it starts, and once more
-// when it is readable again, both within the `transcript size` budget (faultLine).
+// when it is readable again, both within the `transcript size` budget (faultReport, faultLines).
 let unreadable = false
 // The transcript size at the last lookup pass; a pass also runs when the transcript has changed size since.
 let lastPassSize: number | undefined
 // The stamp pass's stretch: the consecutive passes on this transcript whose walk ended unread for one reason, and how many of them the doubling rule wrote to the debug
 // log. Ended by a pass that reads through, and by a change of transcript. What is written is bounded apart from it, by the budgets below.
 let stampStretch: { reason: StampUnread; passes: number; written: number } | undefined
-// The most lines a debug budget writes in a load, before its `muted` line: one transcript path's `cachier stamps` lines, and the lines under one name of `cachier faults`.
-const LINE_BUDGET = 20
 // The most transcript paths that hold a stamp budget.
 const STAMP_PATHS = 32
 // The `cachier stamps` lines each transcript path has had written this load, up to LINE_BUDGET, and one more once its `muted` line is written, which ends them. Kept for the whole load and
-// never evicted, so a change of transcript leaves them alone, unlike the stretch; only a reload starts them anew. A path is held from its first line, and at most STAMP_PATHS are held.
+// never evicted, so a change of transcript leaves them alone, unlike the stretch; register() starts them anew. A path is held from its first line, and at most STAMP_PATHS are held.
 const stampSpent = new Map<string, number>()
 // Whether the one `muted` line for the paths is written: the first pass that would write a line for a path not held, with STAMP_PATHS held, writes it, and after it nothing is written for a path
 // not held.
@@ -237,16 +236,22 @@ const hostOf = ($: Dollar): Host => ({
   },
 })
 
+// This load's debug-log budget for failure reports, one under each writer name (debuglog.ts). Re-created in register(), so a reload starts with none of it, and handed to the price sync and the night
+// state, which report from their own modules.
+let faults = faultBudget()
 // This load's shared price record and page read. Re-created in register(), so a reload starts with none of it.
-let sync = priceSync()
+let sync = priceSync(faults)
 // This load's night step: the session's step mark and action time, the scan of the other sessions' action times, and the install's record of the notices written. Re-created in register(), so a reload reads them again.
-let night = nightState()
+let night = nightState(faults)
 // The `overnight` option, from the plugin's options: only `off` turns the rest's step off.
 let overnightOption: 'on' | 'off' = 'on'
 
-// Work a hook starts and does not wait for: a failure is reported, and the hook's own result is not held up by it.
-const inBackground = ($: Dollar, work: Promise<unknown>) => {
-  work.catch((err: unknown) => report($, err))
+// A failure, logged with its stack under `writer`'s budget of this load's `faults` (debuglog.ts); the caller carries on without it.
+const faultReport = ($: Dollar, writer: Writer, err: unknown) => report($, faults, writer, err)
+
+// Work a hook starts and does not wait for: a failure is reported under `writer`'s budget, and the hook's own result is not held up by it.
+const inBackground = ($: Dollar, writer: Writer, work: Promise<unknown>) => {
+  work.catch((err: unknown) => faultReport($, writer, err))
 }
 
 // What figures are worded with now: the unit, the price list, and the model, speed and TTL of the cache a ping would read.
@@ -309,7 +314,7 @@ const readOnce = async ($: Dollar) => {
   await settleColdMark($)
 }
 
-// The stats are one state record, written with the version it was read at, as the keepalive is. A failed write is reported and
+// The stats are one state record, written with the version it was read at, as the keepalive is. A failed write is reported under the `stats write` budget and
 // the next pass counts again from the state it left.
 const editStats = async ($: Dollar, change: (s: StatsState) => StatsState): Promise<void> => {
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
@@ -326,7 +331,7 @@ const statsWrite = async ($: Dollar, change: (s: StatsState) => StatsState): Pro
     statsBroken = false
     return true
   } catch (err) {
-    report($, err)
+    faultReport($, 'stats write', err)
     statsBroken = true
     return false
   }
@@ -355,7 +360,7 @@ const refresh = ($: Dollar) => {
     return
   }
   reading = true
-  inBackground($, readUntilSettled($))
+  inBackground($, 'cache read', readUntilSettled($))
 }
 
 // Forgets what was touched in the session that ended or was replaced: a live request start and a cold mark belong to
@@ -403,9 +408,9 @@ export const learnTranscript = async ($: Dollar, path: string): Promise<boolean>
   if (isPaneOpen()) $.ui.invalidate('ui.render')
   sessionFailed = undefined
   // Not part of the learn: a hook waiting on the learn need not wait on this store read too.
-  inBackground($, sessionLoad($, path))
+  inBackground($, 'pause store', sessionLoad($, path))
   // The same for the night step's own two keys, which are read under the path's id; an action set before this learn is written to them now.
-  inBackground($, nightLearn($, night, path))
+  inBackground($, 'night step', nightLearn($, night, path))
   for (const [id, drawn] of wanted) {
     if (drawn !== path) {
       wanted.delete(id)
@@ -444,19 +449,19 @@ const setCold = async ($: Dollar, reason: ColdMark['reason'], adds: (atMs: numbe
   await settleColdMark($)
 }
 
-// A cold mark from a hook the engine awaits. A failure is logged and fails closed, so no ping forks on a cache the mod could
+// A cold mark from a hook the engine awaits. A failure is reported under the `cold mark` budget and fails closed, so no ping forks on a cache the mod could
 // not mark cold; it never reaches the engine.
 const markCold = async ($: Dollar, reason: ColdMark['reason'], adds?: (atMs: number) => Promise<boolean>): Promise<void> => {
   try {
     await setCold($, reason, adds)
   } catch (err) {
-    report($, err)
+    faultReport($, 'cold mark', err)
     gapBroken = true
   }
 }
 
 // Whether a switch forfeits a cache cachier reads as warm now, the footer's own reading with the cache view and the standing mark
-// as they stand. A reading that cannot be taken is not warm. The engine's flag and the reading go to the debug log to compare.
+// as they stand. A reading that cannot be taken is not warm, and its failure is reported under the `cold mark` budget. The engine's flag and the reading go to the debug log to compare.
 const switchForfeits = async ($: Dollar, engineWarm: boolean, nowMs: number): Promise<boolean> => {
   let state = 'unread'
   try {
@@ -465,7 +470,7 @@ const switchForfeits = async ($: Dollar, engineWarm: boolean, nowMs: number): Pr
     const cold = (await $.state.get(COLD)).value ?? null
     state = readingOf(view, live, cold, nowMs, '')?.state ?? 'none'
   } catch (err) {
-    report($, err)
+    faultReport($, 'cold mark', err)
   }
   debugLine($, 'cachier switch', { prompt_cache_warm: engineWarm, reading: state })
   return state === 'warm'
@@ -495,7 +500,7 @@ const editKeepalive = async ($: Dollar, change: (k: KeepaliveState) => Keepalive
   throw new Error('cachier: keepalive state changed on every write attempt; the change was not applied')
 }
 
-// A keepalive write from a hook. A failure is logged with its stack and fails closed: no ping forks on a state the mod could
+// A keepalive write from a hook. A failure is reported under the `keepalive write` budget, whoever asks, the status draw's recount included, and fails closed: no ping forks on a state the mod could
 // not write. It never reaches the engine. Only a turn's first step (`landsMain`), when its write lands, clears a failure an
 // earlier write left: that write closes the gap for the turn it starts. Returns whether the change is in place.
 const hookWrite = async (
@@ -508,13 +513,13 @@ const hookWrite = async (
     if (wrote && landsMain) gapBroken = false
     return true
   } catch (err) {
-    report($, err)
+    faultReport($, 'keepalive write', err)
     gapBroken = true
     return false
   }
 }
 
-// The session's reset. Never throws: a failed write is logged and fails closed.
+// The session's reset. Never throws: a failed write is reported under the `session` budget and fails closed.
 const resetKeepalive = async ($: Dollar): Promise<void> => {
   try {
     await editKeepalive($, reset)
@@ -522,7 +527,7 @@ const resetKeepalive = async ($: Dollar): Promise<void> => {
     await editTally($, () => ({ ...INITIAL_TALLY, epoch }))
     await $.state.set(JUDGED, NO_JUDGED)
   } catch (err) {
-    report($, err)
+    faultReport($, 'session', err)
     gapBroken = true
   }
 }
@@ -542,7 +547,7 @@ const setCue = async ($: Dollar, cue: PriceCue | null) => {
   try {
     await $.state.set(CUE, cue)
   } catch (err) {
-    report($, err)
+    faultReport($, 'price cue', err)
   }
 }
 
@@ -599,9 +604,6 @@ export const restoreState = async ($: Dollar): Promise<string | null> => {
   return typeof path === 'string' ? path : null
 }
 
-// The debug log's lines: a fixed marker, then one JSON object. Without `--debug` or `--debug-file` they go nowhere.
-const debugLine = ($: Dollar, marker: string, value: object) => $.ui.log(`${marker} ${JSON.stringify(value)}`, { to: 'debug' })
-
 // Writes the tallies from what they hold when the write lands, the way keepalive's state is written.
 const editTally = async ($: Dollar, change: (t: TallyState) => TallyState): Promise<void> => {
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
@@ -612,13 +614,13 @@ const editTally = async ($: Dollar, change: (t: TallyState) => TallyState): Prom
   throw new Error('cachier: the ping tallies changed on every write attempt; the change was not applied')
 }
 
-// A tally that cannot be written is logged with its stack. The tallies count for the details pane and the status answer; no ping waits on
+// A tally that cannot be written is reported under the `tally write` budget. The tallies count for the details pane and the status answer; no ping waits on
 // them.
 const tallyWrite = async ($: Dollar, change: (t: TallyState) => TallyState) => {
   try {
     await editTally($, change)
   } catch (err) {
-    report($, err)
+    faultReport($, 'tally write', err)
   }
 }
 
@@ -653,7 +655,7 @@ const endOf = ($: Dollar, p: Ping, ended: Ended): { outcome: string; usage: Mode
       return { outcome: outcomeOf(ended.reply), usage, stop: stopFor(ended.reply) }
     }
     case 'threw': {
-      report($, ended.err)
+      faultReport($, 'refresh', ended.err)
       const outcome = 'refresh threw · see debug log'
       return { outcome, usage: null, stop: outcome }
     }
@@ -736,7 +738,7 @@ const applyPing = async ($: Dollar, p: Ping, ended: Ended, late: boolean): Promi
 }
 
 // A ping's fork, from its send to its end. The TTL bounds the wait: a reply still missing when it lapses stops keepalive, since
-// the cache may have expired, and the fork's own reply is logged as it arrives. A throw in the state write is logged, and fails
+// the cache may have expired, and the fork's own reply is logged as it arrives. A throw in the state write is reported under the `refresh` budget, and fails
 // closed.
 const settlePing = async ($: Dollar, p: Ping) => {
   try {
@@ -757,6 +759,7 @@ const settlePing = async ($: Dollar, p: Ping) => {
     if (ended.kind === 'lapsed') {
       inBackground(
         $,
+        'refresh',
         p.fork.then(
           (reply) => applyPing($, p, { kind: 'reply', reply }, true),
           (err: unknown) => applyPing($, p, { kind: 'threw', err }, true),
@@ -764,7 +767,7 @@ const settlePing = async ($: Dollar, p: Ping) => {
       )
     }
   } catch (err) {
-    report($, err)
+    faultReport($, 'refresh', err)
     gapBroken = true
   }
 }
@@ -860,7 +863,7 @@ const keepaliveTick = async ($: Dollar) => {
         const compacting = marked && view.kind === 'known' && compactionDueOf(view.promptTokens + view.outputTokens)
         const settled = settleStep($, decidedMs, rest.inputs, marked, compacting)
         // The compaction runs apart from the tick, which it would hold single-flight for as long as the engine takes, with the stop re-taken and the notices asked for in the meantime.
-        if (compacting) inBackground($, settled)
+        if (compacting) inBackground($, 'night step', settled)
         else await settled
       }
       return
@@ -917,7 +920,7 @@ const turnOn = async ($: Dollar, leadMs: number, count: number | null) => {
 }
 
 // A session that starts on, at the defaults a click uses. No cache is read yet, so the run waits for its figures, which the hover
-// and the details pane show once they are known. A failure is logged and leaves keepalive off.
+// and the details pane show once they are known. A failure is reported under the `session` budget and leaves keepalive off.
 const startOn = async ($: Dollar) => {
   if (defaultRun === undefined) return
   try {
@@ -927,7 +930,7 @@ const startOn = async ($: Dollar) => {
     const runCount = countNow(null, view, moneyOf(view), defaultRun.leadMs, nowMs)
     await editKeepalive($, (k) => enable(k, defaultRun!.leadMs, null, runCount, view, live, nowMs))
   } catch (err) {
-    report($, err)
+    faultReport($, 'session', err)
   }
 }
 
@@ -953,7 +956,7 @@ const wordsOf = (node: unknown, modes: readonly string[]): string => {
   return own.join('') + wordsOf(el.children, modes)
 }
 
-// The pie's click: the same toggle as the command, with no answer shown. A press that throws is logged and named on the status line
+// The pie's click: the same toggle as the command, with no answer shown. A press that throws is reported under the `press` budget and named on the status line
 // until a press completes.
 export const pressCountdown = async ($: Dollar, defaults: Defaults) => {
   try {
@@ -966,7 +969,7 @@ export const pressCountdown = async ($: Dollar, defaults: Defaults) => {
     }
     pressFailure = null
   } catch (err) {
-    report($, err)
+    faultReport($, 'press', err)
     pressFailure = PRESS_FAILED
   }
 }
@@ -1165,14 +1168,14 @@ const pauseStartNow = async ($: Dollar): Promise<PauseStart | null> => {
 // state names, as the pause recording takes it, which this teaches the step when no hook has taught this load one. A state that names none leaves the time held until the path is
 // learned.
 const userActed = async ($: Dollar, atMs: number) => {
-  inBackground($, nightAction($, night, atMs))
+  inBackground($, 'night step', nightAction($, night, atMs))
   if (night.id !== null) return
   const named = (await $.state.get(TRANSCRIPT)).value
-  if (typeof named === 'string' && night.id === null) inBackground($, nightLearn($, night, named))
+  if (typeof named === 'string' && night.id === null) inBackground($, 'night step', nightLearn($, night, named))
 }
 
 // Reads the pauses under a transcript's own key into this session, once the path is learned. The key comes from the path the hook
-// carries, never from the transcript state, which may still name the one before. A failed read is logged, once while it keeps failing
+// carries, never from the transcript state, which may still name the one before. A failed read is reported under the `pause store` budget, once while it keeps failing
 // (sessionFailed), and leaves its key's records unread; the next tick reads again (sessionRetry). A pause a prompt ended while the read ran
 // stays appended, so it is counted whichever way the read was answered. A pane drawn meanwhile priced other pauses, and a still footer state
 // draws nothing again, so the pane is drawn again here.
@@ -1184,8 +1187,8 @@ const sessionLoad = async ($: Dollar, path: string) => {
   try {
     held = await $.store.get(key)
   } catch (err) {
-    if (sessionFailed !== path) report($, err)
-    // A read of a path no longer held is reported, and leaves the held path's mark alone, so its retries stay unreported.
+    if (sessionFailed !== path) faultReport($, 'pause store', err)
+    // A read of a path no longer held is reported under `pause store`, and leaves the held path's mark alone, so its retries stay unreported.
     if (heldPath === path) sessionFailed = path
     return
   } finally {
@@ -1200,12 +1203,12 @@ const sessionLoad = async ($: Dollar, path: string) => {
 // A tick reads this session's pauses again while the held path's read has not landed and none is running, so a failed read does not
 // leave the best-setup block on recent pauses for the rest of the session.
 const sessionRetry = ($: Dollar) => {
-  if (heldPath !== undefined && stored === undefined && sessionReading?.path !== heldPath) inBackground($, sessionLoad($, heldPath))
+  if (heldPath !== undefined && stored === undefined && sessionReading?.path !== heldPath) inBackground($, 'pause store', sessionLoad($, heldPath))
 }
 
 // Records a pause a prompt ended, under the key of the transcript the prompt was entered in, in the history the count is learned from and
 // in the appended pauses. Only this session writes that key, and its newest pause is what the context grew from. A failed read or write is
-// logged; the pause still counts. After a failed read nothing is written, since the write would replace the pauses the key holds with this
+// reported under the `pause store` budget; the pause still counts. After a failed read nothing is written, since the write would replace the pauses the key holds with this
 // one.
 const historyWrite = async ($: Dollar, started: PauseStart, endMs: number) => {
   const key = keyOf(started.path)
@@ -1214,7 +1217,7 @@ const historyWrite = async ($: Dollar, started: PauseStart, endMs: number) => {
   try {
     held = await $.store.get(key)
   } catch (err) {
-    report($, err)
+    faultReport($, 'pause store', err)
     readFailed = true
   }
   // The growth counts from the newest pause the key holds: the records this read returned, the last landed read's, and the appended ones
@@ -1234,7 +1237,7 @@ const historyWrite = async ($: Dollar, started: PauseStart, endMs: number) => {
   try {
     await $.store.set(key, appended(held, record))
   } catch (err) {
-    report($, err)
+    faultReport($, 'pause store', err)
   }
 }
 
@@ -1270,7 +1273,7 @@ const readKeys = async ($: Dollar, keys: readonly string[]): Promise<Record<stri
   return Object.fromEntries(keys.map((key, i) => [key, values[i]]))
 }
 
-// Deletes the keys. Each delete is tried, a refused one included, since each key is its own; the first refusal is reported, once, and
+// Deletes the keys. Each delete is tried, a refused one included, since each key is its own; the first refusal is reported under `pause store`, once, and
 // a key left stays stale, so the next load deletes it again. A key this load (the module's, appendedKeys) has written a pause under is
 // left, whenever it was written: one written after the keys were read was judged stale without it, and a delete would drop that pause
 // from the store.
@@ -1284,7 +1287,7 @@ const deleteKeys = async ($: Dollar, keys: readonly string[]): Promise<void> => 
       refusal ??= { err }
     }
   })
-  if (refusal !== undefined) report($, refusal.err)
+  if (refusal !== undefined) faultReport($, 'pause store', refusal.err)
 }
 
 // Reads every session's pauses into the history the count is learned from, and deletes the keys that hold only pauses
@@ -1311,10 +1314,10 @@ const loadHistory = async ($: Dollar) => {
 }
 
 // The history read in flight. A process's start runs both classic.SessionStart and session.start, and the second shares the first's read
-// instead of reading every key again. A failed read is reported here, once, for both callers.
+// instead of reading every key again. A failed read is reported here under the `pause store` budget, once, for both callers.
 let historyLoading: Promise<void> | null = null
 const loadHistoryOnce = ($: Dollar): Promise<void> => {
-  historyLoading ??= loadHistory($).catch((err: unknown) => report($, err)).finally(() => {
+  historyLoading ??= loadHistory($).catch((err: unknown) => faultReport($, 'pause store', err)).finally(() => {
     historyLoading = null
   })
   return historyLoading
@@ -1411,7 +1414,7 @@ const defaultsNow = (defaults: Defaults, view: CacheView, money: Money, nowMs: n
   count: learnedNow(view, money, defaults.leadMs, nowMs)?.count ?? null,
 })
 
-// Folds the pause a prompt ended into the session's net, which the status answer shows (sessionBalanceLine). A failed write is only logged.
+// Folds the pause a prompt ended into the session's net, which the status answer shows (sessionBalanceLine). A failed write is only reported, under the `judged write` budget.
 const judgedWrite = async ($: Dollar, change: (j: Judged) => Judged) => {
   try {
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
@@ -1420,7 +1423,7 @@ const judgedWrite = async ($: Dollar, change: (j: Judged) => Judged) => {
     }
     throw new Error("cachier: the session's judged pauses changed on every write attempt; the pause was not counted")
   } catch (err) {
-    report($, err)
+    faultReport($, 'judged write', err)
   }
 }
 
@@ -1447,7 +1450,7 @@ const offerNow = (k: KeepaliveState, view: CacheView, money: Money, nowMs: numbe
 // Drawn on every tick, outside the lookup's single flight, so a held lookup cannot freeze it.
 const drawStatus = async ($: Dollar) => {
   sessionRetry($)
-  inBackground($, nightRead($, night))
+  inBackground($, 'night step', nightRead($, night))
   const transcript = (await $.state.get(TRANSCRIPT)).value ?? null
   const view = (await $.state.get(VIEW)).value ?? NO_CACHE
   const cold = (await $.state.get(COLD)).value ?? null
@@ -1482,7 +1485,7 @@ const drawStatus = async ($: Dollar) => {
   }
   await setHint($, hint)
   // An open pane follows the size its draw recorded; nothing is built here to know it.
-  if (isPaneOpen()) inBackground($, followDraw($))
+  if (isPaneOpen()) inBackground($, 'pane open', followDraw($, faults))
 }
 
 // Whether a main-thread turn is running. Its first step and its end read the transcript, so growth while it runs needs no reread.
@@ -1496,20 +1499,10 @@ const STAMP_REASONS: Record<StampUnread, string> = {
   'row-unparsed': 'a row naming a wanted id did not parse',
 }
 
-// Spends one line of a debug budget that has written `spent` lines (none if undefined), and returns the lines it has then written: `write` writes the line while the budget lasts, the
-// call that would write the line after LINE_BUDGET writes the `muted` line under `marker` in its place, and later calls write nothing. Every debug budget counts by this one rule.
-const spendLine = ($: Dollar, spent: number | undefined, marker: string, muted: object, write: () => void): number => {
-  const lines = spent ?? 0
-  if (lines > LINE_BUDGET) return lines
-  if (lines === LINE_BUDGET) debugLine($, marker, muted)
-  else write()
-  return lines + 1
-}
-
-// Writes a `cachier stamps` line within the budgets (stampSpent). The pass that would write a path's line past LINE_BUDGET writes its `muted` line, with `lines`, in its place, whichever kind
-// the line would have been, and the path writes nothing after it. The first pass that would write a line for a path not held, with STAMP_PATHS held, writes the one `muted` line for the paths,
-// with `paths`, in its place; after it nothing is written for a path not held, and the paths held keep their own budgets and `muted` lines. So a load writes at most
-// STAMP_PATHS × (LINE_BUDGET + 1) + 1 lines, whatever the hooks do with the path.
+// Writes a `cachier stamps` line within the budgets (stampSpent), counted by the spend rule every debug budget counts by (debuglog.ts). The pass that would write a path's line past LINE_BUDGET
+// writes its `muted` line, with `lines`, in its place, whichever kind the line would have been, and the path writes nothing after it. The first pass that would write a line for a path not held,
+// with STAMP_PATHS held, writes the one `muted` line for the paths, with `paths`, in its place; after it nothing is written for a path not held, and the paths held keep their own budgets and
+// `muted` lines. So a load writes at most STAMP_PATHS × (LINE_BUDGET + 1) + 1 lines, whatever the hooks do with the path.
 const stampLine = ($: Dollar, path: string, line: object) => {
   const spent = stampSpent.get(path)
   if (spent === undefined && stampSpent.size >= STAMP_PATHS) {
@@ -1519,21 +1512,8 @@ const stampLine = ($: Dollar, path: string, line: object) => {
     }
     return
   }
-  stampSpent.set(path, spendLine($, spent, 'cachier stamps', { ended: 'muted', lines: LINE_BUDGET }, () => debugLine($, 'cachier stamps', line)))
+  stampSpent.set(path, spendLine($, spent, 'cachier stamps', { ended: 'muted', lines: LINE_BUDGET }, [lineOf('cachier stamps', line)]))
 }
-
-// The names a fault line is written under: the stamp pass's lookup, its size read, and the cache read.
-type FaultWriter = 'stamp lookup' | 'transcript size' | 'cache read'
-// The lines each name has had written this load, up to LINE_BUDGET, and one more once its `muted` line is written, which ends them. Kept for the whole load; only a reload starts them anew.
-const faultSpent = new Map<FaultWriter, number>()
-// Writes a fault line under `writer` within its budget (faultSpent): the line `write` makes, until the call that would write the name's 21st writes `cachier faults` with `writer`, `ended`
-// `muted` and `lines` in its place, and nothing after it. A name's budget is its own, whoever the caller is, so a load writes at most 3 × (LINE_BUDGET + 1) fault lines, whatever the faults do.
-// A budget stops the writing, never the pass or the read that wrote.
-const faultLine = ($: Dollar, writer: FaultWriter, write: () => void) => {
-  faultSpent.set(writer, spendLine($, faultSpent.get(writer), 'cachier faults', { writer, ended: 'muted', lines: LINE_BUDGET }, write))
-}
-// Reports `err` under `writer`'s budget.
-const faultReport = ($: Dollar, writer: FaultWriter, err: unknown) => faultLine($, writer, () => report($, err))
 
 // Keeps the stretch and writes the `cachier stamps` line a pass's ending calls for, through stampLine. A pass that ends unread for the stretch's reason is its next pass, and one
 // for another reason starts a new stretch; a stretch's 1st, 2nd, 4th, 8th pass and so on are written. A pass that reads through ends the stretch, and says so where
@@ -1560,7 +1540,7 @@ const stampEnded = ($: Dollar, path: string, ending: StampEnding, asked: number,
 // transcript has changed size since the last pass, so an id that is missing is looked up again only after growth. A
 // failed lookup is retried the same way: on the next size change, not on every tick. A pass whose walk ended unread, or
 // read through after one that did, is written to the debug log within its path's budget (stampEnded): a budget stops the writing and never the pass. A pass that threw is reported under the
-// `stamp lookup` budget, and a failed size read under the `transcript size` budget, each a budget for the load (faultLine).
+// `stamp lookup` budget, and a failed size read under the `transcript size` budget, each a budget for the load (faultReport, faultLines).
 const lookupStamps = async ($: Dollar) => {
   const transcript = (await $.state.get(TRANSCRIPT)).value ?? null
   if (transcript === null) return
@@ -1577,7 +1557,7 @@ const lookupStamps = async ($: Dollar) => {
     size = (await $.fs.exists(transcript)) ? (await $.fs.stat(transcript)).size : undefined
     if (unreadable) {
       unreadable = false
-      faultLine($, 'transcript size', () => $.ui.log('cachier: transcript readable again', { to: 'debug' }))
+      faultLines($, faults, 'transcript size', ['cachier: transcript readable again'])
     }
   } catch (err) {
     if (!unreadable) {
@@ -1619,22 +1599,24 @@ const lookupStamps = async ($: Dollar) => {
 const runTick = singleFlight()
 
 // The tick's read of the engine's record of the pane, which catches a close the mod never hears within about a second. A run of failed
-// reads is reported once.
+// reads is reported once, under the `pane read` budget.
 const paneTick = async ($: Dollar) => {
   try {
     await readPane($)
     paneTickFailed = false
   } catch (err) {
-    if (!paneTickFailed) report($, err)
+    if (!paneTickFailed) faultReport($, 'pane read', err)
     paneTickFailed = true
   }
 }
 
+// The tick's four jobs, each named for the failure its rejection is reported under. The pane tick and the price check catch their own failures, so no rejection of theirs reaches the runner and
+// their names are formal.
 const tick = ($: Dollar) => {
-  inBackground($, paneTick($))
-  inBackground($, priceCheck(sync, $))
-  inBackground($, drawOnce(() => drawStatus($)).then(() => runTick(() => lookupStamps($))))
-  inBackground($, keepaliveTick($))
+  inBackground($, 'pane read', paneTick($))
+  inBackground($, 'price check', priceCheck(sync, $))
+  inBackground($, 'status draw', drawOnce(() => drawStatus($)).then(() => runTick(() => lookupStamps($))))
+  inBackground($, 'keepalive tick', keepaliveTick($))
 }
 
 const ensureTicker = ($: Dollar) => {
@@ -1661,8 +1643,12 @@ const stamped = (requestId: string, tree: RenderElement): RenderElement => {
 }
 
 export const register: Register = (on, options) => {
-  sync = priceSync()
-  night = nightState()
+  faults = faultBudget()
+  sync = priceSync(faults)
+  night = nightState(faults)
+  // The stamp budget is this load's too: a reload starts it afresh, whatever the module's state held.
+  stampSpent.clear()
+  stampPathsMuted = false
   overnightOption = overnightOf(options.overnight)
   paneTickFailed = false
   paneDrawFailed = false
@@ -1681,9 +1667,9 @@ export const register: Register = (on, options) => {
     if (e.source !== 'compact') {
       await resetKeepalive($)
       if (defaultMode === 'on') await startOn($)
-      inBackground($, loadHistoryOnce($))
+      inBackground($, 'pause store', loadHistoryOnce($))
     }
-    if (path !== undefined) inBackground($, sessionStarted($, path, e.source))
+    if (path !== undefined) inBackground($, 'transcript learn', sessionStarted($, path, e.source))
     return result
   })
 
@@ -1693,7 +1679,7 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     ensureTicker($)
     const path = transcriptOf('transcript_path' in e ? e.transcript_path : undefined)
-    if (path !== undefined) inBackground($, learnPath($, path))
+    if (path !== undefined) inBackground($, 'transcript learn', learnPath($, path))
     return result
   })
 
@@ -1717,7 +1703,7 @@ export const register: Register = (on, options) => {
       await hookWrite($, (k) => turnBegun(k, e.turnId), true)
       ensureTicker($)
       refresh($)
-      inBackground($, liveTouch($))
+      inBackground($, 'live touch', liveTouch($))
     }
     return yield* next(e)
   })
@@ -1743,13 +1729,13 @@ export const register: Register = (on, options) => {
       await forgetLive($)
       await $.state.set(HINT, null)
     } catch (err) {
-      report($, err)
+      faultReport($, 'session', err)
     }
     // Its own try: the cue clears whether or not a step above threw.
     try {
       await clearCue($)
     } catch (err) {
-      report($, err)
+      faultReport($, 'price cue', err)
     }
     return next(e)
   })
@@ -1762,7 +1748,7 @@ export const register: Register = (on, options) => {
     await clearCue($)
     ensureSink($)
     // A reload starts the module's history over: it is read again, as at a start.
-    inBackground($, loadHistoryOnce($))
+    inBackground($, 'pause store', loadHistoryOnce($))
     await $.command.register({
       name: COMMAND,
       description: DESCRIPTION,
@@ -1770,13 +1756,13 @@ export const register: Register = (on, options) => {
       immediate: true,
     })
     // The engine's record of the pane, read once: a reload keeps the pane open, and the next click must close it. A failed read is
-    // reported and leaves the pane counted shut; it does not hold back the countdown below.
+    // reported under the `pane read` budget and leaves the pane counted shut; it does not hold back the countdown below.
     try {
       await syncPane($)
     } catch (err) {
-      report($, err)
+      faultReport($, 'pane read', err)
     }
-    // After a reload, the countdown is back at once, not at the next hook that carries the transcript.
+    // After a reload, the countdown is back at once, not at the next hook that carries the transcript. A failure of the restore or the learn is reported under the `transcript learn` budget.
     try {
       const path = await restoring
       if (path !== null) {
@@ -1784,7 +1770,7 @@ export const register: Register = (on, options) => {
         await learnPath($, path)
       }
     } catch (err) {
-      report($, err)
+      faultReport($, 'transcript learn', err)
     }
     return next(e)
   })
@@ -1793,20 +1779,20 @@ export const register: Register = (on, options) => {
     try {
       return { text: await cachierCommand($, e.args, e.origin) }
     } catch (err) {
-      report($, err)
+      faultReport($, 'command', err)
       return { text: 'cachier: the command failed; the error is in the debug log' }
     }
   })
 
   // A user's own prompt starts a fresh count of pings for a keepalive that is on, and clears its stop.
   on('prompt.submit', async ($, e, next) => {
-    // Judged before the prompt closes the gap: the pause as it stands when the prompt ends it. A failure only leaves it uncounted.
+    // Judged before the prompt closes the gap: the pause as it stands when the prompt ends it. A failure is reported under the `prompt pause` budget and only leaves it uncounted.
     const ended = await pauseNow($, await $.clock.now()).catch((err: unknown) => {
-      report($, err)
+      faultReport($, 'prompt pause', err)
       return null
     })
     const started = await pauseStartNow($).catch((err: unknown) => {
-      report($, err)
+      faultReport($, 'prompt pause', err)
       return null
     })
     const counted = await hookWrite($, promptSubmitted)
@@ -1859,9 +1845,9 @@ export const register: Register = (on, options) => {
       t,
       state,
       keepalive.config !== null,
-      () => inBackground($, pressOnce(() => pressCountdown($, defaults))),
+      () => inBackground($, 'press', pressOnce(() => pressCountdown($, defaults))),
       // The size is the pane's draw's record, read as the press is made: the open must be made inside the press, with nothing awaited (pane.ts).
-      () => inBackground($, togglePane($, pressSize())),
+      () => inBackground($, 'pane open', togglePane($, faults, pressSize())),
       cue,
       keepalive.stop !== null,
     )
@@ -1876,7 +1862,7 @@ export const register: Register = (on, options) => {
   // and the tick. The hint state is read only to be redrawn with the tick's write each second, as the footer is: the countdown advances.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     await restoring?.catch(() => null)
-    // A throw while drawn draws the engine's own, so a failed state read in the draw is reported (once per run of failures) and the last rows
+    // A throw while drawn draws the engine's own, so a failed state read in the draw is reported under the `pane draw` budget (once per run of failures) and the last rows
     // are drawn again; before the first draw there are none, and one row says so, since nothing else redraws a pane no countdown is running in. The size record stands as the last draw left it.
     let rows: PaneRow[]
     let size: PaneSize
@@ -1898,7 +1884,7 @@ export const register: Register = (on, options) => {
       ])
       ;({ rows, size } = paneLayoutOf(await snapshotNow($)))
     } catch (err) {
-      if (!paneDrawFailed) report($, err)
+      if (!paneDrawFailed) faultReport($, 'pane draw', err)
       paneDrawFailed = true
       const shown = lastRows()
       return paneOf($.ui.resolve(e), shown.length === 0 ? [{ kind: 'line', text: 'The details could not be read; see the debug log.' }] : shown)
@@ -1910,7 +1896,7 @@ export const register: Register = (on, options) => {
   })
 
   // Every close of the pane, whoever made it and whether or not another plugin keeps it open: the engine's record is read once the close has
-  // settled, and the flag the press reads follows it. A failed read is reported and does not hold the close back.
+  // settled, and the flag the press reads follows it. A failed read is reported under the `pane read` budget and does not hold the close back.
   on('ui.close', async ($, e, next) => {
     try {
       return await next(e)
@@ -1919,7 +1905,7 @@ export const register: Register = (on, options) => {
         try {
           await readPane($)
         } catch (err) {
-          report($, err)
+          faultReport($, 'pane read', err)
         }
       }
     }

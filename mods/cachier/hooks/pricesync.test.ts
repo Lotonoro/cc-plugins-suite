@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
+import { faultBudget } from './debuglog'
 import { PRICES, PRICING_URL, type Rates } from './prices'
 import { dueAtMs, type PriceRecord } from './pricelist'
 import { priceCheck, priceList, priceReady, priceSink, priceSkips, priceSync, type PriceEvent } from './pricesync'
@@ -153,7 +154,7 @@ const makeWorld = (
 describe('ready and list: the record is read once, and its rates are in force', () => {
   test('ready reads the shared record once, and before one exists the built-in table prices', async () => {
     const w = makeWorld()
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(w.gets).toEqual(['prices'])
     expect(priceList(sync)['claude-opus-5-5']).toEqual(PRICES['claude-opus-5-5'])
@@ -163,7 +164,7 @@ describe('ready and list: the record is read once, and its rates are in force', 
 
   test('a stored record prices its models, and a model only the built-in table lists keeps its built-in rates', async () => {
     const w = makeWorld({ store: { prices: record({ m: model(R1) }, { lastSuccessMs: T }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(priceList(sync).m).toEqual(R1)
     expect(priceList(sync)['claude-opus-5-5']).toEqual(PRICES['claude-opus-5-5'])
@@ -171,7 +172,7 @@ describe('ready and list: the record is read once, and its rates are in force', 
 
   test('a store that cannot be read logs why and prices the built-in table', async () => {
     const w = makeWorld({ getThrows: true })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(priceList(sync)).toEqual(PRICES)
     expect(w.logs.join('\n')).toContain('store read refused')
@@ -179,7 +180,7 @@ describe('ready and list: the record is read once, and its rates are in force', 
 
   test('a stored value that is not a record prices the built-in table and is replaced by the next read', async () => {
     const w = makeWorld({ store: { prices: 'not a record' } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(priceList(sync)).toEqual(PRICES)
     await priceCheck(sync, w.dollar as any)
@@ -191,14 +192,14 @@ describe('ready and list: the record is read once, and its rates are in force', 
 describe('check: the shared schedule', () => {
   test('a newest success six days old reads nothing; seven days old reads once', async () => {
     const six = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - 6 * DAY }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, six.dollar as any)
     await priceCheck(sync, six.dollar as any)
     expect(six.fetches).toEqual([])
     expect(six.writes).toEqual([])
 
     const seven = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const due = priceSync()
+    const due = priceSync(faultBudget())
     await priceReady(due, seven.dollar as any)
     await priceCheck(due, seven.dollar as any)
     expect(seven.fetches).toEqual([PRICING_URL])
@@ -209,7 +210,7 @@ describe('check: the shared schedule', () => {
 
   test('a due check stamps before the read, then writes the outcome and the list together', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     await priceCheck(sync, w.dollar as any)
     expect(w.writes.map((write) => (write.value as PriceRecord).attempt?.outcome)).toEqual([null, 'success'])
@@ -221,7 +222,7 @@ describe('check: the shared schedule', () => {
   test('a reload reads the stored record and fetches the page only if a read is due', async () => {
     for (const [days, reads] of [[6, 0], [7, 1]] as const) {
       const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - days * DAY }) } })
-      const sync = priceSync()
+      const sync = priceSync(faultBudget())
       await priceReady(sync, w.dollar as any)
       await priceCheck(sync, w.dollar as any)
       expect(w.fetches.length).toBe(reads)
@@ -230,8 +231,8 @@ describe('check: the shared schedule', () => {
 
   test('a second session checking after the first stamp landed makes no fetch', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const first = priceSync()
-    const second = priceSync()
+    const first = priceSync(faultBudget())
+    const second = priceSync(faultBudget())
     await priceReady(first, w.dollar as any)
     await priceCheck(first, w.dollar as any)
     expect(w.fetches.length).toBe(1)
@@ -243,7 +244,7 @@ describe('check: the shared schedule', () => {
 
   test('a copy over a minute old is re-read, so another session stamp stops the read', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     w.advance(61000)
     w.values.set('prices', record({}, {
@@ -257,7 +258,7 @@ describe('check: the shared schedule', () => {
 
   test('a fifty-second-old copy due on its own is re-read before the stamp, and the other stamp stops it', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     w.advance(50000)
     w.values.set('prices', record({}, {
@@ -270,8 +271,8 @@ describe('check: the shared schedule', () => {
 
   test('a record written by one session is in force in another within about two minutes, without a reload', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const writer = priceSync()
-    const reader = priceSync()
+    const writer = priceSync(faultBudget())
+    const reader = priceSync(faultBudget())
     await priceReady(reader, w.dollar as any)
     expect(perBillion(priceList(reader)['claude-opus-5-5']!.read)).toBe(200)
     await priceReady(writer, w.dollar as any)
@@ -286,7 +287,7 @@ describe('check: the shared schedule', () => {
 
   test('a first read that fails as unreachable keeps the built-in table, retries in an hour, then a day later', async () => {
     const w = makeWorld({ fetch: async () => answer('oops', 503) })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceCheck(sync, w.dollar as any)
     expect(priceList(sync)).toEqual(PRICES)
     expect(w.stored()!.attempt).toMatchObject({ outcome: 'unreachable', failures: 1 })
@@ -314,7 +315,7 @@ describe('check: the shared schedule', () => {
         }),
       },
     })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     await priceCheck(sync, w.dollar as any)
     expect(w.fetches).toEqual([])
@@ -325,7 +326,7 @@ describe('check: the shared schedule', () => {
 
   test('a check that cannot read the store makes no fetch', async () => {
     const w = makeWorld({ getThrows: true })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceCheck(sync, w.dollar as any)
     expect(w.fetches).toEqual([])
     expect(w.logs.join('\n')).toContain('store read refused')
@@ -340,8 +341,8 @@ describe('check: two sessions, and one read per session at a time', () => {
     const reads = [deferred<ReturnType<typeof answer>>(), deferred<ReturnType<typeof answer>>()]
     let read = 0
     w.config.fetch = () => reads[read++]!.promise
-    const first = priceSync()
-    const second = priceSync()
+    const first = priceSync(faultBudget())
+    const second = priceSync(faultBudget())
     const one = priceCheck(first, w.dollar as any)
     const two = priceCheck(second, w.dollar as any)
     await until(() => w.gets.length === 4)
@@ -360,7 +361,7 @@ describe('check: two sessions, and one read per session at a time', () => {
   test('two calls in one session while a read runs make one read, and the second shares its result', async () => {
     const gate = deferred<ReturnType<typeof answer>>()
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) }, fetch: () => gate.promise })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const first = priceCheck(sync, w.dollar as any)
     await until(() => w.fetches.length === 1)
@@ -373,7 +374,7 @@ describe('check: two sessions, and one read per session at a time', () => {
 
   test('a tick that passed its due check while another read in the session finished and succeeded makes no second read', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const hold = deferred<void>()
     let held = false
@@ -402,7 +403,7 @@ describe('check: two sessions, and one read per session at a time', () => {
   test('a read landing after another session added a model keeps that model, marked missing', async () => {
     const gate = deferred<ReturnType<typeof answer>>()
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) }, fetch: () => gate.promise })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const reading = priceCheck(sync, w.dollar as any)
     await until(() => w.fetches.length === 1)
@@ -418,7 +419,7 @@ describe('check: two sessions, and one read per session at a time', () => {
     const loadGate = deferred<void>()
     const fetchGate = deferred<ReturnType<typeof answer>>()
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) }, fetch: () => fetchGate.promise })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     // The due check's fresh re-read is held while another session's list write lands.
     w.config.getGate = (nth) => (nth === 2 ? loadGate.promise : undefined)
@@ -438,7 +439,7 @@ describe('check: two sessions, and one read per session at a time', () => {
   test("a read that lands after another session's stamp keeps that stamp and advances the newest success", async () => {
     const fetchGate = deferred<ReturnType<typeof answer>>()
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) }, fetch: () => fetchGate.promise })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const reading = priceCheck(sync, w.dollar as any)
     await until(() => w.fetches.length === 1)
@@ -459,7 +460,7 @@ describe('check: two sessions, and one read per session at a time', () => {
 
   test("a read whose re-read is refused after its fetch writes nothing, and another session's newer stamp stands", async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const otherStamp = record({}, {
       lastSuccessMs: T - WEEK,
@@ -485,7 +486,7 @@ describe('check: refused writes and failed reads', () => {
     let refuse = true
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
     w.config.denySet = ({ value }) => refuse && (value as PriceRecord).attempt?.outcome === null
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     await priceCheck(sync, w.dollar as any)
     expect(w.fetches).toEqual([])
@@ -499,7 +500,7 @@ describe('check: refused writes and failed reads', () => {
     let refuse = true
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
     w.config.denySet = ({ value }) => refuse && (value as PriceRecord).attempt?.outcome === 'success'
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     await priceCheck(sync, w.dollar as any)
     expect(w.fetches.length).toBe(1)
@@ -521,7 +522,7 @@ describe('check: refused writes and failed reads', () => {
   test('a refused list write whose failure write is refused too still waits an hour in this session', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
     w.config.denySet = ({ value }) => (value as PriceRecord).attempt?.outcome !== null
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     await priceCheck(sync, w.dollar as any)
     expect(w.fetches.length).toBe(1)
@@ -543,7 +544,7 @@ describe('check: refused writes and failed reads', () => {
       },
     })
     w.config.denySet = ({ value }) => (value as PriceRecord).attempt?.outcome === 'success'
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     w.advance(8 * DAY)
     await priceReady(sync, w.dollar as any)
     // The weekly beat after the format failure has passed, so the read is due; its list write is refused.
@@ -556,7 +557,7 @@ describe('check: refused writes and failed reads', () => {
   test('a fetch with no answer within ten seconds is unreachable, and logs why', async () => {
     const never = deferred<ReturnType<typeof answer>>()
     const w = makeWorld({ fetch: () => never.promise })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const reading = priceCheck(sync, w.dollar as any)
     await until(() => w.fetches.length === 1)
@@ -574,7 +575,7 @@ describe('check: refused writes and failed reads', () => {
     ] as const
     for (const one of cases) {
       const w = makeWorld({ fetch: one.fetch })
-      const sync = priceSync()
+      const sync = priceSync(faultBudget())
       await priceCheck(sync, w.dollar as any)
       expect(w.stored()!.attempt).toMatchObject({ outcome: one.outcome, failures: 1 })
       expect(w.logs.join('\n')).toContain(one.log)
@@ -590,7 +591,7 @@ describe('check: refused writes and failed reads', () => {
         }),
       },
     })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     w.advance(9 * DAY)
     await priceReady(sync, w.dollar as any)
     await priceCheck(sync, w.dollar as any)
@@ -617,7 +618,7 @@ describe('overlapping loads and a check that throws', () => {
         },
       },
     }
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     const ready = priceReady(sync, slow as any)
     await until(() => reads === 1)
     w.values.set('prices', record({ m: model(R2) }, { lastSuccessMs: T }))
@@ -630,7 +631,7 @@ describe('overlapping loads and a check that throws', () => {
 
   test('a slower earlier load answers as the newer one did: when the newer read fails, the due check makes no stamp and no fetch', async () => {
     const w = makeWorld({ store: { prices: record({ m: model(R1) }, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const late = deferred<void>()
     let reads = 0
@@ -660,7 +661,7 @@ describe('overlapping loads and a check that throws', () => {
 
   test('a due check re-reads for itself, so a stamp another session wrote while an older load was in flight makes it not due', async () => {
     const w = makeWorld({ store: { prices: record({ m: model(R1) }, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     w.advance(61000)
     const late = deferred<void>()
@@ -700,7 +701,7 @@ describe('overlapping loads and a check that throws', () => {
         },
       },
     }
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await expect(priceReady(sync, flaky as any)).rejects.toThrow('clock unavailable')
     await priceReady(sync, flaky as any)
     expect(w.gets).toEqual(['prices'])
@@ -719,7 +720,7 @@ describe('overlapping loads and a check that throws', () => {
         },
       }),
     })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     await expect(priceCheck(sync, w.dollar as any)).resolves.toBeUndefined()
     expect(w.logs.join('\n')).toContain('page text unreadable')
@@ -731,7 +732,7 @@ describe('overlapping loads and a check that throws', () => {
 
 // A session whose reads report to a list of events.
 const reporting = () => {
-  const sync = priceSync()
+  const sync = priceSync(faultBudget())
   const events: PriceEvent[] = []
   priceSink(sync, (event) => void events.push(event))
   return { sync, events }
@@ -876,7 +877,7 @@ describe('the read reports its start and its end to the session sink', () => {
 
   test('a session with no sink reads as before, and a sink that throws does not break the read', async () => {
     const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     priceSink(sync, () => {
       throw new Error('sink broke')
@@ -906,7 +907,7 @@ const nowIso = (ms: number) => new Date(ms).toISOString()
 describe('the overrides file: read with the record, in force in every session', () => {
   test('with no file there are no skips, nothing is logged, and the prices are the record\'s', async () => {
     const w = makeWorld()
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(priceSkips(sync)).toEqual([])
     expect(w.logs).toEqual([])
@@ -916,7 +917,7 @@ describe('the overrides file: read with the record, in force in every session', 
 
   test('a rates entry in the file is in force, and a mapping prices an id at its target', async () => {
     const w = makeWorld({ files: { [FILE]: JSON.stringify({ ...MINE, mappings: { 'anthropic.claude-q-v1:0': 'claude-mine' } }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(perBillion(priceList(sync)['claude-mine']!.input)).toBe(3000)
     expect(priceList(sync)['anthropic.claude-q-v1:0']).toEqual(priceList(sync)['claude-mine'])
@@ -925,7 +926,7 @@ describe('the overrides file: read with the record, in force in every session', 
 
   test('with CLAUDE_CONFIG_DIR set the file is read from under it', async () => {
     const w = makeWorld({ env: { HOME: '/home/u', CLAUDE_CONFIG_DIR: '/cfg' }, files: { '/cfg/cachier/prices.json': JSON.stringify(MINE), [FILE]: '{}' } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(w.reads).toEqual(['/cfg/cachier/prices.json'])
     expect(priceList(sync)['claude-mine']).toBeDefined()
@@ -934,7 +935,7 @@ describe('the overrides file: read with the record, in force in every session', 
   test('a hand rate stands over a page read that lists the model for the first time, and loses to a later page change', async () => {
     const hand = { rates: { 'claude-opus-5-5': { input: 9, read: 0.9, date: nowIso(T - DAY) } } }
     const w = makeWorld({ files: { [FILE]: JSON.stringify(hand) }, store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     await priceCheck(sync, w.dollar as any)
     expect(w.fetches.length).toBe(1)
@@ -948,7 +949,7 @@ describe('the overrides file: read with the record, in force in every session', 
 
   test('an edit to the file is in force in a second open session within about two minutes, with no page read', async () => {
     const w = makeWorld({ files: { [FILE]: JSON.stringify(MINE) }, store: { prices: record({}, { lastSuccessMs: T }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(perBillion(priceList(sync)['claude-mine']!.input)).toBe(3000)
     w.files.set(FILE, JSON.stringify({ rates: { 'claude-mine': { input: 5, read: 0.5, date: '2026-10-26' } } }))
@@ -960,7 +961,7 @@ describe('the overrides file: read with the record, in force in every session', 
 
   test('deleting the file takes its entries out of force within about two minutes, and nothing is reported', async () => {
     const w = makeWorld({ files: { [FILE]: JSON.stringify(MINE) }, store: { prices: record({}, { lastSuccessMs: T }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(priceList(sync)['claude-mine']).toBeDefined()
     w.files.delete(FILE)
@@ -974,7 +975,7 @@ describe('the overrides file: read with the record, in force in every session', 
     for (const refuse of [false, true]) {
       const w = makeWorld({ files: { [FILE]: refuse ? JSON.stringify(MINE) : '{ nope' } })
       if (refuse) w.refused.add(FILE)
-      const sync = priceSync()
+      const sync = priceSync(faultBudget())
       await priceReady(sync, w.dollar as any)
       expect(priceSkips(sync)).toEqual([{ id: null, kind: 'file', reason: 'unreadable' }])
       expect(priceList(sync)).toEqual(PRICES)
@@ -986,7 +987,7 @@ describe('the overrides file: read with the record, in force in every session', 
     w.dollar.fs.exists = async () => {
       throw new Error('exists refused')
     }
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(priceSkips(sync)).toEqual([{ id: null, kind: 'file', reason: 'unreadable' }])
     expect(priceList(sync)).toEqual(PRICES)
@@ -996,14 +997,14 @@ describe('the overrides file: read with the record, in force in every session', 
   test('a rates skip from the file and a mapping skip from the merge are one list, the file first', async () => {
     const text = JSON.stringify({ rates: { bad: { input: 3, read: 0.3 } }, mappings: { k: 'no-such-model' } })
     const w = makeWorld({ files: { [FILE]: text } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     expect(priceSkips(sync).map((s) => [s.id, s.kind])).toEqual([['bad', 'rates'], ['k', 'mapping']])
   })
 
   test('skip reasons reach the debug log once while the file is unchanged, and again when the list changes', async () => {
     const w = makeWorld({ files: { [FILE]: JSON.stringify({ rates: { bad: { input: 3, read: 0.3 } } }) }, store: { prices: record({}, { lastSuccessMs: T }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const named = () => w.logs.filter((l) => l.includes('date')).length
     expect(named()).toBe(1)
@@ -1036,7 +1037,7 @@ describe('the overrides file: read with the record, in force in every session', 
         },
       },
     }
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     const ready = priceReady(sync, slow as any)
     await until(() => reads === 1)
     w.files.set(FILE, JSON.stringify({ rates: { fresh: { input: 3, read: 0.3 } } }))
@@ -1055,7 +1056,7 @@ describe('the overrides file: read with the record, in force in every session', 
       store: { prices: record({}, { lastSuccessMs: T - WEEK }) },
       fetch: async () => answer(page([['Sonnet 9.9', '2', '0.10']])),
     })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const named = (id: string) => w.logs.filter((l) => l.includes(`skipped mapping ${id}:`)).length
     expect(named('k2')).toBe(1)
@@ -1067,7 +1068,7 @@ describe('the overrides file: read with the record, in force in every session', 
 
   test('an ignored field is named in the debug log once while the file is unchanged, and again when the file names another', async () => {
     const w = makeWorld({ files: { [FILE]: JSON.stringify({ rates: { m: { input: 3, read: 0.3, write1H: 5, date: '2026-10-26' } } }) }, store: { prices: record({}, { lastSuccessMs: T }) } })
-    const sync = priceSync()
+    const sync = priceSync(faultBudget())
     await priceReady(sync, w.dollar as any)
     const named = (field: string) => w.logs.filter((l) => l.includes(`unknown field ${field}`)).length
     expect(priceSkips(sync)).toEqual([])
@@ -1083,5 +1084,54 @@ describe('the overrides file: read with the record, in force in every session', 
     await priceCheck(sync, w.dollar as any)
     expect(named('write5M')).toBe(1)
     expect(named('write1H')).toBe(1)
+  })
+})
+
+describe('a fault that lasts or flaps: the reports and the notes under a name are bounded by its budget', () => {
+  const muted = (writer: string) => ({ writer, ended: 'muted', lines: 20 })
+  // The debug log as the tests tell it: a `cachier faults` line as its object, a note on the overrides file as 'note', and a report of a refusal as 'report'.
+  const told = (logs: string[]) =>
+    logs.map((l) => (l.startsWith('cachier faults ') ? JSON.parse(l.slice('cachier faults '.length)) : l.includes('price overrides') ? 'note' : l.includes('refused') ? 'report' : l))
+
+  test('a stamp write refused on every attempt while the record is due writes 20 reports, one muted line for the price store, then nothing; once the refusal lifts the next due check stamps and fetches', async () => {
+    const w = makeWorld({ store: { prices: record({}, { lastSuccessMs: T - WEEK }) } })
+    w.config.denySet = () => true
+    const sync = priceSync(faultBudget())
+    await priceReady(sync, w.dollar as any)
+    // 26 ticks: each re-reads the record for the due check, finds it still due, and tries the stamp again. The 21st attempt's report is the muted line, and five follow it.
+    for (let tick = 1; tick <= 26; tick++) {
+      w.advance(1000)
+      await priceCheck(sync, w.dollar as any)
+    }
+    expect(told(w.logs)).toEqual([...Array.from({ length: 20 }, () => 'report'), muted('price store')])
+    expect(w.fetches).toEqual([])
+    w.config.denySet = undefined
+    w.advance(1000)
+    await priceCheck(sync, w.dollar as any)
+    expect(w.fetches).toEqual([PRICING_URL])
+    expect(told(w.logs)).toHaveLength(21)
+  })
+
+  test('an overrides file whose read fails and succeeds by turns spends two of the notes\' budget at each failing refresh, so 10 refreshes write 20 lines, then one muted line for the overrides, then no note or report', async () => {
+    const w = makeWorld({ files: { [FILE]: '{}' }, store: { prices: record({}, { lastSuccessMs: T }) } })
+    const sync = priceSync(faultBudget())
+    await priceReady(sync, w.dollar as any)
+    // 26 copy refreshes, the odd ones with the read refused: a failing refresh spends two (its report, and the pass that notes the unreadable file's skip), a readable one, with no skip or warning to note, none.
+    for (let refresh = 1; refresh <= 26; refresh++) {
+      w.advance(61000)
+      if (refresh % 2 === 1) w.refused.add(FILE)
+      else w.refused.delete(FILE)
+      await priceCheck(sync, w.dollar as any)
+    }
+    expect(told(w.logs)).toEqual([...Array.from({ length: 10 }, () => ['report', 'note']).flat(), muted('price overrides')])
+  })
+
+  test('a price sync made without the load\'s budget is a type error', () => {
+    // Never called: the type check is the test, and the directive fails the check if its line stops being an error, as it does once the budget is optional.
+    const refused = () => {
+      // @ts-expect-error a price sync is made with the budget its reports spend from
+      priceSync()
+    }
+    expect(refused).toBeInstanceOf(Function)
   })
 })

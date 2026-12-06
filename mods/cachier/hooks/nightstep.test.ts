@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
+import { faultBudget } from './debuglog'
 import { ACTION_PREFIX, nightAction, nightClean, nightCompact, nightLearn, nightNotice, nightRead, nightScan, nightState, nightStepped, NOTICES_KEY, noticeOpen, STEP_PREFIX } from './nightstep'
 
 const MIN = 60000
@@ -66,14 +67,14 @@ const deferred = () => {
 }
 // A learned session: its path taught and its own keys read.
 const learned = async (w: ReturnType<typeof makeWorld>, path = PATH) => {
-  const state = nightState()
+  const state = nightState(faultBudget())
   await nightLearn(w.dollar, state, path)
   return state
 }
 
 describe('a session\'s own keys: the step mark and the action time, each a plain number under the session\'s id', () => {
   test('a state starts with no session, nothing read, no time and no scan', () => {
-    expect(nightState()).toMatchObject({ id: null, read: false, stepMs: null, actionMs: null, scan: { kind: 'none' } })
+    expect(nightState(faultBudget())).toMatchObject({ id: null, read: false, stepMs: null, actionMs: null, scan: { kind: 'none' } })
   })
 
   test('the families are named for the keys', () => {
@@ -143,7 +144,7 @@ describe('a session\'s own keys: the step mark and the action time, each a plain
     const w = makeWorld({ 'overnight/s1': NOW - H, 'prompted/s1': NOW - H, 'overnight/s2': NOW - 5 * H })
     const hold = deferred()
     w.holds.set('prompted/s1', hold.promise)
-    const state = nightState()
+    const state = nightState(faultBudget())
     const slow = nightLearn(w.dollar, state, PATH)
     await nightLearn(w.dollar, state, OTHER_PATH)
     hold.release()
@@ -187,7 +188,7 @@ describe('a failed read of the own keys: reported once while it keeps failing, a
     const w = makeWorld()
     const hold = deferred()
     w.holds.set('overnight/s1', hold.promise)
-    const state = nightState()
+    const state = nightState(faultBudget())
     const first = nightLearn(w.dollar, state, PATH)
     await nightRead(w.dollar, state)
     expect(w.calls).toEqual(['get overnight/s1'])
@@ -198,7 +199,7 @@ describe('a failed read of the own keys: reported once while it keeps failing, a
 
   test('a call before any path is taught reads nothing', async () => {
     const w = makeWorld()
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightRead(w.dollar, state)
     expect(w.calls).toEqual([])
     expect(state.read).toBe(false)
@@ -237,7 +238,7 @@ describe('the action time: set in memory at once, written to the session\'s key 
 
   test('a time set before the session\'s path is learned is held, and written once the path is learned', async () => {
     const w = makeWorld()
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightAction(w.dollar, state, NOW - 20 * MIN)
     expect(state.actionMs).toBe(NOW - 20 * MIN)
     expect(w.calls).toEqual([])
@@ -248,7 +249,7 @@ describe('the action time: set in memory at once, written to the session\'s key 
 
   test('two times set before the path is learned write the later one, once', async () => {
     const w = makeWorld()
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightAction(w.dollar, state, NOW - 20 * MIN)
     await nightAction(w.dollar, state, NOW - 10 * MIN)
     await nightLearn(w.dollar, state, PATH)
@@ -258,7 +259,7 @@ describe('the action time: set in memory at once, written to the session\'s key 
 
   test('a time set before the path is learned beats an older stored time', async () => {
     const w = makeWorld({ 'prompted/s1': NOW - 3 * H })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightAction(w.dollar, state, NOW - 10 * MIN)
     await nightLearn(w.dollar, state, PATH)
     expect(state.actionMs).toBe(NOW - 10 * MIN)
@@ -268,7 +269,7 @@ describe('the action time: set in memory at once, written to the session\'s key 
   test('a time set before the path is learned is written whether or not the own keys can be read', async () => {
     const w = makeWorld()
     w.refused.get.add('overnight/s1')
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightAction(w.dollar, state, NOW - 10 * MIN)
     await nightLearn(w.dollar, state, PATH)
     expect(state.read).toBe(false)
@@ -314,7 +315,7 @@ describe('the step mark: set in memory as the step lands, then written under the
 
   test('before the session\'s path is known no mark is written, and the answer says so', async () => {
     const w = makeWorld()
-    const state = nightState()
+    const state = nightState(faultBudget())
     expect(await nightStepped(w.dollar, state, NOW - 40 * MIN)).toBe(false)
     expect(state.stepMs).toBe(NOW - 40 * MIN)
     expect(w.calls).toEqual([])
@@ -355,7 +356,7 @@ describe('the notice record: one key for the install, read when the path is lear
 
   test('a state starts with the record unread, and a notice asked of an unread record is not to be written', async () => {
     const w = makeWorld()
-    const state = nightState()
+    const state = nightState(faultBudget())
     expect(state.notices).toBeNull()
     expect(await nightNotice(w.dollar, state, 'window')).toBe(false)
     expect(await nightNotice(w.dollar, state, 'step')).toBe(false)
@@ -544,7 +545,7 @@ describe('the notice record: one key for the install, read when the path is lear
 
   test('a notice is open exactly while asking it reaches the store: the record read and the notice not spent in this load, by this load, by another session or by a refused write', async () => {
     const w = makeWorld()
-    const state = nightState()
+    const state = nightState(faultBudget())
     const reachesStore = async (which: 'window' | 'step') => {
       const open = noticeOpen(state, which)
       w.calls.length = 0
@@ -676,7 +677,7 @@ describe('a failed read of the notice record: reported once while it keeps faili
 describe('the scan: the newest action time over every session\'s key', () => {
   test('it finds the newest of several sessions\' times, and records when it scanned', async () => {
     const w = makeWorld({ 'prompted/a': NOW - 3 * H, 'prompted/b': NOW - 20 * MIN, 'prompted/c': NOW - 5 * H })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightScan(w.dollar, state, NOW)
     expect(state.scan).toEqual({ kind: 'done', atMs: NOW, newestMs: NOW - 20 * MIN })
   })
@@ -691,28 +692,28 @@ describe('the scan: the newest action time over every session\'s key', () => {
       'prompted': NOW - MIN,
       'notice/a': NOW - MIN,
     })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightScan(w.dollar, state, NOW)
     expect(w.calls).toEqual(['keys', 'get prompted/a', 'get prompted/b'])
     expect(state.scan).toEqual({ kind: 'done', atMs: NOW, newestMs: NOW - H })
   })
 
   test('no session\'s key is a clear scan with no newest time', async () => {
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightScan(makeWorld({ 'overnight/a': NOW - MIN }).dollar, state, NOW)
     expect(state.scan).toEqual({ kind: 'done', atMs: NOW, newestMs: null })
   })
 
   test('a value of another shape is no time, and does not hide an older time', async () => {
     const w = makeWorld({ 'prompted/a': 'x', 'prompted/b': { at: NOW }, 'prompted/c': null, 'prompted/d': NOW - 2 * H, 'prompted/e': [NOW - MIN] })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightScan(w.dollar, state, NOW)
     expect(state.scan).toEqual({ kind: 'done', atMs: NOW, newestMs: NOW - 2 * H })
   })
 
   test('a time later than now is no time, and does not hide an older one; one at now is the newest', async () => {
     const w = makeWorld({ 'prompted/a': NOW + 1, 'prompted/b': NOW + 5 * H, 'prompted/c': NOW - 3 * H })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightScan(w.dollar, state, NOW)
     expect(state.scan).toEqual({ kind: 'done', atMs: NOW, newestMs: NOW - 3 * H })
     w.values.set('prompted/d', NOW)
@@ -730,7 +731,7 @@ describe('the scan: the newest action time over every session\'s key', () => {
   test('a refused key list is a failed scan, reported once while scans keep failing', async () => {
     const w = makeWorld({ 'prompted/a': NOW - H })
     w.refused.keys = true
-    const state = nightState()
+    const state = nightState(faultBudget())
     for (let i = 0; i < 3; i++) await nightScan(w.dollar, state, NOW + i * 1000)
     expect(state.scan).toEqual({ kind: 'failed' })
     expect(w.logs).toHaveLength(1)
@@ -740,7 +741,7 @@ describe('the scan: the newest action time over every session\'s key', () => {
   test('a refused read of one key is a failed scan too, with no time taken from the keys read before it', async () => {
     const w = makeWorld({ 'prompted/a': NOW - 10 * MIN, 'prompted/b': NOW - 20 * MIN })
     w.refused.get.add('prompted/b')
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightScan(w.dollar, state, NOW)
     expect(state.scan).toEqual({ kind: 'failed' })
     expect(w.logs).toHaveLength(1)
@@ -750,7 +751,7 @@ describe('the scan: the newest action time over every session\'s key', () => {
   test('a scan that lands replaces a failure, and a failure after it is reported again', async () => {
     const w = makeWorld({ 'prompted/a': NOW - H })
     w.refused.keys = true
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightScan(w.dollar, state, NOW)
     w.refused.keys = false
     await nightScan(w.dollar, state, NOW)
@@ -759,6 +760,29 @@ describe('the scan: the newest action time over every session\'s key', () => {
     await nightScan(w.dollar, state, NOW)
     expect(state.scan).toEqual({ kind: 'failed' })
     expect(w.logs).toHaveLength(2)
+  })
+
+  test('a store read that fails and lands by turns writes 20 reports, then one muted line for the night step, then nothing', async () => {
+    const w = makeWorld({ 'prompted/a': NOW - H })
+    const state = nightState(faultBudget())
+    // 26 flips: a scan that fails after one that landed is reported again; the 21st report is the muted line, and five flips follow it.
+    for (let flip = 1; flip <= 26; flip++) {
+      w.refused.keys = true
+      await nightScan(w.dollar, state, NOW)
+      w.refused.keys = false
+      await nightScan(w.dollar, state, NOW)
+    }
+    const told = w.logs.map((l) => (l.startsWith('cachier faults ') ? JSON.parse(l.slice('cachier faults '.length)) : l.includes('keys refused') ? 'report' : l))
+    expect(told).toEqual([...Array.from({ length: 20 }, () => 'report'), { writer: 'night step', ended: 'muted', lines: 20 }])
+  })
+
+  test('a night state made without the load\'s budget is a type error', () => {
+    // Never called: the type check is the test, and the directive fails the check if its line stops being an error, as it does once the budget is optional.
+    const refused = () => {
+      // @ts-expect-error a night state is made with the budget its reports spend from
+      nightState()
+    }
+    expect(refused).toBeInstanceOf(Function)
   })
 })
 
@@ -853,7 +877,7 @@ describe('the clean-up of old keys: only the two families, only a key two days o
 
   test('a clean asked before the session\'s id is known reads and deletes nothing, and the learn then cleans the list as asked, the learned id\'s keys spared', async () => {
     const w = makeWorld({ 'overnight/s1': NOW - 9 * DAY, 'prompted/s1': NOW - 9 * DAY, 'overnight/s2': NOW - 9 * DAY, 'prompted/s2': NOW - 9 * DAY, 'prompted/s3': NOW - MIN })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightClean(w.dollar, state, [...w.values.keys()], NOW)
     expect(w.calls).toEqual([])
     expect(all(w)).toEqual(['overnight/s1', 'overnight/s2', 'prompted/s1', 'prompted/s2', 'prompted/s3'])
@@ -863,7 +887,7 @@ describe('the clean-up of old keys: only the two families, only a key two days o
 
   test('a clean waits for the first id only: the learn of another id later cleans nothing', async () => {
     const w = makeWorld({ 'overnight/old': NOW - 9 * DAY })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightClean(w.dollar, state, ['overnight/old'], NOW)
     await nightLearn(w.dollar, state, PATH)
     expect(all(w)).toEqual([])
@@ -876,7 +900,7 @@ describe('the clean-up of old keys: only the two families, only a key two days o
 
   test('a clean asked twice before the id is known cleans, once it is learned, the list asked last', async () => {
     const w = makeWorld({ 'overnight/gone': NOW - 9 * DAY, 'overnight/s2': NOW - 9 * DAY })
-    const state = nightState()
+    const state = nightState(faultBudget())
     await nightClean(w.dollar, state, ['overnight/gone', 'overnight/s2'], NOW)
     await nightClean(w.dollar, state, ['overnight/s2'], NOW)
     await nightLearn(w.dollar, state, PATH)
@@ -919,7 +943,7 @@ const keysOf = (value: unknown): string[] =>
 
 // The compaction of the step taken at STEP, by a session whose user has not acted since unless a test says it has.
 const STEP = NOW
-const compact = (w: ReturnType<typeof makeWorld>, state = nightState()) => nightCompact(w.dollar, state, STEP)
+const compact = (w: ReturnType<typeof makeWorld>, state = nightState(faultBudget())) => nightCompact(w.dollar, state, STEP)
 
 describe('the compaction: one call to the engine with no instructions, and its outcome handed back as the debug line records it', () => {
   test('it asks the engine once, with no argument at all', async () => {
@@ -1010,7 +1034,7 @@ describe('the compaction: one call to the engine with no instructions, and its o
     const w = makeWorld()
     w.engine.answer = () => stood()
     for (const actionMs of [STEP + 1, STEP, STEP + H]) {
-      const state = nightState()
+      const state = nightState(faultBudget())
       await nightAction(w.dollar, state, actionMs)
       expect(await compact(w, state)).toEqual({ kind: 'skipped', reason: 'the user acted after the step' })
     }
@@ -1022,7 +1046,7 @@ describe('the compaction: one call to the engine with no instructions, and its o
     const w = makeWorld()
     w.engine.answer = () => stood()
     for (const actionMs of [STEP - 1, STEP - 3 * H, null]) {
-      const state = nightState()
+      const state = nightState(faultBudget())
       if (actionMs !== null) await nightAction(w.dollar, state, actionMs)
       expect(await compact(w, state)).toMatchObject({ kind: 'stood' })
     }
@@ -1032,7 +1056,7 @@ describe('the compaction: one call to the engine with no instructions, and its o
   test('the action is read in the run that calls the engine: one noted the moment after the call is asked for comes too late to stop it', async () => {
     const w = makeWorld()
     w.engine.answer = () => stood()
-    const state = nightState()
+    const state = nightState(faultBudget())
     const outcome = compact(w, state)
     await nightAction(w.dollar, state, STEP + 1)
     expect(await outcome).toMatchObject({ kind: 'stood' })
