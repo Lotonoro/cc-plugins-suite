@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -224,6 +224,41 @@ describe('sliceOf', () => {
 
   test('an empty record has no slice and no backlog', () => {
     expect(sliceOf([])).toEqual({ slice: [], rest: [] })
+  })
+
+  test('a budget given is the slice\'s limit instead of 40,000 bytes: the entries up to it, in order, and the rest as the backlog', () => {
+    const blocks = Array.from({ length: 8 }, (_, i) => sized(i + 1, 10_000))
+    expect(sliceOf(blocks, 20_000)).toEqual({ slice: blocks.slice(0, 2), rest: blocks.slice(2) })
+    expect(sliceOf(blocks, 25_000)).toEqual({ slice: blocks.slice(0, 2), rest: blocks.slice(2) })
+    expect(sliceOf(blocks, 10_000)).toEqual({ slice: blocks.slice(0, 1), rest: blocks.slice(1) })
+    expect(sliceOf(blocks, 80_000)).toEqual({ slice: blocks, rest: [] })
+    expect(sliceOf(blocks, SLICE_BYTES)).toEqual(sliceOf(blocks))
+  })
+
+  test('a budget smaller than the first entry, or none at all, still gives one entry', () => {
+    const blocks = [sized(1, 10_000), sized(2, 10_000)]
+    expect(sliceOf(blocks, 5_000)).toEqual({ slice: [blocks[0]], rest: [blocks[1]] })
+    expect(sliceOf(blocks, 0)).toEqual({ slice: [blocks[0]], rest: [blocks[1]] })
+  })
+})
+
+describe('bytesOfEntries', () => {
+  test('the entries\' UTF-8 bytes, which is what a slice\'s budget counts', () => {
+    expect(bytesOfEntries([])).toBe(0)
+    expect(bytesOfEntries(['ab', 'é', '😀'])).toBe(2 + 2 + 4)
+    expect(bytesOfEntries(['x'.repeat(10_000), 'y'.repeat(10_000)])).toBe(20_000)
+  })
+})
+
+describe('budgetOf', () => {
+  test('a conversation that has no failed slice has the whole budget', () => {
+    expect(budgetOf({})).toBe(SLICE_BYTES)
+  })
+
+  test('a failed slice\'s retry has half its bytes, rounded down', () => {
+    expect(budgetOf({ failedBytes: SLICE_BYTES })).toBe(20_000)
+    expect(budgetOf({ failedBytes: 25_001 })).toBe(12_500)
+    expect(budgetOf({ failedBytes: 1 })).toBe(0)
   })
 })
 

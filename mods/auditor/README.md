@@ -71,7 +71,8 @@ at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
   own, so a large backlog is reviewed in 40,000-byte slices, one after another:
   the next slice starts as soon as the one before it completes, even while the
   agent is still working. A slice whose review fails goes back ahead of the
-  backlog and waits for the end of the next turn you start with a prompt.
+  backlog and is retried as set out under “Recover from a failed review”, at
+  half its size.
 - **Reuse the warm cache.** A reviewer stays around between turns while its
   context is within the limit below, so later reviews can reuse its prompt
   cache. After five minutes idle, the cache expires and Auditor retires the
@@ -125,8 +126,9 @@ from the repository root.
   which findings are still open or settled. Run `/auditor state` to see what
   holds the next review. It prints `dispatch` when nothing does, and otherwise
   the first condition that holds it: Auditor off, a review open, nothing
-  recorded, the interrupt mark, held notes, or a failure outside a turn your
-  own prompt started. Below that it prints each field the gate reads (the open
+  recorded, the interrupt mark, held notes, or a failed review, which is either
+  backing off, with the time of its next try, or waiting for your own prompt or
+  the toggle. Below that it prints each field the gate reads (the open
   review’s number and age, the record’s entry count, the interrupt mark, the
   held notes’ count, the failure and its cause, what started the turn, and
   whether the agent is mid-turn), then the dispatch count, the epoch, the date
@@ -158,8 +160,10 @@ from the repository root.
   `/auditor state` names); an attempt that finds the same condition writes
   nothing, and the next line counts it. An `attempt` line has the time (`at`),
   the dispatch count (`dispatches`), the verdict (`kind` is `dispatch` or the
-  condition holding the review, with the open review’s number or the held
-  notes’ count where there is one), the number of the review it dispatched
+  condition holding the review, with the open review’s number, the held
+  notes’ count or, for `backoff`, the time of the next try (`next`) where there
+  is one; `stuck` is a failed review that waits for your own prompt or the
+  toggle), the number of the review it dispatched
   (`review`, null when it held one) and the attempts since the line before
   (`attempts`). A review that fails adds a `failed` line with its review number
   and reason; a dispatch that throws before it has a review to fail adds an
@@ -202,6 +206,27 @@ from the repository root.
   their own words. A conversation stored by an earlier version reads a failure
   that held no cause as `cause unknown; see the debug log`, and one that held
   the cause `no answer` as an engine error with no code.
+- **Recover from a failed review.** A failed review’s entries go back to the
+  front of the record, and the next review, by a fresh reviewer, covers them
+  again. A retried slice takes at most half the bytes of the slice that failed,
+  and at least one entry; the rest is reviewed after it, in order, and the next
+  slice after a completed review is up to 40,000 bytes again. When the next
+  review goes out depends on the class of the latest failure and on how many
+  reviews have failed in a row:
+
+  | Failure | When the next review goes out |
+  | --- | --- |
+  | Refused, context overflow, engine error, empty answer, not handed to a reviewer, a reviewer that did not start or finish in 10 minutes, cause unknown | At once after the first failure, whatever started the agent’s turn; 10 minutes after the second, doubling with each further failure, at most 60 minutes |
+  | Usage limit | 60 minutes after the first failure, doubling with each further failure, at most 4 hours |
+  | Stuck | Never on its own: the next review waits for your own prompt or the toggle |
+
+  At once means as the failure is settled when the agent is idle, and
+  otherwise at the agent’s Stop or the end of its turn. No timer starts a
+  review: a wait is judged at those points, so a review goes out at the first
+  of them after its wait has passed. A turn your own prompt started always
+  lifts the wait, for every class, and dispatches when it ends. A completed
+  review, `/auditor off` followed by `/auditor on`, and `/clear` end the run of
+  failures: the count, the class and the wait start over.
 - **Choose the reviewer’s model.** Run `/auditor model` to list the choices and
   `/auditor model <name>` to set one. The choices are `haiku`, `sonnet`,
   `opus`, and `fable`, plus the model ids `/model` lists, narrowed by your

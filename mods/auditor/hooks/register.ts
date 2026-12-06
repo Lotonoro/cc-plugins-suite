@@ -3,7 +3,7 @@ import { update } from 'claude-code'
 import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
-import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf } from './gate'
+import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf, withFailure, withoutFailure } from './gate'
 import type { EventLine } from './gate'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, MEMORY_LOG_CHARS, REVIEW_ENDED, WHY_CHARS, bounded, changeMemory, printMemory, renderMemory, withNote } from './memory'
 import type { MemoryChange } from './memory'
@@ -14,7 +14,7 @@ import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
 import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
 import type { Beneath } from './ping'
 import { REVIEWER_PROMPT } from './prompt'
-import { clip, editedLines, isUserKind, markedLive, pageFrom, pageOf, promptEntry, rangeOf, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
+import { budgetOf, clip, editedLines, isUserKind, markedLive, pageFrom, pageOf, promptEntry, rangeOf, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
 import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
@@ -92,7 +92,7 @@ const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTur
 const switched = (c: Conversation, off: boolean): Release => {
   if (c.off === off) return { next: c, released: undefined }
   const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [] }
-  if (!off) return { next: { ...purged(moved), off: false, record: EMPTY_RECORD, memory: [], failing: undefined, fault: undefined, interrupted: false }, released: undefined }
+  if (!off) return { next: { ...withoutFailure(purged(moved)), off: false, record: EMPTY_RECORD, memory: [], interrupted: false }, released: undefined }
   const { next, released } = letGo(moved, 'switch off', moved.reviewer?.id)
   return { next: { ...purged(next), off: true, review: undefined, pendingNotes: [] }, released }
 }
@@ -568,9 +568,9 @@ const appendEntry = async ($: Pick<Scope, 'state'>, body: string): Promise<void>
 // Applies `fn` only while the conversation is still at the epoch the caller read (`epoch`).
 const inEpoch = (epoch: number, fn: (c: Conversation) => Conversation) => (c: Conversation): Conversation => (c.epoch !== epoch ? c : fn(c))
 
-// A review that fails: the footer reads `auditor failing` until a review succeeds, with the cause in the popup (`cause`), what its reviewer's transcript or refusal said where it said anything (`fault`; none clears an earlier failure's) and the raw reason in the debug log. A review taken or planned under an older epoch (`epoch`) does not fail.
-const markFailed = async ($: Pick<Scope, 'state' | 'ui'>, reason: string, epoch: number, cause: FailCause, fault: Fault | undefined, also: (c: Conversation) => Conversation = c => c): Promise<Conversation> => {
-  const after = await change($, inEpoch(epoch, c => also({ ...c, failing: cause, fault })))
+// A review that fails: the footer reads `auditor failing` until a review succeeds, with the cause in the popup (`cause`), what its reviewer's transcript or refusal said where it said anything (`fault`; none clears an earlier failure's) and the raw reason in the debug log. The failure counts in its run, at the clock's time `at`, with the entries `slice` that came back to the record, if they did (`withFailure`), so the gate retries it by its class and the next slice is cut smaller. A review taken or planned under an older epoch (`epoch`) does not fail.
+const markFailed = async ($: Pick<Scope, 'state' | 'ui'>, reason: string, epoch: number, cause: FailCause, fault: Fault | undefined, at: number, slice: readonly string[] | undefined, also: (c: Conversation) => Conversation = c => c): Promise<Conversation> => {
+  const after = await change($, inEpoch(epoch, c => also(withFailure(c, cause, fault, at, slice))))
   $.ui.log(`${PLUGIN}: review failed: ${reason}`, { to: 'debug' })
   return after
 }
@@ -734,20 +734,21 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
         ended = await change($, inEpoch(epoch, c => withTurnEnd(c, agentId, turnEnd.at)))
         $.ui.log(`${PLUGIN}: review ${review.number} was interrupted, not failed: ${reason}`, { to: 'debug' })
       } else {
-        ended = await markFailed($, reason, epoch, end, fault, c => withTurnEnd(c, agentId, turnEnd.at))
+        ended = await markFailed($, reason, epoch, end, fault, turnEnd.at, review.record, c => withTurnEnd(c, agentId, turnEnd.at))
         await logEvent($, sessionId, log, failedLine(turnEnd.at, review.number, reason))
       }
       // A reviewer kept (its turn was aborted) idles from here.
       if (ended.epoch === epoch) await leftIdle($, ended, released)
       await logReview($, sessionId, log, fault === undefined ? closed : { ...closed, fault }, { status: 'incomplete', reason })
-      // Its restored entries wait for the worker's next turn end.
+      // Its restored entries are dispatched again at once where the gate allows it (`verdictOf`: a failure's retry) and the worker is idle, as a completed review's next slice is; a busy worker's Stop or turn end dispatches them. An interruption is no failure and dispatches nothing here, and a moved epoch dispatches nothing.
+      if (end !== 'interrupted' && ended.epoch === epoch && !(await currentConversation($)).midTurn) await dispatchIdle($, log, true)
       return
     }
     // An answer the reviewer wrote instead of sending reaches no one: it is kept here, in the debug log alone, once.
     if (outcome.logAnswer && !unsent) $.ui.log(`${PLUGIN}: review ${review.number} sent no note, and its final answer was: ${done.answer}`, { to: 'debug' })
     await logReview($, sessionId, log, closed, { status: 'complete', note: outcome.note })
-    // The failure clears under the take's epoch (`epoch`), and a moved epoch dispatches nothing.
-    const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(c, turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined, fault: undefined })))
+    // The failure run ends under the take's epoch (`epoch`), and a moved epoch dispatches nothing.
+    const after = await change($, inEpoch(epoch, c => withoutFailure(withTurnEnd(withReviewDone(c, turnEnd.at, outcome.note !== null), agentId, turnEnd.at))))
     if (after.epoch !== epoch) return
     await leftIdle($, after, released)
     // An idle worker gets the next brief at once; a busy one's turn end dispatches, unless the review left a backlog: the next slice starts with the backlog, which is history; a backlog shorter than a slice is followed in it by what the worker has recorded since, so the slice may end inside a turn that is still running, and the entries after it are reviewed next. It goes out now, whether or not the worker is mid-turn, so a backlog does not grow for as long as the worker keeps working. midTurn is read through a change (currentConversation), since a plain get answers the dispatch's starting moment and misses a prompt that entered while this settle ran, a note's own among them.
@@ -901,9 +902,9 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     if (open !== undefined && cause !== undefined) {
       const gone = cause === 'no finish' ? letGo(c, 'lapsed', c.reviewer?.id) : { next: c, released: undefined }
       planned.lapsed = { review: open, cause, reason: cause === 'no finish' ? REVIEW_LAPSED : SPAWN_LAPSED, models: reviewModels(c, open.number), released: gone.released, before: c }
-      d = { ...gone.next, review: undefined, failing: cause, fault: undefined, record: withEntriesFirst(open.record, c.record) }
+      d = { ...withFailure(gone.next, cause, undefined, now, open.record), review: undefined, record: withEntriesFirst(open.record, c.record) }
     }
-    const verdict = verdictOf(d)
+    const verdict = verdictOf(d, now, atSettle)
     // The attempt is counted only while the events file is kept.
     const attempt = log ? attemptOf(d, verdict, now) : undefined
     planned.attempt = attempt?.line
@@ -913,8 +914,8 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     planned.switched = switched.released
     d = switched.next
     const number = d.dispatches + 1
-    // The review covers the oldest entries of the record up to SLICE_BYTES (`sliceOf`); the rest is its backlog, which stays in the record behind it.
-    const { slice, rest } = sliceOf(d.record.blocks)
+    // The review covers the oldest entries of the record up to the slice budget (`sliceOf`, `budgetOf`: SLICE_BYTES, or half the bytes of the slice that failed last while a failure stands); the rest is its backlog, which stays in the record behind it.
+    const { slice, rest } = sliceOf(d.record.blocks, budgetOf(d))
     // The wake line and the worker's last message describe the worker's latest stop, so only a brief that reaches it carries them: one whose slice holds the record's newest entry, and that no settle dispatches while the worker runs a turn that has not stopped, when that stop is behind it. `midTurn` alone does not say so: it is cleared only at the turn's end, after the Stop, and a settle between the two reaches the stop (`stopped`). A Stop's own dispatch and the worker's turn end are the worker's events, so the stop is theirs whatever the two read there. A brief that carries none leaves its review's `nothingWakes` false, so its reviewer cannot send a stall note.
     const running = atSettle && d.midTurn && !d.stopped
     const stop = rest.length === 0 && !running ? { lastMessage: d.lastMessage, wake: d.wake } : undefined
@@ -1244,7 +1245,7 @@ const failReview = async ($: Scope, sessionId: string, log: boolean, plan: Plan,
   const taken = await takeReview($, r => r.number === plan.number, () => true, () => false, () => true)
   // As in settle, the stop is issued last whatever the bookkeeping does: a reviewer let go is never left running by a throw.
   try {
-    await markFailed($, reason, plan.epoch, 'not dispatched', undefined)
+    await markFailed($, reason, plan.epoch, 'not dispatched', undefined, plan.at, taken?.review.record)
     await logEvent($, sessionId, log, failedLine(plan.at, plan.number, reason))
     if (taken === undefined) return
     await logIncomplete($, sessionId, log, taken.review, taken.models, reason)
