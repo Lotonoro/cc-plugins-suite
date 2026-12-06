@@ -739,6 +739,10 @@ describe('auditor', () => {
     expect(REVIEWER_PROMPT).toContain('you may not answer until you have Read the edited source')
   })
 
+  test('the reviewer is told that after a compaction it resumes each list from the `from` its summary names, and reads no page before it again', () => {
+    expect(REVIEWER_PROMPT).toContain('After a compaction, resume each list of the entries tool, `record` or `live`, from the `from` your summary names for it; do not read again the pages before it.')
+  })
+
   test('the reviewer speaks only to change course or to catch a bug, and never sends a withdrawal, a confirmation or a reason for silence', () => {
     expect(REVIEWER_PROMPT).toContain('send one only when the worker needs to change course, or when staying silent would leave a bug in the code unnoticed')
     expect(REVIEWER_PROMPT).toContain('Never send a note to withdraw or concede an earlier finding')
@@ -5812,6 +5816,138 @@ describe('the reviewer\'s compaction', () => {
     await $.session.compact(compacting({ instructions: 'keep the plan', agentId: 'sub1' }))
     await $.session.compact(compacting())
     expect(seen.compactions.map(e => e.instructions)).toEqual(['keep the plan', 'keep the plan', undefined])
+  })
+})
+
+describe('a compaction of the reviewer keeps the review\'s place', () => {
+  const ONE_MESSAGE = [{ role: 'user' as const, text: 'fix the parser', toolUses: [] }]
+  const compacting = (agentId: string) => ({ trigger: 'auto' as const, messages: ONE_MESSAGE, agentId }) as any
+  const KEEPS = 'You are the auditor reviewer. Keep: every instruction, rule and preference of the user you have found, with where it was given. Drop: the details of reviews that found nothing to note.'
+  const CARRY = 'Carry the findings you have so far in this review, with their evidence, in the summary.'
+  const block = (n: number, body: string) => `[${n}] ${body}\n\n`
+  // Review 11 as the reviewer meets it: a record of 150 entries of 690 characters, of which a page holds 71, then 71 more, then the last 8, and three live entries.
+  const REVIEW_11 = {
+    dispatches: 11,
+    reviewer: { id: 'ag1', model: 'm' },
+    reviewerIds: ['ag1'],
+    review: { number: 11, record: Array.from({ length: 150 }, (_, i) => block(i + 1, 'x'.repeat(690))), dispatchedAt: 1, nothingWakes: false, briefTo: 'stored', briefedId: 'ag1' },
+    record: { blocks: [block(1, 'ASSISTANT: one'), block(2, 'ASSISTANT: two'), block(3, 'ASSISTANT: three')] },
+  }
+  // The `from` a page's header names for the page after it.
+  const nextOf = (page: string): number => Number(/next page: from=(\d+)/.exec(page)?.[1])
+  // The compaction's instructions when the reviewer is told nothing of where it stopped reading.
+  const NO_PLACE = `${KEEPS}\n\nReview 11 is open. ${CARRY}`
+
+  test('replaying review 11\'s calls (record from 1, record from 72, live from 1), the instructions name the review, the entry after the second record page, the entry after the first live page, and the line that carries the findings', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: REVIEW_11 })
+    expect(await entriesOf($, { which: 'record' })).toContain('entries 1-71 of 150\nnext page: from=72\n')
+    const second = await entriesOf($, { which: 'record', from: 72 })
+    expect(second).toContain('entries 72-142 of 150\nnext page: from=143\n')
+    expect(await entriesOf($, { which: 'live' })).toContain('entries 1-3 of 3')
+    await $.session.compact(compacting('ag1'))
+    const told: string = seen.compactions[0].instructions
+    expect(told.startsWith(KEEPS)).toBe(true)
+    expect(told).toContain('Review 11 is open.')
+    expect(told).toContain(`record from=${nextOf(second)}`)
+    expect(told).toContain('live from=4')
+    expect(told).toContain(CARRY)
+  })
+
+  test('the place is the page after the last one served, not the furthest: a page read again, or from the middle, moves it', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: REVIEW_11 })
+    await entriesOf($, { which: 'record' })
+    await entriesOf($, { which: 'record', from: 72 })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[0].instructions).toContain('record from=143')
+    await entriesOf($, { which: 'record' })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[1].instructions).toContain('record from=72')
+    const middle = await entriesOf($, { which: 'record', from: 40 })
+    await $.session.compact(compacting('ag1'))
+    expect(nextOf(middle)).toBeGreaterThan(40)
+    expect(seen.compactions[2].instructions).toContain(`record from=${nextOf(middle)}`)
+  })
+
+  test('each list keeps its own place, whichever was served last', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: REVIEW_11 })
+    await entriesOf($, { which: 'live' })
+    await entriesOf($, { which: 'record' })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[0].instructions).toContain('record from=72, live from=4.')
+  })
+
+  test('a call that serves no page leaves the place as it was and writes nothing: a from past the end, one that is not a whole number, a which that is neither list', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: REVIEW_11 })
+    expect(await entriesOf($, { which: 'record', from: 151 })).toBe('Record of auditor review 11 has 150 entries; there are none from entry 151 on.')
+    expect(await entriesOf($, { which: 'record', from: 1.5 })).toBe('from must be a whole entry number, 1 or more')
+    expect(await entriesOf($, { which: 'both' } as any)).toBe('which must be record or live')
+    expect(seen.conversation).toBeUndefined()
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[0].instructions).toBe(NO_PLACE)
+  })
+
+  test('a live list with nothing recorded serves no page, so it leaves no place', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { ...REVIEW_11, record: { blocks: [] } } })
+    expect(await entriesOf($, { which: 'live' })).toBe(NONE_SINCE(11))
+    expect(seen.conversation).toBeUndefined()
+    await entriesOf($, { which: 'record' })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[0].instructions).toContain('record from=72.')
+    expect(seen.compactions[0].instructions).not.toContain('live from')
+  })
+
+  test('a place that cannot be written costs the place and never the page: the page is served, the failure is recorded with its stack, and the instructions name the review alone', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: REVIEW_11, writeRefusedWhen: c => c.review?.place !== undefined })
+    expect(await entriesOf($, { which: 'record' })).toContain('entries 1-71 of 150')
+    const failed = debugLines(seen, 'review place failed')
+    expect(failed.length).toBe(1)
+    expect(failed[0]).toMatch(/\n\s+at /)
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[0].instructions).toBe(NO_PLACE)
+  })
+
+  test('a review that settles between the call and the write of its place stays closed, and the page is served', ON, async ($, on) => {
+    const armed = { on: false }
+    const held = gate()
+    const reached = gate()
+    const seen = engine(on, { holdWrite: { when: () => armed.on, until: held.until, reached: reached.open } })
+    await workerTurn($)
+    armed.on = true
+    const serving = entriesOf($, { which: 'record' })
+    await reached.until
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    held.open()
+    expect(await serving).toContain('entries 1-1 of 1')
+    await drained()
+    expect(seen.conversation.review).toBeUndefined()
+  })
+
+  test('the compaction of a reviewer that is no longer the stored one is what the reviewer keeps, with the stored reviewer\'s review open', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { ...REVIEW_11, reviewer: { id: 'ag2', model: 'm' }, reviewerIds: ['ag1', 'ag2'], review: { ...REVIEW_11.review, place: { record: 72 } } } })
+    await $.session.compact(compacting('ag1'))
+    await $.session.compact(compacting('ag2'))
+    expect(seen.compactions[0].instructions).toBe(KEEPS)
+    expect(seen.compactions[1].instructions).toContain('Review 11 is open.')
+    expect(seen.compactions[1].instructions).toContain('record from=72.')
+  })
+
+  test('the place goes with its review: the review that settles leaves none, and the next review starts with none', ON, async ($, on) => {
+    const seen = engine(on)
+    for (let i = 0; i < 3; i++) await $.prompt.submit(COMPOSER('é'.repeat(20000) + i))
+    await $.classic.Stop(stop)
+    await entriesOf($, { which: 'record' })
+    await entriesOf($, { which: 'record', from: 2 })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[0].instructions).toContain('Review 1 is open.')
+    expect(seen.compactions[0].instructions).toContain('record from=3')
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(seen.conversation.review).toBeUndefined()
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[1].instructions).toBe(KEEPS)
+    await workerTurn($, 'Second.')
+    expect(seen.conversation.review).toMatchObject({ number: 2 })
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions[2].instructions).toBe(`${KEEPS}\n\nReview 2 is open. ${CARRY}`)
   })
 })
 
