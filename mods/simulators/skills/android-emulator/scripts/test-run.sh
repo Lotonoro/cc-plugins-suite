@@ -31,11 +31,13 @@ if [ -n "$WAV" ] && [ ! -f "$WAV" ]; then
     echo "test-run.sh: the input WAV $WAV is not a file" >&2
     exit 64
 fi
-# The name goes to the device's shell, which splits a name with a space and reads any other metacharacter in it.
+# The name goes to the device's shell, which splits a name with a space and reads any other metacharacter in it. The
+# guard lists its characters: a range of a bash before 5 follows the locale, and in en_US.UTF-8 [a-z] matches e with an
+# acute accent.
 if [ -n "$WAV" ]; then
     NAME=$(basename -- "$WAV")
     case "$NAME" in
-        *[!A-Za-z0-9._-]*)
+        *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
             echo "test-run.sh: the input WAV's name $NAME holds a character other than A-Za-z0-9._- in it" >&2
             exit 64
             ;;

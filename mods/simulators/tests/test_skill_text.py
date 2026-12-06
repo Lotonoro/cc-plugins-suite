@@ -77,7 +77,7 @@ WAIT_LIMIT_FIRST = re.compile(" " + re.escape(protocol.WAIT_LIMIT_OPTION) + r" (
 WRAPPER = re.compile(r"/usr/bin/timeout|\btimeout [0-9]+")
 EXIT_NAMED = re.compile(r"\b(?:[Ee]xit(?:s|ing)?|code) (\d+)\b")
 SCRIPT_EXIT = re.compile(r"\bexit (\d+)\b")
-# Codes a skill names that are another tool's, neither the broker's nor a script's, and what each is.
+# Codes a skill names that are neither the broker's nor a script's, another tool's or its own, and what each is.
 OTHER_TOOLS_CODES = {
     0: "a tool's success, such as a dump that got no tree or a legacy tap that hit the wrong place",
     2: "`xctrace record` failing to record on a simulator, as Activity Monitor and Power Profiler do (Q35)",
@@ -85,8 +85,12 @@ OTHER_TOOLS_CODES = {
     21: "`xctrace record` finding no process of the pid it was given, on a fresh simulator (Q35)",
     22: "`simctl io screenshot` finding two displays and no `--display` option, on an iPhone Duo (Q38)",
     33: "`xctrace record` finding no template of the name it was given (Q35)",
+    143: "the command of a test run cut by TERM, HUP or INT, which its trap ends with after the clean-up, as 128+15",
     255: "`adb shell input text` refusing a character that is not ASCII (M3)",
 }
+# The guard of test-run.sh on its input WAV's name: it lists the characters, as a range follows the locale of a bash
+# before 5.
+NAME_GUARD = "*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)"
 
 Files = Dict[str, str]
 
@@ -330,7 +334,7 @@ def script_commands(name: str) -> Tuple[Tuple[str, str, str], ...]:
         (run, "the input WAV named to the instrumentation as input_wav", 'INPUT_ARGS=(-e input_wav "$NAME")'),
         (run, "the result line that sets the run's status",
          r'''grep -Eq '^OK \([1-9][0-9]* tests?\)[[:space:]]*$' "$D/instrument.out"'''),
-        (run, "the input WAV's name held to the characters the device shell takes", "*[!A-Za-z0-9._-]*)"),
+        (run, "the input WAV's name held to the characters the device shell takes", NAME_GUARD),
         (run, "the adb server stopped on every exit", "trap stop_adb_server EXIT"),
         (run, "the adb server stopped only once startup has recorded one", "grep -q '^ADB_PID=' \"$STATE_FILE\""),
         (run, "the message when an adb server that will not stop is reported",
@@ -982,7 +986,7 @@ CHANGES = (
     ("ios-simulator", "SKILL.md", 'if [ "$rc" -eq 0 ] && ', "if ", "lacks the exit 0 a test run needs first"),
     ("ios-simulator", "SKILL.md", "so a run that counts zero tests fails even at exit 0",
      "so a run that counts zero tests passes at exit 0", "lacks the pass rule of a test run"),
-    ("android-emulator", "scripts/test-run.sh", "*[!A-Za-z0-9._-]*)", "*)",
+    ("android-emulator", "scripts/test-run.sh", NAME_GUARD, "*)",
      "lacks the input WAV's name held to the characters the device shell takes"),
     ("android-emulator", "scripts/test-run.sh", "trap stop_adb_server EXIT", "",
      "lacks the adb server stopped on every exit"),
