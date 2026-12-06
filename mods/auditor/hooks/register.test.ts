@@ -1133,8 +1133,8 @@ describe('auditor', () => {
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: first', 'USER: mid-review'))
   })
 
-  // A dispatch whose spawn is refused leaves its entries in the record, so the next review reads them with those recorded since.
-  test('a dispatch whose spawn is refused puts its entries back, and the next review reads them with those recorded since', ON, async ($, on) => {
+  // A dispatch whose spawn is refused leaves its entries in the record, so the next review reads them, ahead of those recorded since.
+  test('a dispatch whose spawn is refused puts its entries back, and the next review reads them, ahead of those recorded since', ON, async ($, on) => {
     const opts: Opts = { spawn: { deny: 'no' } }
     const seen = engine(on, opts)
     await $.prompt.submit(COMPOSER('first'))
@@ -1143,7 +1143,8 @@ describe('auditor', () => {
     opts.spawn = undefined
     await $.prompt.submit(COMPOSER('second'))
     await $.classic.Stop(stop)
-    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: first', 'USER: second'))
+    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: first'))
+    expect(seen.conversation.record.blocks).toEqual(['[2] USER: second\n\n'])
   })
 
   test('a reviewer turn that ends on an error rather than its answer delivers nothing and is logged incomplete', ON, async ($, on) => {
@@ -1181,7 +1182,9 @@ describe('auditor', () => {
       await buttonReads(await mountMode($), 'failing')
       await $.prompt.submit(COMPOSER('second'))
       await $.classic.Stop(stop)
-      expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: first', 'USER: second'))
+      // The retry takes the failed entry alone, and the entry recorded since is the backlog behind it.
+      expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: first'))
+      expect(seen.conversation.record.blocks).toEqual(['[2] USER: second\n\n'])
     })
   }
 
@@ -1727,7 +1730,8 @@ describe('auditor', () => {
     await $.prompt.submit(COMPOSER('second'))
     await $.classic.Stop(stop)
     expect(seen.spawns.length).toBe(2)
-    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: first', 'USER: second'))
+    expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(2, 'USER: first'))
+    expect(seen.conversation.record.blocks).toEqual(['[2] USER: second\n\n'])
   })
 
   test('a refused send, then a spawn that is denied, leaves no brief in flight, and the worker\'s identical Agent call is recorded', ON, async ($, on) => {
@@ -3375,18 +3379,38 @@ describe('the ping at a stop', () => {
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(1, `PROMPT (plugin): ${PINGED}`, 'ASSISTANT: carrying on'))
   })
 
-  test('with a failed review standing, the end of a notice turn that was pinged dispatches none, and the entries stay in the record', ON, async ($, on) => {
-    const seen = engine(on)
-    await workerTurn($)
-    await mainTurnEnd($)
-    await turnFailed($, 'ag1')
-    seen.human.todo = OPEN
+  // A conversation stored with a failed review standing and one entry waiting, the latest failure at the clock's time 900, as it stands while the worker was busy when the review failed.
+  const FAILED = { record: { blocks: ['[1] USER: fix the parser\n\n'] }, dispatches: 1, failing: 'engine error', failingSince: 800, failedAt: 900 }
+
+  test('with a first failure standing, the end of a notice turn that was pinged dispatches its retry, to a fresh reviewer, and the entries go with it', ON, async ($, on) => {
+    const seen = engine(on, { human: { todo: OPEN }, stateSeed: { ...FAILED, failures: 1 } })
     await $.prompt.submit(NOTICE('Agent "auditor review" failed: 429'))
     expect(await stopped($)).toEqual({ additionalContext: [PINGED] })
     await continued($)
     await mainTurnEnd($)
-    expect({ spawns: seen.spawns.length, sends: seen.sends.length }).toEqual({ spawns: 1, sends: 0 })
+    expect(seen.spawns.length).toBe(1)
+    expect(seen.conversation.review).toMatchObject({ number: 2, record: ['[1] USER: fix the parser\n\n', `[2] PROMPT (plugin): ${PINGED}\n\n`, '[3] ASSISTANT: carrying on\n\n'] })
+  })
+
+  test('with a failed review waiting out its backoff, the end of a notice turn that was pinged dispatches none, and the entries stay in the record', ON, async ($, on) => {
+    const seen = engine(on, { human: { todo: OPEN }, stateSeed: { ...FAILED, failures: 2 } })
+    await $.prompt.submit(NOTICE('Agent "auditor review" failed: 429'))
+    expect(await stopped($)).toEqual({ additionalContext: [PINGED] })
+    await continued($)
+    await mainTurnEnd($)
+    expect({ spawns: seen.spawns.length, sends: seen.sends.length }).toEqual({ spawns: 0, sends: 0 })
     expect(seen.conversation.record.blocks.slice(-2)).toEqual([`[2] PROMPT (plugin): ${PINGED}\n\n`, '[3] ASSISTANT: carrying on\n\n'])
+  })
+
+  test('with a failed review whose wait has passed, the end of a notice turn that was pinged dispatches its retry', ON, async ($, on) => {
+    const seen = engine(on, { human: { todo: OPEN }, stateSeed: { ...FAILED, failures: 2 } })
+    seen.clock = 900 + 10 * 60_000
+    await $.prompt.submit(NOTICE('Agent "auditor review" failed: 429'))
+    expect(await stopped($)).toEqual({ additionalContext: [PINGED] })
+    await continued($)
+    await mainTurnEnd($)
+    expect(seen.spawns.length).toBe(1)
+    expect(seen.conversation.review).toMatchObject({ number: 2 })
   })
 })
 
@@ -3849,10 +3873,12 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
       expect(numbersOf(seen.conversation.record.blocks)).toEqual([7, 8, 9, 10])
       const before = [...seen.conversation.review.record, ...seen.conversation.record.blocks]
       await turnFailed($, 'ag1')
-      expect(seen.conversation.review).toBeUndefined()
-      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(4, 10))
-      expect(seen.conversation.record.blocks).toEqual(before)
+      // The worker is idle, so the failure's settle dispatches the retry at once: half of the failed slice, entry 4, to a fresh reviewer; the rest of the slice, the backlog and the entries since stay in the record behind it, in order.
+      expect(numbersOf(seen.conversation.review.record)).toEqual([4])
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(5, 10))
+      expect([...seen.conversation.review.record, ...seen.conversation.record.blocks]).toEqual(before)
       expect(seen.sends.length).toBe(1)
+      expect(seen.spawns.length).toBe(2)
     })
 
     test('an interrupted slice of entries 4-6 is restored ahead of its backlog and the entries since, in order, under the numbers it was recorded with, none twice, and is no failure', ON, async ($, on) => {
@@ -3895,7 +3921,7 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
       expect(seen.spawns.length).toBe(1)
     })
 
-    test('a slice of entries 4-6 whose review lapses is given back ahead of its backlog and the entries since, and the next review covers it again as entries 4-6', ON, async ($, on) => {
+    test('a slice of entries 4-6 whose review lapses is given back ahead of its backlog and the entries since, and the next review covers half of it again, as entry 4, with the rest ahead of the backlog', ON, async ($, on) => {
       const seen = await nineEntries($, on)
       await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
       expect(holds(seen.sends[0].text)).toEqual([4, 6])
@@ -3903,12 +3929,12 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
       await $.prompt.submit(COMPOSER(promptOf(10, 100)))
       await $.classic.Stop(stop)
       expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', reason: 'reviewer did not finish in 10 minutes' })
-      expect(holds(seen.spawns[1].prompt)).toEqual([4, 6])
-      expect(numbersOf(seen.conversation.review.record)).toEqual([4, 5, 6])
-      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(7, 10))
+      expect(holds(seen.spawns[1].prompt)).toEqual([4, 4])
+      expect(numbersOf(seen.conversation.review.record)).toEqual([4])
+      expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(5, 10))
     })
 
-    test('a slice of entries 4-6 whose brief cannot be delivered at the settle goes back ahead of its backlog under its numbers, and nothing is dispatched until a turn the user starts ends', ON, async ($, on) => {
+    test('a slice of entries 4-6 whose brief cannot be delivered at the settle goes back ahead of its backlog under its numbers, and the next dispatch point, a helper\'s turn, dispatches half of it to a fresh reviewer', ON, async ($, on) => {
       const seen = await nineEntries($, on, { sendThrows: 'ag1', reviewerIds: ['ag1', 'ag2'] })
       await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
       await drained()
@@ -3919,13 +3945,9 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
       expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', record_entries: 3 })
       await $.prompt.submit(HELPER)
       await workerTurn($)
-      await mainTurnEnd($)
-      expect(seen.spawns.length).toBe(1)
-      expect(seen.sends.length).toBe(1)
-      await $.prompt.submit(COMPOSER('go on'))
-      await workerTurn($)
       expect(seen.spawns.length).toBe(2)
-      expect(holds(seen.spawns[1].prompt)).toEqual([4, 6])
+      expect(seen.sends.length).toBe(1)
+      expect(holds(seen.spawns[1].prompt)).toEqual([4, 4])
     })
 
     test('a /clear while the slice of entries 1-3 is open and entries 4-9 wait starts the record at 1, and the late end of the cleared review gives back or dispatches nothing into it', ON, async ($, on) => {
@@ -4344,32 +4366,32 @@ describe('the transcript tool', () => {
     expect(await ask($, { search: 'pure' }, 'ag1')).toMatchObject({ deny: REFUSED })
   })
 
-  // A failed review's notice starts a worker turn, and that turn's end dispatches the next review: here neither dispatches.
-  test('a failed review\'s notice, and a turn no composer started, dispatch nothing: the record keeps the failed entries', ON, async ($, on) => {
+  // A failed review's notice starts a worker turn that records nothing, and that turn's end dispatches nothing: the failed entries wait in the record for the next turn that records, whoever started it.
+  test('a failed review\'s notice dispatches nothing and the record keeps the failed entries; the next turn a peer started dispatches them again, to a fresh reviewer', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     otherMods(on)
     await workerTurn($)
     await mainTurnEnd($)
+    // The notice reaches the worker before the failure is settled, so the worker is busy when it is and the settle dispatches nothing.
+    await $.prompt.submit(NOTICE('Agent "auditor review" failed: 429'))
     await turnFailed($, 'ag1')
     expect(seen.toasts).toEqual([])
     expect(debugLines(seen, TURN_FAILURE).length).toBe(1)
     await buttonReads(await mountMode($), 'failing')
     for (let i = 0; i < 3; i++) {
-      await $.prompt.submit(NOTICE('Agent "auditor review" failed: 429'))
+      if (i > 0) await $.prompt.submit(NOTICE('Agent "auditor review" failed: 429'))
       await workerTurn($, 'Noticed.')
       await mainTurnEnd($)
     }
-    await $.prompt.submit({ text: 'Another Claude session sent a message: helper done', wait: false, origin: { kind: 'peer' as const } })
-    await workerTurn($)
-    await mainTurnEnd($)
     expect({ spawns: seen.spawns.length, sends: seen.sends.length }).toEqual({ spawns: 1, sends: 0 })
-    // The failed entry, then the peer's turn: its prompt and its reply. The notices' turns recorded nothing.
-    expect(seen.conversation.record.blocks.length).toBe(3)
-    await $.prompt.submit(COMPOSER('retry'))
+    // The failed entry alone: the notices' turns recorded nothing.
+    expect(seen.conversation.record.blocks.length).toBe(1)
+    await $.prompt.submit(HELPER)
     await workerTurn($)
-    // The failed review let its reviewer go, so the retry spawns a fresh one.
+    // The failed review let its reviewer go, so the retry spawns a fresh one, though no turn of the user's has ended since; it covers half of the failed slice, and the peer's turn is the backlog.
     expect({ spawns: seen.spawns.length, sends: seen.sends.length }).toEqual({ spawns: 2, sends: 0 })
-    expect(seen.spawns[1].prompt).toContain('Review 2. Its record holds entries 1-5,')
+    expect(seen.spawns[1].prompt).toContain('Review 2. Its record holds entries 1-1,')
+    expect(seen.conversation.record.blocks.length).toBe(2)
   })
 
   test('a finished notice after a successful review starts a turn that records nothing and dispatches nothing', ON, async ($, on) => {
@@ -4395,7 +4417,7 @@ describe('the transcript tool', () => {
     await workerTurn($)
     expect(seen.spawns.length).toBe(2)
     // The record tool serves only an open review, so it is read while review 2 is open, before its failure.
-    expect(await entriesOf($, { which: 'record' }, 'ag2')).toBe(RECORD_OF(2, 'USER: first', 'USER: retry', 'ASSISTANT: working'))
+    expect(await entriesOf($, { which: 'record' }, 'ag2')).toBe(RECORD_OF(2, 'USER: first'))
     await turnFailed($, 'ag2')
     expect(seen.toasts).toEqual([])
     expect(debugLines(seen, TURN_FAILURE).length).toBe(2)
@@ -4440,15 +4462,21 @@ describe('the transcript tool', () => {
     expect(seen.spawns[0].prompt).toContain('Review 1. Its record holds entries 1-2,')
   })
 
-  test('a helper\'s prompt that joins a composer turn leaves it the composer\'s, so after a failure the turn\'s end dispatches', ON, async ($, on) => {
-    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+  test('a helper\'s prompt that joins a composer turn leaves it the composer\'s, so after a second failure, inside its wait, the turn\'s Stop dispatches', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2', 'ag3'] })
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await turnFailed($, 'ag1')
     await $.prompt.submit(HELPER)
     await workerTurn($)
+    expect(seen.spawns.length).toBe(2)
+    await turnFailed($, 'ag2')
+    expect(seen.conversation).toMatchObject({ failures: 2, turnStart: 'user' })
+    await $.prompt.submit(HELPER)
+    await workerTurn($)
     expect(seen.sends).toEqual([])
-    expect(seen.spawns[1].prompt).toContain('Review 2. Its record holds entries 1-3,')
+    expect(seen.spawns.length).toBe(3)
+    expect(seen.spawns[2].prompt).toContain('Review 3. Its record holds entries 1-1,')
   })
 
   test('a composer prompt typed into a notice turn starts the record there, so the review covers what follows', ON, async ($, on) => {
@@ -4472,24 +4500,30 @@ describe('the transcript tool', () => {
     expect(seen.toasts).toEqual([])
   })
 
-  test('a /clear ends a failure run: the next worker turn end dispatches to a new reviewer, and the next failure is logged again', ON, async ($, on) => {
+  test('a /clear ends a failure run: the next worker turn end dispatches to a new reviewer though the wait of the run had not passed, and the next failure is logged again', ON, async ($, on) => {
     const seen = engine(on)
     otherMods(on)
     await $.prompt.submit(HELPER)
     await workerTurn($)
     await turnFailed($, 'ag1')
+    // The first failure is retried at the turn's end, and its failure begins the wait.
     await mainTurnEnd($)
+    expect(seen.spawns.length).toBe(2)
+    await turnFailed($, 'ag1')
+    await $.prompt.submit(HELPER)
+    await workerTurn($)
+    expect(seen.spawns.length).toBe(2)
     expect(seen.toasts).toEqual([])
-    expect(debugLines(seen, TURN_FAILURE).length).toBe(1)
+    expect(debugLines(seen, TURN_FAILURE).length).toBe(2)
     const ui = await mountMode($)
     await buttonReads(ui, 'failing')
     await $.session.end({ reason: 'clear', sessionId: 's1' } as any)
     await buttonReads(ui, 'on')
     await workerTurn($)
-    expect(seen.spawns.length).toBe(2)
+    expect(seen.spawns.length).toBe(3)
     await turnFailed($, 'ag1')
     expect(seen.toasts).toEqual([])
-    expect(debugLines(seen, TURN_FAILURE).length).toBe(2)
+    expect(debugLines(seen, TURN_FAILURE).length).toBe(3)
     await buttonReads(ui, 'failing')
   })
 })
@@ -4636,14 +4670,19 @@ describe('the session mode button', () => {
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(1, 'USER: after on', 'ASSISTANT: working'))
   })
 
-  test('pressing the button off and on ends a failure run: a helper\'s turn end dispatches again', ON, async ($, on) => {
+  test('pressing the button off and on ends a failure run: a helper\'s turn end dispatches again though the wait of the run had not passed', ON, async ($, on) => {
     const seen = engine(on)
     otherMods(on)
     await $.prompt.submit(HELPER)
     await workerTurn($)
     await turnFailed($, 'ag1')
+    // The first failure is retried at the turn's end, and its failure begins the wait.
     await mainTurnEnd($)
-    expect({ sends: seen.sends.length, toasts: seen.toasts }).toEqual({ sends: 0, toasts: [] })
+    expect(seen.spawns.length).toBe(2)
+    await turnFailed($, 'ag1')
+    await $.prompt.submit(HELPER)
+    await workerTurn($)
+    expect({ spawns: seen.spawns.length, sends: seen.sends.length, toasts: seen.toasts }).toEqual({ spawns: 2, sends: 0, toasts: [] })
     const ui = await mountMode($)
     await buttonReads(ui, 'failing')
     await ui.press({ key: 'auditor-toggle' })
@@ -4652,10 +4691,10 @@ describe('the session mode button', () => {
     await buttonReads(ui, 'on')
     await $.prompt.submit(HELPER)
     await workerTurn($)
-    // Off let the reviewer go, so the review goes to a fresh one.
+    // Off let the reviewer go, so the review goes to a fresh one, and the next number follows the two reviews that failed.
     expect(seen.sends.length).toBe(0)
-    expect(seen.spawns.length).toBe(2)
-    expect(seen.spawns[1].prompt).toContain('Review 2. Its record holds entries 1-2,')
+    expect(seen.spawns.length).toBe(3)
+    expect(seen.spawns[2].prompt).toContain('Review 3. Its record holds entries 1-2,')
   })
 
   test('a /clear keeps the reviewer off: the next worker turn end dispatches no review, and the button still reads off', ON, async ($, on) => {
@@ -6733,16 +6772,15 @@ describe('/auditor state', () => {
     expect(printed).toContain('epoch: 1')
   })
 
-  test('after a failed review it prints failing and its cause as what holds the gate outside a turn the user\'s own prompt started, and the next turn end dispatches nothing; the user\'s own prompt makes it dispatch, and the next turn end does', ON, async ($, on) => {
-    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
-    await workerTurn($)
-    await turnFailed($, 'ag1')
+  test('a failed review inside its wait prints the time of its next try as what holds the gate, and its cause; the next turn end dispatches nothing, and the user\'s own prompt makes it dispatch, at its own end', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { ...ONE_ENTRY, dispatches: 2, failing: 'engine error', failures: 2, failingSince: AT, failedAt: AT } })
+    seen.clock = AT + 3 * 60_000
     let printed = await lines($)
-    expect(printed[0]).toBe("gate: holds: failing outside a turn the user's own prompt started")
+    expect(printed[0]).toBe('gate: holds: backoff after a failed review, next try 2026-11-09 14:42')
     expect(printed).toContain('failing: yes, cause engine error')
     expect(printed).toContain('turn start: none')
     await workerTurn($, 'More.')
-    expect(seen.spawns.length).toBe(1)
+    expect(seen.spawns.length).toBe(0)
     await $.prompt.submit(COMPOSER('go on'))
     printed = await lines($)
     expect(printed[0]).toBe('gate: dispatch')
@@ -6750,7 +6788,15 @@ describe('/auditor state', () => {
     expect(printed).toContain('turn start: user')
     expect(printed).toContain('mid-turn: yes')
     await $.classic.Stop(stop)
-    expect(seen.spawns.length).toBe(2)
+    expect(seen.spawns.length).toBe(1)
+  })
+
+  test('a failed review that will not clear on its own prints that it waits for the user\'s own prompt or the toggle, whatever the clock reads', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { ...ONE_ENTRY, dispatches: 1, failing: 'stuck', failures: 1, failingSince: AT, failedAt: AT } })
+    seen.clock = AT + 3 * 86_400_000
+    const printed = await lines($)
+    expect(printed[0]).toBe("gate: holds: failed review that will not clear on its own, waits for the user's own prompt or the toggle")
+    expect(printed).toContain('failing: yes, cause stuck')
   })
 
   test('held notes are what holds the gate, with their count in the verdict and in their field', ON, async ($, on) => {
@@ -7025,7 +7071,8 @@ describe('the follow-up to a note written as the answer', () => {
       await workerTurn($)
       await $.turn.complete(TURN_END('ag1', answer))
       expect(seen.sends).toEqual([])
-      expect(seen.conversation.review).toBeUndefined()
+      // Review 1 is settled: none is open or, where an empty body failed it, review 2 is, the retry the idle worker gets at once.
+      expect(seen.conversation.review?.number).not.toBe(1)
       expect(debugLines(seen, ATTEMPT)).toEqual([])
     })
   }
@@ -8591,10 +8638,17 @@ describe('the brief of a shipping review', () => {
     await $.prompt.submit(COMPOSER('again'))
     await workerTurn($, 'Again.')
     expect(seen.spawns.length).toBe(2)
-    expect(sectionOf(seen.spawns[1].prompt)).toEqual([`${SHIPS} 3.`, JUDGE, 'Gap lines in this record, newest last:', '- entry 2: smoke run skipped: microphone permission denied'])
+    // The retry takes half of the failed slice: entry 1, which has no ship mark and no gap line. Both stay whole in the entries behind it.
+    expect(holds(seen.spawns[1].prompt)).toEqual([1, 1])
+    expect(sectionOf(seen.spawns[1].prompt)).toEqual([])
+    expect(seen.conversation.record.blocks.slice(0, 2).map((block: string) => block.slice(0, 3))).toEqual(['[2]', '[3]'])
+    await $.turn.complete(TURN_END('ag2', 'Nothing to note.', USAGE))
+    expect(seen.conversation.gapLines).toEqual([])
+    // The review that follows at once carries the rest of the failed slice and what was recorded since, the ship mark and the gap line whole.
+    expect(sectionOf(seen.sends[0].text)).toEqual([`${SHIPS} 3.`, JUDGE, 'Gap lines in this record, newest last:', '- entry 2: smoke run skipped: microphone permission denied'])
     expect(seen.conversation.gapLines).toEqual([])
     await $.turn.complete(TURN_END('ag2', 'Nothing to note.', USAGE))
-    expect(seen.conversation.gapLines).toEqual([{ review: 2, line: 'smoke run skipped: microphone permission denied' }])
+    expect(seen.conversation.gapLines).toEqual([{ review: 3, line: 'smoke run skipped: microphone permission denied' }])
   })
 
   describe('across the slices of one record', () => {
@@ -8622,7 +8676,7 @@ describe('the brief of a shipping review', () => {
       expect(sectionOf(seen.sends[0].text)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 1: ${GAP}`])
     })
 
-    test('a first slice whose review fails adds no gap line; the review that carries it again adds its line once, and the slice after lists it once', ON, async ($, on) => {
+    test('a first slice whose review fails adds no gap line; the review that carries its first half again adds its line once, and the slice after the one that follows lists it once', ON, async ($, on) => {
       const seen = await shipsInSecondSlice($, on, ['ag1', 'ag2'])
       await turnFailed($, 'ag1')
       await drained()
@@ -8631,13 +8685,18 @@ describe('the brief of a shipping review', () => {
       await $.prompt.submit(COMPOSER('again'))
       await workerTurn($, 'Again.')
       expect(seen.spawns.length).toBe(2)
-      expect(holds(seen.spawns[1].prompt)).toEqual([1, 2])
+      // The retry takes half of the failed slice's bytes: entry 1, which holds the gap line.
+      expect(holds(seen.spawns[1].prompt)).toEqual([1, 1])
       expect(seen.conversation.gapLines).toEqual([])
       await $.turn.complete(TURN_END('ag2', 'Nothing to note.', USAGE))
       expect(seen.conversation.gapLines).toEqual([{ review: 2, line: GAP }])
+      // Entry 2 fills a slice of its own, and the slice that follows it holds the push.
+      expect(holds(seen.sends.at(-1).text)).toEqual([2, 2])
+      await $.turn.complete(TURN_END('ag2', 'Nothing to note.', USAGE))
       const brief = seen.sends.at(-1).text
       expect(holds(brief)[0]).toBe(3)
       expect(sectionOf(brief)).toEqual([`${SHIPS} 4.`, JUDGE, 'Gap lines kept from earlier records, newest last:', `- review 2: ${GAP}`])
+      expect(seen.conversation.gapLines).toEqual([{ review: 2, line: GAP }])
     })
   })
 
@@ -10256,7 +10315,8 @@ describe('the reviewer a review\'s brief reached', () => {
     await $.prompt.submit(HELPER)
     await $.classic.Stop(stop)
     await drained()
-    expect(seen.conversation.reviewer).toBeUndefined()
+    // The lapse let ag1 go, and its failure was retried in the same dispatch, by a fresh reviewer.
+    expect(seen.conversation.reviewer).toMatchObject({ id: 'ag2' })
     expect(seen.conversation.lastLetGo).toBe('lapsed')
     expect(logOf(seen, LOG_2)).toMatchObject({ status: 'incomplete', reason: REASON, brief_to: 'stored', briefed_id: 'ag1' })
   })
@@ -10443,6 +10503,493 @@ describe('a failed or incomplete review', () => {
   })
 })
 
+// A failed review's entries are dispatched again to a fresh reviewer, the first time at once and then on a wait that grows with the failures in a row and depends on the class of the latest, whatever started the turn.
+describe('a failed review is retried once at once, then backed off by its class', () => {
+  const MINUTE = 60_000
+  const DAY = 24 * 60 * MINUTE
+  // The reviewers the spawns return, in order: one for each review a test dispatches.
+  const IDS = Array.from({ length: 80 }, (_, i) => `ag${i + 1}`)
+  // A peer message's turn, from its prompt to its end: the Stop and the turn end are its two dispatch points.
+  const peerTurn = async ($: any): Promise<void> => {
+    await $.prompt.submit(HELPER)
+    await workerTurn($)
+    await mainTurnEnd($)
+  }
+  // The turn of the open review's reviewer ends on an error.
+  const failOpen = ($: any, seen: ReturnType<typeof engine>) => turnFailed($, seen.conversation.reviewer.id)
+  // Where the engine keeps the transcript of the reviewer `id`: beside the session transcript the Stops name.
+  const reviewerFile = (id: string): string => `/tmp/w/subagents/agent-${id}.jsonl`
+  // A transcript whose last line is the API error `error` gives, as the engine writes it after the review was dispatched.
+  const erroredTranscript = (error: { error: string; apiError?: string }): string => `${apiErrorLine({ ...error, at: '2026-12-02T10:00:05.000Z' })}\n`
+  // Every reviewer of the test leaves such a transcript.
+  const erroring = (seen: ReturnType<typeof engine>, error: { error: string; apiError?: string }): void => {
+    for (const id of IDS) seen.files[reviewerFile(id)] = erroredTranscript(error)
+  }
+  // The events file's attempt lines, oldest first.
+  const attempts = (seen: { files: Record<string, string> }): any[] =>
+    (seen.files[EVENTS] ?? '').split('\n').filter(line => line !== '').map(line => JSON.parse(line)).filter(line => line.event === 'attempt')
+
+  describe('the first failure of a class with an immediate retry', () => {
+    for (const [what, prompt] of [['a peer message', HELPER], ['a background command\'s notice', BG_NOTICE]] as const) {
+      test(`is retried by the end of a turn that ${what} started, to a fresh reviewer, though no turn of the user's has ended since`, ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        await $.prompt.submit(prompt)
+        await workerTurn($)
+        await turnFailed($, 'ag1')
+        expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 1 })
+        expect(seen.spawns.length).toBe(1)
+        await mainTurnEnd($)
+        expect(seen.spawns.length).toBe(2)
+        expect(seen.sends).toEqual([])
+        expect(seen.conversation.reviewer).toMatchObject({ id: 'ag2' })
+        expect(seen.conversation.review).toMatchObject({ number: 2, briefTo: 'spawn: failed review' })
+        // The failed slice held entries 1-2; its retry is half of it, and the entry it leaves is the backlog.
+        expect(seen.spawns[1].prompt).toContain('Review 2. Its record holds entries 1-1,')
+        expect(seen.conversation.record.blocks.length).toBe(1)
+      })
+    }
+
+    // Each way a reviewer's turn can end that fails the review, with the cause it fails as.
+    const FAILS: readonly (readonly [string, string, ($: any, seen: ReturnType<typeof engine>) => Promise<void>])[] = [
+      ['an engine error', 'engine error', $ => turnFailed($, 'ag1')],
+      ['an empty answer', 'empty answer', $ => turnEnded($, 'ag1', '')],
+      ['a refusal', 'refused', $ => $.turn.complete({ ...TURN_END('ag1', ''), reason: 'refusal', refusal: { category: 'test_category', explanation: 'Refused by the test.' } })],
+      [
+        'a context overflow',
+        'context overflow',
+        async ($, seen) => {
+          seen.files[reviewerFile('ag1')] = erroredTranscript({ error: 'invalid_request', apiError: 'autocompact_thrashing' })
+          await turnFailed($, 'ag1')
+        },
+      ],
+    ]
+    for (const [what, cause, fail] of FAILS) {
+      test(`after ${what}, the end of a peer message's turn dispatches to a fresh reviewer`, ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS })
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+        await fail($, seen)
+        expect(seen.conversation).toMatchObject({ failing: cause, failures: 1 })
+        expect(seen.spawns.length).toBe(1)
+        await mainTurnEnd($)
+        expect(seen.spawns.length).toBe(2)
+        expect(seen.conversation.review).toMatchObject({ number: 2, briefTo: 'spawn: failed review' })
+      })
+    }
+
+    test('after a dispatch that threw, is retried by the next dispatch point, and a spawn that always throws is tried twice by one turn and not again within the wait', ON, async ($, on) => {
+      const opts: Opts = { spawnThrows: 'spawn broke' }
+      const seen = engine(on, opts)
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      expect(seen.conversation).toMatchObject({ failing: 'not dispatched', failures: 1 })
+      expect(seen.spawns.length).toBe(1)
+      await mainTurnEnd($)
+      expect(seen.conversation).toMatchObject({ failing: 'not dispatched', failures: 2 })
+      expect(seen.spawns.length).toBe(2)
+      for (let turn = 0; turn < 5; turn++) await peerTurn($)
+      expect(seen.spawns.length).toBe(2)
+      opts.spawnThrows = undefined
+      seen.clock = seen.conversation.failedAt + 10 * MINUTE
+      await peerTurn($)
+      expect(seen.spawns.length).toBe(3)
+      expect(seen.conversation.review).toMatchObject({ number: 3 })
+    })
+
+    test('with the worker idle when its review fails, is dispatched in the failure\'s settle, to a fresh reviewer, and the failed reviewer is stopped after that dispatch', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      expect(seen.conversation.midTurn).toBe(false)
+      await turnFailed($, 'ag1')
+      await drained()
+      expect(seen.spawns.length).toBe(2)
+      expect(seen.sends).toEqual([])
+      expect(seen.conversation.reviewer).toMatchObject({ id: 'ag2' })
+      expect(seen.conversation.review).toMatchObject({ number: 2, briefTo: 'spawn: failed review' })
+      expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 1 })
+      expect(seen.stops).toEqual([{ task_id: 'ag1', spawns: 2 }])
+    })
+
+    test('with the worker mid-turn when its review fails, is left to the worker\'s Stop and turn end, not dispatched in the settle', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await $.classic.Stop(stop)
+      expect(seen.conversation.midTurn).toBe(true)
+      await turnFailed($, 'ag1')
+      await drained()
+      expect(seen.spawns.length).toBe(1)
+      expect(seen.conversation.review).toBeUndefined()
+      await mainTurnEnd($)
+      expect(seen.spawns.length).toBe(2)
+    })
+
+    test('a review given up at a dispatch is retried by the same dispatch, and the next one given up is not: the first lapse is a first failure, the second a second', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await $.prompt.submit(COMPOSER('first'))
+      await $.classic.Stop(stop)
+      await mainTurnEnd($)
+      expect(seen.conversation.dispatches).toBe(1)
+      seen.clock += TEN_MINUTES + 1
+      await $.prompt.submit(HELPER)
+      await $.classic.Stop(stop)
+      await drained()
+      expect(seen.conversation).toMatchObject({ failing: 'no finish', failures: 1, dispatches: 2 })
+      expect(seen.conversation.review).toMatchObject({ number: 2, briefTo: 'spawn: lapsed' })
+      const lapsedAt = seen.conversation.failedAt
+      seen.clock = lapsedAt + TEN_MINUTES + 1
+      await $.prompt.submit(HELPER)
+      await $.classic.Stop(stop)
+      await drained()
+      expect(seen.conversation).toMatchObject({ failing: 'no finish', failures: 2, dispatches: 2 })
+      expect(seen.conversation.review).toBeUndefined()
+      expect(attempts(seen).at(-1)).toMatchObject({ verdict: { kind: 'backoff', next: seen.conversation.failedAt + 10 * MINUTE } })
+    })
+  })
+
+  describe('the count of failures', () => {
+    test('a complete review after a failure sets the count to zero and the footer back to on, and the next failure is a first one again', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      otherMods(on)
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      const ui = await mountMode($)
+      await buttonReads(ui, 'failing')
+      expect(seen.conversation.failures).toBe(1)
+      await turnEnded($, 'ag2', 'Nothing to note.')
+      await buttonReads(ui, 'on')
+      expect(seen.conversation.failing).toBeUndefined()
+      for (const key of ['failures', 'failingSince', 'failedAt', 'failedBytes']) expect(seen.conversation[key]).toBeUndefined()
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 1 })
+      await mainTurnEnd($)
+      expect(seen.conversation.dispatches).toBe(4)
+    })
+
+    test('an interrupted review leaves the count, the cause and the times of the failure as they were', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      const kept = { failing: seen.conversation.failing, failures: seen.conversation.failures, failingSince: seen.conversation.failingSince, failedAt: seen.conversation.failedAt }
+      expect(kept).toMatchObject({ failing: 'engine error', failures: 1 })
+      expect(seen.conversation.review).toMatchObject({ number: 2 })
+      await $.turn.complete({ ...TURN_END('ag2', ''), isAborted: true, reason: 'aborted' })
+      await drained()
+      expect(seen.conversation.review).toBeUndefined()
+      expect(seen.conversation).toMatchObject(kept)
+    })
+
+    test('each failure of a run counts one more, and the first failure\'s time stays the run\'s first through two days of failures with a retry each hour', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      const first = seen.conversation.failingSince
+      expect(first).toBe(seen.conversation.failedAt)
+      for (let hour = 0; hour < 48; hour++) {
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failures: hour + 2, failingSince: first })
+        expect(seen.conversation.failedAt).toBeGreaterThan(first)
+        seen.clock = seen.conversation.failedAt + 60 * MINUTE
+        await peerTurn($)
+        expect(seen.conversation.review).toMatchObject({ number: hour + 3 })
+      }
+      expect(seen.conversation.failedAt - first).toBeGreaterThanOrEqual(47 * 60 * MINUTE)
+      await turnEnded($, seen.conversation.reviewer.id, 'Nothing to note.')
+      for (const key of ['failing', 'failures', 'failingSince', 'failedAt', 'failedBytes']) expect(seen.conversation[key]).toBeUndefined()
+      await peerTurn($)
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failures: 1 })
+      expect(seen.conversation.failingSince).toBe(seen.conversation.failedAt)
+      expect(seen.conversation.failingSince).toBeGreaterThan(first)
+    })
+
+    test('the toggle on clears the failures, their cause and their times, and the next failure counts from one', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 2 })
+      await $.command.run({ command: 'auditor', args: 'off' } as any)
+      await $.command.run({ command: 'auditor', args: 'on' } as any)
+      for (const key of ['failing', 'failures', 'failingSince', 'failedAt', 'failedBytes']) expect(seen.conversation[key]).toBeUndefined()
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 1 })
+      await mainTurnEnd($)
+      expect(seen.conversation.review).toMatchObject({ number: 4 })
+    })
+
+    test('a /clear clears the failures, their cause and their times, and the next failure counts from one', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 2 })
+      await cleared($, seen)
+      for (const key of ['failing', 'failures', 'failingSince', 'failedAt', 'failedBytes']) expect(seen.conversation[key]).toBeUndefined()
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 1 })
+    })
+  })
+
+  describe('the waits', () => {
+    test('ten failing turn ends of peer messages within ten minutes of a first failure dispatch twice: the failed review and its one retry', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      for (let turn = 0; turn < 10; turn++) {
+        await mainTurnEnd($)
+        if (seen.conversation.review !== undefined) await failOpen($, seen)
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+      }
+      await mainTurnEnd($)
+      expect(seen.clock).toBeLessThan(1000 + 10 * MINUTE)
+      expect(seen.conversation).toMatchObject({ dispatches: 2, failures: 2 })
+      expect(seen.spawns.length).toBe(2)
+      expect(seen.conversation.review).toBeUndefined()
+      expect(attempts(seen).at(-1)).toMatchObject({ verdict: { kind: 'backoff', next: seen.conversation.failedAt + 10 * MINUTE }, review: null })
+    })
+
+    test('after each further failure of an engine error, a peer message\'s turn end a minute short of the wait dispatches nothing and the verdict names the next try, and one at the wait dispatches: 10, 20, 40, then 60 minutes', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      for (const [i, wait] of [10, 20, 40, 60, 60, 60].entries()) {
+        await failOpen($, seen)
+        const { failedAt, dispatches } = seen.conversation
+        expect(seen.conversation.failures).toBe(i + 2)
+        seen.clock = failedAt + (wait - 1) * MINUTE
+        await peerTurn($)
+        expect(seen.conversation.dispatches).toBe(dispatches)
+        expect(attempts(seen).at(-1)).toMatchObject({ verdict: { kind: 'backoff', next: failedAt + wait * MINUTE }, review: null })
+        seen.clock = failedAt + wait * MINUTE
+        await peerTurn($)
+        expect(seen.conversation.dispatches).toBe(dispatches + 1)
+      }
+    })
+
+    test('a usage limit is not retried at once: its next try is 60 minutes after the failure, then 120, at most 240', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      erroring(seen, { error: 'rate_limit', apiError: 'usage_limit_reached' })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      expect(seen.conversation).toMatchObject({ failing: 'usage limit', failures: 1, dispatches: 1 })
+      await peerTurn($)
+      expect(seen.conversation.dispatches).toBe(1)
+      for (const wait of [60, 120, 240, 240, 240]) {
+        const { failedAt, dispatches } = seen.conversation
+        seen.clock = failedAt + (wait - 1) * MINUTE
+        await peerTurn($)
+        expect(seen.conversation.dispatches).toBe(dispatches)
+        expect(attempts(seen).at(-1)).toMatchObject({ verdict: { kind: 'backoff', next: failedAt + wait * MINUTE }, review: null })
+        seen.clock = failedAt + wait * MINUTE
+        await peerTurn($)
+        expect(seen.conversation.dispatches).toBe(dispatches + 1)
+        await failOpen($, seen)
+        expect(seen.conversation).toMatchObject({ failing: 'usage limit' })
+      }
+    })
+
+    test('the wait is that of the latest failure\'s class: an engine error then a usage limit waits the usage limit\'s 120 minutes for its second failure', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      seen.files[reviewerFile('ag2')] = erroredTranscript({ error: 'rate_limit', apiError: 'usage_limit_reached' })
+      await turnFailed($, 'ag2')
+      expect(seen.conversation).toMatchObject({ failing: 'usage limit', failures: 2 })
+      const { failedAt } = seen.conversation
+      seen.clock = failedAt + 119 * MINUTE
+      await peerTurn($)
+      expect(seen.conversation.dispatches).toBe(2)
+      seen.clock = failedAt + 120 * MINUTE
+      await peerTurn($)
+      expect(seen.conversation.dispatches).toBe(3)
+    })
+
+    test('a failure that will not clear on its own is dispatched at no peer message\'s turn end, however long after it, and at the user\'s next own prompt', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      erroring(seen, { error: 'authentication_failed' })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      expect(seen.conversation).toMatchObject({ failing: 'stuck', failures: 1, dispatches: 1 })
+      for (const days of [0, 1, 1, 5, 30]) {
+        seen.clock += days * DAY
+        await peerTurn($)
+      }
+      expect(seen.conversation.dispatches).toBe(1)
+      expect(attempts(seen).at(-1)).toMatchObject({ verdict: { kind: 'stuck' }, review: null })
+      await $.prompt.submit(COMPOSER('go on'))
+      await workerTurn($)
+      expect(seen.conversation.dispatches).toBe(2)
+      await mainTurnEnd($)
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failing: 'stuck', failures: 2 })
+      seen.clock += 3 * DAY
+      await peerTurn($)
+      expect(seen.conversation.dispatches).toBe(2)
+    })
+
+    test('a turn the user\'s own prompt started dispatches whatever the wait, which holds the turns of peer messages before it', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS, stateSeed: { record: { blocks: ['[1] USER: fix the parser\n\n'] }, dispatches: 3, failing: 'engine error', failures: 3, failingSince: 800, failedAt: 900 } })
+      await peerTurn($)
+      expect(seen.spawns.length).toBe(0)
+      await $.prompt.submit(COMPOSER('go on'))
+      await workerTurn($)
+      expect(seen.spawns.length).toBe(1)
+      expect(seen.conversation.review).toMatchObject({ number: 4 })
+    })
+
+    test('the failure of a review a user\'s turn dispatched is retried at the settle, with the worker idle, only while the schedule allows: after a first failure, and never after a second within the wait', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await workerTurn($)
+      await mainTurnEnd($)
+      expect(seen.conversation.turnStart).toBe('user')
+      await turnFailed($, 'ag1')
+      await drained()
+      expect(seen.spawns.length).toBe(2)
+      await failOpen($, seen)
+      await drained()
+      expect(seen.spawns.length).toBe(2)
+      expect(seen.conversation).toMatchObject({ failures: 2, dispatches: 2 })
+      expect(seen.conversation.review).toBeUndefined()
+    })
+
+    test('after a second failure, /auditor state names the time of the next try as what holds the gate, and the cause', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      await failOpen($, seen)
+      const run: any = $
+      const printed: string[] = (await run.command.run({ command: 'auditor', args: 'state' })).text.split('\n')
+      expect(printed[0]).toMatch(/^gate: holds: backoff after a failed review, next try \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+      expect(printed).toContain('failing: yes, cause engine error')
+    })
+  })
+
+  describe('a conversation stored before failures were counted', () => {
+    const STORED = { record: { blocks: ['[1] USER: fix the parser\n\n'] }, dispatches: 1 }
+    for (const stored of [true, 'no answer', 'engine error', 'usage limit', 'stuck'] as const) {
+      test(`failing as ${JSON.stringify(stored)} is retried at its next dispatch point whatever started the turn, as a first failure`, ON, async ($, on) => {
+        const seen = engine(on, { reviewerIds: IDS, stateSeed: { ...STORED, failing: stored } })
+        await $.prompt.submit(HELPER)
+        await workerTurn($)
+        expect(seen.spawns.length).toBe(1)
+        expect(seen.conversation.review).toMatchObject({ number: 2, briefTo: 'spawn: no reviewer yet' })
+      })
+    }
+
+    test('takes its count, its cause and its first failure\'s time from the failures after that: the retry\'s failure is the run\'s second, at its own time, and backs off', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS, stateSeed: { ...STORED, failing: true } })
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      await failOpen($, seen)
+      expect(seen.conversation).toMatchObject({ failing: 'engine error', failures: 2 })
+      expect(seen.conversation.failingSince).toBe(seen.conversation.failedAt)
+      const { failedAt } = seen.conversation
+      seen.clock = failedAt + 9 * MINUTE
+      await mainTurnEnd($)
+      await peerTurn($)
+      expect(seen.conversation.dispatches).toBe(2)
+      seen.clock = failedAt + 10 * MINUTE
+      await peerTurn($)
+      expect(seen.conversation.dispatches).toBe(3)
+    })
+  })
+})
+
+// A failed review's slice goes back to the record, and its retry takes at most half of its bytes.
+describe('a failed slice is retried at half its size', () => {
+  const MINUTE = 60_000
+  const IDS = Array.from({ length: 10 }, (_, i) => `ag${i + 1}`)
+  const numbersOf = (blocks: string[]): number[] => blocks.map(block => Number(/^\[(\d+)[ \]]/.exec(block)?.[1]))
+  const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  // Eight entries of 10,000 bytes, the worker's turn ended: review 1 holds the first four, 40,000 bytes exactly, and entries 5-8 wait behind it.
+  const eightEntries = async ($: any, on: any, opts: Opts = {}) => {
+    const seen = engine(on, { reviewerIds: IDS, ...opts })
+    await recordPrompts($, 1, 8, 10_000)
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    return seen
+  }
+
+  test('after a failed slice of 40,000 bytes, the retry covers at most 20,000 bytes of it, and the rest is reviewed next in order; a complete review gives the full budget back', ON, async ($, on) => {
+    const seen = await eightEntries($, on)
+    expect(holds(seen.spawns[0].prompt)).toEqual([1, 4])
+    await turnFailed($, 'ag1')
+    await drained()
+    expect(holds(seen.spawns[1].prompt)).toEqual([1, 2])
+    expect(numbersOf(seen.conversation.review.record)).toEqual([1, 2])
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(3, 8))
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag2')
+    expect(holds(seen.sends[0].text)).toEqual([3, 6])
+    expect(numbersOf(seen.conversation.review.record)).toEqual([3, 4, 5, 6])
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual([7, 8])
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag2')
+    expect(holds(seen.sends[1].text)).toEqual([7, 8])
+    expect(seen.conversation.record.blocks).toEqual([])
+  })
+
+  test('a slice that fails again is cut in half again, after the wait, down to one entry and no further', ON, async ($, on) => {
+    const seen = await eightEntries($, on)
+    await turnFailed($, 'ag1')
+    expect(holds(seen.spawns[1].prompt)).toEqual([1, 2])
+    await turnFailed($, 'ag2')
+    seen.clock = seen.conversation.failedAt + 10 * MINUTE
+    await $.prompt.submit(HELPER)
+    await workerTurn($)
+    expect(holds(seen.spawns[2].prompt)).toEqual([1, 1])
+    await mainTurnEnd($)
+    await turnFailed($, 'ag3')
+    seen.clock = seen.conversation.failedAt + 20 * MINUTE
+    await $.prompt.submit(HELPER)
+    await workerTurn($)
+    expect(holds(seen.spawns[3].prompt)).toEqual([1, 1])
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(2, 12))
+  })
+
+  test('an entry over the whole budget that fails is retried as that entry alone, never as nothing', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: IDS })
+    await $.prompt.submit(COMPOSER(promptOf(1, 45_000)))
+    await $.prompt.submit(COMPOSER(promptOf(2, 100)))
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    expect(holds(seen.spawns[0].prompt)).toEqual([1, 1])
+    await turnFailed($, 'ag1')
+    await drained()
+    expect(holds(seen.spawns[1].prompt)).toEqual([1, 1])
+  })
+
+  test('a slice whose dispatch threw is cut in half too, since its entries went back to the record', ON, async ($, on) => {
+    const opts: Opts = { spawnThrows: 'spawn broke', reviewerIds: IDS }
+    const seen = engine(on, opts)
+    await recordPrompts($, 1, 8, 10_000)
+    await $.classic.Stop(stop)
+    expect(seen.conversation).toMatchObject({ failing: 'not dispatched', failures: 1 })
+    expect(numbersOf(seen.conversation.record.blocks)).toEqual(range(1, 8))
+    opts.spawnThrows = undefined
+    await mainTurnEnd($)
+    expect(holds(seen.spawns[1].prompt)).toEqual([1, 2])
+  })
+
+  test('a slice whose review lapsed is cut in half too', ON, async ($, on) => {
+    const seen = await eightEntries($, on)
+    expect(holds(seen.spawns[0].prompt)).toEqual([1, 4])
+    seen.clock += TEN_MINUTES + 1
+    await $.prompt.submit(HELPER)
+    await $.classic.Stop(stop)
+    await drained()
+    expect(seen.conversation).toMatchObject({ failing: 'no finish', failures: 1 })
+    expect(holds(seen.spawns[1].prompt)).toEqual([1, 2])
+  })
+})
+
 // A reviewer whose turn ends on an error leaves the reason in its own transcript, which the settle reads before it takes the review.
 describe('a failed review records why', () => {
   // Where the plugin looks for reviewer ag1's own transcript: the session transcript's path (`stop`'s) less its extension, then the subagents folder.
@@ -10612,8 +11159,9 @@ describe('a failed review records why', () => {
     expect(seen.sleeps).toEqual([1000])
     expect(seen.conversation.failing).toBe('context overflow')
     expect(logOf(seen, LOG_1)).toMatchObject({ error_class: 'invalid_request', error_code: 'autocompact_thrashing' })
-    // The entry of the failed review and the one recorded while it waited are back in the record, in order, under the numbers they were recorded with.
-    expect(seen.conversation.record.blocks).toEqual(['[1] USER: first\n\n', '[2] USER: second\n\n'])
+    // The entry of the failed review and the one recorded while it waited are back, in order, under the numbers they were recorded with: the worker is idle, so the settle dispatches the failed entry again at once, and the other waits behind it.
+    expect(seen.conversation.review).toMatchObject({ number: 2, record: ['[1] USER: first\n\n'] })
+    expect(seen.conversation.record.blocks).toEqual(['[2] USER: second\n\n'])
   })
 
   test('a file that holds no error line at either try gives the three keys null and the engine-error cause, after exactly two tries and one pause', ON, async ($, on) => {
@@ -10677,7 +11225,9 @@ describe('a failed review records why', () => {
   test('a size read that never answers is given up at its one-second bound alone: the review stays open until then, and goes on to its failure with the three keys null, with no read and no pause', ON, async ($, on) => {
     const seen = engine(on, { statHangsFrom: 1 })
     seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
-    await workerTurn($)
+    // The worker is busy, so the settle dispatches no retry.
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
     const settling = turnFailed($, 'ag1')
     await drained()
     expect(seen.stats).toHaveLength(1)
@@ -10700,7 +11250,9 @@ describe('a failed review records why', () => {
   test('a read that never answers is given up at its one-second bound alone, with no second try and no pause', ON, async ($, on) => {
     const seen = engine(on, { readHangsFrom: 1 })
     seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
-    await workerTurn($)
+    // The worker is busy, so the settle dispatches no retry.
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
     const settling = turnFailed($, 'ag1')
     await drained()
     expect(seen.rangeReads).toHaveLength(1)
@@ -10768,7 +11320,9 @@ describe('a failed review records why', () => {
   test('a dispatch that cannot be handed to a reviewer, after a failure that read an error, replaces its cause and its reading with its own', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], spawnDeniesFrom: 2 })
     seen.files[REVIEWER_FILE] = transcriptOf(WORKING, THRASH)
-    await workerTurn($)
+    // The worker is busy when the review fails, so the retry waits for its Stop.
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
     await turnFailed($, 'ag1')
     expect(seen.conversation.fault).toMatchObject({ code: 'autocompact_thrashing' })
     await $.prompt.submit(COMPOSER('go on'))
@@ -10856,20 +11410,20 @@ describe('an open review whose stored reviewer never ends its turn', () => {
     return seen
   }
 
-  test('is given up at the next worker turn end: its entries go back, the failure has the no-finish cause, the reviewer is stopped and not stored, and the log is incomplete with that reason', ON, async ($, on) => {
+  test('is given up at the next worker turn end: its entries go back, the failure has the no-finish cause, the reviewer is stopped and not stored, the log is incomplete with that reason, and the same dispatch retries the entries with a fresh reviewer', ON, async ($, on) => {
     const seen = await stuck($, on)
     await $.prompt.submit(HELPER)
     await $.classic.Stop(stop)
     await drained()
-    expect(seen.conversation.review).toBeUndefined()
+    expect(seen.conversation.review).toMatchObject({ number: 2, briefTo: 'spawn: lapsed' })
+    expect(seen.conversation.review.record.join('')).toContain('USER: first')
     expect(seen.conversation.failing).toBe('no finish')
-    expect(seen.conversation.reviewer).toBeUndefined()
+    expect(seen.conversation.reviewer).toMatchObject({ id: 'ag2' })
     expect(seen.conversation.lastLetGo).toBe('lapsed')
-    expect(seen.conversation.record.blocks.join('')).toContain('USER: first')
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', number: 1, reason: REASON })
     expect(JSON.stringify(seen.logs)).toContain(`review failed: ${REASON}`)
-    expect(seen.spawns.length).toBe(1)
+    expect(seen.spawns.length).toBe(2)
   })
 
   test('a review with no stored reviewer lapses as before: the no-start cause, and nothing is stopped', ON, async ($, on) => {
@@ -11155,13 +11709,14 @@ describe('the record of a review that lapses', () => {
 
   test('a dispatch that lapses a never-started review reads the agent list once more, and one that lapses nothing reads it no more', ON, async ($, on) => {
     const held = heldSpawn()
-    const seen = engine(on, { spawnHold: { ...held.hold, to: 1 }, reviewerIds: ['ag1', 'ag2'] })
+    // A failure already stands, so the lapse's is its second, and the wait that follows holds the dispatch.
+    const seen = engine(on, { spawnHold: { ...held.hold, to: 1 }, reviewerIds: ['ag1', 'ag2'], stateSeed: { failing: 'engine error', failures: 1, failingSince: 1, failedAt: 1 } })
     await $.prompt.submit(COMPOSER('fix'))
     const stopping = $.classic.Stop(stop)
     await held.reached
     const dispatchedAt = seen.conversation.review.dispatchedAt
     await mainTurnEnd($)
-    // A turn the user did not start: no brief follows the failure, so the dispatch's reads are the whole difference, and the worker's own turn end reads no list of its own.
+    // A turn the user did not start: no brief follows the lapse, so the dispatch's reads are the whole difference, and the worker's own turn end reads no list of its own.
     await $.prompt.submit(HELPER)
     seen.clock = dispatchedAt + TEN_MINUTES
     const before = seen.listCalls
@@ -11263,13 +11818,20 @@ describe('the events file', () => {
       },
     },
     {
-      reason: 'a failed review, outside a turn the user\'s own prompt started',
-      verdict: { kind: 'failing' },
+      reason: 'a failed review waiting out its backoff, with the time of its next try',
+      verdict: { kind: 'backoff', next: 1_000 + 10 * 60_000 },
       stage: async ($, on) => {
-        const seen = engine(on)
-        await workerTurn($)
-        await turnFailed($, 'ag1')
-        await workerTurn($, 'More.')
+        const seen = engine(on, { stateSeed: { ...ONE_ENTRY, dispatches: 2, failing: 'engine error', failures: 2, failingSince: 1_000, failedAt: 1_000 } })
+        await $.classic.Stop(stop)
+        return seen
+      },
+    },
+    {
+      reason: 'a failed review that waits for the user\'s own prompt or the toggle',
+      verdict: { kind: 'stuck' },
+      stage: async ($, on) => {
+        const seen = engine(on, { stateSeed: { ...ONE_ENTRY, dispatches: 1, failing: 'stuck', failures: 1, failingSince: 1_000, failedAt: 1_000 } })
+        await $.classic.Stop(stop)
         return seen
       },
     },
@@ -11331,21 +11893,26 @@ describe('the events file', () => {
     expect(eventsOf(seen)[0]).toMatchObject({ event: 'attempt', verdict: { kind: 'dispatch' }, review: 1 })
   })
 
-  test('a review that fails appends a line with its reason, and the attempt after it, the verdict that now holds the gate', ON, async ($, on) => {
+  test('a review that fails appends a line with its reason, and the attempt after it: the retry of a first failure, and for a second the backoff that now holds the gate, which a later attempt finding it again appends nothing for', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
     await turnFailed($, 'ag1')
-    expect(eventsOf(seen)).toHaveLength(2)
+    expect(eventsOf(seen)).toHaveLength(3)
     expect(eventsOf(seen)[1]).toEqual({ at: expect.any(Number), event: 'failed', review: 1, reason: 'reviewer turn ended with reason error, isAborted false' })
+    expect(eventsOf(seen)[2]).toMatchObject({ event: 'attempt', dispatches: 1, verdict: { kind: 'dispatch' }, review: 2, attempts: 0 })
+    await turnFailed($, 'ag1')
+    expect(eventsOf(seen)).toHaveLength(5)
+    expect(eventsOf(seen)[3]).toMatchObject({ event: 'failed', review: 2 })
+    expect(eventsOf(seen)[4]).toMatchObject({ event: 'attempt', dispatches: 2, verdict: { kind: 'backoff', next: seen.conversation.failedAt + 10 * 60_000 }, review: null, attempts: 0 })
     await workerTurn($, 'More.')
-    expect(eventsOf(seen)[2]).toMatchObject({ event: 'attempt', verdict: { kind: 'failing' }, attempts: 0 })
+    expect(eventsOf(seen)).toHaveLength(5)
   })
 
   test('a review that ends with an empty answer appends a line with that reason', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
     await turnEnded($, 'ag1', '')
-    expect(eventsOf(seen).at(-1)).toMatchObject({ event: 'failed', review: 1, reason: 'reviewer ended its turn with an empty answer' })
+    expect(eventsOf(seen).find(line => line.event === 'failed')).toMatchObject({ review: 1, reason: 'reviewer ended its turn with an empty answer' })
   })
 
   test('a review given up at a dispatch appends a line with its reason, ahead of the attempt that goes on to dispatch the next', ON, async ($, on) => {
@@ -11532,7 +12099,8 @@ describe('the events file', () => {
       await turnFailed($, 'ag1')
       expect(seen.conversation.failing).toBe('engine error')
       expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason error, isAborted false' })
-      expect(debugLines(seen, 'auditor: events log write failed')).toHaveLength(2)
+      // The dispatch, the failure, and the retry the settle dispatches.
+      expect(debugLines(seen, 'auditor: events log write failed')).toHaveLength(3)
     })
 
     for (const [what, opts] of [['existence check', { existsFails: EVENTS }], ['read', { readFails: EVENTS }]] as const) {

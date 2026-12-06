@@ -48,7 +48,7 @@ export type Unmatched = { former: number; letGo: number; last: UnmatchedEnd[] }
 // Where a brief goes: the stored reviewer, or a spawn because none was ever let go (`no reviewer yet`) or because of the latest let-go's reason.
 export type BriefTo = 'stored' | 'spawn: no reviewer yet' | `spawn: ${LetGoReason}`
 
-// Why the reviewer is failing. A review that does not complete is classed by how its reviewer's turn ended (`endClassOf` in notes.ts): the model refused it (`refused`), its reviewer's context overflowed (`context overflow`), the usage limit was reached (`usage limit`), an error that will not clear on its own (`stuck`), any other engine error (`engine error`), or its answer was empty (`empty answer`). The others are a dispatch's: none could be handed to a reviewer (`not dispatched`), a spawn did not start in time (`no start`), a stored reviewer did not finish its review in time (`no finish`); and a state stored before causes existed (`unknown`). A turn end the user's Esc caused is an interruption, which is no cause. Every place that sets `failing` sets one of these, or adds a row for its own cause to the words in button.ts in the same change.
+// Why the reviewer is failing. A review that does not complete is classed by how its reviewer's turn ended (`endClassOf` in notes.ts): the model refused it (`refused`), its reviewer's context overflowed (`context overflow`), the usage limit was reached (`usage limit`), an error that will not clear on its own (`stuck`), any other engine error (`engine error`), or its answer was empty (`empty answer`). The others are a dispatch's: none could be handed to a reviewer (`not dispatched`), a spawn did not start in time (`no start`), a stored reviewer did not finish its review in time (`no finish`); and a state stored before causes existed (`unknown`). A turn end the user's Esc caused is an interruption, which is no cause. Every place that sets `failing` sets one of these, or adds a row for its own cause to the words in button.ts and to the waits in gate.ts in the same change.
 export type FailCause = 'refused' | 'context overflow' | 'usage limit' | 'stuck' | 'engine error' | 'empty answer' | 'not dispatched' | 'no start' | 'no finish' | 'unknown'
 
 // What a failed review's reviewer left of why its turn ended, each key null where there is none. For an error turn end it is the last API-error line of the reviewer's transcript: `class` the engine's class of the error, `code` its finer code where the line has one, `text` its message, clipped to 300 characters. For a refusal, `class` is `refusal`, `code` the API's category and `text` its explanation. Nothing read is the three keys null.
@@ -78,7 +78,7 @@ export type MemoryEntry = { number: number; text: string; touched?: number } & (
 // What started a worker turn: the user's own prompt (typed, from a Remote Control client, or a headless run's), a reviewer's task notification, or anything else.
 export type TurnStart = 'user' | 'notice' | 'other'
 
-// The dispatch gate's answer: `dispatch`, or the first condition that holds it, in the gate's order. A review open and held notes carry the number and the count that name them.
+// The dispatch gate's answer: `dispatch`, or the first condition that holds it, in the gate's order. A review open and held notes carry the number and the count that name them. After a failed review, `backoff` carries the clock's time of the next try, and `stuck` none, since it ends only at the user's own prompt or the toggle.
 export type GateVerdict =
   | { kind: 'dispatch' }
   | { kind: 'off' }
@@ -86,7 +86,8 @@ export type GateVerdict =
   | { kind: 'nothing recorded' }
   | { kind: 'interrupt mark' }
   | { kind: 'held notes'; count: number }
-  | { kind: 'failing' }
+  | { kind: 'backoff'; next: number }
+  | { kind: 'stuck' }
 
 // One conversation, from a /clear or resume to the next. A /clear forgets its current reviewer, its open review and that review's note slot, with the rest of what the session end's reset drops. It carries what the reset keeps but the spawns in flight: the toggle (`off`), the dispatch count with its prompt mark, the epoch moved on, the reviewer markers (`reviewerIds`, `reviewerNames`, `reviewerModels`), which mark traffic, not a review, the reason the last reviewer was let go (`lastLetGo`) and the choice (`choice`).
 export type Conversation = {
@@ -130,10 +131,18 @@ export type Conversation = {
   review?: OpenReview
   // Each reviewer spawn still in flight, by the brief it was spawned with, the epoch it was spawned under, the number of the review it serves, the clock's time its dispatch started, the choice it was spawned for (`choice`; the hook that sets a full id on the spawn reads it) and the id and resolved model once the spawn hook has seen it: a dispatch whose spawn result names no agent takes its id from here. A reset keeps it in the state, so a spawn a reset dropped still finds the id it is stopped by (`deliverBrief`); a /clear carries none, so its new conversation starts with none. `learn`, `adopt` and `land` in reviewer.ts read and write it. Its landing takes it out (`releaseSpawn`). A review no reviewer has stood in for `SPAWN_TIMEOUT_MS` after its dispatch, and one its stored reviewer has not finished `REVIEW_TIMEOUT_MS` after it, fail at the next dispatch (`dispatchIdle`).
   spawnsInFlight: { brief: string; epoch: number; number: number; startedAt: number; choice?: string; id?: string; model?: string }[]
-  // Why the last review failed, while none has succeeded since: no review is dispatched until a turn the user's own prompt started ends. Absent means not failing. A state stored before causes existed holds `true` (read as the unknown cause) or `false` (not failing); one stored before the causes were classed holds `no answer`, which no review sets now and which reads as an engine error with no code (`causeOf` in gate.ts).
+  // Why the last review failed, while none has succeeded since: the class of the latest failure, which the wait before the next review is by (`waitAfter` in gate.ts). Absent means not failing. A state stored before causes existed holds `true` (read as the unknown cause) or `false` (not failing); one stored before the causes were classed holds `no answer`, which no review sets now and which reads as an engine error with no code (`causeOf` in gate.ts).
   failing?: FailCause | 'no answer' | boolean
   // What the failure's reviewer left of why its turn ended (`Fault`), set with a failure a reviewer's error or refusal gave, its three keys null where the transcript gave nothing, and replaced or cleared by every other write of `failing`: a completed review and a switch on clear it, and a lapse, a dispatch that failed and an empty answer leave none. Absent otherwise, and in a state stored before it existed.
   fault?: Fault
+  // How many reviews have failed in a row, the latest included: the length of the run of failures `failing` is the latest of, which the wait before the next review is by (`waitAfter` in gate.ts). Every failure counts one (`withFailure` in gate.ts), and a completed review, a switch on and a /clear clear it with the rest of the run (`withoutFailure`); an interrupted review counts nothing. Absent while not failing, and in a state stored before failures were counted: that failure is retried at the next dispatch point, as a first failure whatever its cause, and the next failure counts it.
+  failures?: number
+  // The clock's time of the run's first failure, kept as the run goes on and set by the first failure after one is stored without it. Absent while not failing.
+  failingSince?: number
+  // The clock's time of the latest failure, which the class's wait is counted from. Absent while not failing, and in a state stored before failures were counted.
+  failedAt?: number
+  // The bytes of the slice the latest failed review covered, set when its entries came back to the record: the next review's slice takes at most half of them, and at least one entry (`budgetOf` in record.ts). Cleared with the run, so a completed review restores the full budget. Absent while not failing and where the entries did not come back.
+  failedBytes?: number
   // The gate's verdict at the latest dispatch attempt, which is the verdict of the events file's latest attempt line: an attempt that gets the same verdict writes no line, unless it dispatches (`attemptOf` in gate.ts). Absent until the first attempt of this conversation, so the first attempt after a restart writes a line. Recorded only while the `log` option is on.
   lastVerdict?: GateVerdict
   // The dispatch attempts since the events file's latest attempt line, not counting an attempt that writes a line: that line states how many there were, and the count starts again from it. Counted only while the `log` option is on.

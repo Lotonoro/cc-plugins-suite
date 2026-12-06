@@ -1,24 +1,76 @@
-import type { Conversation, FailCause, GateVerdict, OpenReview } from '../types/index'
-import { clip } from './record'
+import type { Conversation, FailCause, Fault, GateVerdict, OpenReview } from '../types/index'
+import { bytesOfEntries, clip } from './record'
 
 // The dispatch gate: whether a worker turn's end sends a review to the reviewer and, when it does not, the first condition that holds it. Pure, conversation in and verdict out, so the dispatch, `/auditor state` and any other reader of the gate share one answer.
 
-// The gate's verdict on a conversation: `dispatch`, or the first condition that holds it, in the order the type lists them. A review is dispatched only with the auditor on, no review open and entries to cover. After an Esc, while the interrupt mark is set or a note is held, none is: the engine refuses every message from the session to an agent until the user types again, and the user's next plain prompt clears both. After a failed review only a turn the user's own prompt started dispatches: a notice, a peer's message or a plugin's own prompt does not.
-export const verdictOf = (c: Conversation): GateVerdict => {
+// The gate's verdict on a conversation at the clock's time `now`: `dispatch`, or the first condition that holds it, in the order the type lists them. A review is dispatched only with the auditor on, no review open and entries to cover. After an Esc, while the interrupt mark is set or a note is held, none is: the engine refuses every message from the session to an agent until the user types again, and the user's next plain prompt clears both. After a failed review the next dispatch is its retry, which waits by the class of the latest failure and the failures in a row (`waitAfter`), whatever started the turn; a turn the user's own prompt started dispatches whatever the wait. `atSettle`: a reviewer's settle asks, which is no turn's end, so the start the worker's last turn left lifts no wait.
+export const verdictOf = (c: Conversation, now: number, atSettle = false): GateVerdict => {
   if (c.off) return { kind: 'off' }
   if (c.review !== undefined) return { kind: 'review open', number: c.review.number }
   if (c.record.blocks.length === 0) return { kind: 'nothing recorded' }
   if (c.interrupted) return { kind: 'interrupt mark' }
   if (c.pendingNotes.length > 0) return { kind: 'held notes', count: c.pendingNotes.length }
-  if (c.failing && c.turnStart !== 'user') return { kind: 'failing' }
-  return { kind: 'dispatch' }
+  return retryVerdictOf(c, now, atSettle)
 }
 
 // Why the reviewer is failing, if it is: the cause itself, the unknown cause for a state stored before causes existed (`true`), or the engine-error cause for one stored before the causes were classed (`no answer`), so a stored failure always reads as a defined cause.
 export const causeOf = (c: Conversation): FailCause | undefined => (c.failing === true ? 'unknown' : c.failing === 'no answer' ? 'engine error' : c.failing || undefined)
 
-// A verdict in words: `dispatch`, or `holds:` and the condition.
-const verdictWords = (v: GateVerdict): string => {
+const MINUTE = 60_000
+
+// How a class of failure is retried: `atOnce`, whether the run's first failure is retried at the next dispatch point; `wait`, the wait after the failure the waits begin at (the second where the first is retried at once, else the first), doubled by each failure after it; `cap`, the longest wait. A class that is `never` retried waits for the user's own prompt or the toggle.
+type Retry = { atOnce: boolean; wait: number; cap: number } | 'never'
+
+const TRANSIENT: Retry = { atOnce: true, wait: 10 * MINUTE, cap: 60 * MINUTE }
+
+// One row per class, so a class added to `FailCause` fails the type check until it has its wait here, as `CAUSE_WORDS` in button.ts does for its words. A usage limit clears in hours and a stuck class never clears on its own, so retrying either at once spends a review for nothing.
+const RETRIES: Record<FailCause, Retry> = {
+  refused: TRANSIENT,
+  'context overflow': TRANSIENT,
+  'usage limit': { atOnce: false, wait: 60 * MINUTE, cap: 240 * MINUTE },
+  stuck: 'never',
+  'engine error': TRANSIENT,
+  'empty answer': TRANSIENT,
+  'not dispatched': TRANSIENT,
+  'no start': TRANSIENT,
+  'no finish': TRANSIENT,
+  unknown: TRANSIENT,
+}
+
+// The wait after the latest of `failures` failures in a row, in milliseconds, counted from that failure: none for the first of a class retried at once, otherwise the class's wait doubled by each failure after the one it begins at, and never over the class's longest. Undefined for a class that is never retried.
+const waitAfter = (cause: FailCause, failures: number): number | undefined => {
+  const retry = RETRIES[cause]
+  if (retry === 'never') return undefined
+  const begins = retry.atOnce ? 2 : 1
+  return failures < begins ? 0 : Math.min(retry.wait * 2 ** (failures - begins), retry.cap)
+}
+
+// The gate's last condition. It dispatches for a conversation that is not failing, for a failure stored before failures were counted (a first failure, retried at once whatever its cause), for a turn the user's own prompt started (not at a reviewer's settle, `atSettle`, which ends no turn) and for a failure whose wait has passed since its latest failure (`waitAfter`; none for the first failure of a class retried at once). A failure that will not clear on its own is `stuck`, and any other failure is held as a `backoff` until the time of its next try.
+const retryVerdictOf = (c: Conversation, now: number, atSettle: boolean): GateVerdict => {
+  const cause = causeOf(c)
+  if (cause === undefined || c.failures === undefined || c.failedAt === undefined || (c.turnStart === 'user' && !atSettle)) return { kind: 'dispatch' }
+  const wait = waitAfter(cause, c.failures)
+  if (wait === undefined) return { kind: 'stuck' }
+  const next = c.failedAt + wait
+  return wait === 0 || now >= next ? { kind: 'dispatch' } : { kind: 'backoff', next }
+}
+
+// The conversation after a review failed at the clock's time `at` as `cause`, `fault` being what its reviewer left of why (none clears an earlier failure's), and `slice` its entries where they came back to the record. The run has one failure more, its first failure's time stays and the latest is `at`, and the bytes of the slice that failed are kept for the next slice to take half of (`budgetOf` in record.ts); a failure with no slice leaves them as they were. A failure stored before failures were counted is the run's first, so this is its second, and its time is not known: the run's first failure's time is this one's.
+export const withFailure = (c: Conversation, cause: FailCause, fault: Fault | undefined, at: number, slice: readonly string[] | undefined): Conversation => ({
+  ...c,
+  failing: cause,
+  fault,
+  failures: (c.failures ?? (causeOf(c) === undefined ? 0 : 1)) + 1,
+  failingSince: c.failingSince ?? at,
+  failedAt: at,
+  ...(slice === undefined ? {} : { failedBytes: bytesOfEntries(slice) }),
+})
+
+// The conversation after a failure run ends: not failing, with the run's cause, reading, count, times and slice size gone. A completed review, the toggle's switch on and a /clear (`session.end` resets everything it does not carry) end it.
+export const withoutFailure = (c: Conversation): Conversation => ({ ...c, failing: undefined, fault: undefined, failures: undefined, failingSince: undefined, failedAt: undefined, failedBytes: undefined })
+
+// A verdict in words: `dispatch`, or `holds:` and the condition; a backoff names the time of the next try, marked where the clock could not be read, so the wait may be over (`clockRead`).
+const verdictWords = (v: GateVerdict, clockRead: boolean): string => {
   switch (v.kind) {
     case 'dispatch':
       return 'dispatch'
@@ -32,8 +84,10 @@ const verdictWords = (v: GateVerdict): string => {
       return 'holds: interrupt mark'
     case 'held notes':
       return `holds: ${v.count} held note${v.count === 1 ? '' : 's'}`
-    case 'failing':
-      return "holds: failing outside a turn the user's own prompt started"
+    case 'backoff':
+      return `holds: backoff after a failed review, next try ${stampOf(v.next)}${clockRead ? '' : ' (clock unread)'}`
+    case 'stuck':
+      return "holds: failed review that will not clear on its own, waits for the user's own prompt or the toggle"
   }
 }
 
@@ -65,10 +119,10 @@ const failingWords = (c: Conversation): string => {
   return cause === undefined ? 'no' : `yes, cause ${cause}`
 }
 
-// What `/auditor state` prints, a line each: the gate's verdict, then every field the gate and its callers read (the open review's number and its age, the record's entry count, the interrupt mark, the held notes' count, the failure and its cause, what started the turn, whether the worker is mid-turn), then the dispatch count, the epoch, the date and time of the last completed review and the session id. A `now` or `sessionId` the caller could not read is undefined, and prints as unread.
+// What `/auditor state` prints, a line each: the gate's verdict, then every field the gate and its callers read (the open review's number and its age, the record's entry count, the interrupt mark, the held notes' count, the failure and its cause, what started the turn, whether the worker is mid-turn), then the dispatch count, the epoch, the date and time of the last completed review and the session id. A failure's wait is in the verdict, as the time of the next try. A `now` or `sessionId` the caller could not read is undefined, and prints as unread: a wait is then judged at the moment of the failure, and a verdict that holds for it says the clock was unread.
 export const printGate = (c: Conversation, now: number | undefined, sessionId: string | undefined): string =>
   [
-    `gate: ${verdictWords(verdictOf(c))}`,
+    `gate: ${verdictWords(verdictOf(c, now ?? c.failedAt ?? 0), now !== undefined)}`,
     `off: ${yesNo(c.off)}`,
     `open review: ${reviewWords(c.review, now)}`,
     `record entries: ${c.record.blocks.length}`,
@@ -97,13 +151,15 @@ export type EventLine =
   | { at: number; event: 'failed'; review: number; reason: string }
   | { at: number | null; event: 'error'; message: string }
 
-// Whether two verdicts are one answer: the same kind and, for the kinds that carry one, the same number or count.
+// Whether two verdicts are one answer: the same kind and, for the kinds that carry one, the same number, count or time of the next try.
 const sameVerdict = (a: GateVerdict, b: GateVerdict): boolean => {
   switch (a.kind) {
     case 'review open':
       return b.kind === 'review open' && a.number === b.number
     case 'held notes':
       return b.kind === 'held notes' && a.count === b.count
+    case 'backoff':
+      return b.kind === 'backoff' && a.next === b.next
     default:
       return a.kind === b.kind
   }

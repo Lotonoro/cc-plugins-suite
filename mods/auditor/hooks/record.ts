@@ -420,13 +420,19 @@ const clipBlock = (block: string, room: number): string => {
 // The most UTF-8 bytes of record one review covers, which is what a reviewer kept between reviews has room for (`ROTATE_AT` in register.ts): at most about 20,500 tokens, since the record's text runs 1.95 bytes per token or more.
 export const SLICE_BYTES = 40_000
 
-// The oldest entries of `blocks`, in order, up to SLICE_BYTES and at least one, and the rest, the backlog. An entry is never skipped to fit a later one, and one over the budget is a slice of its own.
-export const sliceOf = (blocks: readonly string[]): { slice: string[]; rest: string[] } => {
+// The UTF-8 bytes of the entries `blocks`, which is what a slice's budget counts.
+export const bytesOfEntries = (blocks: readonly string[]): number => blocks.reduce((size, block) => size + bytesOf(block), 0)
+
+// The most bytes the next slice may take: SLICE_BYTES, or, while a failed review's slice is being retried, half of the failed slice's bytes (`failedBytes`), so a slice that overflowed its reviewer is retried smaller; a completed review clears it.
+export const budgetOf = (c: Pick<Conversation, 'failedBytes'>): number => (c.failedBytes === undefined ? SLICE_BYTES : Math.floor(c.failedBytes / 2))
+
+// The oldest entries of `blocks`, in order, up to `budget` bytes and at least one, and the rest, the backlog. An entry is never skipped to fit a later one, and one over the budget is a slice of its own.
+export const sliceOf = (blocks: readonly string[], budget = SLICE_BYTES): { slice: string[]; rest: string[] } => {
   let size = 0
   let count = 0
   for (const block of blocks) {
     size += bytesOf(block)
-    if (count > 0 && size > SLICE_BYTES) break
+    if (count > 0 && size > budget) break
     count++
   }
   return { slice: blocks.slice(0, count), rest: blocks.slice(count) }
