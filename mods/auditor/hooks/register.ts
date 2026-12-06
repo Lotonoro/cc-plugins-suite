@@ -14,10 +14,10 @@ import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
 import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
 import type { Beneath } from './ping'
 import { REVIEWER_PROMPT } from './prompt'
-import { clip, editedLines, isUserKind, pageOf, promptEntry, renumberBlock, toolLine, withEntry } from './record'
+import { clip, editedLines, isUserKind, pageFrom, pageOf, promptEntry, renumberBlock, toolLine, withEntry } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
-import { adopt, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
+import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
 import type { Counted, Identity, IdleTimer, LapseListFacts, Release, ReviewModels, UnmatchedReason } from './reviewer'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
@@ -58,10 +58,10 @@ const GIVEN_BACK = 'given back: the session was stopped'
 const SPAWN_LAPSED = `reviewer spawn did not settle in ${SPAWN_TIMEOUT_MS / 60_000} minutes`
 // The reason a review is logged incomplete with when its stored reviewer had not ended its turn in REVIEW_TIMEOUT_MS (`dispatchIdle`).
 const REVIEW_LAPSED = `reviewer did not finish in ${REVIEW_TIMEOUT_MS / 60_000} minutes`
-// What a compaction of the reviewer's own conversation keeps: the facts its judgement rests on, not the reviews that found nothing. Neither its notes nor its disputes: the memory every brief carries is their one record.
-const REVIEWER_COMPACTION = 'You are the auditor reviewer. Keep: every instruction, rule and preference of the user you have found, with where it was given. Drop: the details of reviews that found nothing to note.'
 // The reason a known reviewer's end-of-run notice is consumed with.
 const END_NOTICE = 'auditor reviewer end-of-run notice'
+// The reason a reviewer's precompute is skipped with: the engine keeps a precompute's summary for the next compaction and reuses it rather than make it again, so the review and the place that compaction's instructions name would not reach it, and the review it was made under may be over by then.
+const PRECOMPUTE_SKIPPED = `the reviewer's compaction is made when it comes, under the review then open`
 // The reason the reviewer reads when its send is refused because the gate could not read the conversation.
 const UNCHECKED = 'auditor could not check this message, so it was not sent'
 const INTERRUPTED = 'INTERRUPTED: the user stopped this turn before it finished.'
@@ -1296,6 +1296,15 @@ const turnStartOf = (c: Conversation, e: { text: string; origin: { kind: string 
   return isNotice(IDENTITY, e) ? 'notice' : 'other'
 }
 
+// Keeps `next`, the `from` of the page after the one just served, as the place of review `number` in list `which`, for the compaction of its reviewer to name (`compactionInstructions`). The write judges the review again, in the epoch the call read: a /clear, a switch off or the review's settle can land first, and the place is then dropped with the review and never given to another. A failed write costs the place and never the page the reviewer asked for, and is recorded.
+const keepPlace = async ($: Pick<Scope, 'state' | 'ui'>, epoch: number, number: number, which: 'record' | 'live', next: number): Promise<void> => {
+  try {
+    await change($, inEpoch(epoch, c => (c.review?.number === number ? { ...c, review: { ...c.review, place: { ...c.review.place, [which]: next } } } : c)))
+  } catch (err) {
+    recordFailed($, 'review place', err)
+  }
+}
+
 // Runs the lookup a call asks for as a host command, and answers with what it found, or with why it did not run.
 const lookUp = async ($: Pick<Scope, 'process' | 'ui'>, transcript: string | null, input: Record<string, unknown>): Promise<string> => {
   const parsed = lookupOf(input)
@@ -1452,12 +1461,16 @@ export const register: Register = (on, options) => {
     return { text: answerOf(await figuresOf($, toggled ?? (await readConversation($)), memo)) }
   })
 
-  // A compaction of a reviewer's own conversation keeps what its judgement rests on; the worker's is left as it is.
+  // A compaction of a reviewer's own conversation keeps what its judgement rests on and, while its review is open, the review's number, its findings so far and where its reading stopped (`compactionInstructions`), built from the conversation as it stands at the compaction, so a precompute of it is skipped (`PRECOMPUTE_SKIPPED`); the worker's is left as it is. The instructions ask the engine's summarizer for these and cannot make it write them.
   // Its own summarizing request is the auditor's spend, counted when core reports it (`withCompaction`), at the model the compacting reviewer ran on (`compactionModel`): a former reviewer's too, so a switch or a /clear does not move a late compaction onto another model's price.
   on('session.compact', async ($, e, next) => {
     const agentId = e.agentId
-    if (agentId === undefined || standingOf(await readConversation($), agentId) === 'neither') return next(e)
-    const result = await next({ ...e, instructions: e.instructions === undefined ? REVIEWER_COMPACTION : `${e.instructions}\n\n${REVIEWER_COMPACTION}` })
+    if (agentId === undefined) return next(e)
+    const c = await readConversation($)
+    if (standingOf(c, agentId) === 'neither') return next(e)
+    if (e.trigger === 'precompute') return { skip: PRECOMPUTE_SKIPPED }
+    const kept = compactionInstructions(c, agentId)
+    const result = await next({ ...e, instructions: e.instructions === undefined ? kept : `${e.instructions}\n\n${kept}` })
     try {
       if (result.skip === undefined && result.usage !== undefined) {
         // The stored ids are read only where the chain is needed: for a reviewer whose spawn result never landed.
@@ -1644,7 +1657,7 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  // The reviewer's tool answers from the open review's record, or the entries since its dispatch, as they are at the call. Registered after the recorder, so the recorder sees the call first and skips the reviewer's own.
+  // The reviewer's tool answers from the open review's record, or the entries since its dispatch, as they are at the call. Registered after the recorder, so the recorder sees the call first and skips the reviewer's own. Each page it serves is kept as the review's place in that list (`keepPlace`), for a compaction of the reviewer to name.
   on('tool.call', { tool: ENTRIES }, async ($, e) => {
     const c = await readConversation($)
     if (!(await isReviewerCaller($, c, e.agentId))) return { deny: REFUSED }
@@ -1657,8 +1670,10 @@ export const register: Register = (on, options) => {
     const blocks = which === 'record' ? review.record : c.record.blocks
     const title = which === 'record' ? `Record of auditor review ${review.number}` : `Live entries recorded after auditor review ${review.number} was dispatched`
     if (which === 'live' && blocks.length === 0) return { result: `No entries have been recorded since auditor review ${review.number} was dispatched.` }
-    if (from > blocks.length) return { result: `${title} has ${blocks.length} entries; there are none from entry ${from} on.` }
-    return { result: pageOf(title, blocks, from) }
+    const page = pageFrom(title, blocks, from)
+    if (page === undefined) return { result: `${title} has ${blocks.length} entries; there are none from entry ${from} on.` }
+    await keepPlace($, c.epoch, review.number, which, page.last + 1)
+    return { result: page.text }
   })
 
   // The reviewer's lookup into the session transcript, behind the same gate as the entries tool.
