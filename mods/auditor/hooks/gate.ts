@@ -1,16 +1,7 @@
-import type { Conversation, FailCause, OpenReview } from '../types/index'
+import type { Conversation, FailCause, GateVerdict, OpenReview } from '../types/index'
+import { clip } from './record'
 
 // The dispatch gate: whether a worker turn's end sends a review to the reviewer and, when it does not, the first condition that holds it. Pure, conversation in and verdict out, so the dispatch, `/auditor state` and any other reader of the gate share one answer.
-
-// The gate's answer: `dispatch`, or the first condition that holds it, in the gate's order. A review open and held notes carry the number and the count that name them.
-export type GateVerdict =
-  | { kind: 'dispatch' }
-  | { kind: 'off' }
-  | { kind: 'review open'; number: number }
-  | { kind: 'nothing recorded' }
-  | { kind: 'interrupt mark' }
-  | { kind: 'held notes'; count: number }
-  | { kind: 'failing' }
 
 // The gate's verdict on a conversation: `dispatch`, or the first condition that holds it, in the order the type lists them. A review is dispatched only with the auditor on, no review open and entries to cover. After an Esc, while the interrupt mark is set or a note is held, none is: the engine refuses every message from the session to an agent until the user types again, and the user's next plain prompt clears both. After a failed review only a turn the user's own prompt started dispatches: a notice, a peer's message or a plugin's own prompt does not.
 export const verdictOf = (c: Conversation): GateVerdict => {
@@ -91,3 +82,42 @@ export const printGate = (c: Conversation, now: number | undefined, sessionId: s
     `last completed review: ${c.last === undefined ? 'none' : stampOf(c.last.at)}`,
     `session: ${sessionId ?? 'unread'}`,
   ].join('\n')
+
+// The events file: what the gate's attempts, the failed reviews and the dispatch errors left, as one JSON object to a line (`logEvent` in register.ts writes them), so a session that stops dispatching leaves a trace even where the engine's debug log is not kept. A line holds numbers, verdicts and the text of a failure or an error, and nothing of the record.
+
+// How many characters of a failure's reason or an error's message a line keeps.
+const EVENT_TEXT_CHARS = 300
+
+// One line of the events file. `at` is the clock reading of the step that made it: the dispatch's own for an attempt, a lapse and a dispatch that threw while briefing a reviewer, the reviewer's turn end for a review that ended without an answer.
+// `attempt`: a dispatch attempt that dispatched, or whose verdict differs from the last attempt line's. `dispatches` is the dispatch count the gate judged; `review` the number of the review it dispatched, null for a held attempt; `attempts` the attempts since the last attempt line, this one not counted.
+// `failed`: a review that failed, with its number and the reason its log gives; for a dispatch that threw while briefing a reviewer, that is the error's message.
+// `error`: a dispatch that threw before it had a review to fail, with the error's message. Its time is null where the clock read the dispatch was making is what failed.
+export type EventLine =
+  | { at: number; event: 'attempt'; dispatches: number; verdict: GateVerdict; review: number | null; attempts: number }
+  | { at: number; event: 'failed'; review: number; reason: string }
+  | { at: number | null; event: 'error'; message: string }
+
+// Whether two verdicts are one answer: the same kind and, for the kinds that carry one, the same number or count.
+const sameVerdict = (a: GateVerdict, b: GateVerdict): boolean => {
+  switch (a.kind) {
+    case 'review open':
+      return b.kind === 'review open' && a.number === b.number
+    case 'held notes':
+      return b.kind === 'held notes' && a.count === b.count
+    default:
+      return a.kind === b.kind
+  }
+}
+
+// One attempt at the gate, which got `verdict` on the conversation `c` at the time `at`: the line it writes, if any, and what the conversation keeps after it. An attempt writes a line when it dispatches or when its verdict is not the last attempt line's, and the line counts the attempts since that one; any other attempt writes nothing and is counted.
+export const attemptOf = (c: Pick<Conversation, 'dispatches' | 'lastVerdict' | 'attempts'>, verdict: GateVerdict, at: number): { line: EventLine | undefined; kept: Pick<Conversation, 'lastVerdict' | 'attempts'> } => {
+  if (verdict.kind !== 'dispatch' && c.lastVerdict !== undefined && sameVerdict(c.lastVerdict, verdict)) return { line: undefined, kept: { lastVerdict: verdict, attempts: c.attempts + 1 } }
+  const review = verdict.kind === 'dispatch' ? c.dispatches + 1 : null
+  return { line: { at, event: 'attempt', dispatches: c.dispatches, verdict, review, attempts: c.attempts }, kept: { lastVerdict: verdict, attempts: 0 } }
+}
+
+// A failed review's line.
+export const failedLine = (at: number, review: number, reason: string): EventLine => ({ at, event: 'failed', review, reason: clip(reason, EVENT_TEXT_CHARS) })
+
+// A dispatch error's line.
+export const errorLine = (at: number | null, message: string): EventLine => ({ at, event: 'error', message: clip(message, EVENT_TEXT_CHARS) })

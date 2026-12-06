@@ -28,6 +28,11 @@ const REFUSED = "this tool serves only auditor's reviewers their open review's r
 const NO_REVIEW = 'auditor has no review in progress for this reviewer, so there is no record to return'
 const LOG_1 = `${DIR}/0001.json`
 const LOG_2 = `${DIR}/0002.json`
+// The events file the gate's changes of verdict, failures and dispatch errors are kept in, beside the review logs.
+const EVENTS = `${DIR}/events.jsonl`
+const isEvents = (path: string): boolean => path.endsWith('/events.jsonl')
+// The files written so far but the events file, which is written at every attempt whose verdict changes.
+const logWrites = (seen: { writes: { path: string }[] }): { path: string }[] => seen.writes.filter(w => !isEvents(w.path))
 const TEN_MINUTES = 10 * 60 * 1000
 // Where the engine keeps its model catalog, under the test's home.
 const CATALOG_DIR = '/home/test/.claude/cache/model-catalog'
@@ -71,6 +76,8 @@ type Opts = {
   writeFails?: string
   // Each fs.exists call whose path contains this is refused, as the engine refuses a check it cannot make.
   existsFails?: string
+  // Each fs.read call whose path contains this is refused, as the engine refuses a file it cannot read.
+  readFails?: string
   // Each fs.exists call whose path contains `path` calls reached, then waits for `until` before the engine answers it.
   existsHold?: { path: string; until: Promise<void>; reached?: () => void }
   clockFails?: boolean
@@ -181,7 +188,7 @@ const engine = (on: any, opts: Opts = {}) => {
     listCalls: 0, conversations: [] as any[],
     // Each TaskStop call, with how many agents had been spawned when it was made.
     stops: [] as { task_id: string; spawns: number }[],
-    // The number of files written when each TaskStop call was made, in the order the stops were made.
+    // The number of files written when each TaskStop call was made, in the order the stops were made: the events file's writes are not counted, since it is written at every attempt.
     stopWrites: [] as number[],
     // The conversation writes attempted so far, and the attempt number (1-based) that is refused.
     stateWriteAttempts: 0,
@@ -303,6 +310,7 @@ const engine = (on: any, opts: Opts = {}) => {
       return text === undefined ? { deny: 'no such file' } : { value: text }
     }
     seen.reads.push(e.path)
+    if (opts.readFails !== undefined && e.path.includes(opts.readFails)) return { deny: 'read refused' }
     return e.path in files ? { value: files[e.path] } : { deny: 'no such file' }
   })
   on('fs.write', async (_$: any, e: any) => {
@@ -339,7 +347,7 @@ const engine = (on: any, opts: Opts = {}) => {
     if (opts.toolHolds !== undefined && opts.toolHolds.tool === e.tool) await opts.toolHolds.untils[toolHeldCalls++]
     if (e.tool === 'TaskStop') {
       seen.stops.push({ task_id: e.task_id, spawns: seen.spawns.length })
-      seen.stopWrites.push(seen.writes.length)
+      seen.stopWrites.push(logWrites(seen).length)
     }
     if (e.tool === 'TaskStop' && opts.stopRefuses !== undefined && seen.stops.length <= (opts.stopRefusals ?? Infinity)) return { deny: opts.stopRefuses }
     if (e.tool === 'TaskStop' && opts.stopRefusalReasons?.[seen.stops.length - 1] !== undefined) return { deny: opts.stopRefusalReasons[seen.stops.length - 1] }
@@ -2057,7 +2065,7 @@ describe('auditor', () => {
       await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
       expect(logOf(seen, `${DIR}/${name}`)).toMatchObject({ status: 'complete', number: 3 })
       for (const file of held) expect(seen.files[`${DIR}/${file}`]).toBe(`the log of an earlier run: ${file}`)
-      expect(Object.keys(seen.files).filter(path => path.startsWith(DIR)).sort()).toEqual([...held, name].map(file => `${DIR}/${file}`).sort())
+      expect(Object.keys(seen.files).filter(path => path.startsWith(DIR) && !isEvents(path)).sort()).toEqual([...held, name].map(file => `${DIR}/${file}`).sort())
     })
   }
 
@@ -2074,7 +2082,7 @@ describe('auditor', () => {
   })
 
   test('a log whose existence check fails is still written under its plain name, and the failure is logged', ON, async ($, on) => {
-    const seen = engine(on, { existsFails: DIR })
+    const seen = engine(on, { existsFails: LOG_1 })
     await workerTurn($)
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete', number: 1 })
@@ -2085,7 +2093,7 @@ describe('auditor', () => {
   test('a log whose existence check does not answer within a second is still written under its plain name, and the late check is logged', ON, async ($, on) => {
     const held = gate()
     const reached = gate()
-    const seen = engine(on, { existsHold: { path: DIR, until: held.until, reached: reached.open } })
+    const seen = engine(on, { existsHold: { path: LOG_1, until: held.until, reached: reached.open } })
     await workerTurn($)
     const before = seen.timers.length
     const settling = reviewed($, HANDBACK('Nothing to note.'), 'ag1')
@@ -3119,7 +3127,8 @@ describe('the ping at a stop', () => {
         },
       },
       agent: { list: async () => [] },
-      // The dispatch's first call: reaching it is the dispatch beginning, and it fails there.
+      session: { id: async () => 's1' },
+      // The dispatch's clock call, made once it has read the session id: reaching it is the dispatch beginning, and it fails there.
       clock: {
         now: async () => {
           dispatched.at++
@@ -5624,11 +5633,11 @@ describe('a reviewer the auditor forgets', () => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
     await $.prompt.submit(COMPOSER('fix the parser'))
     await $.classic.Stop(stop)
-    const written = seen.writes.length
+    const written = logWrites(seen).length
     await $.session.end({ reason: 'clear', sessionId: 's1' } as any)
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
     expect(seen.stopWrites).toEqual([written])
-    expect(seen.writes.length).toBeGreaterThan(written)
+    expect(logWrites(seen).length).toBeGreaterThan(written)
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'session ended: clear' })
     expect(seen.prompts).toEqual(['fix the parser'])
   })
@@ -9609,6 +9618,394 @@ describe('the record of a review that lapses', () => {
     await drained()
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
     expect(reads).toBe(1)
+  })
+})
+
+describe('the events file', () => {
+  // The file's lines, each parsed: a line that does not parse fails the test. None where no file was written.
+  const eventsOf = (seen: { files: Record<string, string> }): any[] => {
+    const text = seen.files[EVENTS]
+    if (text === undefined) return []
+    expect(text.endsWith('\n')).toBe(true)
+    return text.split('\n').slice(0, -1).map(line => JSON.parse(line))
+  }
+  const bytesOf = (text: string): number => new TextEncoder().encode(text).length
+  const CAP = 256 * 1024
+  // The user's Esc on a turn the worker had started.
+  const aborted = ($: any) => $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' } as any)
+  const ONE_ENTRY = { record: { blocks: ['[1] USER: fix the parser\n\n'] } }
+  const REVIEW_LAPSED = 'reviewer did not finish in 10 minutes'
+
+  // Each condition that holds the gate, staged so that the last attempt meets it, with the verdict that names it.
+  const HELD: readonly { reason: string; verdict: object; stage: ($: any, on: any) => Promise<ReturnType<typeof engine>> }[] = [
+    {
+      reason: 'the auditor being off',
+      verdict: { kind: 'off' },
+      stage: async ($, on) => {
+        const seen = engine(on)
+        await $.prompt.submit(COMPOSER('fix'))
+        await $.command.run({ command: 'auditor', args: 'off' } as any)
+        await $.classic.Stop(stop)
+        return seen
+      },
+    },
+    {
+      reason: 'a review being open',
+      verdict: { kind: 'review open', number: 1 },
+      stage: async ($, on) => {
+        const seen = engine(on)
+        await workerTurn($)
+        await workerTurn($, 'Second.')
+        return seen
+      },
+    },
+    {
+      reason: 'nothing being recorded',
+      verdict: { kind: 'nothing recorded' },
+      stage: async ($, on) => {
+        const seen = engine(on)
+        await $.classic.Stop(stop)
+        return seen
+      },
+    },
+    {
+      reason: 'the interrupt mark, at a turn end that has no Stop',
+      verdict: { kind: 'interrupt mark' },
+      stage: async ($, on) => {
+        const seen = engine(on)
+        await $.prompt.submit(COMPOSER('first'))
+        await step($, 'working')
+        await aborted($)
+        return seen
+      },
+    },
+    {
+      reason: 'held notes',
+      verdict: { kind: 'held notes', count: 2 },
+      stage: async ($, on) => {
+        const seen = engine(on, { stateSeed: { ...ONE_ENTRY, pendingNotes: [{ number: 1, text: 'a' }, { number: 2, text: 'b' }] } })
+        await $.classic.Stop(stop)
+        return seen
+      },
+    },
+    {
+      reason: 'a failed review, outside a turn the user\'s own prompt started',
+      verdict: { kind: 'failing' },
+      stage: async ($, on) => {
+        const seen = engine(on)
+        await workerTurn($)
+        await turnFailed($, 'ag1')
+        await workerTurn($, 'More.')
+        return seen
+      },
+    },
+  ]
+
+  test('an attempt that dispatches appends a line with the time, the dispatch count it judged, the verdict and the number of the review it dispatched', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    expect(eventsOf(seen)).toEqual([{ at: seen.conversation.review.dispatchedAt, event: 'attempt', dispatches: 0, verdict: { kind: 'dispatch' }, review: 1, attempts: 0 }])
+  })
+
+  test('the file is events.jsonl in the log directory of the session the dispatch read', ON, async ($, on) => {
+    const seen = engine(on)
+    seen.session = 'ae9e0eed'
+    await workerTurn($)
+    expect(Object.keys(seen.files).filter(isEvents)).toEqual(['/home/test/.claude/auditor/ae9e0eed/events.jsonl'])
+  })
+
+  for (const { reason, verdict, stage } of HELD) {
+    test(`an attempt held by ${reason} appends a line naming it, with no review number`, ON, async ($, on) => {
+      const seen = await stage($, on)
+      expect(eventsOf(seen).at(-1)).toMatchObject({ event: 'attempt', verdict, review: null, attempts: 0 })
+    })
+  }
+
+  test('a following attempt with the same verdict appends nothing, and the next changed line counts the attempts in between', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.classic.Stop(stop)
+    await $.classic.Stop(stop)
+    await $.classic.Stop(stop)
+    expect(eventsOf(seen)).toHaveLength(1)
+    expect(eventsOf(seen)[0]).toMatchObject({ event: 'attempt', verdict: { kind: 'nothing recorded' }, attempts: 0 })
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
+    expect(eventsOf(seen)).toHaveLength(2)
+    expect(eventsOf(seen)[1]).toMatchObject({ event: 'attempt', verdict: { kind: 'dispatch' }, review: 1, attempts: 2 })
+  })
+
+  test('a Stop and the turn end of one held turn together append at most one line, and the turn end is counted as an attempt', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    expect(eventsOf(seen)).toHaveLength(1)
+    await step($, 'working')
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    expect(eventsOf(seen)).toHaveLength(2)
+    expect(eventsOf(seen)[1]).toMatchObject({ event: 'attempt', dispatches: 1, verdict: { kind: 'review open', number: 1 }, review: null, attempts: 0 })
+    // The review settles with an entry waiting, so the settle's own dispatch is the next attempt: it counts the turn end's.
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(eventsOf(seen)).toHaveLength(3)
+    expect(eventsOf(seen)[2]).toMatchObject({ event: 'attempt', dispatches: 1, verdict: { kind: 'dispatch' }, review: 2, attempts: 1 })
+  })
+
+  test('a worker turn end with no Stop dispatches, and appends its line', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('first'))
+    await mainTurnEnd($)
+    expect(eventsOf(seen)).toHaveLength(1)
+    expect(eventsOf(seen)[0]).toMatchObject({ event: 'attempt', verdict: { kind: 'dispatch' }, review: 1 })
+  })
+
+  test('a review that fails appends a line with its reason, and the attempt after it, the verdict that now holds the gate', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await turnFailed($, 'ag1')
+    expect(eventsOf(seen)).toHaveLength(2)
+    expect(eventsOf(seen)[1]).toEqual({ at: expect.any(Number), event: 'failed', review: 1, reason: 'reviewer turn ended with reason error, isAborted false' })
+    await workerTurn($, 'More.')
+    expect(eventsOf(seen)[2]).toMatchObject({ event: 'attempt', verdict: { kind: 'failing' }, attempts: 0 })
+  })
+
+  test('a review that ends with an empty answer appends a line with that reason', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await turnEnded($, 'ag1', '')
+    expect(eventsOf(seen).at(-1)).toMatchObject({ event: 'failed', review: 1, reason: 'reviewer ended its turn with an empty answer' })
+  })
+
+  test('a review given up at a dispatch appends a line with its reason, ahead of the attempt that goes on to dispatch the next', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
+    await mainTurnEnd($)
+    seen.clock = seen.conversation.review.dispatchedAt + TEN_MINUTES + 1
+    await $.prompt.submit(COMPOSER('second'))
+    await $.classic.Stop(stop)
+    await drained()
+    const lines = eventsOf(seen)
+    expect(lines.map(line => line.event)).toEqual(['attempt', 'attempt', 'failed', 'attempt'])
+    expect(lines[2]).toMatchObject({ event: 'failed', review: 1, reason: REVIEW_LAPSED })
+    expect(lines[3]).toMatchObject({ dispatches: 1, verdict: { kind: 'dispatch' }, review: 2 })
+    expect(lines[2].at).toBe(lines[3].at)
+    expect(lines[3].at).toBe(seen.conversation.review.dispatchedAt)
+  })
+
+  test('a dispatch that throws appends a line with the error message as the failed review\'s reason, and the turn end goes on', ON, async ($, on) => {
+    const seen = engine(on, { spawn: { deny: 'no' } })
+    await workerTurn($)
+    await mainTurnEnd($)
+    expect(eventsOf(seen)[0]).toMatchObject({ event: 'attempt', verdict: { kind: 'dispatch' }, review: 1 })
+    expect(eventsOf(seen)[1]).toMatchObject({ event: 'failed', review: 1, reason: 'reviewer spawn refused: no' })
+    expect(JSON.stringify(seen.logs)).toContain('review dispatch failed')
+    expect(seen.toasts).toEqual([])
+  })
+
+  test('an error message of 1,000 characters is kept as its first 300, with the cut counted', ON, async ($, on) => {
+    const prefix = 'reviewer spawn refused: '
+    const seen = engine(on, { spawn: { deny: 'z'.repeat(1000 - prefix.length) } })
+    await workerTurn($)
+    expect(eventsOf(seen).at(-1)).toMatchObject({ event: 'failed', review: 1, reason: `${prefix}${'z'.repeat(300 - prefix.length)} …+700 characters` })
+  })
+
+  // What a call a test makes fail reads as, since the engine skips a hook that throws and answers that nothing implements the call.
+  const NO_CLOCK = 'no implementation for clock.now'
+
+  test('a Stop whose dispatch throws on its clock read appends a line with the error message and no time, and the Stop goes on', ON, async ($, on) => {
+    const seen = engine(on, { clockFails: true })
+    await $.prompt.submit(COMPOSER('first'))
+    await $.classic.Stop(stop)
+    expect(eventsOf(seen)).toEqual([{ at: null, event: 'error', message: NO_CLOCK }])
+    expect(JSON.stringify(seen.logs)).toContain('review dispatch failed')
+    expect(seen.spawns.length).toBe(0)
+  })
+
+  test('a turn end whose dispatch throws appends the same line, and the turn end goes on', ON, async ($, on) => {
+    const seen = engine(on, { clockFails: true })
+    await $.prompt.submit(COMPOSER('first'))
+    await step($, 'working')
+    await mainTurnEnd($)
+    expect(eventsOf(seen)).toEqual([{ at: null, event: 'error', message: NO_CLOCK }])
+    expect(JSON.stringify(seen.logs)).toContain('review dispatch failed')
+  })
+
+  test('a dispatch that throws after the clock was read appends a line with the time of that reading', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('first'))
+    // The Stop's own state change is the next write, and the dispatch's the one after it.
+    seen.stateWritesFailAt = seen.stateWriteAttempts + 2
+    await $.classic.Stop(stop)
+    expect(eventsOf(seen)).toEqual([{ at: expect.any(Number), event: 'error', message: expect.stringContaining('state write unavailable') }])
+    expect(JSON.stringify(seen.logs)).toContain('review dispatch failed')
+    expect(seen.spawns.length).toBe(0)
+  })
+
+  test('with the log option off no events file is written, none is read, and the conversation keeps no verdict', async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    await mainTurnEnd($)
+    await turnFailed($, 'ag1')
+    await workerTurn($, 'More.')
+    expect(seen.writes).toEqual([])
+    expect(seen.reads).toEqual([])
+    expect(seen.conversation.lastVerdict).toBeUndefined()
+    expect(seen.conversation.attempts).toBe(0)
+  })
+
+  test('the line holds no text of the record, whatever the record or the worker\'s last message held', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('my password is hunter2'))
+    await step($, 'the key is sk-ant-api03-SECRET')
+    await $.classic.Stop({ ...stop, last_assistant_message: 'token ghp_SECRET' })
+    await mainTurnEnd($)
+    await turnFailed($, 'ag1')
+    const text = seen.files[EVENTS] ?? ''
+    expect(eventsOf(seen).length).toBeGreaterThan(2)
+    for (const secret of ['hunter2', 'SECRET', 'sk-ant', 'ghp_', 'password']) expect(text).not.toContain(secret)
+  })
+
+  test('a restart that empties the conversation appends to the file the earlier run wrote, which it leaves as it was', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    const earlier = seen.files[EVENTS] ?? ''
+    emptyConversation(seen)
+    await $.classic.Stop(stop)
+    expect((seen.files[EVENTS] ?? '').startsWith(earlier)).toBe(true)
+    expect(eventsOf(seen)).toHaveLength(2)
+    expect(eventsOf(seen)[1]).toMatchObject({ dispatches: 0, verdict: { kind: 'nothing recorded' }, attempts: 0 })
+  })
+
+  describe('its size', () => {
+    const OLD_LINE = (i: number, message = `earlier line ${i} ${'x'.repeat(80)}`): string => `${JSON.stringify({ at: i, event: 'error', message })}\n`
+    const OLD = (count: number, message?: (i: number) => string): string => Array.from({ length: count }, (_, i) => OLD_LINE(i, message?.(i))).join('')
+    // A line of `bytes` bytes, whose time is 1000 + i.
+    const sized = (i: number, bytes: number): string => {
+      const bare = `${JSON.stringify({ at: 1000 + i, event: 'error', message: '' })}\n`
+      return `${JSON.stringify({ at: 1000 + i, event: 'error', message: 'x'.repeat(bytes - bytesOf(bare)) })}\n`
+    }
+    const ats = (lines: any[]): number[] => lines.filter(line => line.event === 'error').map(line => line.at)
+
+    test('a file past 256 KB keeps its newest lines, each whole and parseable, and is under the cap after the next append', ON, async ($, on) => {
+      const seen = engine(on)
+      seen.files[EVENTS] = OLD(3000)
+      expect(bytesOf(seen.files[EVENTS] ?? '')).toBeGreaterThan(CAP)
+      await $.classic.Stop(stop)
+      const text = seen.files[EVENTS] ?? ''
+      const lines = eventsOf(seen)
+      const kept = ats(lines)
+      expect(lines.at(-1)).toMatchObject({ event: 'attempt', verdict: { kind: 'nothing recorded' } })
+      expect(kept.length).toBe(lines.length - 1)
+      expect(kept.length).toBeGreaterThan(0)
+      expect(kept).toEqual(Array.from({ length: kept.length }, (_, i) => 3000 - kept.length + i))
+      expect(bytesOf(text)).toBeLessThan(CAP)
+      // The newer half of the file, less the line the cut fell in, and the new line.
+      expect(bytesOf(text)).toBeLessThanOrEqual(CAP / 2 + 300)
+      expect(bytesOf(text)).toBeGreaterThan(CAP / 2 - 300)
+    })
+
+    test('a file whose cut falls inside a multi-byte character keeps whole lines and no replacement character', ON, async ($, on) => {
+      const seen = engine(on)
+      seen.files[EVENTS] = OLD(2500, i => `${i} ${'é€😀'.repeat(7 + (i % 5))}`)
+      expect(bytesOf(seen.files[EVENTS] ?? '')).toBeGreaterThan(CAP)
+      await $.classic.Stop(stop)
+      const text = seen.files[EVENTS] ?? ''
+      expect(eventsOf(seen).length).toBeGreaterThan(1)
+      expect(text).not.toContain('�')
+      expect(bytesOf(text)).toBeLessThan(CAP)
+    })
+
+    test('a file whose cut falls exactly on the start of a line keeps that line', ON, async ($, on) => {
+      const seen = engine(on)
+      // 2,100 lines of 128 bytes: the newer half, 131,072 bytes, is exactly the last 1,024 of them.
+      seen.files[EVENTS] = Array.from({ length: 2100 }, (_, i) => sized(i, 128)).join('')
+      await $.classic.Stop(stop)
+      const kept = ats(eventsOf(seen))
+      expect(kept).toHaveLength(1024)
+      expect(kept[0]).toBe(1000 + 2100 - 1024)
+    })
+
+    test('a file the next append leaves within the cap keeps every line', ON, async ($, on) => {
+      const seen = engine(on)
+      const earlier = OLD(1000)
+      seen.files[EVENTS] = earlier
+      expect(bytesOf(earlier)).toBeLessThan(CAP)
+      await $.classic.Stop(stop)
+      expect((seen.files[EVENTS] ?? '').startsWith(earlier)).toBe(true)
+      expect(eventsOf(seen)).toHaveLength(1001)
+    })
+  })
+
+  describe('a failing append', () => {
+    test('does not stop a dispatch or a settle, and is recorded as a failed call is', ON, async ($, on) => {
+      const seen = engine(on, { writeFails: EVENTS })
+      await workerTurn($)
+      await workerTurn($, 'Second.')
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(seen.spawns.length).toBe(1)
+      expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete', number: 1 })
+      expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
+      expect(seen.conversation.review).toMatchObject({ number: 2 })
+      expect(seen.files[EVENTS]).toBeUndefined()
+      expect(seen.toasts).toEqual([])
+      // The three attempts that wrote a line: the dispatch, the held Stop, and the settle's dispatch.
+      expect(debugLines(seen, 'auditor: events log write failed')).toHaveLength(3)
+      expect(debugLines(seen, 'auditor: events log write failed')[0]).toContain('no implementation for fs.write')
+    })
+
+    test('does not stop a failed review from failing the reviewer, or from being logged', ON, async ($, on) => {
+      const seen = engine(on, { writeFails: EVENTS })
+      await workerTurn($)
+      await turnFailed($, 'ag1')
+      expect(seen.conversation.failing).toBe('no answer')
+      expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'reviewer turn ended with reason error, isAborted false' })
+      expect(debugLines(seen, 'auditor: events log write failed')).toHaveLength(2)
+    })
+
+    for (const [what, opts] of [['existence check', { existsFails: EVENTS }], ['read', { readFails: EVENTS }]] as const) {
+      test(`a ${what} that fails leaves the file as it was, and is recorded`, ON, async ($, on) => {
+        const seen = engine(on, opts)
+        const earlier = `${JSON.stringify({ at: 1, event: 'error', message: 'earlier' })}\n`
+        seen.files[EVENTS] = earlier
+        await workerTurn($)
+        expect(seen.files[EVENTS]).toBe(earlier)
+        expect(debugLines(seen, `auditor: events log ${what} failed`)).toHaveLength(1)
+        expect(seen.spawns.length).toBe(1)
+      })
+    }
+
+    test('a write that does not answer within a second is given up and recorded, and the dispatch goes on', ON, async ($, on) => {
+      const held = gate()
+      const reached = gate()
+      const seen = engine(on, { hold: { path: EVENTS, until: held.until, reached: reached.open } })
+      await $.prompt.submit(COMPOSER('first'))
+      const stopping = $.classic.Stop(stop)
+      await reached.until
+      await drained()
+      expect(seen.spawns.length).toBe(0)
+      for (const bound of seen.timers.filter(timer => timer.ms === 1000)) bound.fire()
+      await stopping
+      expect(seen.spawns.length).toBe(1)
+      expect(debugLines(seen, 'auditor: events log write failed: Error: no answer within 1000 ms')).toHaveLength(1)
+      held.open()
+      await drained()
+    })
+  })
+
+  test('two appends at once both land, in the order they were asked for', ON, async ($, on) => {
+    const held = gate()
+    const reached = gate()
+    const seen = engine(on, { hold: { path: EVENTS, until: held.until, reached: reached.open } })
+    // The first Stop meets nothing recorded, and its line waits at the write.
+    const first = $.classic.Stop(stop)
+    await reached.until
+    await $.prompt.submit(COMPOSER('first'))
+    // The second Stop dispatches, and its line asks to be appended meanwhile.
+    const second = $.classic.Stop(stop)
+    await drained()
+    expect(seen.files[EVENTS]).toBeUndefined()
+    held.open()
+    await Promise.all([first, second])
+    expect(eventsOf(seen).map(line => line.verdict.kind)).toEqual(['nothing recorded', 'dispatch'])
   })
 })
 

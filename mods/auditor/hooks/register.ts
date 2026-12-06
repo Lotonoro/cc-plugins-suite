@@ -3,7 +3,8 @@ import { update } from 'claude-code'
 import type { BriefTo, Conversation, FailCause, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
-import { causeOf, printGate, verdictOf } from './gate'
+import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf } from './gate'
+import type { EventLine } from './gate'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, MEMORY_LOG_CHARS, REVIEW_ENDED, WHY_CHARS, bounded, changeMemory, printMemory, renderMemory, withNote } from './memory'
 import type { MemoryChange } from './memory'
 import { answerOf, buttonOf, modelAnswerOf, modelFiguresOf } from './button'
@@ -84,7 +85,7 @@ type Finished = { answer: string; reason: string; isAborted: boolean; durationMs
 // `epoch`: the epoch at the plan; `at`: the clock's time at the plan.
 type Plan = { number: number; brief: string; send: string | undefined; epoch: number; at: number }
 
-const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0 })
+const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0 })
 
 // The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`), so off shows no figures and on starts them from zero, and clears the stall guard. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
 const switched = (c: Conversation, off: boolean): Release => {
@@ -265,6 +266,52 @@ const logReview = async ($: Scope, sessionId: string, log: boolean, closed: Clos
   } catch (err) {
     recordFailed($, 'review log', err)
   }
+}
+
+// The events file in a session's log directory, and the size past which an append cuts it to its newer half (`withLine`).
+const EVENTS_FILE = 'events.jsonl'
+const EVENTS_CAP_BYTES = 256 * 1024
+const NEWLINE = 0x0a
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+// The events file after `line` is added to `standing`, its text so far: both whole, `line` ending its own line. Where that passes EVENTS_CAP_BYTES, the file is cut first to its newer half, at a line boundary, so no line is kept in part and the new line is kept whole.
+const withLine = (standing: string, line: string): string => {
+  const bytes = encoder.encode(standing)
+  if (bytes.length + encoder.encode(line).length <= EVENTS_CAP_BYTES) return standing + line
+  const half = Math.max(0, bytes.length - EVENTS_CAP_BYTES / 2)
+  // The cut falls inside a line unless the byte before it ends one; that line goes with what is cut, and with no line end after the cut nothing of the file is kept.
+  const lineEnd = bytes.indexOf(NEWLINE, half)
+  const start = half === 0 || bytes[half - 1] === NEWLINE ? half : lineEnd === -1 ? bytes.length : lineEnd + 1
+  return decoder.decode(bytes.subarray(start)) + line
+}
+
+// Adds `line` to the session's events file: the engine's write replaces a whole file, so the file is read, the line added and the whole written back (`withLine`). Each file call is bounded and recorded where it fails (`within`), and a file whose existence could not be told, or that could not be read, is left as it was, so a failure loses this line and never those before it. Never rejects.
+const appendEvent = async ($: Scope, sessionId: string, line: EventLine): Promise<void> => {
+  try {
+    const path = `${await sessionDir($, sessionId)}/${EVENTS_FILE}`
+    const exists = await within($, 'events log existence check', () => $.fs.exists(path))
+    if (exists === undefined) return
+    let standing = ''
+    if (exists.value) {
+      const read = await within($, 'events log read', () => $.fs.read(path))
+      if (read === undefined) return
+      standing = read.value
+    }
+    await within($, 'events log write', () => $.fs.write(path, withLine(standing, `${JSON.stringify(line)}\n`)))
+  } catch (err) {
+    recordFailed($, 'events log', err)
+  }
+}
+
+// The tail of the appends to the events file asked for so far. An append is a read and then a write of the whole file, so two that overlapped would lose a line: each waits for those before it. `appendEvent` never rejects, and bounds each file call it makes, so a file call that never answers holds the next append for one bound at most.
+let appending: Promise<void> = Promise.resolve()
+
+// Records `line` in the events file with the log option on, after the appends asked for before it, and resolves once it is written or has failed.
+const logEvent = ($: Scope, sessionId: string, log: boolean, line: EventLine): Promise<void> => {
+  if (!log) return Promise.resolve()
+  appending = appending.then(() => appendEvent($, sessionId, line))
+  return appending
 }
 
 // A review as its log reads it when its brief is not known to have reached a reviewer: without its route, and without the reviewer that route reached.
@@ -667,6 +714,7 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
       // settleOutcome fails an answer only when it is empty.
       const reason = done.reason === 'answer' ? 'reviewer ended its turn with an empty answer' : `reviewer turn ended with reason ${done.reason}, isAborted ${done.isAborted}`
       const failed = await markFailed($, reason, epoch, 'no answer', c => withTurnEnd(c, agentId, turnEnd.at))
+      await logEvent($, sessionId, log, failedLine(turnEnd.at, review.number, reason))
       // A reviewer kept (its turn was aborted) idles from here.
       if (failed.epoch === epoch) await leftIdle($, failed, released)
       await logReview($, sessionId, log, closed, { status: 'incomplete', reason })
@@ -791,21 +839,33 @@ const lapseDiagnostics = async ($: Pick<Scope, 'agent' | 'clock' | 'ui'>, lapsed
   return { record: record ?? { ...known, ...lapseListFacts(IDENTITY, lapsed.before, undefined) }, line }
 }
 
-// The reviewer gets one brief when it has no open review and turns since its last dispatch.
-// The gate (`verdictOf`) is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it.
+// The reviewer gets one brief when it has no open review and turns since its last dispatch, and the attempt is kept in the events file (`dispatchAt`): whichever route made it, this is the one function every route runs. The session id is read before the clock so that a failed clock read is written there too; a dispatch that throws is written as an error line, and goes on throwing to its caller.
 const dispatchIdle = async ($: Scope, log: boolean): Promise<void> => {
-  const now = await $.clock.now()
   // Read before the review opens, so a failed read leaves none open that no brief went out for; and before the brief goes out, so a /clear while it is in flight leaves a failed review's log in the session it was dispatched in.
   const sessionId = await $.session.id()
+  let now: number | undefined
+  try {
+    now = await $.clock.now()
+    await dispatchAt($, log, sessionId, now)
+  } catch (err) {
+    await logEvent($, sessionId, log, errorLine(now ?? null, reasonOf(err)))
+    throw err
+  }
+}
+
+// The dispatch of `dispatchIdle`, at the clock reading `now`, in the session `sessionId`.
+// The gate (`verdictOf`) is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it. The same change keeps the attempt's count (`attemptOf`), so two attempts at once count each other's, and the line the attempt writes, if any, is appended once the change has landed.
+const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number): Promise<void> => {
   // The stored ids the model-switch check may need, read before the change, whose callback is synchronous.
   const ids = await idsForSwitch($)
   // Set by the change's last run alone: a compare-and-set retry plans again from the state it read.
-  const planned: { plan?: Plan; lapsed?: Lapsed; bound?: { aged: number; evicted: number }; switched?: string } = {}
+  const planned: { plan?: Plan; lapsed?: Lapsed; bound?: { aged: number; evicted: number }; switched?: string; attempt?: EventLine } = {}
   await change($, c => {
     planned.plan = undefined
     planned.bound = undefined
     planned.lapsed = undefined
     planned.switched = undefined
+    planned.attempt = undefined
     // The one place an open review is given up, its entries put back: one still open with no reviewer stored SPAWN_TIMEOUT_MS after its dispatch has no spawn left that will stand one in; one whose stored reviewer has not ended its turn REVIEW_TIMEOUT_MS after it never will, so that reviewer is let go (the caller stops it), and its late turn end, sends and tool calls match no open review.
     const open = c.review
     const cause = lapseOf(c, now, { start: SPAWN_TIMEOUT_MS, finish: REVIEW_TIMEOUT_MS })
@@ -815,7 +875,11 @@ const dispatchIdle = async ($: Scope, log: boolean): Promise<void> => {
       planned.lapsed = { review: open, cause, reason: cause === 'no finish' ? REVIEW_LAPSED : SPAWN_LAPSED, models: reviewModels(c, open.number), released: gone.released, before: c }
       d = { ...gone.next, review: undefined, failing: cause, record: withEntriesFirst(open.record, c.record) }
     }
-    if (verdictOf(d).kind !== 'dispatch') return d
+    const verdict = verdictOf(d)
+    // The attempt is counted only while the events file is kept.
+    const attempt = log ? attemptOf(d, verdict, now) : undefined
+    planned.attempt = attempt?.line
+    if (verdict.kind !== 'dispatch') return { ...d, ...attempt?.kept }
     // A stored reviewer takes the brief only while it runs the model the conversation's choice names: one that does not is let go in this change, and the brief goes to a spawn (`letGoSwitched`). It covers what the switch itself could not let go: a reviewer that was mid-review at the switch, and a spawn in flight at the switch that landed on the old model.
     const switched = letGoSwitched(d, ids)
     planned.switched = switched.released
@@ -826,7 +890,7 @@ const dispatchIdle = async ($: Scope, log: boolean): Promise<void> => {
     const { memory, aged, evicted } = bounded(d.memory, number)
     planned.bound = { aged, evicted }
     planned.plan = { number, brief: briefOf(number, blocks, d.lastMessage, d.wake, renderMemory(memory)), send: d.reviewer?.id, epoch: d.epoch, at: now }
-    return { ...d, memory, dispatches: number, review: blankReview(number, now, blocks, wakesNothing(d.wake)), record: EMPTY_RECORD }
+    return { ...d, ...attempt?.kept, memory, dispatches: number, review: blankReview(number, now, blocks, wakesNothing(d.wake)), record: EMPTY_RECORD }
   })
   const { plan, lapsed, bound } = planned
   if (lapsed !== undefined) {
@@ -835,11 +899,13 @@ const dispatchIdle = async ($: Scope, log: boolean): Promise<void> => {
       const { record, line } = await lapseDiagnostics($, lapsed, now)
       await logIncomplete($, sessionId, log, lapsed.review, lapsed.models, lapsed.reason, record)
       $.ui.log(`${PLUGIN}: review failed: ${lapsed.reason}`, { to: 'debug' })
+      await logEvent($, sessionId, log, failedLine(now, lapsed.review.number, lapsed.reason))
       if (line !== undefined) $.ui.log(line, { to: 'debug' })
     } finally {
       await stopReviewer($, lapsed.released, true)
     }
   }
+  if (planned.attempt !== undefined) await logEvent($, sessionId, log, planned.attempt)
   if (plan === undefined) return
   await stopReviewer($, planned.switched, true)
   if (bound !== undefined && bound.aged + bound.evicted > 0) $.ui.log(`${PLUGIN}: review ${plan.number}'s dispatch aged out ${bound.aged} and evicted ${bound.evicted} memory entries`, { to: 'debug' })
@@ -1146,6 +1212,7 @@ const failReview = async ($: Scope, sessionId: string, log: boolean, plan: Plan,
   // As in settle, the stop is issued last whatever the bookkeeping does: a reviewer let go is never left running by a throw.
   try {
     await markFailed($, reason, plan.epoch, 'not dispatched')
+    await logEvent($, sessionId, log, failedLine(plan.at, plan.number, reason))
     if (taken === undefined) return
     await logIncomplete($, sessionId, log, taken.review, taken.models, reason)
   } finally {
