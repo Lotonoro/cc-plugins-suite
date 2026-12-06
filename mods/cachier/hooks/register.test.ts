@@ -10468,7 +10468,7 @@ type Scenario = {
   figure?: 'literal' | 'running' | 'interval'
   explainBy?: string
   reasonBy?: string[]
-  heading?: string
+  heading: string
   options?: Record<string, number>
   run: ($: any, on: any) => Promise<string[]>
 }
@@ -10591,40 +10591,40 @@ const noStateRun = (args: string): Scenario['run'] => async ($, on) => {
   return paneRows($)
 }
 const SCENARIOS: Scenario[] = [
-  { name: 'keepalive off with an offer', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'literal', run: async ($, on) => (await startedWorld($, on), paneRows($)) },
-  { name: 'keepalive off with the best setup advised over ten recent pauses', old: { advice: 'setup: 5m/off best: 5m/on · would have saved $4.40 (10 recent pauses) do: /keepalive on 15 or click pie on', warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'literal', run: async ($, on) => {
+  { name: 'keepalive off with an offer', heading: 'off', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'literal', run: async ($, on) => (await startedWorld($, on), paneRows($)) },
+  { name: 'keepalive off with the best setup advised over ten recent pauses', heading: 'off', old: { advice: 'setup: 5m/off best: 5m/on · would have saved $4.40 (10 recent pauses) do: /keepalive on 15 or click pie on', warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'literal', run: async ($, on) => {
     const pauses = Array.from({ length: 10 }, (_, i) => ({ startMs: 1000 + i, pausedMs: 10 * MIN, hour: 10, weekday: 2, ratio: 24, ttlMs: 300000, contextTokens: 100000, grownTokens: 1000000 }))
     await startedWorld($, on, { ...opusCached(), store: { 'pauses/old': pauses } })
     return paneRows($)
   } },
-  { name: 'keepalive off with no cache to count from', old: { status: `Keepalive is off. ${COLOUR}` }, run: async ($, on) => (await startedWorld($, on, { text: '', exists: false }), paneRows($)) },
-  { name: 'keepalive off with a lead at the TTL, which offers no refresh', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, breakEven: 'never pays off on this context' }, options: { keepalive_lead_s: 300 }, run: async ($, on) => (await startedWorld($, on), expect(await drawnHint($)).toContain('if cold ~$0.09 rebuild'), paneRows($)) },
-  { name: 'keepalive off with a learned run count of 0', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}` }, run: async ($, on) => (await startedWorld($, on, { ...opusCached(), store: LONG_PAUSES }), expect(await drawnHint($)).toContain('if cold ~$0.09 rebuild'), paneRows($)) },
+  { name: 'keepalive off with no cache to count from', heading: 'off', old: { status: `Keepalive is off. ${COLOUR}` }, run: async ($, on) => (await startedWorld($, on, { text: '', exists: false }), paneRows($)) },
+  { name: 'keepalive off with a lead at the TTL, which offers no refresh', heading: 'off', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, breakEven: 'never pays off on this context' }, options: { keepalive_lead_s: 300 }, run: async ($, on) => (await startedWorld($, on), expect(await drawnHint($)).toContain('if cold ~$0.09 rebuild'), paneRows($)) },
+  { name: 'keepalive off with a learned run count of 0', heading: 'off', old: { warmth: 'warm · 4:59 left · 5m TTL', status: `Keepalive is off. ${COLOUR}` }, run: async ($, on) => (await startedWorld($, on, { ...opusCached(), store: LONG_PAUSES }), expect(await drawnHint($)).toContain('if cold ~$0.09 rebuild'), paneRows($)) },
   { name: 'keepalive on and refreshing', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4:45', breakEven: 'pays off if back in 5:00–1:54:00' }, figure: 'running', heading: 'on, refreshing', run: async ($, on) => {
     const clock = await startedWorld($, on)
     await toggle($, 'on 15')
     await clock.advance(1000)
     return paneRows($)
   } },
-  { name: 'keepalive on with no cache to count from yet', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: async ($, on) => {
+  { name: 'keepalive on with no cache to count from yet', heading: 'on, no count', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: async ($, on) => {
     const clock = await startedWorld($, on, { text: '', exists: false })
     await toggle($, 'on 15')
     await clock.advance(1000)
     return paneRows($)
   } },
-  { name: 'keepalive on with a lead at the TTL', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is paused: lead 300s ≥ 300s TTL · sends nothing.', breakEven: 'never pays off on this context' }, reasonBy: ['lead 300s ≥ 300s TTL'], run: async ($, on) => {
+  { name: 'keepalive on with a lead at the TTL', heading: 'paused', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is paused: lead 300s ≥ 300s TTL · sends nothing.', breakEven: 'never pays off on this context' }, reasonBy: ['lead 300s ≥ 300s TTL'], run: async ($, on) => {
     const clock = await startedWorld($, on)
     await toggle($, 'on 300')
     await clock.advance(1000)
     return paneRows($)
   } },
-  { name: 'keepalive on with a lead above the TTL', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is paused: lead 400s ≥ 300s TTL · sends nothing.', breakEven: 'never pays off on this context' }, reasonBy: ['lead 400s ≥ 300s TTL'], run: async ($, on) => {
+  { name: 'keepalive on with a lead above the TTL', heading: 'paused', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is paused: lead 400s ≥ 300s TTL · sends nothing.', breakEven: 'never pays off on this context' }, reasonBy: ['lead 400s ≥ 300s TTL'], run: async ($, on) => {
     const clock = await startedWorld($, on)
     await toggle($, 'on 400')
     await clock.advance(1000)
     return paneRows($)
   } },
-  { name: 'keepalive stopped with its count used, the stop recorded', old: { warmth: 'warm · 0:59 left · 5m TTL', status: 'Keepalive is paused: count used · resumes on next prompt.', breakEven: 'pays off if back in 5:00–9:00', session: 'session: 1 refresh · $0.004' }, run: async ($, on) => {
+  { name: 'keepalive stopped with its count used, the stop recorded', heading: 'paused', old: { warmth: 'warm · 0:59 left · 5m TTL', status: 'Keepalive is paused: count used · resumes on next prompt.', breakEven: 'pays off if back in 5:00–9:00', session: 'session: 1 refresh · $0.004' }, run: async ($, on) => {
     const clock = await startedWorld($, on)
     await toggle($, 'on 60 1')
     await mainStep($)
@@ -10634,7 +10634,7 @@ const SCENARIOS: Scenario[] = [
     await clock.advance(240000)
     return paneRows($)
   } },
-  { name: 'keepalive stopped with its cache expired, the stop recorded', old: { warmth: 'expired · rebuild ~$0.09', status: 'Keepalive is paused: cache expired · resumes on next prompt.', breakEven: 'pays off if back in 5:00–13:00' }, run: async ($, on) => {
+  { name: 'keepalive stopped with its cache expired, the stop recorded', heading: 'paused', old: { warmth: 'expired · rebuild ~$0.09', status: 'Keepalive is paused: cache expired · resumes on next prompt.', breakEven: 'pays off if back in 5:00–13:00' }, run: async ($, on) => {
     const clock = await startedWorld($, on)
     await toggle($, 'on 60 2')
     await mainStep($)
@@ -10643,7 +10643,7 @@ const SCENARIOS: Scenario[] = [
     await clock.advance(1000)
     return paneRows($)
   } },
-  { name: 'keepalive on with a learned run count of 0', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is paused: 0 refreshes this pause (learned: pauses rarely outlast TTL) · resumes on next prompt.' }, reasonBy: ['pauses rarely outlast TTL', 'resumes on next prompt'], run: async ($, on) => {
+  { name: 'keepalive on with a learned run count of 0', heading: 'paused', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is paused: 0 refreshes this pause (learned: pauses rarely outlast TTL) · resumes on next prompt.' }, reasonBy: ['pauses rarely outlast TTL', 'resumes on next prompt'], run: async ($, on) => {
     const clock = await startedWorld($, on, { ...opusCached(), store: LONG_PAUSES })
     await toggle($, 'on 60')
     await mainStep($)
@@ -10651,7 +10651,7 @@ const SCENARIOS: Scenario[] = [
     await clock.advance(1000)
     return paneRows($)
   } },
-  { name: 'the count-used stop not yet recorded', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–9:00', session: 'session: 1 refresh · $0.004' }, figure: 'interval', explainBy: 'refresh $0.004 (~19k cached)', run: async ($, on) => {
+  { name: 'the count-used stop not yet recorded', heading: 'paused', old: { warmth: 'warm · 4:58 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–9:00', session: 'session: 1 refresh · $0.004' }, figure: 'interval', explainBy: 'refresh $0.004 (~19k cached)', run: async ($, on) => {
     kaWorld(on, opusCached())
     const { held, release } = gatedWrite(on, isStop('count used'))
     const clock = mock.clock(on, { now: T0 })
@@ -10676,13 +10676,13 @@ const SCENARIOS: Scenario[] = [
   } },
   { name: 'a cold mark from a model switch whose write is begun and the mark not yet set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, SWITCH, false) },
   { name: 'a cold mark from a model switch whose write failed before the mark was set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, SWITCH, true) },
-  { name: 'a cold mark from a model switch set and its write not yet recorded', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, SWITCH, false) },
+  { name: 'a cold mark from a model switch set and its write not yet recorded', heading: 'paused', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, SWITCH, false) },
   { name: 'a cold mark from a model switch set and its write failed', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, heading: 'on, no count', run: coldWrite(isMarkedStats, SWITCH, true) },
-  { name: 'a cold mark from a compaction set and its write not yet recorded', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, COMPACT, false) },
+  { name: 'a cold mark from a compaction set and its write not yet recorded', heading: 'paused', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, COMPACT, false) },
   { name: 'a cold mark from a compaction set and its write failed', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, heading: 'on, no count', run: coldWrite(isMarkedStats, COMPACT, true) },
   { name: 'a /clear cold mark begun and the mark not yet set', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: clearWrite(isColdWrite, false) },
-  { name: 'a /clear cold mark set and its write not yet recorded', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: clearWrite(isMarkedStats, false) },
-  { name: 'a /clear cold mark set and its write failed', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: clearWrite(isMarkedStats, true) },
+  { name: 'a /clear cold mark set and its write not yet recorded', heading: 'paused', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: clearWrite(isMarkedStats, false) },
+  { name: 'a /clear cold mark set and its write failed', heading: 'on, no count', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: clearWrite(isMarkedStats, true) },
   { name: 'a cold mark from a model switch whose write is begun and the mark not yet set, over a refresh due with the turn running', old: { warmth: 'warm · 0:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, SWITCH, false, 'running') },
   { name: 'a cold mark from a model switch whose write failed before the mark was set, over a refresh due with the turn running', old: { warmth: 'warm · 0:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, SWITCH, true, 'running') },
   { name: 'a cold mark from a model switch whose write is begun and the mark not yet set, over a refresh sent now', old: { warmth: 'warm · 0:29 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, SWITCH, false, 'sent') },
@@ -10690,11 +10690,11 @@ const SCENARIOS: Scenario[] = [
   { name: 'a cold mark from a compaction whose write is begun and the mark not yet set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, COMPACT, false) },
   { name: 'a cold mark from a compaction whose write failed before the mark was set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, COMPACT, true) },
   { name: 'a /clear cold mark whose write failed before the mark was set', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: clearWrite(isColdWrite, true) },
-  { name: 'keepalive turned off after a refresh, the session tally kept', old: { warmth: 'warm · 4:58 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, figure: 'literal', run: sessionRun(async ($, clock) => { await toggle($, 'off'); await clock.advance(1000) }) },
+  { name: 'keepalive turned off after a refresh, the session tally kept', heading: 'off', old: { warmth: 'warm · 4:58 left · 5m TTL', status: `Keepalive is off. ${COLOUR}`, explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, figure: 'literal', run: sessionRun(async ($, clock) => { await toggle($, 'off'); await clock.advance(1000) }) },
   { name: 'keepalive refreshing after a refresh, the session tally shown', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, figure: 'running', heading: 'on, refreshing', run: sessionRun(async () => {}) },
-  { name: 'keepalive stopped with its cache expired after a refresh, the session tally shown', old: { warmth: 'expired · rebuild ~$0.09', status: 'Keepalive is paused: cache expired · resumes on next prompt.', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, run: sessionRun(async ($, clock) => { await mainStep($); await clock.advance(310000); await turnEnd($); await clock.advance(1000) }) },
-  { name: 'keepalive off before any session has started', old: { status: `Keepalive is off. ${COLOUR}` }, run: noStateRun('off') },
-  { name: 'keepalive on before any session has started', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: noStateRun('on 60') },
+  { name: 'keepalive stopped with its cache expired after a refresh, the session tally shown', heading: 'paused', old: { warmth: 'expired · rebuild ~$0.09', status: 'Keepalive is paused: cache expired · resumes on next prompt.', breakEven: 'pays off if back in 5:00–13:00', session: 'session: 1 refresh · $0.004' }, run: sessionRun(async ($, clock) => { await mainStep($); await clock.advance(310000); await turnEnd($); await clock.advance(1000) }) },
+  { name: 'keepalive off before any session has started', heading: 'off', old: { status: `Keepalive is off. ${COLOUR}` }, run: noStateRun('off') },
+  { name: 'keepalive on before any session has started', heading: 'on, no count', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: noStateRun('on 60') },
 ]
 
 // The pane's rows as sections: each heading's row (the first row of a block), then the rows under it up to the blank row, joined with one space.
@@ -10774,7 +10774,7 @@ describe('the pane\'s sections hold every line the old pane drew, in each state 
       if (old.explain !== undefined) found(keepalive?.text, 'if cold: rebuild')
       if (old.breakEven !== undefined) found(keepalive?.text, old.breakEven)
       if (old.session !== undefined) found(keepalive?.text, old.session)
-      if (s.heading !== undefined) expect(keepalive?.heading).toBe(`Keepalive  ${s.heading}`)
+      expect(keepalive?.heading).toBe(`Keepalive  ${s.heading}`)
     })
   }
 })
