@@ -100,11 +100,11 @@ export const mayPing = (c: Conversation, s: Stopped): boolean =>
 // A decided ping: its text, the epoch it was decided under, and the Stop it rests on.
 export type Ping = { text: string; epoch: number; stopped: Stopped }
 
-// The ping's write, one transition over the conversation the change lands on. It checks again that the epoch is the one the decision was made under and that the Stop may still ping, and where either fails changes nothing and says so, so a ping and a stall note admitted at the same moment cannot both go out. A ping sets the stall guard (the prompt's one nudge) and leaves no wake line; in a turn a reviewer's task notification started it makes the turn a recorded one, its start `other`, which records and still dispatches nothing after a failed review; and it adds its text to the record as a plugin's prompt, so the reviewer reads the worker's reply as an answer to it.
+// The ping's write, one transition over the conversation the change lands on. It checks again that the epoch is the one the decision was made under and that the Stop may still ping, and where either fails changes nothing and says so, so a ping and a stall note admitted at the same moment cannot both go out. A ping sets the stall guard (the prompt's one nudge), leaves no wake line and the worker not stopped, since its text continues the turn; in a turn a reviewer's task notification started it makes the turn a recorded one, its start `other`, which records and still dispatches nothing after a failed review; and it adds its text to the record as a plugin's prompt, so the reviewer reads the worker's reply as an answer to it.
 export const withPing = (c: Conversation, ping: Ping): { next: Conversation; pinged: boolean } => {
   if (c.epoch !== ping.epoch || !mayPing(c, ping.stopped)) return { next: c, pinged: false }
   const recorded = c.turnStart === 'notice' ? { ...c, turnStart: 'other' as const } : c
-  return { next: withEntry({ ...recorded, nudged: true, wake: null }, promptEntry('plugin', ping.text)), pinged: true }
+  return { next: withEntry({ ...recorded, nudged: true, wake: null, stopped: false }, promptEntry('plugin', ping.text)), pinged: true }
 }
 
 // The result from beneath with the ping's text as its last context entry, every other field as it was.

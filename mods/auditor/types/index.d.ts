@@ -13,8 +13,10 @@ export type TurnEnd = { at: number; answer: string; reason: string; durationMs: 
 // The open review, from the dispatch that briefed the reviewer until a reviewer turn end settles it: a review whose reviewer wrote its note as its answer stays open across that turn end, for its one follow-up. Its number is that dispatch's number.
 export type OpenReview = {
   number: number
-  // The worker's record as it stood at the dispatch: one block per entry.
+  // The slice of the worker's record the review covers: the oldest entries the record held at the dispatch, up to `SLICE_BYTES` and at least one (`sliceOf` in record.ts), one block per entry, each under the number it was recorded with.
   record: string[]
+  // How many entries at the head of `Conversation.record` were recorded before the dispatch and wait behind the slice: the backlog, which the next review covers. The entries after them were recorded since the dispatch. Absent means no backlog, as for a review dispatched with the whole record and in a state stored before the field existed.
+  backlog?: number
   dispatchedAt: number
   // Whether the brief said nothing will wake the worker. Only such a review's reviewer may send a stall note; the gate refuses one from any other.
   nothingWakes: boolean
@@ -34,7 +36,7 @@ export type OpenReview = {
   place?: Place
 }
 
-// The `from` of the page after the last one the entries tool served the review, by list: `record`, the record as it stood at the dispatch, and `live`, the entries recorded since. A list the tool has served no page of is absent. It is the last page served that counts, not the furthest: a page read again moves it back.
+// The `from` of the page after the last one the entries tool served the review, by list, as a number the entries were recorded under: `record`, the review's slice, and `live`, the backlog and the entries recorded since. A list the tool has served no page of is absent. It is the last page served that counts, not the furthest: a page read again moves it back.
 export type Place = { record?: number; live?: number }
 
 // A reviewer turn end that closed nothing, as the review that was open keeps it: the agent that ended the turn, and the clock's time it arrived.
@@ -58,7 +60,7 @@ export type LastReview = { at: number; note: boolean }
 // A note held for the worker's next prompt: the engine refused its send in its stopped-session state, by the refusal's wording or because the interrupt mark was set. It rides beside the user's next own prompt (a slash command never carries it), framed as its review line then its body, and carries no stall mark: the stall guard is armed when the note is held. A stored state may still give a note a `stall` mark; nothing reads it.
 export type PendingNote = { number: number; text: string }
 
-// The worker's record since the reviewer's last dispatch: one numbered block per entry, in order.
+// The worker's record not yet dispatched: one numbered block per entry, in order. An entry keeps the number it was recorded under until its review ends (`nextNumber` in record.ts): an entry recorded while a review is open, or a backlog waits, is numbered after those the review and the backlog hold, and the record starts again at 1 only when it is empty and no review is open.
 export type TurnRecord = { blocks: string[] }
 
 // A gap line kept from a completed review's record: a line of a tool result or of a subagent's hand-back that says a check was denied, skipped or not covered, with the number of the review whose record held it, and, where its entry's note named it as held in the cut text, the count of the gap lines cut away beside it (`more`), set only when there are any.
@@ -89,6 +91,8 @@ export type Conversation = {
   dispatches: number
   // Whether the worker is mid-turn: a prompt entered its main loop and that loop's turn has not ended.
   midTurn: boolean
+  // Whether the worker's latest Stop has run in the turn `midTurn` says is open: between that Stop and the turn's end, which clears `midTurn`, a settle's dispatch reaches the stop its brief describes. Set where the Stop stores its last message and wake line, and only while that Stop is still the worker's latest event: not when the user's own prompt arrived while the hooks beneath ran, nor when the prompt count could not be read. Cleared by the next prompt the worker takes in, by a ping at the Stop (its text continues the turn), by a switch of the toggle and by a /clear. A state stored before the field existed reads false.
+  stopped: boolean
   // Notes held for the user's next own prompt, oldest first (`PendingNote`). Switching off empties the list, and a /clear starts it empty.
   pendingNotes: PendingNote[]
   // The interrupt mark: set when the worker's turn ends aborted, and cleared at the user's next own prompt (the prompt that takes the held notes), at switch-on and at /clear. A slash command, a plugin's prompt or a peer prompt leaves it set. While it is set, a note whose send the engine refuses is held rather than released.
@@ -155,7 +159,7 @@ export type Conversation = {
   unpriced: string[]
   // The gap lines the records of completed reviews held, newest last, so that the brief of a review whose record ships (`shipLines` in record.ts) lists what an earlier record held too: each line once, as its newest copy, cut to `GAP_LINE_CHARS` characters, the newest `GAP_LINES_CAP` at most (both in record.ts). A review adds its record's lines when it completes, never at its dispatch, so entries a failed review gave back are added once, by the review that carries them. A /clear starts it empty, and a switch of the toggle, either way, empties it. A state stored before the list existed reads it empty.
   gapLines: GapLine[]
-  // The worker's record since the reviewer's last dispatch.
+  // The worker's record that no open review covers: the backlog the open review left (`OpenReview.backlog`), then the entries recorded since its dispatch; with no review open, everything recorded since the last dispatch.
   record: TurnRecord
   // What each of the worker's own subagents is labelled as, by agent id.
   subagents: Record<string, { type: string; name: string }>

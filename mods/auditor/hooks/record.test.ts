@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, splitPages, toolLine, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -134,6 +134,122 @@ describe('withEntry', () => {
     const c = recording({ turnStart: 'notice' })
     expect(withEntry(c, 'x')).toBe(c)
   })
+
+  const numbered = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => entryBlock(from + i, `entry ${from + i}`))
+  // A conversation whose review `slice` is open, its backlog and the entries since in `record`.
+  const reviewing = (slice: string[], record: string[] = []): Conversation => recording({ record: { blocks: record }, review: { number: 1, record: slice, dispatchedAt: 0, nothingWakes: false } })
+
+  test('entries recorded while a review of entries 1-12 is open are numbered after them: 13 and 14', () => {
+    const c = withEntry(withEntry(reviewing(numbered(1, 12)), 'a'), 'b')
+    expect(c.record.blocks).toEqual(['[13] a\n\n', '[14] b\n\n'])
+  })
+
+  test('an entry recorded while entries 81-120 wait behind the open slice of entries 41-80 is numbered 121', () => {
+    expect(withEntry(reviewing(numbered(41, 80), numbered(81, 120)), 'x').record.blocks.at(-1)).toBe('[121] x\n\n')
+  })
+
+  test('with no review open, an entry is numbered after the record it joins, and an empty record starts again at 1', () => {
+    expect(withEntry(recording({ record: { blocks: numbered(13, 14) } }), 'x').record.blocks.at(-1)).toBe('[15] x\n\n')
+    expect(withEntry(recording({ record: { blocks: [] } }), 'x').record.blocks).toEqual(['[1] x\n\n'])
+  })
+})
+
+describe('withEntriesFirst', () => {
+  const numbered = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => entryBlock(from + i, `entry ${from + i}`))
+
+  test('a slice of entries 4-6 goes back ahead of its backlog and the entries since, each under the number it was recorded with', () => {
+    expect(withEntriesFirst(numbered(4, 6), { blocks: numbered(7, 10) })).toEqual({ blocks: numbered(4, 10) })
+    expect(withEntriesFirst(numbered(4, 6), { blocks: [] })).toEqual({ blocks: numbered(4, 6) })
+  })
+
+  test('entries a state stored before entries kept their numbers counted from 1 while review entries 1-12 were open are numbered on as 13 and 14, no number twice', () => {
+    expect(withEntriesFirst(numbered(1, 12), { blocks: ['[1] TOOL Edit({}) -> ok\n\n', '[2] ASSISTANT: later\n\n'] })).toEqual({ blocks: [...numbered(1, 12), '[13] TOOL Edit({}) -> ok\n\n', '[14] ASSISTANT: later\n\n'] })
+  })
+})
+
+describe('sliceOf', () => {
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+  // The block of entry n that is exactly `size` bytes.
+  const sized = (n: number, size: number): string => entryBlock(n, 'x'.repeat(size - bytes(entryBlock(n, ''))))
+  const sliced = (blocks: string[]): string[][] => {
+    const slices: string[][] = []
+    for (let left = blocks; left.length > 0; ) {
+      const { slice, rest } = sliceOf(left)
+      slices.push(slice)
+      left = rest
+    }
+    return slices
+  }
+
+  test('a review covers at most 40,000 bytes of the record', () => {
+    expect(SLICE_BYTES).toBe(40_000)
+  })
+
+  test('a record within the budget is one slice, whole, with no backlog: 40,000 bytes exactly is within it', () => {
+    const blocks = [sized(1, 10_000), sized(2, 10_000), sized(3, 20_000)]
+    expect(sliceOf(blocks)).toEqual({ slice: blocks, rest: [] })
+  })
+
+  test('one byte over the budget leaves the last entry as the backlog', () => {
+    const blocks = [sized(1, 20_000), sized(2, 20_001)]
+    expect(sliceOf(blocks)).toEqual({ slice: [blocks[0]], rest: [blocks[1]] })
+  })
+
+  test('a 100,000-byte record is reviewed in slices of at most 40,000 bytes each, every entry in exactly one slice, in order', () => {
+    const blocks = Array.from({ length: 100 }, (_, i) => sized(i + 1, 1000))
+    const slices = sliced(blocks)
+    expect(slices.map(slice => slice.length)).toEqual([40, 40, 20])
+    for (const slice of slices) expect(bytes(slice.join(''))).toBeLessThanOrEqual(40_000)
+    expect(slices.flat()).toEqual(blocks)
+  })
+
+  test('a slice takes the oldest entries in order and never skips one to fit a later, smaller one', () => {
+    const blocks = [sized(1, 30_000), sized(2, 15_000), sized(3, 5_000), sized(4, 38_000), sized(5, 3_000)]
+    expect(sliced(blocks).map(slice => slice.length)).toEqual([1, 2, 1, 1])
+    expect(sliced(blocks).flat()).toEqual(blocks)
+  })
+
+  test('an entry over 40,000 bytes is a slice of its own, wherever it stands', () => {
+    const [first, huge, last] = [sized(1, 100), sized(2, 45_000), sized(3, 100)]
+    expect(sliced([first, huge, last])).toEqual([[first], [huge], [last]])
+    expect(sliced([huge, last])).toEqual([[huge], [last]])
+    expect(sliceOf([huge])).toEqual({ slice: [huge], rest: [] })
+  })
+
+  test('the budget is in bytes, not characters', () => {
+    // 'é' is two bytes: 15,000 of them are 30,000 bytes, so two entries are 60,000 bytes and 30,000 characters.
+    const blocks = [entryBlock(1, 'é'.repeat(15_000)), entryBlock(2, 'é'.repeat(15_000))]
+    expect(sliceOf(blocks)).toEqual({ slice: [blocks[0]], rest: [blocks[1]] })
+  })
+
+  test('an empty record has no slice and no backlog', () => {
+    expect(sliceOf([])).toEqual({ slice: [], rest: [] })
+  })
+})
+
+describe('markedLive', () => {
+  const blocks = ['[81] USER: a\n\n', '[82] TOOL Edit({}) -> ok\n\n', '[83] ASSISTANT: b\n\n']
+
+  test('with a backlog, each entry keeps its number and its text, and its number carries its mark: the backlog first, then the entries after the dispatch', () => {
+    expect(BACKLOG_MARK).toBe('backlog')
+    expect(SINCE_MARK).toBe('after dispatch')
+    expect(markedLive(blocks, 2)).toEqual(['[81 backlog] USER: a\n\n', '[82 backlog] TOOL Edit({}) -> ok\n\n', '[83 after dispatch] ASSISTANT: b\n\n'])
+  })
+
+  test('a backlog that is the whole list marks every entry as backlog', () => {
+    expect(markedLive(blocks, 3).every(block => block.includes(' backlog] '))).toBe(true)
+  })
+
+  test('with no backlog the entries are as recorded, with no mark', () => {
+    expect(markedLive(blocks, 0)).toEqual(blocks)
+  })
+
+  test('a marked list is paged by the numbers its entries carry: from names a recorded number, and the next page names the one after the last', () => {
+    const marked = markedLive(blocks, 2)
+    expect(pageFrom('Live', marked, 82)).toEqual({ first: 82, last: 83, text: `Live: entries 82-83 of 83\n\n${marked.slice(1).join('')}` })
+    expect(pageFrom('Live', marked, 1)).toMatchObject({ first: 81, last: 83 })
+    expect(pageFrom('Live', marked, 84)).toBeUndefined()
+  })
 })
 
 describe('splitPages', () => {
@@ -224,6 +340,33 @@ describe('pageFrom', () => {
   test('a `from` past the last entry, or a list with no entries, has no page', () => {
     expect(pageFrom('List', [small(1)], 2)).toBeUndefined()
     expect(pageFrom('List', [], 1)).toBeUndefined()
+  })
+
+  test('a slice of entries 41-80 is paged as 41-80: each header names recorded numbers, the total is the list\'s last number, and the next `from` is a recorded number', () => {
+    const blocks = [big(41), big(42), big(43), big(44)]
+    expect(pageFrom('List', blocks, 41)).toEqual({ first: 41, last: 41, text: `List: entries 41-41 of 44\nnext page: from=42\n\n${blocks[0]}` })
+    expect(pageFrom('List', blocks, 44)).toEqual({ first: 44, last: 44, text: `List: entries 44-44 of 44\n\n${blocks[3]}` })
+    const all = Array.from({ length: 40 }, (_, i) => small(41 + i))
+    expect(pageFrom('List', all, 41)).toEqual({ first: 41, last: 80, text: `List: entries 41-80 of 80\n\n${all.join('')}` })
+  })
+
+  test('a `from` is a recorded number: one inside the list begins at that entry, one below the first begins at the first, and one past the last has no page', () => {
+    const blocks = [small(41), small(42), small(43)]
+    expect(pageFrom('List', blocks, 42)).toMatchObject({ first: 42, last: 43 })
+    expect(pageFrom('List', blocks, 1)).toMatchObject({ first: 41, last: 43 })
+    expect(pageFrom('List', blocks, 43)).toMatchObject({ first: 43, last: 43 })
+    expect(pageFrom('List', blocks, 44)).toBeUndefined()
+  })
+
+  test('a walk that resumes at the entry after each page covers every entry of a list numbered from 41 once, in order', () => {
+    const blocks = [big(41), big(42), small(43), big(44), small(45), small(46)]
+    const walked: number[][] = []
+    for (let from = 41; from <= 46; ) {
+      const page = pageFrom('List', blocks, from)
+      walked.push([page?.first ?? 0, page?.last ?? 0])
+      from = (page?.last ?? 46) + 1
+    }
+    expect(walked).toEqual([[41, 41], [42, 43], [44, 46]])
   })
 })
 

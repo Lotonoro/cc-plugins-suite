@@ -1,4 +1,4 @@
-import type { Conversation, GapLine } from '../types/index'
+import type { Conversation, GapLine, TurnRecord } from '../types/index'
 import { QUIET } from './notes'
 import { hasHandBackFrame } from './reviewer'
 
@@ -369,12 +369,29 @@ export const withGapLines = (c: Conversation, review: number, blocks: readonly s
 // One entry of the turn record as a block of its own: its number, its text, then a blank line, so the next entry starts a new block.
 export const entryBlock = (n: number, body: string): string => `[${n}] ${body}\n\n`
 
-// The same entry block under number n, its number being the leading `[k] ` that entryBlock wrote.
-export const renumberBlock = (block: string, n: number): string => block.replace(/^\[\d+\] /, `[${n}] `)
+// The number an entry block carries, its leading `[n] ` or, in a list `markedLive` marked, `[n mark] `.
+const NUMBER_START = /^\[(\d+)[ \]]/
+const numberOf = (block: string | undefined): number => Number(NUMBER_START.exec(block ?? '')?.[1])
 
-// Appends one entry to the record, in the order the entries happen; a switched-off reviewer records nothing, and neither does a turn a reviewer's task notification started.
+// The numbers of the first and last entry `blocks` holds, as `41-80`.
+export const rangeOf = (blocks: readonly string[]): string => `${numberOf(blocks[0])}-${numberOf(blocks.at(-1))}`
+
+// The number the next entry takes: one past the highest the record and the open review's slice hold. An entry keeps its number wherever it goes, so one recorded while a review is open, or while a backlog waits, comes after every entry the review and the backlog hold, and a slice that goes back to the record never meets an entry of its own number. Entries are recorded in number order, so the highest is the record's last, or the slice's where the record is empty; where both are empty the record starts again at 1.
+const nextNumber = (c: Conversation): number => {
+  const last = c.record.blocks.at(-1) ?? c.review?.record.at(-1)
+  return last === undefined ? 1 : numberOf(last) + 1
+}
+
+// Appends one entry to the record, in the order the entries happen, under the next number (`nextNumber`); a switched-off reviewer records nothing, and neither does a turn a reviewer's task notification started.
 export const withEntry = (c: Conversation, body: string): Conversation =>
-  c.off || c.turnStart === 'notice' ? c : { ...c, record: { blocks: [...c.record.blocks, entryBlock(c.record.blocks.length + 1, body)] } }
+  c.off || c.turnStart === 'notice' ? c : { ...c, record: { blocks: [...c.record.blocks, entryBlock(nextNumber(c), body)] } }
+
+// The entries of a review that ended without an answer, put back at the front of the record, ahead of its backlog and the entries recorded since. Entries keep their numbers, which are all below those of the entries behind them, so the record is in order with no number twice. A state stored while a review was open, before entries kept their numbers, counted the entries recorded since from 1: those are numbered on after the review's, in order.
+export const withEntriesFirst = (entries: readonly string[], record: TurnRecord): TurnRecord => {
+  const last = numberOf(entries.at(-1))
+  const behind = record.blocks.length === 0 || numberOf(record.blocks[0]) > last ? record.blocks : record.blocks.map((block, i) => block.replace(ENTRY_START, `[${last + i + 1}] `))
+  return { blocks: [...entries, ...behind] }
+}
 
 // Whether a prompt is the user's own: typed at the terminal, sent from a Remote Control client, or a headless run's.
 export const isUserKind = (kind: string): boolean => kind === 'composer' || kind === 'bridge' || kind === 'sdk'
@@ -400,10 +417,33 @@ const clipBlock = (block: string, room: number): string => {
   return `${head}${cutMark(Array.from(body).length - Array.from(head).length)}\n\n`
 }
 
+// The most UTF-8 bytes of record one review covers, which is what a reviewer kept between reviews has room for (`ROTATE_AT` in register.ts): at most about 20,500 tokens, since the record's text runs 1.95 bytes per token or more.
+export const SLICE_BYTES = 40_000
+
+// The oldest entries of `blocks`, in order, up to SLICE_BYTES and at least one, and the rest, the backlog. An entry is never skipped to fit a later one, and one over the budget is a slice of its own.
+export const sliceOf = (blocks: readonly string[]): { slice: string[]; rest: string[] } => {
+  let size = 0
+  let count = 0
+  for (const block of blocks) {
+    size += bytesOf(block)
+    if (count > 0 && size > SLICE_BYTES) break
+    count++
+  }
+  return { slice: blocks.slice(0, count), rest: blocks.slice(count) }
+}
+
+// What the live list marks its entries with while a backlog waits: BACKLOG_MARK for an entry recorded before the review was dispatched, which the next review covers, and SINCE_MARK for one recorded after it.
+export const BACKLOG_MARK = 'backlog'
+export const SINCE_MARK = 'after dispatch'
+
+// The live blocks as the entries tool serves them while a backlog waits: the first `backlog` entries are marked BACKLOG_MARK and the rest SINCE_MARK, each mark inside the brackets after the entry's number, the entry's text untouched. With no backlog every entry is the worker's work since the dispatch, and none is marked.
+export const markedLive = (blocks: readonly string[], backlog: number): string[] =>
+  backlog === 0 ? [...blocks] : blocks.map((block, i) => block.replace(ENTRY_START, (_start, n: string) => `[${n} ${i < backlog ? BACKLOG_MARK : SINCE_MARK}] `))
+
 // One page: the numbers of its first and last entries, and its text, header first.
 export type Page = { first: number; last: number; text: string }
 
-// Entry blocks (block i is entry i + 1) in pages of at most `limit` bytes each, header included, every block whole in exactly one page unless it alone exceeds the limit, when it is clipped to fit.
+// Entry blocks in pages of at most `limit` bytes each, header included, every block whole in exactly one page unless it alone exceeds the limit, when it is clipped to fit. The header and the pages name positions, the first block being 1; the numbers the blocks carry are the caller's to give (`pageFrom`).
 export const splitPages = (blocks: readonly string[], header: (first: number, last: number) => string, limit: number): Page[] => {
   const pages: Page[] = []
   let first = 1
@@ -426,13 +466,17 @@ export const splitPages = (blocks: readonly string[], header: (first: number, la
   return pages
 }
 
-// The first page of the entries from `from` (1-based) on: the numbers of its first and last entries as the whole list numbers them, and its text, which is the tool result: a header naming the list, the entries it holds and the total, then a line for the next page's `from` while entries remain. Undefined where `from` is past the last entry.
+// The first page of the entries from entry number `from` on: the numbers of its first and last entries, and its text, which is the tool result: a header naming the list, the entries it holds and the list's last entry number, then a line for the next page's `from` while entries remain. The entries carry the numbers they were recorded under, and `from` and the header name those: a list that starts at entry 41 is paged as 41-80, and a `from` below its first entry gives its first page. Undefined where no entry is numbered `from` or more.
 export const pageFrom = (title: string, blocks: readonly string[], from: number): Page | undefined => {
-  const total = blocks.length
-  const header = (first: number, last: number): string =>
-    `${title}: entries ${first}-${last} of ${total}\n${last < total ? `next page: from=${last + 1}\n` : ''}\n`
-  const [page] = splitPages(blocks.slice(from - 1), (first, last) => header(first + from - 1, last + from - 1), PAGE_BYTES)
-  return page === undefined ? undefined : { first: page.first + from - 1, last: page.last + from - 1, text: page.text }
+  const at = blocks.findIndex(block => numberOf(block) >= from)
+  if (at < 0) return undefined
+  const held = blocks.slice(at)
+  const total = numberOf(blocks.at(-1))
+  // The number the entry at `position` of `held` carries.
+  const nth = (position: number): number => numberOf(held[position - 1])
+  const header = (first: number, last: number): string => `${title}: entries ${nth(first)}-${nth(last)} of ${total}\n${nth(last) < total ? `next page: from=${nth(last) + 1}\n` : ''}\n`
+  const [page] = splitPages(held, header, PAGE_BYTES)
+  return page === undefined ? undefined : { first: nth(page.first), last: nth(page.last), text: page.text }
 }
 
 // The text of that page, empty where there is none. The caller checks `from` is within the entries.

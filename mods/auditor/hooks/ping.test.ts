@@ -50,11 +50,11 @@ describe('mayPing', () => {
 describe('withPing', () => {
   const PING = { text: 'auditor: you stopped with 1 open entry.', epoch: 2, stopped: STOPPED }
 
-  test('a ping sets the guard, leaves no wake line and adds its entry, labelled as a plugin\'s prompt', () => {
-    const c = standing()
+  test('a ping sets the guard, leaves no wake line and the worker not stopped, and adds its entry, labelled as a plugin\'s prompt', () => {
+    const c = standing({ stopped: true })
     const { next, pinged } = withPing(c, PING)
     expect(pinged).toBe(true)
-    expect(next).toMatchObject({ nudged: true, wake: null, turnStart: 'user' })
+    expect(next).toMatchObject({ nudged: true, wake: null, stopped: false, turnStart: 'user' })
     expect(next.record.blocks).toEqual(['[1] USER: fix the parser\n\n', '[2] PROMPT (plugin): auditor: you stopped with 1 open entry.\n\n'])
   })
 
