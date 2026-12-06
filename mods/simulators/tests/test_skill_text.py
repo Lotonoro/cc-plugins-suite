@@ -77,7 +77,7 @@ WAIT_LIMIT_FIRST = re.compile(" " + re.escape(protocol.WAIT_LIMIT_OPTION) + r" (
 WRAPPER = re.compile(r"/usr/bin/timeout|\btimeout [0-9]+")
 EXIT_NAMED = re.compile(r"\b(?:[Ee]xit(?:s|ing)?|code) (\d+)\b")
 SCRIPT_EXIT = re.compile(r"\bexit (\d+)\b")
-# Codes a skill names that are another tool's, neither the broker's nor a script's, and what each is.
+# Codes a skill names that are neither the broker's nor a script's, another tool's or its own, and what each is.
 OTHER_TOOLS_CODES = {
     0: "a tool's success, such as a dump that got no tree or a legacy tap that hit the wrong place",
     2: "`xctrace record` failing to record on a simulator, as Activity Monitor and Power Profiler do (Q35)",
@@ -85,6 +85,7 @@ OTHER_TOOLS_CODES = {
     21: "`xctrace record` finding no process of the pid it was given, on a fresh simulator (Q35)",
     22: "`simctl io screenshot` finding two displays and no `--display` option, on an iPhone Duo (Q38)",
     33: "`xctrace record` finding no template of the name it was given (Q35)",
+    143: "the command of a test run cut by TERM, HUP or INT, which its trap ends with after the clean-up, as 128+15",
     255: "`adb shell input text` refusing a character that is not ASCII (M3)",
 }
 

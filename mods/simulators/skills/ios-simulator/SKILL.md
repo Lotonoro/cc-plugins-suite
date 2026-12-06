@@ -312,6 +312,7 @@ issue #76).
   set -euo pipefail
   u=$(xcrun simctl create "$CLAUDE_SIMULATORS_DEVICE" <device-type> <runtime>)
   echo "UDID $u"
+  trap '\''xcrun simctl shutdown "$u"; xcrun simctl delete "$u"; rm -f "${log:-}"; exit 143'\'' TERM HUP INT
   log=$(mktemp)
   set +e
   xcrun simctl boot "$u" && xcrun simctl bootstatus "$u" -b &&

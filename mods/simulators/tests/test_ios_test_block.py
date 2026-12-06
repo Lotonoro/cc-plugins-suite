@@ -4,8 +4,9 @@
 hands to the broker's `bash -c`, with its quoting undone and its placeholders filled in. `run_block` runs that script
 under `/bin/bash` with the stubs first on the PATH, so that no simulator is made and no test is run, and reads what it
 did: its exit status, the calls it made, and the files left in the directory its log is made in. `BlockTest` shows the
-status each outcome of `xcodebuild` gives and which counts make a run pass. `NegativeControlTest` changes the block in
-one place and shows that the same reading finds it changed, so that no check passes whatever the block does.
+status each outcome of `xcodebuild` gives, which counts make a run pass, and what a run cut by TERM, HUP or INT leaves.
+`NegativeControlTest` changes the block in one place and shows that the same reading finds it changed, so that no
+check passes whatever the block does.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -35,8 +37,10 @@ TEST = f"xcodebuild test {PROJECT} -destination id={UDID} -collect-test-diagnost
 SHUTDOWN = f"xcrun simctl shutdown {UDID}"
 DELETE = f"xcrun simctl delete {UDID}"
 
-# The status the xcrun stub gives the verb it is told to fail.
+# The status the xcrun stub gives the verb it is told to fail, and the status the block's trap exits with.
 XCRUN_FAILS = 3
+CUT = 143
+CUTTING_SIGNALS = ("TERM", "HUP", "INT")
 
 # Stands in for xcrun: records each call, answers `simctl create` with the UDID, and fails the verb it is told to.
 STUB_XCRUN = """#!/bin/bash
@@ -50,14 +54,19 @@ fi
 exit 0
 """.format(fails=XCRUN_FAILS)
 
-# Stands in for xcodebuild: records its call, prints the output it is given (to stderr when told to), and exits with
-# the status it is given.
+# Stands in for xcodebuild: records its call, prints the output it is given (to stderr when told to), and then exits
+# with the status it is given. Given a signal, it cuts the run as a Ctrl-C or a kill does: it sends the signal to the
+# shell that runs the block, whose process id the test exports as SCRIPT_PID, and to itself.
 STUB_XCODEBUILD = """#!/bin/bash
 echo "xcodebuild $*" >> "$STUB_CALLS"
 if [ -n "$STUB_TO_STDERR" ]; then
     cat "$STUB_OUTPUT" >&2
 else
     cat "$STUB_OUTPUT"
+fi
+if [ -n "$STUB_SIGNAL" ]; then
+    kill -s "$STUB_SIGNAL" "$SCRIPT_PID"
+    kill -s "$STUB_SIGNAL" "$$"
 fi
 exit "$STUB_STATUS"
 """
@@ -161,18 +170,30 @@ def read_lines(path: str) -> List[str]:
         return handle.read().splitlines()
 
 
+def default_signals() -> None:
+    """Runs in the child just before it starts: the signals a cut sends act as they do by default.
+
+    A signal that is ignored when a shell starts cannot be trapped by it, and a test runner started in the background
+    or under nohup hands the shell some of them ignored.
+    """
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, signal.SIG_DFL)
+
+
 def run_block(
     output: str,
     status: int = 0,
     *,
     to_stderr: bool = False,
     xcrun_fails_on: str = "",
+    signal_name: str = "",
     block: Optional[str] = None,
 ) -> Result:
     """Runs the block's script under /bin/bash beside the stubs and returns what it did.
 
-    The xcodebuild stub prints `output` (to stderr when `to_stderr`) and exits `status`. The xcrun stub fails the simctl
-    verb `xcrun_fails_on`. `block` stands in for the skill's own block.
+    The xcodebuild stub prints `output` (to stderr when `to_stderr`), then exits `status`, or, when `signal_name` is
+    given, cuts the run with that signal. The xcrun stub fails the simctl verb `xcrun_fails_on`. `block` stands in for
+    the skill's own block.
     """
     script = block_script(BLOCK if block is None else block)
     with tempfile.TemporaryDirectory() as root:
@@ -192,14 +213,17 @@ def run_block(
             "STUB_TO_STDERR": "1" if to_stderr else "",
             "STUB_STATUS": str(status),
             "STUB_XCRUN_FAILS": xcrun_fails_on,
+            "STUB_SIGNAL": signal_name,
         }
         run = subprocess.run(
-            ["/bin/bash", "-c", script],
+            ["/bin/bash", "-c", "export SCRIPT_PID=$$\n" + script],
             cwd=root,
             env=env,
             capture_output=True,
             text=True,
             timeout=60,
+            start_new_session=True,
+            preexec_fn=default_signals,
         )
         return Result(run.returncode, read_lines(calls), sorted(os.listdir(logs)), run.stderr)
 
@@ -314,12 +338,32 @@ class BlockTest(unittest.TestCase):
                 self.assertFalse(any(call.startswith("xcodebuild ") for call in result.calls), result.calls)
                 self.assert_cleans_up(result)
 
+    def test_a_run_cut_by_a_signal_cleans_up_and_exits_143(self) -> None:
+        for name in CUTTING_SIGNALS:
+            with self.subTest(name):
+                result = run_block(counted_by_xctest(3), signal_name=name)
+                self.assertEqual(result.status, CUT, result.stderr)
+                calls = [CREATE, BOOT, BOOT_STATUS, GRANT, TEST, SHUTDOWN, DELETE]
+                self.assertEqual(result.calls, calls, result.stderr)
+                self.assert_cleans_up(result)
+
 
 class NegativeControlTest(unittest.TestCase):
     def changed(self, old: str, new: str) -> str:
         """The block with its one `old` changed to `new`."""
         self.assertEqual(BLOCK.count(old), 1, f"{old!r} is not in one place of the block")
         return BLOCK.replace(old, new)
+
+    def without_the_trap(self) -> str:
+        """The block without its one `trap` line."""
+        block, count = re.subn(r"^trap .*\n", "", BLOCK, flags=re.M)
+        self.assertEqual(count, 1, "the block has not one trap line")
+        return block
+
+    def test_a_block_without_a_trap_leaves_its_log_when_it_is_cut_and_is_found(self) -> None:
+        result = run_block(counted_by_xctest(3), signal_name="TERM", block=self.without_the_trap())
+        self.assertNotEqual(result.status, CUT)
+        self.assertNotEqual(result.left, [])
 
     def test_a_block_that_counts_no_test_as_a_pass_is_found(self) -> None:
         block = self.changed("Executed [1-9][0-9]* tests?, ", "Executed [0-9]* tests?, ")
