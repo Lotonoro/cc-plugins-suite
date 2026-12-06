@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { answerOf, buttonOf, footerWordsOf, labelOf, modelAnswerOf, modelFiguresOf, rowsOf } from './button'
+import type { Fault, Silence } from '../types/index'
+import { answerOf, buttonOf, footerWordsOf, labelOf, modelAnswerOf, modelFiguresOf, rowsOf, silenceWords } from './button'
 import type { Figures } from './button'
 import { choicesOf } from './models'
 
@@ -540,6 +541,98 @@ describe('buttonOf', () => {
     const box: any = buttonOf(table, 'k', figures(), () => { pressed++ })
     box.props.children[0].props.onPress()
     expect(pressed).toBe(1)
+  })
+})
+
+describe('silenceWords', () => {
+  const FIRST = new Date(2026, 10, 9, 9, 0).getTime()
+  const NEXT = new Date(2026, 10, 9, 18, 10).getTime()
+  const DISPATCHED = new Date(2026, 10, 9, 17, 20).getTime()
+  const words = (s: Silence): string => silenceWords(s, NOW)
+  const FAULT: Fault = { class: 'api_error', code: 'overloaded_error', text: 'Overloaded' }
+  // The classes whose failures are retried by themselves, so the run tells its wait.
+  const WAITING = ['refused', 'context overflow', 'engine error', 'empty answer', 'not dispatched', 'no start', 'no finish', 'unknown'] as const
+
+  test('a failing run that retries on its own names the time of its first failure, its cause, the time of the next try and that the user\'s next prompt tries too', () => {
+    expect(words({ kind: 'waiting', since: FIRST, cause: 'engine error', fault: undefined, next: NEXT })).toBe(
+      'auditor: reviews failing since 09:00: the review stopped on an engine error, no code. Next try 18:10, or at your next prompt.',
+    )
+  })
+
+  test('its cause is worded as the footer\'s failing row words it, for every class that retries on its own', () => {
+    for (const cause of WAITING) {
+      const row = rowsOf(figures({ state: 'failing', cause, fault: FAULT })).at(-1)?.text ?? ''
+      expect(row.startsWith('failing: ')).toBe(true)
+      expect(words({ kind: 'waiting', since: FIRST, cause, fault: FAULT, next: NEXT })).toBe(`auditor: reviews failing since 09:00: ${row.slice('failing: '.length)}. Next try 18:10, or at your next prompt.`)
+    }
+  })
+
+  test('a cause that has a code of its own names it, as the footer does', () => {
+    expect(words({ kind: 'waiting', since: FIRST, cause: 'engine error', fault: FAULT, next: NEXT })).toContain('failing since 09:00: the review stopped on an engine error: overloaded_error. Next try')
+    expect(words({ kind: 'waiting', since: FIRST, cause: 'refused', fault: { class: 'refusal', code: 'test_category', text: 'x' }, next: NEXT })).toContain('failing since 09:00: the model refused the review (test_category). Next try')
+  })
+
+  test('a usage limit says the reviews are paused, names the review that hit it and the time of the next try', () => {
+    expect(words({ kind: 'usage limit', review: 7, next: NEXT })).toBe('auditor: reviews paused: review 7 hit the usage limit. Next try 18:10, or at your next prompt.')
+  })
+
+  test('a failure that will not clear on its own says the reviews are stopped, names the review and its class, and says what the user does', () => {
+    const fault: Fault = { class: 'authentication_error', code: 'authentication_failed', text: null }
+    expect(words({ kind: 'stuck', review: 7, fault })).toBe('auditor: reviews stopped: review 7 hit authentication_failed, which will not clear on its own. Type a prompt or switch the auditor off and on.')
+    expect(words({ kind: 'stuck', review: 7, fault: { class: 'billing_error', code: null, text: null } })).toContain('review 7 hit billing_error, which will not clear')
+  })
+
+  test('a stuck failure whose reviewer left nothing of why names no class, and still reads as a sentence', () => {
+    expect(words({ kind: 'stuck', review: 7, fault: undefined })).toBe('auditor: reviews stopped: review 7 hit an error, which will not clear on its own. Type a prompt or switch the auditor off and on.')
+    expect(words({ kind: 'stuck', review: 7, fault: { class: null, code: null, text: null } })).toContain('review 7 hit an error, which will not clear')
+  })
+
+  test('a gate held after the Esc names the time of the latest dispatch and says the next prompt resumes the reviews', () => {
+    expect(words({ kind: 'esc', since: DISPATCHED })).toBe('auditor: no review since 17:20: held after your Esc. Your next prompt resumes reviews.')
+  })
+
+  test('a gate holding notes names how many wait for the user\'s next prompt, in the singular for one', () => {
+    expect(words({ kind: 'notes', since: DISPATCHED, count: 3 })).toBe('auditor: no review since 17:20: 3 notes wait for your next prompt.')
+    expect(words({ kind: 'notes', since: DISPATCHED, count: 1 })).toBe('auditor: no review since 17:20: 1 note waits for your next prompt.')
+  })
+
+  test('a gate holding a review open past its bound names the review and the time it has been open since', () => {
+    expect(words({ kind: 'open', since: DISPATCHED, review: 4 })).toBe('auditor: no review since 17:20: review 4 has been open since 17:20.')
+  })
+
+  test('every time shown has its date when it is not today\'s, and not otherwise', () => {
+    const old = new Date(2026, 10, 7, 9, 30).getTime()
+    const tomorrow = new Date(2026, 10, 10, 2, 0).getTime()
+    expect(words({ kind: 'waiting', since: old, cause: 'unknown', fault: undefined, next: tomorrow })).toBe('auditor: reviews failing since Nov 7 09:30: cause unknown; see the debug log. Next try Nov 10 02:00, or at your next prompt.')
+    expect(words({ kind: 'usage limit', review: 7, next: tomorrow })).toContain('Next try Nov 10 02:00, or')
+    expect(words({ kind: 'esc', since: old })).toBe('auditor: no review since Nov 7 09:30: held after your Esc. Your next prompt resumes reviews.')
+    expect(words({ kind: 'open', since: old, review: 4 })).toBe('auditor: no review since Nov 7 09:30: review 4 has been open since Nov 7 09:30.')
+  })
+
+  test('every text is at most 180 characters with a two-digit review number and dated times, whatever the cause', () => {
+    const since = new Date(2026, 8, 28, 23, 59).getTime()
+    const next = new Date(2026, 8, 30, 10, 15).getTime()
+    const fault: Fault = { class: 'api_error', code: 'service_unavailable_error', text: 'x'.repeat(300) }
+    const texts: string[] = [
+      ...WAITING.map(cause => words({ kind: 'waiting', since, cause, fault, next })),
+      words({ kind: 'usage limit', review: 99, next }),
+      words({ kind: 'stuck', review: 99, fault: { class: 'invalid_request_error', code: 'authentication_failed', text: null } }),
+      words({ kind: 'esc', since }),
+      words({ kind: 'notes', since, count: 12 }),
+      words({ kind: 'open', since, review: 99 }),
+    ]
+    expect(texts).toHaveLength(WAITING.length + 5)
+    for (const text of texts) {
+      expect(text.startsWith('auditor: ')).toBe(true)
+      expect(Array.from(text).length).toBeLessThanOrEqual(180)
+    }
+  })
+
+  test('a time is a time of day alone on the clock\'s own day and carries its date on any other, either side of midnight', () => {
+    const late = new Date(2026, 10, 9, 23, 50).getTime()
+    const after = new Date(2026, 10, 10, 0, 10).getTime()
+    expect(silenceWords({ kind: 'esc', since: late }, late + MIN)).toBe('auditor: no review since 23:50: held after your Esc. Your next prompt resumes reviews.')
+    expect(silenceWords({ kind: 'esc', since: late }, after)).toBe('auditor: no review since Nov 9 23:50: held after your Esc. Your next prompt resumes reviews.')
   })
 })
 

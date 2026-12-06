@@ -89,6 +89,15 @@ export type GateVerdict =
   | { kind: 'backoff'; next: number }
   | { kind: 'stuck' }
 
+// A silence the user is told of by a toast and a push when it begins, once for each episode of it (`failingToTell` and `heldToTell` in gate.ts decide, `silenceWords` in button.ts words it). A failing run is `waiting` (its next try comes by itself, so it names the run's first failure `since`, the cause and what its reviewer left of why, and the time of the next try), `usage limit` (the review `review` hit it, and the next try is hours on) or `stuck` (the review `review` hit a class that will not clear on its own, and what its reviewer left of why names it). A held gate is held `esc` (after the user's Esc), by `notes` (a count of them, held for the user's next prompt) or by a review open past its bound (`open`, its number); each counts from `since`, the time of the latest dispatch.
+export type Silence =
+  | { kind: 'waiting'; since: number; cause: FailCause; fault: Fault | undefined; next: number }
+  | { kind: 'usage limit'; review: number; next: number }
+  | { kind: 'stuck'; review: number; fault: Fault | undefined }
+  | { kind: 'esc'; since: number }
+  | { kind: 'notes'; since: number; count: number }
+  | { kind: 'open'; since: number; review: number }
+
 // One conversation, from a /clear or resume to the next. A /clear forgets its current reviewer, its open review and that review's note slot, with the rest of what the session end's reset drops. It carries what the reset keeps but the spawns in flight: the toggle (`off`), the dispatch count with its prompt mark, the epoch moved on, the reviewer markers (`reviewerIds`, `reviewerNames`, `reviewerModels`), which mark traffic, not a review, the reason the last reviewer was let go (`lastLetGo`) and the choice (`choice`).
 export type Conversation = {
   // Dispatches this session has made. Numbers carry across /clear, since a session's logs share one directory, and never repeat: a send naming an older number is a former reviewer's.
@@ -151,6 +160,10 @@ export type Conversation = {
   lastDispatchAt?: number
   // How many worker turn ends since the latest dispatch the gate held entries at, with no review at work for them: the turns of a held gate, counted at the worker's `turn.complete` and not at its Stop, an aborted turn's end included (`withHeldTurnEnd` in gate.ts). A turn end with nothing recorded, one a reviewer's task notification started and one a review within its bound was open at count none. A dispatch sets it to zero, and so do the toggle and a /clear. A state stored before the field existed reads zero.
   heldTurnEnds: number
+  // Whether the user has been told of the held gate's silence, by a toast and a push (`heldToTell` in gate.ts). It is set in the change that judged the gate held, so a tick and a turn end judging it at once tell once, and the held episode ends with the next dispatch, the toggle or a /clear, which clear it (`withDispatched`). Absent means not told, as in a state stored before the field existed.
+  heldTold?: boolean
+  // What the user has been told of the failing run, by a toast and a push (`failingToTell` in gate.ts): `waiting` for a run whose retries come by themselves, a usage limit's included, `stuck` for a failure that will not clear on its own, which is told after a `waiting` run too, since the next try that run's words named is no more. It is set in the change that judged the failure, and the run's end clears it with the run (`withoutFailure`): a completed review, the toggle's switch on and a /clear. Absent means nothing was told, as in a state stored before the field existed.
+  failTold?: 'waiting' | 'stuck'
   // What started the worker's latest turn. A turn a reviewer's task notification started records nothing and dispatches nothing at its end.
   turnStart: TurnStart | null
   // The stall fact the worker's latest Stop gave, which the brief states. Null when the guards withheld it, a Stop omitted a list, the agent list was unread, the user's own prompt arrived while the Stop's hooks beneath ran, a ping went out at the Stop, or an aborted turn cleared it: a turn whose main loop sent a broadcast gets no stall verdict.
