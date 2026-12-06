@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation, FailCause, GateVerdict, OpenReview } from '../types/index'
-import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf, withFailure } from './gate'
+import { HELD_AFTER_MS, HELD_TURN_ENDS, attemptOf, causeOf, errorLine, failedLine, heldSinceOf, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withSilenceSeen } from './gate'
 
 // A conversation holding only what the gate, its printout and its events read, with nothing holding the gate: the auditor on, entries recorded, no review open, no interrupt mark, no note held, and the turn started by the user's own prompt; no attempt has been counted.
 const conversation = (over: Partial<Conversation> = {}): Conversation =>
@@ -420,5 +420,174 @@ describe('withFailure', () => {
     expect(second.failedBytes).toBe(1000)
     expect(second.failures).toBe(2)
     expect(withFailure(second, 'engine error', undefined, FAILED_AT + 2 * MINUTE, ['a'.repeat(500)]).failedBytes).toBe(500)
+  })
+})
+
+const HOUR = 60 * MINUTE
+// The limits the dispatch gives a review up at: a spawn that stood no reviewer in, and a stored reviewer that has not finished, each ten minutes.
+const LIMITS = { start: 10 * MINUTE, finish: 10 * MINUTE }
+// When the latest dispatch of the conversations of the silence tests happened.
+const DISPATCHED_AT = 9_000_000
+const A_NOTE = [{ number: 3, text: 'a' }]
+const REVIEWER = { id: 'ag1', model: 'm' }
+
+// A conversation whose latest dispatch was at DISPATCHED_AT and whose gate no condition holds.
+const dispatched = (over: Partial<Conversation> = {}): Conversation => conversation({ lastDispatchAt: DISPATCHED_AT, heldTurnEnds: 0, ...over })
+
+// The conditions that make a silence, each with a conversation change under which it alone holds the gate.
+const SILENCES: readonly { name: string; over: Partial<Conversation>; verdict: GateVerdict }[] = [
+  { name: 'the interrupt mark', over: { interrupted: true }, verdict: { kind: 'interrupt mark' } },
+  { name: 'held notes', over: { pendingNotes: A_NOTE }, verdict: { kind: 'held notes', count: 1 } },
+]
+
+describe('the thresholds of a held gate', () => {
+  test('are 3 worker turn ends and 30 minutes', () => {
+    expect(HELD_TURN_ENDS).toBe(3)
+    expect(HELD_AFTER_MS).toBe(30 * MINUTE)
+  })
+})
+
+describe('heldSinceOf', () => {
+  for (const { name, over } of SILENCES) {
+    describe(`with ${name} holding the gate`, () => {
+      test('it is not held below both thresholds: under 3 turn ends and under 30 minutes since the dispatch', () => {
+        expect(heldSinceOf(dispatched({ ...over, heldTurnEnds: 2 }), DISPATCHED_AT + HELD_AFTER_MS - 1, LIMITS)).toBeUndefined()
+        expect(heldSinceOf(dispatched(over), DISPATCHED_AT, LIMITS)).toBeUndefined()
+      })
+
+      test('it is held from the third turn end it held entries at, at whatever time since the dispatch, and the time it counts from is the dispatch', () => {
+        expect(heldSinceOf(dispatched({ ...over, heldTurnEnds: 3 }), DISPATCHED_AT + 1000, LIMITS)).toBe(DISPATCHED_AT)
+        expect(heldSinceOf(dispatched({ ...over, heldTurnEnds: 40 }), DISPATCHED_AT + 1000, LIMITS)).toBe(DISPATCHED_AT)
+      })
+
+      test('it is held from the thirtieth minute since the dispatch with no turn end at all, and not a millisecond before', () => {
+        expect(heldSinceOf(dispatched(over), DISPATCHED_AT + HELD_AFTER_MS - 1, LIMITS)).toBeUndefined()
+        expect(heldSinceOf(dispatched(over), DISPATCHED_AT + HELD_AFTER_MS, LIMITS)).toBe(DISPATCHED_AT)
+        expect(heldSinceOf(dispatched(over), DISPATCHED_AT + 40 * MINUTE, LIMITS)).toBe(DISPATCHED_AT)
+      })
+    })
+  }
+
+  test('a gate nothing holds is never held, whatever the count of turn ends and the time since the dispatch: a worker mid-turn for 45 minutes is no silence', () => {
+    expect(heldSinceOf(dispatched({ heldTurnEnds: 9, midTurn: true }), DISPATCHED_AT + 45 * MINUTE, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(dispatched(), DISPATCHED_AT + 400 * HOUR, LIMITS)).toBeUndefined()
+  })
+
+  test('a review open within its bound is never held, whatever the count of turn ends: 314 seconds, and the limit itself', () => {
+    const reviewing = { review: open(7, DISPATCHED_AT), reviewer: REVIEWER, heldTurnEnds: 9 }
+    expect(heldSinceOf(dispatched(reviewing), DISPATCHED_AT + 314_000, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(dispatched(reviewing), DISPATCHED_AT + 10 * MINUTE, LIMITS)).toBeUndefined()
+    const spawning = { review: open(7, DISPATCHED_AT), heldTurnEnds: 9 }
+    expect(heldSinceOf(dispatched(spawning), DISPATCHED_AT + 314_000, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(dispatched(spawning), DISPATCHED_AT + 10 * MINUTE, LIMITS)).toBeUndefined()
+  })
+
+  test('a review open past its bound is a silence, held by the same two thresholds, counted from its dispatch', () => {
+    for (const review of [{ review: open(7, DISPATCHED_AT), reviewer: REVIEWER }, { review: open(7, DISPATCHED_AT) }]) {
+      expect(heldSinceOf(dispatched({ ...review, heldTurnEnds: 3 }), DISPATCHED_AT + 10 * MINUTE + 1, LIMITS)).toBe(DISPATCHED_AT)
+      expect(heldSinceOf(dispatched(review), DISPATCHED_AT + 29 * MINUTE, LIMITS)).toBeUndefined()
+      expect(heldSinceOf(dispatched(review), DISPATCHED_AT + 30 * MINUTE, LIMITS)).toBe(DISPATCHED_AT)
+    }
+  })
+
+  test('a gate held for want of entries or by the toggle is never held', () => {
+    expect(heldSinceOf(dispatched({ record: { blocks: [] }, heldTurnEnds: 9, pendingNotes: A_NOTE }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(dispatched({ off: true, heldTurnEnds: 9, pendingNotes: A_NOTE }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+  })
+
+  test('a failing conversation is never held, whatever holds its gate: it reads failing', () => {
+    const silent = { heldTurnEnds: 9, lastDispatchAt: DISPATCHED_AT }
+    expect(heldSinceOf(failed('engine error', 2, { ...silent, pendingNotes: A_NOTE }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(failed('engine error', 2, { ...silent, interrupted: true }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(failed('stuck', 1, silent), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(failed('engine error', 2, silent), FAILED_AT, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(conversation({ ...silent, failing: true, pendingNotes: A_NOTE }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+  })
+
+  test('a conversation stored as not failing is judged as one that is not', () => {
+    expect(heldSinceOf(dispatched({ failing: false, pendingNotes: A_NOTE }), DISPATCHED_AT + 40 * MINUTE, LIMITS)).toBe(DISPATCHED_AT)
+  })
+
+  test('with no time stored for the latest dispatch nothing is held yet, but a review open counts from its own dispatch', () => {
+    expect(heldSinceOf(conversation({ pendingNotes: A_NOTE, heldTurnEnds: 3 }), DISPATCHED_AT + 5 * HOUR, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(conversation({ review: open(7, DISPATCHED_AT), reviewer: REVIEWER, heldTurnEnds: 0 }), DISPATCHED_AT + 31 * MINUTE, LIMITS)).toBe(DISPATCHED_AT)
+  })
+})
+
+describe('silentAt', () => {
+  test('is a silence where the interrupt mark or a held note holds the entries', () => {
+    for (const { over } of SILENCES) expect(silentAt(dispatched(over), DISPATCHED_AT, LIMITS)).toBe(true)
+  })
+
+  test('is a silence where a failed review waits out its backoff, until the time of the next try, and where one will not clear on its own', () => {
+    expect(silentAt(failed('engine error', 2), FAILED_AT + 10 * MINUTE - 1, LIMITS)).toBe(true)
+    expect(silentAt(failed('engine error', 2), FAILED_AT + 10 * MINUTE, LIMITS)).toBe(false)
+    expect(silentAt(failed('stuck', 1), FAILED_AT + 100 * HOUR, LIMITS)).toBe(true)
+  })
+
+  test('is none where the gate dispatches, is off or has nothing recorded', () => {
+    expect(silentAt(dispatched(), DISPATCHED_AT + 100 * HOUR, LIMITS)).toBe(false)
+    expect(silentAt(dispatched({ off: true, pendingNotes: A_NOTE }), DISPATCHED_AT, LIMITS)).toBe(false)
+    expect(silentAt(dispatched({ record: { blocks: [] }, pendingNotes: A_NOTE }), DISPATCHED_AT, LIMITS)).toBe(false)
+  })
+
+  test('is none for a review open within its bound, and one for a review open past it', () => {
+    const reviewing = dispatched({ review: open(7, DISPATCHED_AT), reviewer: REVIEWER })
+    expect(silentAt(reviewing, DISPATCHED_AT + 10 * MINUTE, LIMITS)).toBe(false)
+    expect(silentAt(reviewing, DISPATCHED_AT + 10 * MINUTE + 1, LIMITS)).toBe(true)
+  })
+})
+
+describe('withDispatched', () => {
+  test('stores the time of the dispatch and zeroes the count of held turn ends, and changes nothing else', () => {
+    const c = dispatched({ heldTurnEnds: 5, pendingNotes: A_NOTE })
+    expect(withDispatched(c, DISPATCHED_AT + HOUR)).toEqual({ ...c, lastDispatchAt: DISPATCHED_AT + HOUR, heldTurnEnds: 0 })
+  })
+})
+
+describe('withHeldTurnEnd', () => {
+  const verdicts: readonly GateVerdict[] = [{ kind: 'interrupt mark' }, { kind: 'held notes', count: 2 }, { kind: 'backoff', next: FAILED_AT }, { kind: 'stuck' }]
+
+  test('counts a turn end the gate held entries at, one more each', () => {
+    for (const verdict of verdicts) {
+      const once = withHeldTurnEnd(dispatched({ heldTurnEnds: 1 }), verdict, DISPATCHED_AT + MINUTE, LIMITS)
+      expect(once.heldTurnEnds).toBe(2)
+      expect(withHeldTurnEnd(once, verdict, DISPATCHED_AT + 2 * MINUTE, LIMITS).heldTurnEnds).toBe(3)
+    }
+  })
+
+  test('keeps the time of the dispatch, and stores the time of the turn end where none is stored', () => {
+    expect(withHeldTurnEnd(dispatched(), { kind: 'held notes', count: 1 }, DISPATCHED_AT + MINUTE, LIMITS).lastDispatchAt).toBe(DISPATCHED_AT)
+    expect(withHeldTurnEnd(conversation({ heldTurnEnds: 0 }), { kind: 'held notes', count: 1 }, DISPATCHED_AT + MINUTE, LIMITS)).toMatchObject({ lastDispatchAt: DISPATCHED_AT + MINUTE, heldTurnEnds: 1 })
+  })
+
+  test('leaves the conversation as it was at a turn end the gate dispatched at, held nothing at or had nothing to review at', () => {
+    const c = dispatched({ heldTurnEnds: 2 })
+    for (const verdict of [{ kind: 'dispatch' }, { kind: 'off' }, { kind: 'nothing recorded' }] as const) expect(withHeldTurnEnd(c, verdict, DISPATCHED_AT + MINUTE, LIMITS)).toBe(c)
+  })
+
+  test('leaves it as it was at a turn end a review within its bound was open at, which is a review at work and no missed one', () => {
+    const c = dispatched({ heldTurnEnds: 2, review: open(7, DISPATCHED_AT), reviewer: REVIEWER })
+    expect(withHeldTurnEnd(c, { kind: 'review open', number: 7 }, DISPATCHED_AT + 314_000, LIMITS)).toBe(c)
+  })
+
+  test('counts a turn end a review open past its bound was held at', () => {
+    const c = dispatched({ heldTurnEnds: 2, review: open(7, DISPATCHED_AT), reviewer: REVIEWER })
+    expect(withHeldTurnEnd(c, { kind: 'review open', number: 7 }, DISPATCHED_AT + 11 * MINUTE, LIMITS).heldTurnEnds).toBe(3)
+  })
+})
+
+describe('withSilenceSeen', () => {
+  test('stores the time the silence was seen where no time of a dispatch is stored', () => {
+    expect(withSilenceSeen(conversation({ heldTurnEnds: 0 }), DISPATCHED_AT)).toMatchObject({ lastDispatchAt: DISPATCHED_AT })
+  })
+
+  test('stores an open review\'s own dispatch time in its place, since it is the latest dispatch', () => {
+    expect(withSilenceSeen(conversation({ heldTurnEnds: 0, review: open(7, DISPATCHED_AT - HOUR) }), DISPATCHED_AT)).toMatchObject({ lastDispatchAt: DISPATCHED_AT - HOUR })
+  })
+
+  test('keeps a time already stored, and returns that conversation itself', () => {
+    const c = dispatched()
+    expect(withSilenceSeen(c, DISPATCHED_AT + HOUR)).toBe(c)
   })
 })

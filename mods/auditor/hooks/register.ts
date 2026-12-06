@@ -3,11 +3,11 @@ import { update } from 'claude-code'
 import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
-import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf, withFailure, withoutFailure } from './gate'
+import { attemptOf, causeOf, errorLine, failedLine, heldSinceOf, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withoutFailure, withSilenceSeen } from './gate'
 import type { EventLine } from './gate'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, MEMORY_LOG_CHARS, REVIEW_ENDED, WHY_CHARS, bounded, changeMemory, printMemory, renderMemory, withNote } from './memory'
 import type { MemoryChange } from './memory'
-import { answerOf, buttonOf, modelAnswerOf, modelFiguresOf } from './button'
+import { answerOf, buttonOf, footerWordsOf, modelAnswerOf, modelFiguresOf } from './button'
 import type { Figures } from './button'
 import { MAIN, admitSend, committedNudge, countsForPrompt, decideRefusal, endClassOf, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, settleOutcome } from './notes'
 import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
@@ -18,7 +18,7 @@ import { budgetOf, clip, editedLines, isUserKind, markedLive, pageFrom, pageOf, 
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
 import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
-import type { Counted, Identity, IdleTimer, LapseListFacts, Release, ReviewModels, UnmatchedReason } from './reviewer'
+import type { Counted, Identity, IdleTimer, LapseListFacts, Limits, Release, ReviewModels, UnmatchedReason } from './reviewer'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
 import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
@@ -50,6 +50,10 @@ const ROTATE_AT = 45_000
 const SPAWN_TIMEOUT_MS = 10 * 60 * 1000
 // How long a stored reviewer may hold a review open before it is given up (`dispatchIdle`): four times the longest review logged, and its own limit so that changing it does not change how long a spawn may take (`SPAWN_TIMEOUT_MS` also bounds adoption).
 const REVIEW_TIMEOUT_MS = 10 * 60 * 1000
+// The two limits above as the gate judges them: where a review is given up (`lapseOf`) and, for the footer, where an open review stops being a review at work and becomes a silence (`heldSinceOf`).
+const LIMITS: Limits = { start: SPAWN_TIMEOUT_MS, finish: REVIEW_TIMEOUT_MS }
+// How often the footer's words are judged again with no turn end or write to draw them again: ages are in minutes, so a minute's resolution is enough (`startTick`).
+const TICK_MS = 60 * 1000
 // How long a reviewer may sit idle before it is let go (`armReap`): the life of its prompt cache, after which a brief to it re-writes its whole context where a fresh spawn writes only its prompt and the brief.
 const CACHE_LIFE_MS = 5 * 60 * 1000
 // The reason a review the stopped session refused is logged incomplete with (`giveBack`).
@@ -86,19 +90,19 @@ type Finished = { answer: string; reason: string; isAborted: boolean; durationMs
 // `epoch`: the epoch at the plan; `at`: the clock's time at the plan.
 type Plan = { number: number; brief: string; send: string | undefined; epoch: number; at: number }
 
-const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, stopped: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0, gapLines: [] })
+const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, stopped: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, heldTurnEnds: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0, gapLines: [] })
 
-// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
+// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark, the time of the latest dispatch and the count of held turn ends. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
 const switched = (c: Conversation, off: boolean): Release => {
   if (c.off === off) return { next: c, released: undefined }
-  const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [] }
+  const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [], lastDispatchAt: undefined, heldTurnEnds: 0 }
   if (!off) return { next: { ...withoutFailure(purged(moved)), off: false, record: EMPTY_RECORD, memory: [], interrupted: false }, released: undefined }
   const { next, released } = letGo(moved, 'switch off', moved.reviewer?.id)
   return { next: { ...purged(next), off: true, review: undefined, pendingNotes: [] }, released }
 }
 
-// What the footer label and `/auditor` say: off by the toggle, failing until a review succeeds, else on.
-const stateOf = (c: Conversation): 'on' | 'off' | 'failing' => (c.off ? 'off' : c.failing ? 'failing' : 'on')
+// What the footer label and `/auditor` say: off by the toggle, failing until a review succeeds, held while the gate has held entries with no review at work on them for long enough (`held`, which `heldSinceOf` judges), else on.
+const stateOf = (c: Conversation, held: boolean): Figures['state'] => (c.off ? 'off' : c.failing ? 'failing' : held ? 'held' : 'on')
 
 // The words a drawing shows, in order: its strings, the labels of its buttons and links, and the text a leaf holds in its props (a Markdown's `text`, a Code's `source`, a picture's `alt`). A drawing with none shows nothing. Core's own drawing is an opaque `engine` node whose words are not in the tree: it reads as `engine`, the words core draws there.
 const LEAF_WORDS = ['label', 'text', 'source', 'alt'] as const
@@ -112,7 +116,7 @@ const wordsOf = (node: unknown, engine: string): string => {
   return own.join('') + wordsOf(el.children, engine)
 }
 
-// The session's total cost in US dollars from the engine's ledger (`/cost`'s figure), or undefined when it cannot be known: no `cost` (the host keeps no ledger), a figure that is not finite and non-negative, a rejected call, or no answer within BOUND_MS. The last two are logged. The one reader of the ledger: the footer and `/auditor` both go through `figuresOf`.
+// The session's total cost in US dollars from the engine's ledger (`/cost`'s figure), or undefined when it cannot be known: no `cost` (the host keeps no ledger), a figure that is not finite and non-negative, a rejected call, or no answer within BOUND_MS. The last two are logged. The one reader of the ledger: the footer, `/auditor` and the minute tick all go through `figuresAt`.
 // Exported for its test, which calls it with a hand-made `$`: the test engine cannot make a hook's call reject.
 export const readLedger = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>): Promise<number | undefined> => {
   const read = await within($, 'session cost read', async () => (await $.session.usage()).cost?.usd)
@@ -129,10 +133,62 @@ const modelShown = (c: Conversation, memo: Memo): string => {
   return shownAs(takeChoice(c.choice, memo.last, memo.choices), ids, memo.choices)
 }
 
-// What the button's words read for a conversation: its state and tally, the session total where there is a share to show (off shows no figures, and nothing spent or any unpriced model has no share, so the ledger is not read for them), and the model the next review runs on, from the memo, so a redraw reads no store, catalog or setting.
-const figuresOf = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>, c: Conversation, memo: Memo): Promise<Figures> => {
+// The clock's time for the footer's words, or undefined where it cannot be read: a read that fails or answers late is recorded (`within`), and the words then show no age and each time with its date.
+const readNow = async ($: Pick<Scope, 'clock' | 'ui'>): Promise<number | undefined> => (await within($, 'footer clock read', () => $.clock.now()))?.value
+
+// What the button's words read for a conversation: `figuresAt` at the clock's time, which an off conversation does not read, since its words show no age and no time.
+const figuresOf = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>, c: Conversation, memo: Memo): Promise<Figures> => figuresAt($, c, memo, c.off ? undefined : await readNow($))
+
+// What the button's words read for a conversation at the clock's time `now`, undefined where it could not be read: its state and tally, the session total where there is a share to show (off shows no figures, and nothing spent or any unpriced model has no share, so the ledger is not read for them), and the model the next review runs on, from the memo, so a redraw reads no store, catalog or setting. And the silence: the state is held where the gate has held entries with no review at work on them for long enough (`heldSinceOf`), the age counts from the run's first failure while failing and from the latest dispatch while held, and the gate's verdict at `now` says what a failing or held gate waits for.
+const figuresAt = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>, c: Conversation, memo: Memo, now: number | undefined): Promise<Figures> => {
   const showsShare = !c.off && c.unpriced.length === 0 && c.spent > 0
-  return { state: stateOf(c), spent: c.spent, unpriced: c.unpriced, total: showsShare ? await readLedger($) : undefined, model: modelShown(c, memo), reviews: c.reviews, notes: c.notes, last: c.last, cause: causeOf(c), fault: c.fault, held: c.pendingNotes.length }
+  const heldSince = now === undefined ? undefined : heldSinceOf(c, now, LIMITS)
+  const state = stateOf(c, heldSince !== undefined)
+  return {
+    state,
+    spent: c.spent,
+    unpriced: c.unpriced,
+    total: showsShare ? await readLedger($) : undefined,
+    model: modelShown(c, memo),
+    reviews: c.reviews,
+    notes: c.notes,
+    last: c.last,
+    cause: causeOf(c),
+    fault: c.fault,
+    held: c.pendingNotes.length,
+    now,
+    since: state === 'failing' ? c.failingSince : heldSince,
+    verdict: now === undefined ? undefined : verdictOf(c, now),
+  }
+}
+
+// The footer words last drawn: by the render hook each time it draws, and by the minute tick each time it asks for a redraw. Undefined until either has. The tick compares its own judgement with it and asks for a redraw only where the words would differ.
+type Drawn = { words: string | undefined }
+
+// One tick of the minute timer (`startTick`): the footer's words are judged again at the clock's time, since a held gate's silence and a failure's age are words that change with time alone, and a redraw is asked for only where they differ from the ones drawn. A conversation that holds entries with no time stored to count its silence from has its first sight of it stored here, so a state stored before the time was kept, or a gate held before any dispatch, is counted from the first tick that sees it (`withSilenceSeen`). The conversation is read raw, so an empty state, which a /clear leaves between its session end and its start, is told from a fresh one: the tick judges nothing and writes nothing then, nor while the auditor is off or the clock cannot be read. `memo` gives the memo as it stands at the tick, since a refresh replaces it.
+const tick = async ($: Scope, memo: () => Memo, drawn: Drawn): Promise<void> => {
+  const read = await $.state.get(CONV)
+  if (read.value === undefined) return
+  let c = withDefaults(read.value)
+  if (c.off) return
+  const now = await readNow($)
+  if (now === undefined) return
+  if (c.lastDispatchAt === undefined && silentAt(c, now, LIMITS)) c = await change($, d => (d.lastDispatchAt === undefined && silentAt(d, now, LIMITS) ? withSilenceSeen(d, now) : d))
+  const words = footerWordsOf(await figuresAt($, c, memo(), now))
+  if (words === drawn.words) return
+  drawn.words = words
+  $.ui.invalidate('ui.render')
+}
+
+// Sets the minute timer, at each session start: that fires once at process start and again at an enable, a worker respawn and a reload of the auditor's changed modules, and a reload cancels the timer it set, so a start that finds one pending sets a second, whose tick finds the words the first asked for and asks for nothing. A tick that throws is recorded, and the timer goes on; a timer that cannot be set leaves the words to the next turn end or write.
+const startTick = ($: Scope, memo: () => Memo, drawn: Drawn): void => {
+  try {
+    $.clock.every(TICK_MS, () => {
+      tick($, memo, drawn).catch((err: unknown) => recordFailed($, 'minute tick', err))
+    })
+  } catch (err) {
+    recordFailed($, 'minute tick timer', err)
+  }
 }
 
 const firstLine = (text: string): string => text.split('\n', 1)[0] ?? ''
@@ -741,7 +797,7 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
       if (ended.epoch === epoch) await leftIdle($, ended, released)
       await logReview($, sessionId, log, fault === undefined ? closed : { ...closed, fault }, { status: 'incomplete', reason })
       // Its restored entries are dispatched again at once where the gate allows it (`verdictOf`: a failure's retry) and the worker is idle, as a completed review's next slice is; a busy worker's Stop or turn end dispatches them. An interruption is no failure and dispatches nothing here, and a moved epoch dispatches nothing.
-      if (end !== 'interrupted' && ended.epoch === epoch && !(await currentConversation($)).midTurn) await dispatchIdle($, log, true)
+      if (end !== 'interrupted' && ended.epoch === epoch && !(await currentConversation($)).midTurn) await dispatchIdle($, log, 'settle')
       return
     }
     // An answer the reviewer wrote instead of sending reaches no one: it is kept here, in the debug log alone, once.
@@ -752,7 +808,7 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
     if (after.epoch !== epoch) return
     await leftIdle($, after, released)
     // An idle worker gets the next brief at once; a busy one's turn end dispatches, unless the review left a backlog: the next slice starts with the backlog, which is history; a backlog shorter than a slice is followed in it by what the worker has recorded since, so the slice may end inside a turn that is still running, and the entries after it are reviewed next. It goes out now, whether or not the worker is mid-turn, so a backlog does not grow for as long as the worker keeps working. midTurn is read through a change (currentConversation), since a plain get answers the dispatch's starting moment and misses a prompt that entered while this settle ran, a note's own among them.
-    if ((review.backlog ?? 0) > 0 || !(await currentConversation($)).midTurn) await dispatchIdle($, log, true)
+    if ((review.backlog ?? 0) > 0 || !(await currentConversation($)).midTurn) await dispatchIdle($, log, 'settle')
   } finally {
     await stopReviewer($, released, true)
   }
@@ -868,23 +924,27 @@ const lapseDiagnostics = async ($: Pick<Scope, 'agent' | 'clock' | 'ui'>, lapsed
   return { record: record ?? { ...known, ...lapseListFacts(IDENTITY, lapsed.before, undefined) }, line }
 }
 
-// The reviewer gets one brief when it has no open review and turns since its last dispatch, and the attempt is kept in the events file (`dispatchAt`): whichever route made it, this is the one function every route runs. The routes are the worker's Stop, the worker's turn end, and a reviewer's settle (`atSettle`). The session id is read before the clock so that a failed clock read is written there too; a dispatch that throws is written as an error line, and goes on throwing to its caller.
-const dispatchIdle = async ($: Scope, log: boolean, atSettle = false): Promise<void> => {
+// Where a dispatch is asked: the worker's Stop, the worker's turn end, or a reviewer's settle. A Stop and the turn end that follows it are one turn's two points at the gate, so only the turn end counts the turn among those the gate held entries at (`withHeldTurnEnd`), and a settle is no turn's end.
+type DispatchPoint = 'stop' | 'turn end' | 'settle'
+
+// The reviewer gets one brief when it has no open review and turns since its last dispatch, and the attempt is kept in the events file (`dispatchAt`): whichever route made it, this is the one function every route runs. The routes are the worker's Stop, the worker's turn end, and a reviewer's settle (`at`). The session id is read before the clock so that a failed clock read is written there too; a dispatch that throws is written as an error line, and goes on throwing to its caller.
+const dispatchIdle = async ($: Scope, log: boolean, at: DispatchPoint): Promise<void> => {
   // Read before the review opens, so a failed read leaves none open that no brief went out for; and before the brief goes out, so a /clear while it is in flight leaves a failed review's log in the session it was dispatched in.
   const sessionId = await $.session.id()
   let now: number | undefined
   try {
     now = await $.clock.now()
-    await dispatchAt($, log, sessionId, now, atSettle)
+    await dispatchAt($, log, sessionId, now, at)
   } catch (err) {
     await logEvent($, sessionId, log, errorLine(now ?? null, reasonOf(err)))
     throw err
   }
 }
 
-// The dispatch of `dispatchIdle`, at the clock reading `now`, in the session `sessionId`; `atSettle`: a reviewer's settle made it.
-// The gate (`verdictOf`) is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it. The same change keeps the attempt's count (`attemptOf`), so two attempts at once count each other's, and the line the attempt writes, if any, is appended once the change has landed.
-const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number, atSettle: boolean): Promise<void> => {
+// The dispatch of `dispatchIdle`, at the clock reading `now`, in the session `sessionId`, asked at `at`.
+// The gate (`verdictOf`) is judged in the change alone: a get reads the dispatch's starting moment, so a settle's own take of the open review is invisible to it. The same change keeps the attempt's count (`attemptOf`), so two attempts at once count each other's, and the line the attempt writes, if any, is appended once the change has landed. It also keeps the silence the footer names: a dispatch stores its time and zeroes the count of turn ends the gate held entries at (`withDispatched`), and a worker's turn end the gate holds at counts one (`withHeldTurnEnd`), so the count is the gate's own judgement of the turn end and no second reading of it.
+const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number, at: DispatchPoint): Promise<void> => {
+  const atSettle = at === 'settle'
   // The stored ids the model-switch check may need, read before the change, whose callback is synchronous.
   const ids = await idsForSwitch($)
   // Set by the change's last run alone: a compare-and-set retry plans again from the state it read.
@@ -897,7 +957,7 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     planned.attempt = undefined
     // The one place an open review is given up, its entries put back: one still open with no reviewer stored SPAWN_TIMEOUT_MS after its dispatch has no spawn left that will stand one in; one whose stored reviewer has not ended its turn REVIEW_TIMEOUT_MS after it never will, so that reviewer is let go (the caller stops it), and its late turn end, sends and tool calls match no open review.
     const open = c.review
-    const cause = lapseOf(c, now, { start: SPAWN_TIMEOUT_MS, finish: REVIEW_TIMEOUT_MS })
+    const cause = lapseOf(c, now, LIMITS)
     let d: Conversation = c
     if (open !== undefined && cause !== undefined) {
       const gone = cause === 'no finish' ? letGo(c, 'lapsed', c.reviewer?.id) : { next: c, released: undefined }
@@ -908,7 +968,7 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     // The attempt is counted only while the events file is kept.
     const attempt = log ? attemptOf(d, verdict, now) : undefined
     planned.attempt = attempt?.line
-    if (verdict.kind !== 'dispatch') return { ...d, ...attempt?.kept }
+    if (verdict.kind !== 'dispatch') return { ...(at === 'turn end' ? withHeldTurnEnd(d, verdict, now, LIMITS) : d), ...attempt?.kept }
     // A stored reviewer takes the brief only while it runs the model the conversation's choice names: one that does not is let go in this change, and the brief goes to a spawn (`letGoSwitched`). It covers what the switch itself could not let go: a reviewer that was mid-review at the switch, and a spawn in flight at the switch that landed on the old model.
     const switched = letGoSwitched(d, ids)
     planned.switched = switched.released
@@ -923,7 +983,7 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     const { memory, aged, evicted } = bounded(d.memory, number)
     planned.bound = { aged, evicted }
     planned.plan = { number, brief: briefOf(number, slice, rest.length, stop, renderMemory(memory), d.gapLines), send: d.reviewer?.id, epoch: d.epoch, at: now }
-    return { ...d, ...attempt?.kept, memory, dispatches: number, review: blankReview(number, now, slice, stop !== undefined && wakesNothing(stop.wake), rest.length), record: { blocks: rest } }
+    return { ...withDispatched(d, now), ...attempt?.kept, memory, dispatches: number, review: blankReview(number, now, slice, stop !== undefined && wakesNothing(stop.wake), rest.length), record: { blocks: rest } }
   })
   const { plan, lapsed, bound } = planned
   if (lapsed !== undefined) {
@@ -951,10 +1011,10 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
   }
 }
 
-// The dispatch at a worker turn's end. A turn a reviewer's task notification started records nothing, so it dispatches nothing.
-const dispatchAtTurnEnd = async ($: Scope, log: boolean): Promise<void> => {
+// The dispatch at one of a worker turn's two points at the gate, its Stop and its end (`at`). A turn a reviewer's task notification started records nothing, so it dispatches nothing, and counts no turn end the gate held entries at.
+const dispatchAtTurnEnd = async ($: Scope, log: boolean, at: 'stop' | 'turn end'): Promise<void> => {
   if ((await readConversation($)).turnStart === 'notice') return
-  await dispatchIdle($, log)
+  await dispatchIdle($, log, at)
 }
 
 // A worker turn end's dispatch that throws is logged with its stack, and the turn end goes on.
@@ -1012,7 +1072,7 @@ const atStop = async ($: Scope, log: boolean, e: StopInput, beneath: Beneath | u
       $.ui.log(`${PLUGIN}: pinged the worker: nothing in flight to wake it; TODO entries open: ${sent.count}`, { to: 'debug' })
       return
     }
-    await dispatchAtTurnEnd($, log)
+    await dispatchAtTurnEnd($, log, 'stop')
   })
   return text
 }
@@ -1384,6 +1444,8 @@ export const register: Register = (on, options) => {
   const setMemo = (taken: Memo): void => {
     memo = taken
   }
+  // The words the footer last drew, or that the minute tick last asked it to draw (`Drawn`). It is the registering function's own, as `memo` is, so each load and each test starts with none: the first tick of a load then asks for one redraw.
+  const drawn: Drawn = { words: undefined }
 
   on('session.start', async ($, e, next) => {
     // The footer button's twin for every surface: a phone draws no footer, but its typed commands run here and their answer shows there.
@@ -1443,6 +1505,7 @@ export const register: Register = (on, options) => {
     })
     void leftIdleAtLoad($)
     refreshing = refreshMemo($, refreshing, setMemo)
+    startTick($, () => memo, drawn)
     return next(e)
   })
 
@@ -1762,6 +1825,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const figures = await figuresOf($, await readConversation($), memo)
+    drawn.words = footerWordsOf(figures)
     const press = async (): Promise<void> => {
       await toggle($, log, c => !c.off)
     }
@@ -1812,7 +1876,7 @@ export const register: Register = (on, options) => {
         await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, interrupted: true } : {}), ...(last === null ? {} : { lastMessage: last }) }))
         if (e.isAborted) await appendEntry($, INTERRUPTED)
         // Stop and this turn end both dispatch: a turn with no Stop, or a reviewer settling between Stop and this end, is dispatched nowhere else. An aborted turn's end dispatches nothing, since it has just set the interrupt mark (`verdictOf`).
-        await atTurnEnd($, () => dispatchAtTurnEnd($, log))
+        await atTurnEnd($, () => dispatchAtTurnEnd($, log, 'turn end'))
       } else {
         const c = await readConversation($)
         const standing = standingOf(c, e.agentId)

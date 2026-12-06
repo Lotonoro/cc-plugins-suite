@@ -113,12 +113,26 @@ from the repository root.
 
 ## Use it
 
-- **Check status and cost.** The footer shows whether Auditor is on, off, or
-  failing. Hover for review counts, recent activity, estimated cost, and the
+- **Check status and cost.** The footer shows whether Auditor is on, off,
+  failing, or held. Failing and held carry how long they have lasted, in whole
+  minutes, hours or days (`failing 12m`, `held 3h`, `failing 2d`), and none
+  under a minute. Held means Auditor is on and not failing, and entries wait
+  that no review is working on: after your Esc, with a note held for your next
+  prompt, or with a review open past its 10 minutes. It shows once three of the
+  agent’s turns have ended that way since the last review went out, or 30
+  minutes after it went out, whichever comes first. A review still within its 10
+  minutes is at work, so it is never held, however many turns end meanwhile. A
+  timer redraws the label each minute it changes, so it ages with no turn
+  ending. Hover for review counts, recent activity, estimated cost, and the
   model the next review runs on, by the name `/model` shows for it where the
   catalog has one and as `/auditor model` spells it otherwise. Before a session
-  has chosen a model, this is the one it would take. Run `/auditor` for the
-  same information on surfaces without the footer.
+  has chosen a model, this is the one it would take. For a failing or held
+  state, the row also says since when (`since 09:30`) and what it waits for:
+  `next try 10:15`, or `waits for your prompt`. A time that is not today’s shows
+  its date (`Dec 2 08:29`), the last review’s included. Run `/auditor` for the
+  same information on surfaces without the footer. It ends with a line that
+  says what lifts the state: the time of the next try, your next prompt, or
+  `/auditor on` when Auditor is off.
 - **Toggle it.** Click the footer label or run `/auditor on` or `/auditor off`
   to control the current session. `/clear` keeps the toggle as it was. Each
   new session starts on while the plugin is enabled.

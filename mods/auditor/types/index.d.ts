@@ -147,6 +147,10 @@ export type Conversation = {
   lastVerdict?: GateVerdict
   // The dispatch attempts since the events file's latest attempt line, not counting an attempt that writes a line: that line states how many there were, and the count starts again from it. Counted only while the `log` option is on.
   attempts: number
+  // The clock's time of the latest dispatch, which a held gate counts its silence from (`heldSinceOf` in gate.ts). Every dispatch sets it. Absent until the first dispatch, after a switch of the toggle and after a /clear, and in a state stored before the field existed: the first time the gate is seen holding entries after that, by the minute tick or a worker's turn end, stores the open review's dispatch time or else that moment (`withSilenceSeen` in gate.ts), so a silence with no dispatch to count from is counted from the first sight of it.
+  lastDispatchAt?: number
+  // How many worker turn ends since the latest dispatch the gate held entries at, with no review at work for them: the turns of a held gate, counted at the worker's `turn.complete` and not at its Stop, an aborted turn's end included (`withHeldTurnEnd` in gate.ts). A turn end with nothing recorded, one a reviewer's task notification started and one a review within its bound was open at count none. A dispatch sets it to zero, and so do the toggle and a /clear. A state stored before the field existed reads zero.
+  heldTurnEnds: number
   // What started the worker's latest turn. A turn a reviewer's task notification started records nothing and dispatches nothing at its end.
   turnStart: TurnStart | null
   // The stall fact the worker's latest Stop gave, which the brief states. Null when the guards withheld it, a Stop omitted a list, the agent list was unread, the user's own prompt arrived while the Stop's hooks beneath ran, a ping went out at the Stop, or an aborted turn cleared it: a turn whose main loop sent a broadcast gets no stall verdict.

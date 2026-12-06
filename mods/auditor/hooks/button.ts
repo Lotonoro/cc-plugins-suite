@@ -1,5 +1,5 @@
 import type { BoxProps, ButtonProps, ElementConstructor, RenderElement, TextProps } from 'claude-code'
-import type { FailCause, Fault, LastReview } from '../types/index'
+import type { FailCause, Fault, GateVerdict, LastReview } from '../types/index'
 import { idOf, isFable } from './models'
 import type { Choices, ModelIds } from './models'
 import { faultKey } from './notes'
@@ -14,9 +14,10 @@ type Table = {
   Button: ElementConstructor<ButtonProps>
 }
 
-// What the words read: the toggle's state, the tally in dollars, the models left out of it for want of a price, in the order met (empty while every figure was priced), the session's total from the ledger (undefined when unknown), the words that name the model the next review runs on (its name, or its choice as spelled), the reviews completed and notes given with the last review, the cause of the failure (set exactly while the state is failing) with what its reviewer's transcript or refusal said where it said anything (`fault`), and the count of notes held for the next prompt.
+// What the words read: the toggle's state (`held` is on and not failing, with the gate holding entries a while and no review at work on them), the tally in dollars, the models left out of it for want of a price, in the order met (empty while every figure was priced), the session's total from the ledger (undefined when unknown), the words that name the model the next review runs on (its name, or its choice as spelled), the reviews completed and notes given with the last review, the cause of the failure (set exactly while the state is failing) with what its reviewer's transcript or refusal said where it said anything (`fault`), and the count of notes held for the next prompt.
+// Then the clock's time the words are judged at (`now`, undefined where it could not be read: no age shows, and a time shows with its date, since whether it is today's is not known), the time the state's age counts from (`since`: the run's first failure while failing, the latest dispatch while held, otherwise undefined, as it is where the stored state holds none), and the gate's verdict at `now` (undefined where `now` is), which the state row's reason and what it waits for are read from.
 export type Figures = {
-  state: 'on' | 'off' | 'failing'
+  state: 'on' | 'off' | 'failing' | 'held'
   spent: number
   unpriced: readonly string[]
   total: number | undefined
@@ -27,17 +28,37 @@ export type Figures = {
   cause: FailCause | undefined
   fault: Fault | undefined
   held: number
+  now: number | undefined
+  since: number | undefined
+  verdict: GateVerdict | undefined
 }
 
 // One popup row: a stable key, so a test or a later row finds it by key and order, and its words.
 export type Row = { key: string; text: string }
 
-// The label: the state, then the dollars in parentheses where there are figures to show, with the share, or with the word `partial` in its place while some model is unpriced. Off shows none, and nothing spent shows none, whether or not a model is unpriced.
+const AGE_UNITS = [['d', 86_400_000], ['h', 3_600_000], ['m', 60_000]] as const
+
+// How long it has been since `since`, at the clock's time `now`, in the largest whole unit it fills (`12m`, `3h`, `2d`). None under a minute, nor where either time is unknown or the time is after the clock's.
+const ageOf = (since: number | undefined, now: number | undefined): string | undefined => {
+  if (since === undefined || now === undefined) return undefined
+  const ms = now - since
+  const unit = AGE_UNITS.find(([, size]) => ms >= size)
+  return unit === undefined ? undefined : `${Math.floor(ms / unit[1])}${unit[0]}`
+}
+
+// The label's state words: the state, and for the two states a time counts from, the age since it (`failing 2d`).
+const stateWords = (f: Figures): string => {
+  const age = f.state === 'failing' || f.state === 'held' ? ageOf(f.since, f.now) : undefined
+  return age === undefined ? `auditor ${f.state}` : `auditor ${f.state} ${age}`
+}
+
+// The label: the state with its age, then the dollars in parentheses where there are figures to show, with the share, or with the word `partial` in its place while some model is unpriced. Off shows none, and nothing spent shows none, whether or not a model is unpriced.
 export const labelOf = (f: Figures): string => {
-  if (f.state === 'off' || f.spent === 0) return `auditor ${f.state}`
-  if (f.unpriced.length > 0) return `auditor ${f.state} (${wholeOf(f.spent)}, partial)`
+  const state = stateWords(f)
+  if (f.state === 'off' || f.spent === 0) return state
+  if (f.unpriced.length > 0) return `${state} (${wholeOf(f.spent)}, partial)`
   const share = shareOf(f.spent, f.total)
-  return `auditor ${f.state} (${wholeOf(f.spent)}${share === undefined ? '' : `, ${percentOf(share)}`})`
+  return `${state} (${wholeOf(f.spent)}${share === undefined ? '' : `, ${percentOf(share)}`})`
 }
 
 // What the cost row says its dollars are priced at.
@@ -85,17 +106,57 @@ const clockOf = (at: number): string => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-// The reviews row: how many reviews completed and notes were given, and how the last review closed, at an absolute time since the popup is not redrawn while it is open.
-const reviewsRow = (f: Figures): string => {
-  if (f.reviews === 0 || f.last === undefined) return 'no reviews yet'
-  return [plural(f.reviews, 'review'), f.notes === 0 ? 'no notes' : plural(f.notes, 'note'), `last at ${clockOf(f.last.at)}, ${f.last.note ? 'note sent' : 'quiet'}`].join(' · ')
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// A time as the rows show it: the local time of day (`clockOf`), with the date before it (`Dec 2 08:29`) unless it falls on the local day of the clock's time `now`. With `now` unread whether it does is not known, so the date shows.
+const timeOf = (at: number, now: number | undefined): string => {
+  const d = new Date(at)
+  const today = now === undefined ? undefined : new Date(now)
+  const isToday = today !== undefined && d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate()
+  return isToday ? clockOf(at) : `${MONTHS[d.getMonth()] ?? ''} ${d.getDate()} ${clockOf(at)}`
 }
 
-// The state row, or none: the failure with its cause, the notes held for the next prompt, or both in one row.
+// The reviews row: how many reviews completed and notes were given, and how the last review closed, at an absolute time (with its date where it is not today's) since the popup is not redrawn while it is open.
+const reviewsRow = (f: Figures): string => {
+  if (f.reviews === 0 || f.last === undefined) return 'no reviews yet'
+  return [plural(f.reviews, 'review'), f.notes === 0 ? 'no notes' : plural(f.notes, 'note'), `last at ${timeOf(f.last.at, f.now)}, ${f.last.note ? 'note sent' : 'quiet'}`].join(' · ')
+}
+
+// What the gate waits for at a verdict: the time of the next try (`at`), or the user's next prompt, which lifts the stuck failure, the interrupt mark and held notes alike. None for any other verdict, the next dispatch point of which is the worker's next turn end.
+type Wait = { at: number } | 'prompt'
+const waitOf = (v: GateVerdict | undefined): Wait | undefined => {
+  if (v === undefined) return undefined
+  switch (v.kind) {
+    case 'backoff':
+      return { at: v.next }
+    case 'stuck':
+    case 'interrupt mark':
+    case 'held notes':
+      return 'prompt'
+    default:
+      return undefined
+  }
+}
+
+// Why a held gate holds, in words, where the verdict names a reason of its own: the interrupt mark (the Esc), or a review open past its bound with the time it was dispatched at. Held notes speak for themselves, in the notes' own words, which every state shows.
+const heldWords = (f: Figures): string | undefined => {
+  const v = f.verdict
+  if (v?.kind === 'interrupt mark') return 'held after your Esc'
+  if (v?.kind !== 'review open') return undefined
+  return f.since === undefined ? `held: review ${v.number} open` : `held: review ${v.number} open since ${timeOf(f.since, f.now)}`
+}
+
+// The state row, or none. It opens with today's words in today's order: the failure with its cause, or why a held gate holds, then the notes held for the next prompt (`N notes held` after a failure, which says no more; `N notes held for your next prompt` otherwise), or the notes alone. After them, in a failing or held state, come the time the state began (the run's first failure, or the latest dispatch; not repeated where a review open since that time says it) and what the gate waits for: `next try <time>`, or `waits for your prompt` (not repeated where the notes' own words say it). A row cut at its end cuts these first.
 const stateRow = (f: Figures): string | undefined => {
   const failing = f.state === 'failing' && f.cause !== undefined ? `failing: ${CAUSE_WORDS[f.cause](f.fault)}` : undefined
-  if (f.held === 0) return failing
-  return failing === undefined ? `${plural(f.held, 'note')} held for your next prompt` : `${failing} · ${plural(f.held, 'note')} held`
+  const why = failing ?? (f.state === 'held' ? heldWords(f) : undefined)
+  const notes = f.held === 0 ? undefined : failing === undefined ? `${plural(f.held, 'note')} held for your next prompt` : `${plural(f.held, 'note')} held`
+  const tells = failing !== undefined || f.state === 'held'
+  const wait = tells ? waitOf(f.verdict) : undefined
+  const since = tells && f.since !== undefined && !(f.state === 'held' && f.verdict?.kind === 'review open') ? [`since ${timeOf(f.since, f.now)}`] : []
+  const waits = wait === undefined ? [] : wait === 'prompt' ? (notes !== undefined && failing === undefined ? [] : ['waits for your prompt']) : [`next try ${timeOf(wait.at, f.now)}`]
+  const row = [why, notes, ...since, ...waits].filter((clause): clause is string => clause !== undefined)
+  return row.length === 0 ? undefined : row.join(' · ')
 }
 
 // The popup's rows, in order: the cost row, the model row, the reviews row, the press row, then at most one state row; five at the most. Off shows the cost row, the model row and the press row alone.
@@ -108,8 +169,19 @@ export const rowsOf = (f: Figures): Row[] => {
   return [cost, model, { key: 'reviews', text: reviewsRow(f) }, press, ...(state === undefined ? [] : [{ key: 'state', text: state }])]
 }
 
-// What `/auditor` answers: the label the footer would draw, then the popup's rows.
-export const answerOf = (f: Figures): string => [labelOf(f), ...rowsOf(f).map(row => row.text)].join('\n')
+// The words the footer draws: the label, then the popup's rows, one to a line. Two figures draw the same footer exactly when these are equal.
+export const footerWordsOf = (f: Figures): string => [labelOf(f), ...rowsOf(f).map(row => row.text)].join('\n')
+
+// The line `/auditor` adds under the footer's words, if any: what lifts the state. Off is lifted by switching on, and where the gate waits (`waitOf`) by the time of its next try or by the user's next prompt. A state nothing waits on has none.
+const liftOf = (f: Figures): string | undefined => {
+  if (f.state === 'off') return 'lifted by: /auditor on'
+  const wait = waitOf(f.verdict)
+  if (wait === undefined) return undefined
+  return wait === 'prompt' ? 'lifted by: your next prompt' : `lifted by: the next try, at ${timeOf(wait.at, f.now)}`
+}
+
+// What `/auditor` answers: the footer's words, then the line that says what lifts the state.
+export const answerOf = (f: Figures): string => [footerWordsOf(f), liftOf(f)].filter((line): line is string => line !== undefined).join('\n')
 
 // What `/auditor model` shows of one choice: its name, and what is worth marking beside it.
 export type ChoiceFigure = { name: string; isCurrent: boolean; isDefault: boolean; isFable: boolean; costUnknown: boolean }
