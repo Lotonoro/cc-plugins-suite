@@ -189,6 +189,12 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             "A `--template` of either name exits 33 with `Cannot find template matching name`.",
         ),
         (
+            "the pass rule of a test run",
+            "A test run passes only when `xcodebuild` exits 0, prints `** TEST SUCCEEDED **`, and counts at least one"
+            " test, by an `Executed N tests,` line with N at least 1 (XCTest) or a `✔ Test run with N tests` line with N"
+            " at least 1 (Swift Testing), so a run that counts zero tests fails even at exit 0.",
+        ),
+        (
             "Activity Monitor failing on a simulator",
             "exits 2 with `Activity monitoring service not available on this device.`",
         ),
@@ -293,6 +299,12 @@ def measured_commands(name: str) -> Tuple[Tuple[str, str], ...]:
     return (
         ("the export's Allocations List detail", 'detail[@name="Allocations List"]'),
         ("the microphone grant a test run gives its app", 'xcrun simctl privacy "$u" grant microphone <bundle-id>'),
+        ("the rc a test run takes from xcodebuild", r'rc=${PIPESTATUS[0]}'),
+        ("the log a test run keeps xcodebuild's output in", r'2>&1 | tee "$log"'),
+        ("the TEST SUCCEEDED line a test run needs", r'grep -q "\*\* TEST SUCCEEDED \*\*" "$log"'),
+        ("the count of tests a test run needs",
+         r'grep -Eq "Executed [1-9][0-9]* tests?, " "$log" || grep -Eq "✔ Test run with [1-9][0-9]* tests?" "$log"'),
+        ("the exit 0 a test run needs first", r'if [ "$rc" -eq 0 ] &&'),
     )
 
 
@@ -959,6 +971,17 @@ CHANGES = (
      "lacks the microphone grant a test run gives its app"),
     ("ios-simulator", "SKILL.md", 'simctl privacy "$u" grant microphone <bundle-id>',
      'simctl privacy "$u" grant camera <bundle-id>', "lacks the microphone grant a test run gives its app"),
+    ("ios-simulator", "SKILL.md", "rc=${PIPESTATUS[0]}", "rc=$?", "lacks the rc a test run takes from xcodebuild"),
+    ("ios-simulator", "SKILL.md", ' 2>&1 | tee "$log"', "", "lacks the log a test run keeps xcodebuild's output in"),
+    ("ios-simulator", "SKILL.md", r'grep -q "\*\* TEST SUCCEEDED \*\*" "$log" && ', "",
+     "lacks the TEST SUCCEEDED line a test run needs"),
+    ("ios-simulator", "SKILL.md", "Executed [1-9][0-9]* tests?, ", "Executed [0-9]* tests?, ",
+     "lacks the count of tests a test run needs"),
+    ("ios-simulator", "SKILL.md", ' || grep -Eq "✔ Test run with [1-9][0-9]* tests?" "$log"', "",
+     "lacks the count of tests a test run needs"),
+    ("ios-simulator", "SKILL.md", 'if [ "$rc" -eq 0 ] && ', "if ", "lacks the exit 0 a test run needs first"),
+    ("ios-simulator", "SKILL.md", "so a run that counts zero tests fails even at exit 0",
+     "so a run that counts zero tests passes at exit 0", "lacks the pass rule of a test run"),
     ("android-emulator", "scripts/test-run.sh", "*[!A-Za-z0-9._-]*)", "*)",
      "lacks the input WAV's name held to the characters the device shell takes"),
     ("android-emulator", "scripts/test-run.sh", "trap stop_adb_server EXIT", "",
