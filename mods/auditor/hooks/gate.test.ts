@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation, FailCause, GateVerdict, OpenReview } from '../types/index'
-import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf } from './gate'
+import { attemptOf, causeOf, errorLine, failedLine, printGate, verdictOf, withFailure } from './gate'
 
 // A conversation holding only what the gate, its printout and its events read, with nothing holding the gate: the auditor on, entries recorded, no review open, no interrupt mark, no note held, and the turn started by the user's own prompt; no attempt has been counted.
 const conversation = (over: Partial<Conversation> = {}): Conversation =>
@@ -124,10 +124,19 @@ describe('verdictOf after a failed review', () => {
     expect(verdictOf(failed('engine error', 1, { turnStart: 'user' }), FAILED_AT, true)).toEqual({ kind: 'dispatch' })
   })
 
-  test('a failure stored before failures were counted is retried at once, whatever its cause, whatever started the turn and whatever the time', () => {
-    for (const failing of [true, 'no answer', ...ALL] as const) {
+  test('a failure stored before failures were counted is retried at once unless its class never clears on its own, whatever started the turn and whatever the time', () => {
+    for (const failing of [true, 'no answer', ...ALL.filter(cause => cause !== 'stuck')] as const) {
       for (const turnStart of OTHER_STARTS) expect(verdictOf(conversation({ failing, turnStart }), FAILED_AT)).toEqual({ kind: 'dispatch' })
     }
+  })
+
+  test('a stuck failure stored before failures were counted is held for the user\'s own prompt or the toggle, as one counted is', () => {
+    for (const turnStart of OTHER_STARTS) {
+      expect(verdictOf(conversation({ failing: 'stuck', turnStart }), FAILED_AT)).toEqual({ kind: 'stuck' })
+      expect(verdictOf(conversation({ failing: 'stuck', turnStart }), FAILED_AT + 365 * 86_400_000)).toEqual({ kind: 'stuck' })
+    }
+    expect(verdictOf(conversation({ failing: 'stuck', turnStart: 'user' }), FAILED_AT)).toEqual({ kind: 'dispatch' })
+    expect(verdictOf(conversation({ failing: 'stuck', turnStart: 'user' }), FAILED_AT, true)).toEqual({ kind: 'stuck' })
   })
 
   test('the higher conditions hold a failed review\'s retry as they hold any dispatch', () => {
@@ -221,6 +230,10 @@ describe('printGate', () => {
   test('a failure stored before failures were counted prints dispatch', () => {
     expect(lines({ failing: true, turnStart: 'other' })[0]).toBe('gate: dispatch')
     expect(printGate(conversation({ failing: 'engine error', turnStart: 'other' }), undefined, 's1').split('\n')[0]).toBe('gate: dispatch')
+  })
+
+  test('a stuck failure stored before failures were counted prints that only the user\'s prompt or the toggle dispatches again', () => {
+    expect(lines({ failing: 'stuck', turnStart: 'other' })[0]).toBe("gate: holds: failed review that will not clear on its own, waits for the user's own prompt or the toggle")
   })
 
   test('off prints the verdict off and the field, and the rest as they stand', () => {
@@ -396,5 +409,16 @@ describe('failedLine and errorLine', () => {
   test('a text of exactly 300 characters is kept whole, and one of 301 is cut by one', () => {
     expect(failedLine(AT_FAILED, 1, 'x'.repeat(300))).toMatchObject({ reason: 'x'.repeat(300) })
     expect(errorLine(AT_FAILED, 'x'.repeat(301))).toMatchObject({ message: `${'x'.repeat(300)} …+1 characters` })
+  })
+})
+
+describe('withFailure', () => {
+  test('a failure that gives back no slice keeps the size of the slice the run failed on, and one that gives back a slice sets it again', () => {
+    const first = withFailure(conversation(), 'engine error', undefined, FAILED_AT, ['a'.repeat(1000)])
+    expect(first.failedBytes).toBe(1000)
+    const second = withFailure(first, 'not dispatched', undefined, FAILED_AT + MINUTE, undefined)
+    expect(second.failedBytes).toBe(1000)
+    expect(second.failures).toBe(2)
+    expect(withFailure(second, 'engine error', undefined, FAILED_AT + 2 * MINUTE, ['a'.repeat(500)]).failedBytes).toBe(500)
   })
 })

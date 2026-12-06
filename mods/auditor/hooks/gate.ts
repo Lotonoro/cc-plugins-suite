@@ -45,10 +45,11 @@ const waitAfter = (cause: FailCause, failures: number): number | undefined => {
   return failures < begins ? 0 : Math.min(retry.wait * 2 ** (failures - begins), retry.cap)
 }
 
-// The gate's last condition. It dispatches for a conversation that is not failing, for a failure stored before failures were counted (a first failure, retried at once whatever its cause), for a turn the user's own prompt started (not at a reviewer's settle, `atSettle`, which ends no turn) and for a failure whose wait has passed since its latest failure (`waitAfter`; none for the first failure of a class retried at once). A failure that will not clear on its own is `stuck`, and any other failure is held as a `backoff` until the time of its next try.
+// The gate's last condition. It dispatches for a conversation that is not failing, for a turn the user's own prompt started (not at a reviewer's settle, `atSettle`, which ends no turn), for a failure stored before failures were counted unless its class never clears on its own (a first failure, retried at once) and for a failure whose wait has passed since its latest failure (`waitAfter`; none for the first failure of a class retried at once). A failure that will not clear on its own is `stuck`, and any other failure is held as a `backoff` until the time of its next try.
 const retryVerdictOf = (c: Conversation, now: number, atSettle: boolean): GateVerdict => {
   const cause = causeOf(c)
-  if (cause === undefined || c.failures === undefined || c.failedAt === undefined || (c.turnStart === 'user' && !atSettle)) return { kind: 'dispatch' }
+  if (cause === undefined || (c.turnStart === 'user' && !atSettle)) return { kind: 'dispatch' }
+  if (c.failures === undefined || c.failedAt === undefined) return RETRIES[cause] === 'never' ? { kind: 'stuck' } : { kind: 'dispatch' }
   const wait = waitAfter(cause, c.failures)
   if (wait === undefined) return { kind: 'stuck' }
   const next = c.failedAt + wait

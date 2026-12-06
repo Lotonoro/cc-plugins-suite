@@ -10873,9 +10873,24 @@ describe('a failed review is retried once at once, then backed off by its class'
     })
   })
 
+  test('a review that failed before it sent a note leaves the prompt\'s one nudge to its retry, which delivers one Stalled note and refuses a second', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: IDS })
+    await $.prompt.submit(COMPOSER('fix the parser'))
+    await $.classic.Stop(QUIET_STOP)
+    await turnFailed($, 'ag1')
+    await mainTurnEnd($)
+    expect(seen.spawns.length).toBe(2)
+    expect(seen.conversation.review).toMatchObject({ number: 2, nothingWakes: true })
+    expect((await noteSent($, STALL_NOTE, 'ag2')).isDelivered).toBe(true)
+    expect(toMain(seen)).toEqual([FRAMED(2, STALL_NOTE)])
+    expect(seen.conversation.nudged).toBe(true)
+    expect((await noteSent($, STALL_NOTE, 'ag2')).isDelivered).toBe(false)
+    expect(toMain(seen)).toEqual([FRAMED(2, STALL_NOTE)])
+  })
+
   describe('a conversation stored before failures were counted', () => {
     const STORED = { record: { blocks: ['[1] USER: fix the parser\n\n'] }, dispatches: 1 }
-    for (const stored of [true, 'no answer', 'engine error', 'usage limit', 'stuck'] as const) {
+    for (const stored of [true, 'no answer', 'engine error', 'usage limit'] as const) {
       test(`failing as ${JSON.stringify(stored)} is retried at its next dispatch point whatever started the turn, as a first failure`, ON, async ($, on) => {
         const seen = engine(on, { reviewerIds: IDS, stateSeed: { ...STORED, failing: stored } })
         await $.prompt.submit(HELPER)
@@ -10884,6 +10899,19 @@ describe('a failed review is retried once at once, then backed off by its class'
         expect(seen.conversation.review).toMatchObject({ number: 2, briefTo: 'spawn: no reviewer yet' })
       })
     }
+
+    test('failing as "stuck" is held at every dispatch point of a turn the user did not start, and a turn the user\'s own prompt started dispatches it', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: IDS, stateSeed: { ...STORED, failing: 'stuck' } })
+      await $.prompt.submit(HELPER)
+      await workerTurn($)
+      await peerTurn($)
+      expect(seen.spawns.length).toBe(0)
+      expect(seen.conversation.review).toBeUndefined()
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await workerTurn($)
+      expect(seen.spawns.length).toBe(1)
+      expect(seen.conversation.review).toMatchObject({ number: 2 })
+    })
 
     test('takes its count, its cause and its first failure\'s time from the failures after that: the retry\'s failure is the run\'s second, at its own time, and backs off', ON, async ($, on) => {
       const seen = engine(on, { reviewerIds: IDS, stateSeed: { ...STORED, failing: true } })
