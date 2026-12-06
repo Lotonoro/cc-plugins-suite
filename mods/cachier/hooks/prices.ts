@@ -53,7 +53,7 @@ export const PRICES: PriceList = {
   'claude-haiku-3-5': ratesOf(0.8, 0.08),
 }
 
-// Figures in tokens, as a session that was switched to tokens words them.
+// Figures in tokens, as a session whose cost_unit is tokens words them.
 export const TOKENS: Money = { unit: 'tokens', list: PRICES, model: null, speed: null, ttl: '5m' }
 
 export const unitOf = (option: unknown): Unit => (option === 'tokens' ? 'tokens' : 'dollars')
@@ -171,9 +171,12 @@ export const readOf = (n: number): string => `${kTokens(n)} read`
 export const cachedOf = (n: number): string => `${kTokens(n)} cached`
 export const writtenOf = (n: number): string => `${kTokens(n)} written`
 
-// What a saving or a balance in tokens says in place of its dollars, which only the dollar unit states. The command is one span, so the
-// wrap keeps it whole on a row; `$ only,` wraps as words.
-export const DOLLARS_ONLY = `$ only, ${spanOf('/keepalive unit dollars')}`
+// How to set the unit, in the form of the TTL row's change: the option and the unit it is set to, and where. One span, so the wrap keeps it
+// whole on a row.
+export const unitSwitchOf = (unit: Unit): string => spanOf(`set cost_unit to ${unit} in /config`)
+
+// What a saving or a balance in tokens says in place of its dollars, which only the dollar unit states; `$ only,` wraps as words.
+export const DOLLARS_ONLY = `$ only, ${unitSwitchOf('dollars')}`
 
 // A spend in the unit shown: its dollars, or its tokens by what the cache did with them. A spend with no price is in tokens.
 export const figureOf = (spend: Spend, unit: Unit): string => {

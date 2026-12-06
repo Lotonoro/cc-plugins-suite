@@ -69,7 +69,7 @@ import { runSpanMs, secsTerse } from './setup'
 import { stampLabel, withStamp } from './stamp'
 import { foldStatsEvents, INITIAL_STATS, noRefreshesLine, pendingFor, rundownSections, sessionLineOf, type MissEvent, type LongPauseEvent } from './stats'
 import { lookupRows, readCache, type History, type Host, type Row, type StampEnding, type StampUnread } from './transcript'
-import { NO_KINDS, spendOf, unitOf, uponOf, writeReadRatio, type Money } from './prices'
+import { NO_KINDS, spendOf, unitOf, unitSwitchOf, uponOf, writeReadRatio, type Money } from './prices'
 import { priceCheck, priceList, priceReady, priceSink, priceSync, report, type PriceEvent } from './pricesync'
 
 type Dollar = EngineInterface
@@ -97,8 +97,6 @@ const JUDGED = { plugin: 'cachier', key: 'judged' } as const
 // The price read's phase for the footer's cue: written by the read's sink, cleared a few seconds after it ends.
 const CUE = { plugin: 'cachier', key: 'cue' } as const
 const SHAPE = { plugin: 'cachier', key: 'shape' } as const
-// The unit costs are shown in.
-const UNIT = { plugin: 'cachier', key: 'unit' } as const
 // Attempts at one keepalive state write before it is given up, when other hooks keep beating it to the version.
 const WRITE_ATTEMPTS = 5
 const PING_PROMPT = 'ok'
@@ -111,8 +109,8 @@ let stampSession: string | null = null
 let defaultRun: Defaults | undefined
 // The run keepalive is on, else the one a click on the pie would start: its last used, else the defaults.
 const runOf = <D>(k: KeepaliveState, defaults: D) => k.config ?? k.lastUsed ?? defaults
-// The unit a session starts in, from the plugin's option.
-let defaultUnit: Unit = 'dollars'
+// The unit costs are shown in, from the plugin's `cost_unit` option.
+let costUnit: Unit = 'dollars'
 // The mode a session starts in, from the plugin's option; `/keepalive default` sets the option.
 let defaultMode: Mode = 'off'
 // Every session's pauses, oldest first: the store's as the last load read them, and each pause a prompt ended since.
@@ -252,20 +250,11 @@ const inBackground = ($: Dollar, work: Promise<unknown>) => {
   work.catch((err: unknown) => report($, err))
 }
 
-// The unit pressed this session, or the option's while none is: a value of another shape, from an earlier load, counts as
-// none, so the unit is never written for want of a press.
-const unitPressedNow = (held: unknown): held is Unit => held === 'dollars' || held === 'tokens'
-export const unitFrom = (held: unknown, fallback: Unit = defaultUnit): Unit => (unitPressedNow(held) ? held : fallback)
-
-const unitNow = async ($: Dollar): Promise<Unit> => unitFrom((await $.state.get(UNIT)).value)
-
-// What figures are worded with now: the session's unit, the price list, and the model, speed and TTL of the cache a ping
-// would read.
-const moneyFrom = (held: unknown, view: CacheView): Money => {
+// What figures are worded with now: the unit, the price list, and the model, speed and TTL of the cache a ping would read.
+const moneyOf = (view: CacheView): Money => {
   const known = view.kind === 'known' ? view : null
-  return { unit: unitFrom(held), list: priceList(sync), model: known?.model ?? null, speed: known?.speed ?? null, ttl: known?.ttlLabel ?? '5m' }
+  return { unit: costUnit, list: priceList(sync), model: known?.model ?? null, speed: known?.speed ?? null, ttl: known?.ttlLabel ?? '5m' }
 }
-const moneyOf = async ($: Dollar, view: CacheView): Promise<Money> => moneyFrom((await $.state.get(UNIT)).value, view)
 
 // A cold mark lifts once the reading or a live request start is later than it.
 const settleColdMark = async ($: Dollar) => {
@@ -558,12 +547,10 @@ const setCue = async ($: Dollar, cue: PriceCue | null) => {
   }
 }
 
-// Turns the price read's events into the cue's phase: `⟳` while it runs, `✓` or `!` for CUE_MS after it ends. A new read replaces a standing cue.
+// Turns the price read's events into the cue's phase: `⟳` while it runs, `✓` or `!` for CUE_MS after it ends.
 // Registered as the session's one sink at session.start, so only the reading session shows a cue.
 const cueEvent = ($: Dollar, event: PriceEvent) => {
   if (sessionEnded) return
-  cueTimer?.cancel()
-  cueTimer = undefined
   if (event !== 'started') {
     const clear = () => {
       cueWrites = cueWrites.then(() => setCue($, null))
@@ -588,11 +575,10 @@ const clearCue = async ($: Dollar) => {
 }
 
 // A reload runs session.start again and keeps the session's state, which an earlier load wrote. Keepalive keeps what still fits, so a
-// reload mid-turn keeps the gap shut and a toggle that was on stays on, and the transcript is kept while it is a path. The unit is left as
-// pressed: its reader takes any other value for none. Under another shape, or none (a version before shapes were stamped), every other
-// value starts over: the view is read again, the hint redrawn, the stats and tallies counted again, the live touch and cold mark dropped,
-// and the session net, which only the prompts that ended pauses added to, starts from nothing. In a new session it writes the defaults over
-// nothing. Returns the transcript, or null.
+// reload mid-turn keeps the gap shut and a toggle that was on stays on, and the transcript is kept while it is a path. Under another shape, or
+// none (a version before shapes were stamped), every other value starts over: the view is read again, the hint redrawn, the stats and
+// tallies counted again, the live touch and cold mark dropped, and the session net, which only the prompts that ended pauses added to,
+// starts from nothing. In a new session it writes the defaults over nothing. Returns the transcript, or null.
 export const restoreState = async ($: Dollar): Promise<string | null> => {
   const keepalive = await $.state.get(KEEPALIVE)
   const k = restored(keepalive.value)
@@ -727,7 +713,7 @@ const applyPing = async ($: Dollar, p: Ping, ended: Ended, late: boolean): Promi
       round_trip_ms: roundTripMs,
     })
   }
-  const spend = usage === null ? null : forkSpend(usage, p.view, await moneyOf($, p.view))
+  const spend = usage === null ? null : forkSpend(usage, p.view, moneyOf(p.view))
   await tallyWrite($, (t) => countPing(t, spend, applied ? decided.raisedMs : null, { late, pauseEpoch: p.pauseEpoch }))
   debugLine(
     $,
@@ -839,7 +825,7 @@ const tickLook = async ($: Dollar) => {
   const decidedMs = await $.clock.now()
   const view = await effectiveView($)
   const live = (await $.state.get(TOUCH)).value ?? null
-  const money = await moneyOf($, view)
+  const money = moneyOf(view)
   return { held, k, decidedMs, view, live, money, rest: await restNow($, k, view, money, decidedMs) }
 }
 
@@ -920,7 +906,7 @@ const turnOn = async ($: Dollar, leadMs: number, count: number | null) => {
   await userActed($, nowMs)
   const view = await effectiveView($)
   const live = (await $.state.get(TOUCH)).value ?? null
-  const money = await moneyOf($, view)
+  const money = moneyOf(view)
   const runCount = countNow(count, view, money, leadMs, nowMs)
   await editKeepalive($, (k) => enable(k, leadMs, count, runCount, view, live, nowMs))
   await tallyWrite($, (t) => ({ ...t, raisedMs: null }))
@@ -936,7 +922,7 @@ const startOn = async ($: Dollar) => {
     const nowMs = await $.clock.now()
     const view = await effectiveView($)
     const live = (await $.state.get(TOUCH)).value ?? null
-    const runCount = countNow(null, view, await moneyOf($, view), defaultRun.leadMs, nowMs)
+    const runCount = countNow(null, view, moneyOf(view), defaultRun.leadMs, nowMs)
     await editKeepalive($, (k) => enable(k, defaultRun!.leadMs, null, runCount, view, live, nowMs))
   } catch (err) {
     report($, err)
@@ -985,8 +971,8 @@ export const pressCountdown = async ($: Dollar, defaults: Defaults) => {
 
 // The settings the bare command names: each one's value, where the value came from when that is knowable, and what changes it. A
 // setting that changes only new sessions says so. `kept` is the count a run keeps where the reasons give another (keptOf), named as the one
-// the pause started with. `unitPressed` is whether the unit was switched this session.
-const settingsOf = (raw: CacheView, run: { leadMs: number; count: number | null } | undefined, kept: number | null, tally: TallyState, view: CacheView, money: Money, nowMs: number, unitPressed: boolean): Setting[] => {
+// the pause started with.
+const settingsOf = (raw: CacheView, run: { leadMs: number; count: number | null } | undefined, kept: number | null, tally: TallyState, view: CacheView, money: Money, nowMs: number): Setting[] => {
   const known = raw.kind === 'known'
   const hour = known && raw.ttlLabel === '1h'
   // The TTL a switch steps to: the label's other value, the 1-hour one while none is read.
@@ -1014,7 +1000,7 @@ const settingsOf = (raw: CacheView, run: { leadMs: number; count: number | null 
       change: `${spanOf('/keepalive on <lead_s> <count>')} or keepalive_count`,
     },
     { name: 'start mode', value: defaultMode, source: 'keepalive_default', change: `${spanOf('/keepalive default on|off')} (new sessions)` },
-    { name: 'unit', value: money.unit, source: unitPressed ? 'switched this session' : 'cost_unit', change: spanOf('/keepalive unit tokens|dollars') },
+    { name: 'unit', value: money.unit, source: 'cost_unit', change: unitSwitchOf(money.unit === 'dollars' ? 'tokens' : 'dollars') },
     { name: 'night stop', value: overnightOption, source: 'overnight', change: 'overnight' },
   ]
 }
@@ -1030,9 +1016,8 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
   const flying = inFlightFor(held, live)
   const raw = (await $.state.get(VIEW)).value ?? NO_CACHE
   const cold = (await $.state.get(COLD)).value ?? null
-  const unitHeld = (await $.state.get(UNIT)).value
   const view = effectiveOf(raw, cold)
-  const money = moneyFrom(unitHeld, view)
+  const money = moneyOf(view)
   const tally = (await $.state.get(TALLY)).value ?? INITIAL_TALLY
   const stats = (await $.state.get(STATS)).value ?? INITIAL_STATS
   // The rebuild is priced once here: the figure and the 'in tokens' reason both come from this spend.
@@ -1083,7 +1068,7 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
     // first refresh the refreshes line is the fallback here, this section's own.
     session: [refreshes === '' ? noRefreshesLine() : refreshes, balance, ...rundown.advice].filter((line) => line !== ''),
     advice: [...best, ...ttlLineNow(held, view, money, best.length > 0), ...rundown.advice, ...unitNotes(money, view, rebuildSpend, tally, stats)],
-    settings: settingsOf(raw, run, kept, tally, view, money, nowMs, unitPressedNow(unitHeld)),
+    settings: settingsOf(raw, run, kept, tally, view, money, nowMs),
   }
 }
 
@@ -1093,7 +1078,7 @@ const keepaliveCommand = async ($: Dollar, args: string, origin: { kind: string 
     case 'status':
       return answerOf(await snapshotNow($))
     case 'usage':
-      return 'usage: /keepalive on <lead seconds> [refreshes], /keepalive off, /keepalive default on|off, or /keepalive unit dollars|tokens. Without refreshes, each run sends the count learned from your pauses, else the break-even count. The default is the mode new sessions start in.'
+      return 'usage: /keepalive on <lead seconds> [refreshes], /keepalive off, or /keepalive default on|off. Without refreshes, each run sends the count learned from your pauses, else the break-even count. The default is the mode new sessions start in.'
     case 'off':
       return turnOff($)
     case 'on': {
@@ -1106,10 +1091,6 @@ const keepaliveCommand = async ($: Dollar, args: string, origin: { kind: string 
       // As with on, only the user's own command makes keepalive start on in later sessions.
       if (request.mode === 'on' && !isUserPrompt(origin)) return "keepalive default stays: only the user's own /keepalive sets it on."
       return setDefault($, request.mode)
-    case 'unit':
-      // The unit switch: the figures redraw, and a switch to dollars after a failed price read reads the page again.
-      await setUnit($, request.unit)
-      return `figures show in ${request.unit} for this session.`
   }
 }
 
@@ -1146,22 +1127,9 @@ const unitNotes = (money: Money, view: CacheView, rebuild: Spend | null, tally: 
   return [...whys].map((why) => labelled('in tokens:', ` ${why}`))
 }
 
-// One draw at a time: a unit switch's draw that comes while the tick's runs is skipped, and the next tick draws the figures, so two
+// One draw at a time: a tick that comes while the last tick's draw runs skips its own, and the next tick draws the figures, so two
 // draws never write the hint together.
 const drawOnce = singleFlight()
-
-// Sets the session's unit and draws it at once, or by the next tick when a draw is already running. Keepalive's state is not
-// touched. A switch to dollars from another unit reads the shared record at once; the figures redraw when the read lands.
-// `/keepalive unit` switches through here.
-const setUnit = async ($: Dollar, unit: Unit): Promise<void> => {
-  const before = await unitNow($)
-  await $.state.set(UNIT, unit)
-  await drawOnce(() => drawStatus($))
-  if (unit === 'dollars' && before !== 'dollars') {
-    await priceCheck(sync, $, true)
-    await drawOnce(() => drawStatus($))
-  }
-}
 
 // The pause the marker judges at `nowMs`, from the state as it stands.
 const pauseNow = async ($: Dollar, nowMs: number): Promise<Pause | null> => {
@@ -1170,7 +1138,7 @@ const pauseNow = async ($: Dollar, nowMs: number): Promise<Pause | null> => {
   const view = await effectiveView($)
   const live = (await $.state.get(TOUCH)).value ?? null
   const tally = (await $.state.get(TALLY)).value ?? INITIAL_TALLY
-  const money = await moneyOf($, view)
+  const money = moneyOf(view)
   return pauseOf(k, view, live, tally.pause.spend, money, defaultsNow(defaultRun, view, money, nowMs), nowMs)
 }
 
@@ -1187,7 +1155,7 @@ const pauseStartNow = async ($: Dollar): Promise<PauseStart | null> => {
   const named = (await $.state.get(TRANSCRIPT)).value
   const path = heldPath ?? (typeof named === 'string' ? named : null)
   if (path === null) return null
-  return { startMs: view.touchMs, ttlMs: view.ttlMs, ratio: ratioOf(view, await moneyOf($, view)), contextTokens: view.promptTokens, path }
+  return { startMs: view.touchMs, ttlMs: view.ttlMs, ratio: ratioOf(view, moneyOf(view)), contextTokens: view.promptTokens, path }
 }
 
 // The user's action at `atMs`, for the night step. Its time is in memory before anything is awaited, so a caller's edit that clears the stop, made once this returns, is never seen
@@ -1491,7 +1459,7 @@ const drawStatus = async ($: Dollar) => {
   }
   $.ui.status((await alarmOf($, view)) ?? undefined)
   const counted = await effectiveView($)
-  const money = await moneyOf($, counted)
+  const money = moneyOf(counted)
   // Until a run's first ping, an unpinned count follows what is known now: a run enabled before the cache or the prices were
   // read, or before the pause it ended joined the history, takes the count they give.
   await hookWrite($, (k) => {
@@ -1699,7 +1667,7 @@ export const register: Register = (on, options) => {
   inFlight = null
   const defaults = defaultsOf(options)
   defaultRun = defaults
-  defaultUnit = unitOf(options.cost_unit)
+  costUnit = unitOf(options.cost_unit)
   defaultMode = modeOf(options.keepalive_default)
   on('classic.SessionStart', async ($, e, next) => {
     sessionEnded = false
@@ -1795,8 +1763,8 @@ export const register: Register = (on, options) => {
     inBackground($, loadHistoryOnce($))
     await $.command.register({
       name: COMMAND,
-      description: 'Refresh the prompt cache before it lapses: /keepalive on <lead seconds> [refreshes], off, default on|off, or unit dollars|tokens.',
-      argumentHint: '<lead seconds> [refreshes] | off | default on|off | unit dollars|tokens',
+      description: 'Refresh the prompt cache before it lapses: /keepalive on <lead seconds> [refreshes], off, or default on|off.',
+      argumentHint: '<lead seconds> [refreshes] | off | default on|off',
       immediate: true,
     })
     // The engine's record of the pane, read once: a reload keeps the pane open, and the next click must close it. A failed read is
@@ -1850,7 +1818,7 @@ export const register: Register = (on, options) => {
         // The user's action ends the rest's held step: noted before the edit below, which clears the stop, and before any other read or write in this branch, any of which may throw.
         await userActed($, armMs)
         const armView = await effectiveView($)
-        const armMoney = await moneyOf($, armView)
+        const armMoney = moneyOf(armView)
         if (await hookWrite($, (k) => rearm(k, k.config === null ? 0 : countNow(k.config.count, armView, armMoney, k.config.leadMs, armMs)))) {
           // The pause this prompt ends is judged by the first response after it, so its record waits in the stats.
           const pause = ((await $.state.get(TALLY)).value ?? INITIAL_TALLY).pause
@@ -1921,7 +1889,6 @@ export const register: Register = (on, options) => {
         $.state.get(TOUCH),
         $.state.get(VIEW),
         $.state.get(COLD),
-        $.state.get(UNIT),
         $.state.get(TALLY),
         $.state.get(STATS),
         $.state.get(JUDGED),

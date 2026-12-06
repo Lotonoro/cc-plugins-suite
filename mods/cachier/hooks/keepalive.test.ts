@@ -149,12 +149,6 @@ describe('parseRequest', () => {
     for (const bad of ['default', 'default auto', 'default on 3']) expect(parseRequest(bad)).toEqual({ kind: 'usage' })
   })
 
-  test('unit takes dollars or tokens, nothing else', () => {
-    expect(parseRequest('unit dollars')).toEqual({ kind: 'unit', unit: 'dollars' })
-    expect(parseRequest('unit tokens')).toEqual({ kind: 'unit', unit: 'tokens' })
-    for (const bad of ['unit', 'unit euros', 'unit Dollars', 'unit tokens 3', 'unit dollars extra']) expect(parseRequest(bad)).toEqual({ kind: 'usage' })
-  })
-
   test('a lead is in seconds and may be fractional', () => {
     expect(parseRequest('on 1.5 2')).toEqual({ kind: 'on', leadMs: 1500, count: 2 })
   })
