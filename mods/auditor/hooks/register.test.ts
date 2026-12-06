@@ -7888,6 +7888,40 @@ describe('the brief of a shipping review', () => {
     expect(sectionOf(seen.sends[0].text)).toEqual([`${SHIPS} 2.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: microphone: Permission denied'])
   })
 
+  test('a dispatch that runs while the completing review\'s settle is still under way, after its take, briefs that review\'s gap lines', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('run the scratch tests'))
+    await $.prompt.submit(PEER_HANDBACK('microphone: Permission denied\nOK (2 tests)'))
+    await $.classic.Stop(stop)
+    await $.prompt.submit(COMPOSER('merge it'))
+    await $.tool.call(WORKER_CALL('Bash', { command: 'gh pr merge 26 --merge' }))
+    // The settle's first clock read after its take, which leaves no review open, is held; every other read answers at once.
+    const held = gate()
+    const reached = gate()
+    let hit = false
+    let holdThis = false
+    seen.clockHold = {
+      get until() {
+        const hold = holdThis
+        holdThis = false
+        return hold ? held.until : Promise.resolve()
+      },
+      reached: () => {
+        if (hit || seen.conversation.review !== undefined) return
+        hit = true
+        holdThis = true
+        reached.open()
+      },
+    }
+    const done = $.turn.complete(TURN_END('ag1', 'Nothing to note.', USAGE))
+    await reached.until
+    await $.classic.Stop(stop)
+    held.open()
+    await done
+    const brief = seen.sends.at(-1)?.text ?? seen.spawns.at(-1).prompt
+    expect(sectionOf(brief)).toEqual([`${SHIPS} 2.`, JUDGE, 'Gap lines kept from earlier records, newest last:', '- review 1: microphone: Permission denied'])
+  })
+
   test('the same case with a compound ship command whose ship words lie past character 300, which the record\'s clipped input no longer shows', ON, async ($, on) => {
     const seen = engine(on)
     const command = `cd ~/flea-market && ${'echo step; '.repeat(40)}gh pr merge 26 --merge`

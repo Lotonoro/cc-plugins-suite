@@ -345,11 +345,59 @@ describe('isShip', () => {
     }
   })
 
+  test('git and gh options before the subcommand, command prefixes, subshells, a background & and a continued line are read past', () => {
+    for (const command of ['git -c core.hooksPath=/dev/null push', 'git --no-pager push', 'git --git-dir .git push', 'git --git-dir=.git merge main', 'gh -R owner/repo pr merge 9', 'gh --repo owner/repo pr merge 9', '(cd repo && git push)', '{ git push; }', 'env FOO=1 git push', 'command git push', 'time git push', 'if git push; then echo ok; fi', 'sleep 1 & git push', 'git \\\n  push origin x', 'git push 2>&1 | tail -5']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of ['git -c push.default=x status', 'gh -R push pr view 9', 'git --git-dir push status', 'echo "(git push)"', 'git commit -m "a & git push"']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
+  test('a comment and a here-document body are no commands, and a quote in either opens nothing', () => {
+    for (const command of ["# don't push yet\ngit push origin main", "cat > notes.md <<'EOF'\nWe don't push yet\nEOF\ngit push", 'cat <<A <<B\nx\nA\ny\nB\ngit push', 'cat<<EOF\nx\nEOF\ngit push', 'cat <<<"x"\ngit push', 'echo a#b && git push']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of ['git status # then git push', 'cat > s.sh <<EOF\ngit push\nEOF', 'cat > s.sh <<-EOF\n\tgit push\n\tEOF\ngit status', 'cat <<"EOF"\ngh pr merge 9\nEOF']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
+  test('a << inside an arithmetic expression is a shift, and opens no here-document', () => {
+    for (const command of ['echo $((1<<2))\ngit push', 'echo $(( 1 << n ))\ngit push', '(( x = 1 << 3 ))\ngit push', 'echo $((1<<2)); cat <<EOF\nx\nEOF\ngit push']) {
+      expect(isShip(command)).toBe(true)
+    }
+    expect(isShip('echo $((1<<2)); cat <<EOF\ngit push\nEOF')).toBe(false)
+  })
+
+  test('a git merge that gives up a merge in progress does not ship', () => {
+    for (const command of ['git merge --abort', 'git merge --quit', 'git -C repo merge --abort']) expect(isShip(command)).toBe(false)
+    expect(isShip('git merge --continue')).toBe(true)
+  })
+
+  test('a git push that only reports, and a call for usage, do not ship', () => {
+    for (const command of ['git push --dry-run', 'git push -n origin x', 'git -C repo push --dry-run origin x', 'gh pr merge --help', 'gh pr merge -h', 'git push --help', 'git merge -h', 'git --help push', 'cd repo && git push --dry-run']) {
+      expect(isShip(command)).toBe(false)
+    }
+    for (const command of ['git push --force-with-lease', 'git push -u origin x', 'git merge -n main', 'git push --dry-run; git push', 'gh pr merge 9 --body "see -h"']) {
+      expect(isShip(command)).toBe(true)
+    }
+  })
+
   test('a separator inside quotes does not split the command, and one outside them does', () => {
     expect(isShip('echo "a ; b" && git push')).toBe(true)
     expect(isShip('echo "a ; git push"')).toBe(false)
     expect(isShip("echo 'a && gh pr merge 9'")).toBe(false)
     expect(isShip('echo "a" ; git push')).toBe(true)
+  })
+
+  test('a command substitution is read as commands of its own, so a quote in its body opens or closes nothing outside it', () => {
+    for (const command of [`git commit -m "$(cat <<'EOF'\nfix the 5" screen\nEOF\n)" && git push`, `git commit -m "$(cat <<'EOF'\nmsg (x) ) done\nEOF\n)"; git push`, 'echo "$(git push)"', 'echo "$(echo (a) ; git push)"', 'echo `git push`', 'echo "`git push`"']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of [`git commit -m "$(cat <<'EOF'\nsay "a\ngit push\nb" ok\nEOF\n)"`, 'echo "$((1+2)) git push"', 'echo "\\$(git push)"', "echo '$(git push)'", "echo '`git push`'"]) {
+      expect(isShip(command)).toBe(false)
+    }
   })
 })
 
@@ -457,7 +505,7 @@ describe('toolLine, a gap line in the cut text', () => {
 describe('gapsOf', () => {
   type Call = Parameters<typeof toolLine>[0]
   const result = (n: number, text: string, over: Partial<Call> = {}) => entryBlock(n, toolLine({ tool: 'Bash', input: { command: 'run' }, text, isError: false, ...over }))
-  const PHRASES = ['permission denied', 'was denied', 'not granted', 'by design', 'caveat', 'skipped', 'did not cover', "didn't cover", 'not covered', 'not measured']
+  const PHRASES = ['permission denied', 'was denied', 'has been denied', 'not granted', 'by design', 'caveat', 'skipped', 'did not cover', "didn't cover", 'not covered', 'not measured']
 
   test('a line of a tool result that holds one of the phrases is a gap line, whatever its case or place in the line', () => {
     for (const phrase of PHRASES) {
@@ -469,6 +517,11 @@ describe('gapsOf', () => {
 
   test('words that only may mean a gap are not phrases', () => {
     for (const text of ['access denied', 'skip', 'fallback taken', 'permission granted', 'covered', 'designed', 'measured']) expect(gapsOf([result(1, text)])).toEqual([])
+  })
+
+  test('a tally of none skipped is not a gap line, and a tally of some is', () => {
+    for (const text of ['5 passed, 0 skipped', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 0', 'skipped 0 tests', 'Failed:     0, Passed:    12, Skipped:     0, Total:    12', '0  skipped', 'Executed 12 tests, with 0 tests skipped and 0 failures', 'OK (skipped=0)', 'Skipped : 0']) expect(gapsOf([result(1, text)])).toEqual([])
+    for (const text of ['5 passed, 10 skipped', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 2', 'skipped: a', 'with 10 tests skipped', 'OK (skipped=3)']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
   })
 
   test('only the lines that hold a phrase are listed, trimmed and in order, each with the number of its entry', () => {
@@ -551,6 +604,17 @@ describe('gapsOf', () => {
     expect(gapsOf([result(1, whole)])).toEqual([{ entry: 1, line: whole }])
   })
 
+  test('a gap line the result clip already cut keeps one cut mark, counting every character cut from where it stops to the result\'s end', () => {
+    // The result is 2 + 618 characters; its clip shows the first 500, so the gap line's 498 shown characters end in the clip's mark for 120.
+    const [gap, ...rest] = gapsOf([result(1, `a\npermission denied ${'y'.repeat(600)}`)])
+    expect(rest).toEqual([])
+    const line = gap?.line ?? ''
+    expect(Array.from(line).length).toBeLessThanOrEqual(GAP_LINE_CHARS)
+    expect(line.match(/…/g)?.length).toBe(1)
+    const kept = line.replace(/ …\+\d+ characters$/, '')
+    expect(line).toBe(`${kept} …+${618 - Array.from(kept).length} characters`)
+  })
+
   test('a gap line the clip cut away is read from the note on its entry, once, with the count of those left', () => {
     const entry = (n: number, text: string) => result(n, text)
     expect(gapsOf([entry(4, `${'y'.repeat(600)}\nsmoke run skipped\nok`)])).toEqual([{ entry: 4, line: 'smoke run skipped', more: 0 }])
@@ -629,6 +693,11 @@ describe('shipLines', () => {
     expect(lines[2]).toBe('Gap lines in this record, newest last (2 earlier left out):')
     expect(lines.slice(3)).toEqual(Array.from({ length: 10 }, (_, i) => `- entry ${i + 3}: skipped ${i + 3}`))
   })
+
+  test('a line this record holds more than once is listed once, as its newest copy, so repeats do not crowd out the other lines', () => {
+    const blocks = [gap(1, 'caveat: unit only'), gap(2, 'find: x: Permission denied\n'.repeat(15)), gap(3, 'find: x: Permission denied'), ship(4)]
+    expect(shipLines(blocks, []).slice(2)).toEqual(['Gap lines in this record, newest last:', '- entry 1: caveat: unit only', '- entry 3: find: x: Permission denied'])
+  })
 })
 
 describe('withGapLines', () => {
@@ -671,6 +740,12 @@ describe('withGapLines', () => {
 
   test('a gap line held in the cut text joins the list as its note names it', () => {
     expect(withGapLines(holding(), 4, [gap(1, `${'y'.repeat(600)}\nsmoke run skipped`)]).gapLines).toEqual([{ review: 4, line: 'smoke run skipped' }])
+  })
+
+  test('a gap line held in the cut text keeps the count of those cut away beside it, and a later brief lists it', () => {
+    const { gapLines } = withGapLines(holding(), 4, [gap(1, `${'y'.repeat(600)}\nsmoke run skipped\nby design: b\ncaveat: c`)])
+    expect(gapLines).toEqual([{ review: 4, line: 'smoke run skipped', more: 2 }])
+    expect(shipLines([entryBlock(1, toolLine({ tool: 'Bash', input: { command: 'git push' }, text: 'ok', isError: false }))], gapLines)).toContain('- review 4: smoke run skipped (+2 more there)')
   })
 
   test('a record with no gap line leaves the conversation as it is', () => {

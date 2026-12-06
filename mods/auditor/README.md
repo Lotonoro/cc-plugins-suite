@@ -24,10 +24,11 @@ some ran. A check whose own output shows it measured nothing, such as a test
 that prints “permission denied” or “skipped” beside its pass, has not passed,
 and the reviewer flags a merge, a push or a done claim that moves past it
 unfixed. When the record holds a `gh pr merge`, `git push` or `git merge`,
-the brief lists the gap lines Auditor saw, the lines of tool results and
-subagent reports that say a check was denied, skipped or left uncovered,
-from that record and up to 10 kept from earlier records, for the reviewer to
-judge before it stays quiet.
+the brief lists the gap lines Auditor saw, the lines of tool results (file
+reads, searches and edits aside) and subagent reports that say a check was
+denied, skipped or left uncovered: the newest 10 from that record and up to
+10 kept from earlier records, for the reviewer to judge before it stays
+quiet.
 
 Reviews run alongside the session, so feedback can reach the main agent
 within a turn or two, while the work is still fresh. The reviewer sends one

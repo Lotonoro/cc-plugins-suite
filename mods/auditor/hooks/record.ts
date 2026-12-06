@@ -47,12 +47,83 @@ const SHIP_MARK = 'SHIP'
 const SHIP_NAMES = 'gh pr merge, git push or git merge'
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
-// The commands of a shell command line, each as its words: the line is split at `&&`, `||`, `;`, `|` and line ends outside quotes, and each command at white space outside quotes, the quotes dropped.
-const commandsOf = (line: string): string[][] => {
+// The words that may open a command ahead of the one it runs: a group, a negation, a keyword of a compound command, or a prefix that runs the rest.
+const COMMAND_PREFIXES: ReadonlySet<string> = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'command', 'builtin', 'exec', 'env', 'nohup', 'sudo'])
+// The options of git, and of gh, that come before the subcommand and take the next word as their value when written without `=`.
+const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'])
+const GH_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-R', '--repo'])
+// The options that make a `git push` only report what it would push.
+const PUSH_TRIALS: ReadonlySet<string> = new Set(['--dry-run', '-n'])
+// The options that make a `git merge` give up the merge in progress rather than make one.
+const MERGE_STOPS: ReadonlySet<string> = new Set(['--abort', '--quit'])
+// The options that make git or gh print a command's usage rather than run it.
+const HELP_OPTIONS: ReadonlySet<string> = new Set(['--help', '-h'])
+
+// A here-document's delimiter, the quotes and backslashes the shell drops dropped, and whether `<<-` strips its body's leading tabs.
+type HereDoc = { delimiter: string; tabs: boolean }
+
+// The here-document a `<<` at `at` opens: its delimiter word, read past any `-` and blanks, and the index of the delimiter's last character.
+const hereDocAt = (line: string, at: number): { doc: HereDoc; end: number } => {
+  let j = at + 2
+  const tabs = line.charAt(j) === '-'
+  if (tabs) j++
+  while (line.charAt(j) === ' ' || line.charAt(j) === '\t') j++
+  let delimiter = ''
+  let quote: string | undefined
+  for (; j < line.length; j++) {
+    const ch = line.charAt(j)
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined
+      else delimiter += ch
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (/[\s;|&()<>]/.test(ch)) {
+      break
+    } else if (ch !== '\\') {
+      delimiter += ch
+    }
+  }
+  return { doc: { delimiter, tabs }, end: j - 1 }
+}
+
+// The index just past the bodies of `docs`, read in order from `from`, each ending at the line that is its delimiter alone; past the line's end where one never ends.
+const pastHereDocs = (line: string, from: number, docs: readonly HereDoc[]): number => {
+  let at = from
+  for (const { delimiter, tabs } of docs) {
+    while (at <= line.length) {
+      const lineEnd = line.indexOf('\n', at)
+      const end = lineEnd < 0 ? line.length : lineEnd
+      const text = line.slice(at, end)
+      at = end + 1
+      if ((tabs ? text.replace(/^\t+/, '') : text) === delimiter) break
+    }
+  }
+  return at
+}
+
+// The index of the backtick that closes the one at `at`, a backslash escaping the character after it; -1 where none does.
+const closingBacktick = (line: string, at: number): number => {
+  for (let j = at + 1; j < line.length; j++) {
+    if (line.charAt(j) === '\\') j++
+    else if (line.charAt(j) === '`') return j
+  }
+  return -1
+}
+
+// The commands of a shell command line, each as its words: the line is split at `&&`, `||`, `;`, `|`, `&`, `(`, `)` and line ends outside quotes, and each command at white space outside quotes, the quotes dropped. A backslash before a line end outside quotes continues the line, as the shell reads it. A `#` that opens a word outside quotes comments out the rest of its line, and a here-document's body (`<<`, `<<-`) is no command, as the shell reads them: a quote in either opens nothing. A `<<` inside `((`, an arithmetic expression, is a shift, so it opens no here-document. A command substitution, `$(…)` inside double quotes or `` `…` `` outside single ones, is read as commands of its own, so a quote in its body, as in a commit message written through `"$(cat <<'EOF' … EOF)"`, opens or closes nothing outside it.
+const commandsOf = (line: string): string[][] => commandsFrom(line, 0, false).commands
+
+// The commands of `line` from `from`, as `commandsOf` reads them. Where `nested`, the text is the body of a `$(` substitution, which the first `)` outside quotes that closes no `(` of the body ends: `end` is that `)`'s index, or the line's length where none does.
+const commandsFrom = (line: string, from: number, nested: boolean): { commands: string[][]; end: number } => {
   const commands: string[][] = []
   let words: string[] = []
   let word: string | undefined
   let quote: string | undefined
+  let docs: HereDoc[] = []
+  // How deep the line is inside `((`, an arithmetic expression, where `<<` is a shift and opens no here-document.
+  let arithmetic = 0
+  // How many `(` the text has opened outside quotes and not closed.
+  let depth = 0
   const add = (text: string): void => {
     word = (word ?? '') + text
   }
@@ -65,45 +136,98 @@ const commandsOf = (line: string): string[][] => {
     if (words.length > 0) commands.push(words)
     words = []
   }
-  for (let i = 0; i < line.length; i++) {
+  // The substitution at `i`, `$(` or a backtick: its commands join the line's, its text the word, and the index of its last character is returned.
+  const substitution = (i: number): number => {
+    if (line.charAt(i) === '`') {
+      const close = closingBacktick(line, i)
+      if (close < 0) {
+        add('`')
+        return i
+      }
+      commands.push(...commandsOf(line.slice(i + 1, close)))
+      add(line.slice(i, close + 1))
+      return close
+    }
+    const inner = commandsFrom(line, i + 2, true)
+    commands.push(...inner.commands)
+    add(line.slice(i, inner.end + 1))
+    return inner.end
+  }
+  for (let i = from; i < line.length; i++) {
     const ch = line.charAt(i)
     if (quote !== undefined) {
       if (ch === quote) quote = undefined
+      else if (quote === '"' && (ch === '`' || (ch === '$' && line.charAt(i + 1) === '(' && line.charAt(i + 2) !== '('))) i = substitution(i)
       else add(ch === '\\' && quote === '"' && i + 1 < line.length ? line.charAt(++i) : ch)
+    } else if (ch === '`') {
+      i = substitution(i)
     } else if (ch === '"' || ch === "'") {
       quote = ch
       add('')
     } else if (ch === '\\' && i + 1 < line.length) {
-      add(line.charAt(++i))
+      const next = line.charAt(++i)
+      if (next !== '\n') add(next)
     } else if (ch === ' ' || ch === '\t' || ch === '\r') {
       endWord()
-    } else if (ch === '\n' || ch === ';' || ch === '|' || (ch === '&' && line.charAt(i + 1) === '&')) {
-      if (ch === '&') i++
+    } else if (ch === '#' && word === undefined) {
+      while (i + 1 < line.length && line.charAt(i + 1) !== '\n') i++
+    } else if (ch === '(' && line.charAt(i + 1) === '(') {
+      endCommand()
+      arithmetic++
+      i++
+    } else if (ch === ')' && line.charAt(i + 1) === ')' && arithmetic > 0) {
+      endCommand()
+      arithmetic--
+      i++
+    } else if (ch === '<' && line.charAt(i + 1) === '<' && line.charAt(i + 2) !== '<' && line.charAt(i - 1) !== '<' && arithmetic === 0) {
+      endWord()
+      const { doc, end } = hereDocAt(line, i)
+      if (doc.delimiter !== '') docs = [...docs, doc]
+      i = end
+    } else if (ch === '\n' && docs.length > 0) {
+      endCommand()
+      i = pastHereDocs(line, i + 1, docs) - 1
+      docs = []
+    } else if (ch === ')' && nested && depth === 0) {
+      endCommand()
+      return { commands, end: i }
+    } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')') {
+      if (ch === '(') depth++
+      else if (ch === ')' && depth > 0) depth--
       endCommand()
     } else {
       add(ch)
     }
   }
   endCommand()
-  return commands
+  return { commands, end: line.length }
 }
 
-// Whether one command's words ship: `gh pr merge`, or `git push` or `git merge` once any `git -C <dir>` is passed, after any environment assignments.
+// The index of the first word at or after `at` that is not an option, an option in `valued` written without `=` taking the word after it.
+const pastOptions = (words: readonly string[], at: number, valued: ReadonlySet<string>): number => {
+  while (words[at]?.startsWith('-') === true) at += valued.has(words[at] ?? '') ? 2 : 1
+  return at
+}
+
+// Whether one command's words ship: `gh pr merge`, or `git push` or `git merge`, once any options before the subcommand are passed, after any environment assignments and command prefixes (`COMMAND_PREFIXES`). A call for usage (`HELP_OPTIONS`), a `git push` that only reports (`PUSH_TRIALS`) and a `git merge` that gives up a merge (`MERGE_STOPS`) ship nothing.
 const ships = (words: readonly string[]): boolean => {
-  let at = words.findIndex(word => !ENV_ASSIGNMENT.test(word))
-  if (at < 0) return false
-  if (words[at] === 'gh') return words[at + 1] === 'pr' && words[at + 2] === 'merge'
+  let at = words.findIndex(word => !ENV_ASSIGNMENT.test(word) && !COMMAND_PREFIXES.has(word))
+  if (at < 0 || words.slice(at + 1).some(word => HELP_OPTIONS.has(word))) return false
+  if (words[at] === 'gh') {
+    at = pastOptions(words, at + 1, GH_VALUE_OPTIONS)
+    return words[at] === 'pr' && words[at + 1] === 'merge'
+  }
   if (words[at] !== 'git') return false
-  at++
-  while (words[at] === '-C' && at + 1 < words.length) at += 2
-  return words[at] === 'push' || words[at] === 'merge'
+  at = pastOptions(words, at + 1, GIT_VALUE_OPTIONS)
+  const stops = words[at] === 'push' ? PUSH_TRIALS : words[at] === 'merge' ? MERGE_STOPS : undefined
+  return stops !== undefined && !words.slice(at + 1).some(word => stops.has(word))
 }
 
 // Whether a shell command ships: one of its commands is a `gh pr merge`, a `git push` or a `git merge`. Its words are read as the shell splits them, so a command that only names a ship inside quotes, as `echo "git push"` or a commit message does, ships nothing, and `git merge-base` is another command.
 export const isShip = (command: string): boolean => commandsOf(command).some(ships)
 
-// What makes a line a gap line: one of these phrases, in any case. They name a check that was refused, held back or left out; bare `denied`, `skip` or `fallback` would hit code and ordinary prose in every record.
-const GAP_PHRASE = /permission denied|was denied|not granted|by design|caveat|skipped|did not cover|didn['’]t cover|not covered|not measured/i
+// What makes a line a gap line: one of these phrases, in any case. They name a check that was refused, held back or left out, the engine's own refusal of a call (`Permission to use … has been denied`) among them; bare `denied`, `skip` or `fallback` would hit code and ordinary prose in every record, and a tally of none skipped (`0 skipped`, `0 tests skipped`, `Skipped: 0`, `skipped=0`, or padded into columns as `Skipped:     0`), which many test runners print on every run, skipped nothing.
+const GAP_PHRASE = /permission denied|was denied|has been denied|not granted|by design|caveat|(?<!\b0\s+(?:tests?\s+)?)skipped(?!\s*[:=]?\s*0\b)|did not cover|didn['’]t cover|not covered|not measured/i
 
 // The tools whose result is source text, where these words are the code's own: the edit tools, and the reads and searches of files. Their results hold no gap lines.
 const SOURCE_TOOLS: ReadonlySet<string> = new Set([...EDIT_PATH_KEYS.keys(), 'Read', 'Grep', 'Glob'])
@@ -162,7 +286,20 @@ const SHIP_ENTRY = new RegExp(`^\\[(\\d+)\\] TOOL (?:\\[agent [^\\n]*?\\] )?Bash
 const ARROW = ') -> '
 const CUT_NOTE = /\n\[gap line held in the cut text: ([^\n]*?)(?: \(\+(\d+) more there\))?\]$/
 
-const gapLinesOf = (text: string): string[] => text.split('\n').filter(line => GAP_PHRASE.test(line)).map(line => fitted(line.trim(), GAP_LINE_CHARS))
+// The cut mark the result clip ends a cut result in, with the count of the characters it cut from there to the result's end.
+const CUT_MARK_END = / …\+(\d+) characters$/
+
+// A gap line in at most GAP_LINE_CHARS characters, the cut mark included. The last shown line of a cut result already ends in the result clip's mark: a line too long for both keeps one mark, which counts every character cut from where the line now stops to the result's end.
+const fittedGap = (line: string): string => {
+  const cut = CUT_MARK_END.exec(line)
+  if (cut === null || Array.from(line).length <= GAP_LINE_CHARS) return fitted(line, GAP_LINE_CHARS)
+  const kept = Array.from(line.slice(0, cut.index))
+  const total = kept.length + Number(cut[1])
+  const keep = GAP_LINE_CHARS - cutMark(total).length
+  return `${kept.slice(0, keep).join('')}${cutMark(total - keep)}`
+}
+
+const gapLinesOf = (text: string): string[] => text.split('\n').filter(line => GAP_PHRASE.test(line)).map(line => fittedGap(line.trim()))
 
 // The gap lines of one entry's body: the result of a call that does not read or edit source, and a peer's hand-back, whoever's. A result is read from the first arrow on, so an input that holds an arrow puts its rest in what is scanned; the result is never missed. The input, the agent's label, and every other entry, the worker's own words among them, are not scanned.
 const gapsIn = (entry: number, body: string): Gap[] => {
@@ -194,11 +331,21 @@ const shipEntries = (blocks: readonly string[]): number[] =>
     return start === null ? [] : [Number(start[1])]
   })
 
-// The brief's section for a record that ships: the entries that ship, at most SHIP_ENTRIES_CAP of them with a count of those left out, then the instruction to judge each gap line against scan (e) of the Process audit before answering with nothing to note, then the gap lines of this record, the newest GAP_LINES_CAP with their entry numbers, and the lines kept from earlier records with their review numbers. Where none was found, it says so. None for a record that ships nothing, whatever gap lines it and the list hold.
+// Gap lines in order with each line once, as its newest copy, so a line repeated many times takes no more of a cap than one.
+const newestOnce = <T extends { line: string }>(gaps: readonly T[]): T[] => {
+  const newest = new Map<string, T>()
+  for (const gap of gaps) {
+    newest.delete(gap.line)
+    newest.set(gap.line, gap)
+  }
+  return [...newest.values()]
+}
+
+// The brief's section for a record that ships: the entries that ship, at most SHIP_ENTRIES_CAP of them with a count of those left out, then the instruction to judge each gap line against scan (e) of the Process audit before answering with nothing to note, then the gap lines of this record, each once (`newestOnce`), the newest GAP_LINES_CAP with their entry numbers, and the lines kept from earlier records with their review numbers. Where none was found, it says so. None for a record that ships nothing, whatever gap lines it and the list hold.
 export const shipLines = (blocks: readonly string[], kept: readonly GapLine[]): string[] => {
   const entries = shipEntries(blocks)
   if (entries.length === 0) return []
-  const found = gapsOf(blocks)
+  const found = newestOnce(gapsOf(blocks))
   const shown = found.slice(-GAP_LINES_CAP)
   const left = entries.length - SHIP_ENTRIES_CAP
   return [
@@ -207,20 +354,16 @@ export const shipLines = (blocks: readonly string[], kept: readonly GapLine[]): 
       ? 'No gap line was found in this record, and none is kept from earlier ones.'
       : `Before you answer \`${QUIET}\`, judge each gap line below against scan (e) of the Process audit. The plugin found them by their words alone: dismiss one that is not a pass that measured nothing.`,
     ...(shown.length === 0 ? [] : [`Gap lines in this record, newest last${found.length > shown.length ? ` (${found.length - shown.length} earlier left out)` : ''}:`, ...shown.map(g => `- entry ${g.entry}${g.more === undefined ? '' : ', held in the cut text'}: ${g.line}${g.more === undefined || g.more === 0 ? '' : ` (+${g.more} more there)`}`)]),
-    ...(kept.length === 0 ? [] : ['Gap lines kept from earlier records, newest last:', ...kept.map(g => `- review ${g.review}: ${g.line}`)]),
+    ...(kept.length === 0 ? [] : ['Gap lines kept from earlier records, newest last:', ...kept.map(g => `- review ${g.review}: ${g.line}${g.more === undefined ? '' : ` (+${g.more} more there)`}`)]),
   ]
 }
 
-// The conversation with the gap lines of a completed review's record added to the list kept for the records after it: under the review's number, newest last, a line already kept once, as its newest copy, and the newest GAP_LINES_CAP of them. Nothing is kept while the auditor is off.
+// The conversation with the gap lines of a completed review's record added to the list kept for the records after it: under the review's number, with the count of those cut away beside a line its entry's note names, newest last, each line once (`newestOnce`), and the newest GAP_LINES_CAP of them. Nothing is kept while the auditor is off.
 export const withGapLines = (c: Conversation, review: number, blocks: readonly string[]): Conversation => {
   const found = gapsOf(blocks)
   if (c.off || found.length === 0) return c
-  const newest = new Map<string, GapLine>()
-  for (const gap of [...c.gapLines, ...found.map(({ line }) => ({ review, line }))]) {
-    newest.delete(gap.line)
-    newest.set(gap.line, gap)
-  }
-  return { ...c, gapLines: [...newest.values()].slice(-GAP_LINES_CAP) }
+  const added: GapLine[] = found.map(({ line, more }) => ({ review, line, ...(more === undefined || more === 0 ? {} : { more }) }))
+  return { ...c, gapLines: newestOnce([...c.gapLines, ...added]).slice(-GAP_LINES_CAP) }
 }
 
 // One entry of the turn record as a block of its own: its number, its text, then a blank line, so the next entry starts a new block.

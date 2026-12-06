@@ -551,7 +551,8 @@ const takeReview = async ($: Pick<Scope, 'state'>, ready: (r: OpenReview, c: Con
     const rotated = letGo(c, 'rotation', c.reviewer?.id, ROTATE_AT)
     const { next, released } = rotated.released === undefined && fails(open) ? letGo(c, 'failed review', c.reviewer?.id) : rotated
     got.taken = { review: open, models: reviewModels(c, open.number), released, epoch: c.epoch }
-    return { ...next, review: undefined, record: back(open) ? withEntriesFirst(open.record, c.record) : c.record }
+    // A review taken with its entries kept is complete: its gap lines join the list kept for later records in this same change, so a dispatch that runs before the caller's own change still briefs them. A review that fails, or is given back, hands its entries back to the record instead, and the review that carries them adds their lines once.
+    return back(open) ? { ...next, review: undefined, record: withEntriesFirst(open.record, c.record) } : { ...withGapLines(next, open.number, open.record), review: undefined }
   })
   return got.taken
 }
@@ -725,8 +726,7 @@ const settle = async ($: Scope, log: boolean, agentId: string, done: Finished, d
     if (outcome.logAnswer && !unsent) $.ui.log(`${PLUGIN}: review ${review.number} sent no note, and its final answer was: ${done.answer}`, { to: 'debug' })
     await logReview($, sessionId, log, closed, { status: 'complete', note: outcome.note })
     // The failure clears under the take's epoch (`epoch`), and a moved epoch dispatches nothing.
-    // The review's gap lines join the list kept for later records here, and nowhere earlier: a review that fails, or is given back, hands its entries back to the record, and the review that carries them adds their lines once.
-    const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(withGapLines(c, review.number, review.record), turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined })))
+    const after = await change($, inEpoch(epoch, c => ({ ...withTurnEnd(withReviewDone(c, turnEnd.at, outcome.note !== null), agentId, turnEnd.at), failing: undefined })))
     if (after.epoch !== epoch) return
     await leftIdle($, after, released)
     // An idle worker gets the next brief at once; a busy one's turn end dispatches. midTurn is read through a change (currentConversation), since a plain get answers the dispatch's starting moment and misses a prompt that entered while this settle ran, a note's own among them.
