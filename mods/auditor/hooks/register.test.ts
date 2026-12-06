@@ -740,7 +740,7 @@ describe('auditor', () => {
   })
 
   test('the reviewer is told that after a compaction it resumes each list from the `from` its summary names, and reads no page before it again', () => {
-    expect(REVIEWER_PROMPT).toContain('After a compaction, resume each list of the entries tool, `record` or `live`, from the `from` your summary names for it; do not read again the pages before it.')
+    expect(REVIEWER_PROMPT).toContain('After a compaction during a review, resume each list of the entries tool, `record` or `live`, from the `from` your summary names for it in that review; do not read again the pages before it.')
   })
 
   test('the reviewer speaks only to change course or to catch a bug, and never sends a withdrawal, a confirmation or a reason for silence', () => {
@@ -5929,6 +5929,29 @@ describe('a compaction of the reviewer keeps the review\'s place', () => {
     expect(seen.compactions[0].instructions).toBe(KEEPS)
     expect(seen.compactions[1].instructions).toContain('Review 11 is open.')
     expect(seen.compactions[1].instructions).toContain('record from=72.')
+  })
+
+  test('a precompute of the reviewer is skipped, since the engine would keep its summary for a compaction that may come once the review is over, and the compaction itself names the review and its place', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { ...REVIEW_11, review: { ...REVIEW_11.review, place: { record: 72, live: 4 } } } })
+    const precomputed = await $.session.compact({ ...compacting('ag1'), trigger: 'precompute' })
+    expect(typeof precomputed.skip).toBe('string')
+    expect(seen.compactions).toEqual([])
+    await $.session.compact(compacting('ag1'))
+    expect(seen.compactions.map(e => e.trigger)).toEqual(['auto'])
+    expect(seen.compactions[0].instructions).toContain('Review 11 is open.')
+    expect(seen.compactions[0].instructions).toContain('record from=72, live from=4.')
+  })
+
+  test('a precompute of the reviewer is skipped with no review open too, and one of an agent that is not a reviewer, or of the main conversation, is passed on as it came', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { ...REVIEW_11, review: undefined } })
+    const precomputed = await $.session.compact({ ...compacting('ag1'), trigger: 'precompute' })
+    expect(typeof precomputed.skip).toBe('string')
+    await $.session.compact({ ...compacting('sub1'), trigger: 'precompute', instructions: 'keep the parser notes' })
+    await $.session.compact({ trigger: 'precompute', messages: ONE_MESSAGE, instructions: 'keep the parser notes' } as any)
+    expect(seen.compactions.map(e => [e.trigger, e.agentId, e.instructions])).toEqual([
+      ['precompute', 'sub1', 'keep the parser notes'],
+      ['precompute', undefined, 'keep the parser notes'],
+    ])
   })
 
   test('the place goes with its review: the review that settles leaves none, and the next review starts with none', ON, async ($, on) => {

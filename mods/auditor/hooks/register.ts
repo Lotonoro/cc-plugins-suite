@@ -60,6 +60,8 @@ const SPAWN_LAPSED = `reviewer spawn did not settle in ${SPAWN_TIMEOUT_MS / 60_0
 const REVIEW_LAPSED = `reviewer did not finish in ${REVIEW_TIMEOUT_MS / 60_000} minutes`
 // The reason a known reviewer's end-of-run notice is consumed with.
 const END_NOTICE = 'auditor reviewer end-of-run notice'
+// The reason a reviewer's precompute is skipped with: the engine keeps a precompute's summary for the next compaction and reuses it rather than make it again, so the review and the place that compaction's instructions name would not reach it, and the review it was made under may be over by then.
+const PRECOMPUTE_SKIPPED = `the reviewer's compaction is made when it comes, under the review then open`
 // The reason the reviewer reads when its send is refused because the gate could not read the conversation.
 const UNCHECKED = 'auditor could not check this message, so it was not sent'
 const INTERRUPTED = 'INTERRUPTED: the user stopped this turn before it finished.'
@@ -1459,13 +1461,14 @@ export const register: Register = (on, options) => {
     return { text: answerOf(await figuresOf($, toggled ?? (await readConversation($)), memo)) }
   })
 
-  // A compaction of a reviewer's own conversation keeps what its judgement rests on and, while its review is open, the review's number, its findings so far and where its reading stopped (`compactionInstructions`), built from the conversation as it stands at the compaction; the worker's is left as it is. The instructions ask the engine's summarizer for these and cannot make it write them.
+  // A compaction of a reviewer's own conversation keeps what its judgement rests on and, while its review is open, the review's number, its findings so far and where its reading stopped (`compactionInstructions`), built from the conversation as it stands at the compaction, so a precompute of it is skipped (`PRECOMPUTE_SKIPPED`); the worker's is left as it is. The instructions ask the engine's summarizer for these and cannot make it write them.
   // Its own summarizing request is the auditor's spend, counted when core reports it (`withCompaction`), at the model the compacting reviewer ran on (`compactionModel`): a former reviewer's too, so a switch or a /clear does not move a late compaction onto another model's price.
   on('session.compact', async ($, e, next) => {
     const agentId = e.agentId
     if (agentId === undefined) return next(e)
     const c = await readConversation($)
     if (standingOf(c, agentId) === 'neither') return next(e)
+    if (e.trigger === 'precompute') return { skip: PRECOMPUTE_SKIPPED }
     const kept = compactionInstructions(c, agentId)
     const result = await next({ ...e, instructions: e.instructions === undefined ? kept : `${e.instructions}\n\n${kept}` })
     try {
