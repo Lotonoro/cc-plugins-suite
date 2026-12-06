@@ -139,9 +139,9 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
     simulator, the pid that a launch prints, what a failed check of AXe stops, what Instruments cannot record on a
     simulator and what it answers, the slot of a record, the narrowest iPad window, what a thumb-sized press fires,
     the option that a screenshot of the iPhone Duo needs, and the launch and the live-only list of an Allocations
-    table. For the emulator, they are the grant a test run gives its app, the input WAV it takes, the near silence
-    its microphone delivers without one (M5, M17), and the end marker a read-back waits for. The numbers and messages
-    are those measured (Q35 to Q39, M5, M17).
+    table. For the emulator, they are the grant a test run gives its app, the input WAV it takes and the names it
+    refuses, the near silence its microphone delivers without one (M5, M17), the end marker a read-back waits for,
+    and the status a run's result sets (M18). The numbers and messages are those measured (Q35 to Q39, M5, M17, M18).
     """
     if name == SCRATCH_SKILL:
         return (
@@ -159,6 +159,9 @@ def measured_rules(name: str) -> Tuple[Tuple[str, str], ...]:
             ("the status of a run with no FAILURES!!! line",
              "exits 0 only when the instrumentation's result is OK for at least one test and no `FAILURES!!!` line is"
              " printed."),
+            ("the input WAV names a run refuses, with exit 64",
+             "A WAV whose name holds a character outside `A-Za-z0-9._-` (a semicolon or a comma, for one) stops the run"
+             " with exit 64 before the emulator starts."),
         )
     if name != "ios-simulator":
         return ()
@@ -944,6 +947,8 @@ CHANGES = (
      "lacks the grant a test run always makes when the app requests it"),
     ("android-emulator", "SKILL.md", "and no `FAILURES!!!` line is printed", "",
      "lacks the status of a run with no FAILURES!!! line"),
+    ("android-emulator", "SKILL.md", "stops the run with exit 64 before the emulator starts",
+     "stops the run with exit 0 before the emulator starts", "lacks the input WAV names a run refuses"),
     ("android-emulator", "SKILL.md", "With `--input-wav <wav>` before the image", "With a WAV before the image",
      "lacks the input WAV a test run takes"),
     ("android-emulator", "SKILL.md", "Without an input WAV, the emulator's microphone delivers near silence",
