@@ -115,3 +115,7 @@ Run the tests with `claude plugin test mods/cachier`. A test that runs past bunâ
 locally can pass here and fail there. Give it the kitâ€™s per-test option,
 `test(name, { timeoutMs: 60000 }, body)`, or `{ options, timeoutMs: 60000 }` where
 the test already passes options.
+
+Type-check from any checkout, with no engine session needed, by running the gate's check against the
+committed engine types: `FLEA_PLUGIN_TYPES="$PWD/.github/plugin-types" mods/cachier/check` from the repository root.
+`tsc -p mods/cachier` needs the types the engine writes under `.claude-plugin/types` when it loads the mod.
