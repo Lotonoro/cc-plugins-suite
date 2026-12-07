@@ -72,7 +72,7 @@ export const withFailure = (c: Conversation, cause: FailCause, fault: Fault | un
 // The conversation after a failure run ends: not failing, with the run's cause, reading, count, times, slice size and told mark gone (`failTold`: the run's episode is over, and the next run is told again). A completed review, the toggle's switch on and a /clear (`session.end` resets everything it does not carry) end it.
 export const withoutFailure = (c: Conversation): Conversation => ({ ...c, failing: undefined, fault: undefined, failures: undefined, failingSince: undefined, failedAt: undefined, failedBytes: undefined, failTold: undefined })
 
-// What makes a held gate's silence long enough to name: the worker turn ends it held entries at since the latest dispatch, or the time since it. Kept here, beside the verdict they qualify, so that whatever acts on a silence judges the same one as the footer.
+// What makes a held gate's silence long enough to name: the worker turn ends it held entries at since the latest dispatch, or the time since the silence began (`silenceSince`). Kept here, beside the verdict they qualify, so that whatever acts on a silence judges the same one as the footer.
 export const HELD_TURN_ENDS = 3
 export const HELD_AFTER_MS = 30 * MINUTE
 
@@ -96,13 +96,18 @@ const isSilent = (c: Conversation, v: GateVerdict, now: number, limits: Limits):
 // Whether the gate of `c` is a silence at the clock's time `now`: the verdict it gives there (`verdictOf`) is one `isSilent` names.
 export const silentAt = (c: Conversation, now: number, limits: Limits): boolean => isSilent(c, verdictOf(c, now), now, limits)
 
-// The time a conversation's silence is counted from: the time of its latest dispatch, or, where none is stored, its open review's own dispatch.
-const silenceSince = (c: Conversation): number | undefined => c.lastDispatchAt ?? c.review?.dispatchedAt
+// The time a conversation's silence is counted from, where its gate gives `verdict`: the time of its latest dispatch, or, where none is stored, its open review's own dispatch; and where the interrupt mark holds the gate, the user's Esc (`interruptedAt`) if that came after it, since the gate has held no longer than that. An Esc that was not timed counts for nothing, and any other hold, a review open past its bound included, counts from its dispatch whatever Esc came after it.
+const silenceSince = (c: Conversation, verdict: GateVerdict): number | undefined => {
+  const dispatchedAt = c.lastDispatchAt ?? c.review?.dispatchedAt
+  const escAt = verdict.kind === 'interrupt mark' ? c.interruptedAt : undefined
+  return escAt === undefined ? dispatchedAt : Math.max(dispatchedAt ?? escAt, escAt)
+}
 
-// The time the silence of a held gate is counted from, or undefined while the gate is not held: the auditor on and not failing (a failure has its own state and words), its gate a silence (`silentAt`), and the silence long enough, `HELD_TURN_ENDS` worker turn ends it held entries at or `HELD_AFTER_MS` since the latest dispatch. With no time to count from nothing is held yet; the first sight of the silence stores one (`withSilenceSeen`).
+// The time the silence of a held gate is counted from, or undefined while the gate is not held: the auditor on and not failing (a failure has its own state and words), its gate a silence (`silentAt`), and the silence long enough, `HELD_TURN_ENDS` worker turn ends it held entries at or `HELD_AFTER_MS` since it began (`silenceSince`). With no time to count from nothing is held yet; the first sight of the silence stores one (`withSilenceSeen`).
 export const heldSinceOf = (c: Conversation, now: number, limits: Limits): number | undefined => {
-  if (causeOf(c) !== undefined || !silentAt(c, now, limits)) return undefined
-  const since = silenceSince(c)
+  const verdict = verdictOf(c, now)
+  if (causeOf(c) !== undefined || !isSilent(c, verdict, now, limits)) return undefined
+  const since = silenceSince(c, verdict)
   return since !== undefined && (c.heldTurnEnds >= HELD_TURN_ENDS || now - since >= HELD_AFTER_MS) ? since : undefined
 }
 

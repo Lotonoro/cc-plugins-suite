@@ -133,13 +133,13 @@ const modelShown = (c: Conversation, memo: Memo): string => {
   return shownAs(takeChoice(c.choice, memo.last, memo.choices), ids, memo.choices)
 }
 
-// The clock's time for the footer's words, or undefined where it cannot be read: a read that fails or answers late is recorded (`within`), and the words then show no age and each time with its date.
-const readNow = async ($: Pick<Scope, 'clock' | 'ui'>): Promise<number | undefined> => (await within($, 'footer clock read', () => $.clock.now()))?.value
+// The clock's time, or undefined where it cannot be read: a read that fails or answers late is recorded as `what` (`within`). The footer's words read it, and then show no age and each time with its date; the worker's aborted turn end reads it for the Esc, which then counts for nothing (`silenceSince` in gate.ts).
+const readNow = async ($: Pick<Scope, 'clock' | 'ui'>, what = 'footer clock read'): Promise<number | undefined> => (await within($, what, () => $.clock.now()))?.value
 
 // What the button's words read for a conversation: `figuresAt` at the clock's time, which an off conversation does not read, since its words show no age and no time.
 const figuresOf = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>, c: Conversation, memo: Memo): Promise<Figures> => figuresAt($, c, memo, c.off ? undefined : await readNow($))
 
-// What the button's words read for a conversation at the clock's time `now`, undefined where it could not be read: its state and tally, the session total where there is a share to show (off shows no figures, and nothing spent or any unpriced model has no share, so the ledger is not read for them), and the model the next review runs on, from the memo, so a redraw reads no store, catalog or setting. And the silence: the state is held where the gate has held entries with no review at work on them for long enough (`heldSinceOf`), the age counts from the run's first failure while failing and from the latest dispatch while held, and the gate's verdict at `now` says what a failing or held gate waits for.
+// What the button's words read for a conversation at the clock's time `now`, undefined where it could not be read: its state and tally, the session total where there is a share to show (off shows no figures, and nothing spent or any unpriced model has no share, so the ledger is not read for them), and the model the next review runs on, from the memo, so a redraw reads no store, catalog or setting. And the silence: the state is held where the gate has held entries with no review at work on them for long enough (`heldSinceOf`), the age counts from the run's first failure while failing and, while held, from the latest dispatch or the user's Esc if the Esc holds the gate and came after it, and the gate's verdict at `now` says what a failing or held gate waits for.
 const figuresAt = async ($: Pick<Scope, 'session' | 'clock' | 'ui'>, c: Conversation, memo: Memo, now: number | undefined): Promise<Figures> => {
   const showsShare = !c.off && c.unpriced.length === 0 && c.spent > 0
   const heldSince = now === undefined ? undefined : heldSinceOf(c, now, LIMITS)
@@ -1916,8 +1916,10 @@ export const register: Register = (on, options) => {
       if (e.agentId === undefined) {
         // Stop does not fire when the user aborts a turn, and its answer comes back empty (observed live), so an aborted turn's last message is its answer or the interruption.
         const last = e.answer !== '' ? e.answer : e.isAborted ? NONE_INTERRUPTED : null
-        // An aborted turn has no Stop, so its end clears the stall fact the last Stop left and sets the interrupt mark; every turn end resets the last-tool-call guard and the addresses messaged in the turn.
-        await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, interrupted: true } : {}), ...(last === null ? {} : { lastMessage: last }) }))
+        // The Esc's time, read before the change, whose callback is synchronous: the held gate counts its silence from it where it came after the latest dispatch (`silenceSince`). A read that fails leaves the Esc untimed, and never the mark unset.
+        const escAt = e.isAborted ? await readNow($, 'Esc clock read') : undefined
+        // An aborted turn has no Stop, so its end clears the stall fact the last Stop left and sets the interrupt mark with the Esc's time; every turn end resets the last-tool-call guard and the addresses messaged in the turn.
+        await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, interrupted: true, interruptedAt: escAt } : {}), ...(last === null ? {} : { lastMessage: last }) }))
         if (e.isAborted) await appendEntry($, INTERRUPTED)
         // Stop and this turn end both dispatch: a turn with no Stop, or a reviewer settling between Stop and this end, is dispatched nowhere else. An aborted turn's end dispatches nothing, since it has just set the interrupt mark (`verdictOf`).
         await atTurnEnd($, () => dispatchAtTurnEnd($, log, 'turn end'))

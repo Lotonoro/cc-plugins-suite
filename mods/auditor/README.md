@@ -120,7 +120,9 @@ from the repository root.
   that no review is working on: after your Esc, with a note held for your next
   prompt, or with a review open past its 10 minutes. It shows once three of the
   agent’s turns have ended that way since the last review went out, or 30
-  minutes after it went out, whichever comes first. A review still within its 10
+  minutes after it went out, whichever comes first. After your Esc, the 30
+  minutes and the age shown count from the Esc when it came after the last
+  review went out. A review still within its 10
   minutes is at work, so it is never held, however many turns end meanwhile. A
   timer redraws the label each minute it changes, so it ages with no turn
   ending. Hover for review counts, recent activity, estimated cost, and the
