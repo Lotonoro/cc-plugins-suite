@@ -9800,6 +9800,28 @@ describe('the silence the footer names', () => {
       expect(await stateRowOf(ui)).toBe('held after your Esc · since 12:30 · waits for your prompt')
     })
 
+    test('a second Esc while the mark still holds the gate leaves the age counted from the first', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [] } })
+      otherMods(on)
+      // The first Esc, at 12:30, holds the gate. A background task's notice then starts a turn the user's own prompt did not, so the mark stays, and the user's Esc ends that turn at 13:15.
+      seen.clock = MORNING + 3 * HOUR
+      await $.prompt.submit(COMPOSER('go on'))
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+      const escAt = seen.conversation.interruptedAt
+      expect(timeOfDay(escAt)).toBe('12:30')
+      seen.clock = escAt + 45 * MINUTE
+      await $.prompt.submit(BG_NOTICE)
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't2', reason: 'aborted' })
+      expect(seen.conversation).toMatchObject({ interrupted: true, interruptedAt: escAt })
+      // The gate has held since the first Esc: 50 minutes at 13:20, and not the five since the second.
+      seen.clock = escAt + 50 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 50m')
+      expect(await stateRowOf(ui)).toBe('held after your Esc · since 12:30 · waits for your prompt')
+    })
+
     test('an Esc the clock could not be read at still holds the gate, and its age counts from the latest dispatch as before', ON, async ($, on) => {
       // The Esc's is the first clock read of the test: the prompt and the model request read none.
       const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [] }, clockFailsAt: 1 })

@@ -1918,8 +1918,8 @@ export const register: Register = (on, options) => {
         const last = e.answer !== '' ? e.answer : e.isAborted ? NONE_INTERRUPTED : null
         // The Esc's time, read before the change, whose callback is synchronous: the held gate counts its silence from it where it came after the latest dispatch (`silenceSince`). A read that fails leaves the Esc untimed, and never the mark unset.
         const escAt = e.isAborted ? await readNow($, 'Esc clock read') : undefined
-        // An aborted turn has no Stop, so its end clears the stall fact the last Stop left and sets the interrupt mark with the Esc's time; every turn end resets the last-tool-call guard and the addresses messaged in the turn.
-        await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, interrupted: true, interruptedAt: escAt } : {}), ...(last === null ? {} : { lastMessage: last }) }))
+        // An aborted turn has no Stop, so its end clears the stall fact the last Stop left and sets the interrupt mark with the Esc's time; where the mark already holds the gate, the time stays the first Esc's, since the gate has been held from it (a turn that no prompt of the user's started, such as a background task's notice, can end aborted with the mark set). Every turn end resets the last-tool-call guard and the addresses messaged in the turn.
+        await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, interrupted: true, interruptedAt: c.interrupted ? c.interruptedAt : escAt } : {}), ...(last === null ? {} : { lastMessage: last }) }))
         if (e.isAborted) await appendEntry($, INTERRUPTED)
         // Stop and this turn end both dispatch: a turn with no Stop, or a reviewer settling between Stop and this end, is dispatched nowhere else. An aborted turn's end dispatches nothing, since it has just set the interrupt mark (`verdictOf`).
         await atTurnEnd($, () => dispatchAtTurnEnd($, log, 'turn end'))
