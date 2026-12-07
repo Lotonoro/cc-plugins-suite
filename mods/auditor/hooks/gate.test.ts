@@ -514,6 +514,44 @@ describe('heldSinceOf', () => {
   })
 })
 
+describe('a held gate after the user\'s Esc', () => {
+  // The worker spent three hours in one turn after the latest dispatch, and the user's Esc ended it.
+  const ESC_AT = DISPATCHED_AT + 3 * HOUR
+  const escaped = (over: Partial<Conversation> = {}): Conversation => dispatched({ interrupted: true, interruptedAt: ESC_AT, ...over })
+
+  test('an Esc after a long gap is the time the gate counts from, and its 30 minutes run from the Esc: not held a millisecond before, held at the thirtieth minute and after', () => {
+    expect(heldSinceOf(escaped(), ESC_AT + HELD_AFTER_MS - 1, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(escaped(), ESC_AT + HELD_AFTER_MS, LIMITS)).toBe(ESC_AT)
+    expect(heldSinceOf(escaped(), ESC_AT + 40 * MINUTE, LIMITS)).toBe(ESC_AT)
+  })
+
+  test('the third turn end the gate held entries at holds it at once, and it counts from the Esc as well', () => {
+    expect(heldSinceOf(escaped({ heldTurnEnds: HELD_TURN_ENDS }), ESC_AT + 1000, LIMITS)).toBe(ESC_AT)
+  })
+
+  test('with no time stored for the Esc the gate counts from its latest dispatch, as it did: a state stored before the Esc was timed, and an Esc the clock could not be read at', () => {
+    expect(heldSinceOf(dispatched({ interrupted: true }), DISPATCHED_AT + HELD_AFTER_MS - 1, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(dispatched({ interrupted: true }), DISPATCHED_AT + 40 * MINUTE, LIMITS)).toBe(DISPATCHED_AT)
+  })
+
+  test('a dispatch later than the Esc is the time the gate counts from: the mark set again by a brief the stopped session refused is held from that dispatch, not from the Esc before it', () => {
+    const redispatched = withDispatched(escaped(), ESC_AT + 10 * MINUTE)
+    expect(heldSinceOf(redispatched, ESC_AT + 40 * MINUTE - 1, LIMITS)).toBeUndefined()
+    expect(heldSinceOf(redispatched, ESC_AT + 40 * MINUTE, LIMITS)).toBe(ESC_AT + 10 * MINUTE)
+  })
+
+  test('the Esc counts only while the interrupt mark holds the gate: held notes with the mark cleared, and a review open past its bound, count from their dispatch', () => {
+    expect(heldSinceOf(dispatched({ interruptedAt: ESC_AT, pendingNotes: A_NOTE }), ESC_AT + 40 * MINUTE, LIMITS)).toBe(DISPATCHED_AT)
+    const reviewing = { review: open(7, DISPATCHED_AT), reviewer: REVIEWER, interrupted: true, interruptedAt: DISPATCHED_AT + 5 * MINUTE }
+    expect(heldSinceOf(dispatched(reviewing), DISPATCHED_AT + 40 * MINUTE, LIMITS)).toBe(DISPATCHED_AT)
+  })
+
+  test('an Esc after a long gap is told 30 minutes after the Esc, with the Esc as the time it began', () => {
+    expect(heldToTell(escaped(), ESC_AT + HELD_AFTER_MS - 1, LIMITS)).toBeUndefined()
+    expect(heldToTell(escaped(), ESC_AT + HELD_AFTER_MS, LIMITS)).toEqual({ kind: 'esc', since: ESC_AT })
+  })
+})
+
 describe('silentAt', () => {
   test('is a silence where the interrupt mark or a held note holds the entries', () => {
     for (const { over } of SILENCES) expect(silentAt(dispatched(over), DISPATCHED_AT, LIMITS)).toBe(true)

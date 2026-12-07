@@ -9781,6 +9781,87 @@ describe('the silence the footer names', () => {
       expect(await stateRowOf(ui)).toBe('held after your Esc · since 09:30 · waits for your prompt')
     })
 
+    test('an Esc after a long gap counts the age from the Esc, not from the dispatch before the gap: held 40m, and the state row names the Esc\'s time', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [] } })
+      otherMods(on)
+      // The latest dispatch was at 09:30; the worker spends three hours in one turn, which the user's Esc ends at 12:30.
+      seen.clock = MORNING + 3 * HOUR
+      await $.prompt.submit(COMPOSER('go on'))
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+      expect(seen.conversation).toMatchObject({ interrupted: true, lastDispatchAt: MORNING })
+      expect(timeOfDay(seen.conversation.interruptedAt)).toBe('12:30')
+      // The gate has held five minutes, not yet long enough to name, whatever the three hours before the Esc.
+      seen.clock = seen.conversation.interruptedAt + 5 * MINUTE
+      await buttonReads(await mountMode($), 'on')
+      seen.clock = seen.conversation.interruptedAt + 40 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 40m')
+      expect(await stateRowOf(ui)).toBe('held after your Esc · since 12:30 · waits for your prompt')
+    })
+
+    test('a second Esc while the mark still holds the gate leaves the age counted from the first', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [] } })
+      otherMods(on)
+      // The first Esc, at 12:30, holds the gate. A background task's notice then starts a turn the user's own prompt did not, so the mark stays, and the user's Esc ends that turn at 13:15.
+      seen.clock = MORNING + 3 * HOUR
+      await $.prompt.submit(COMPOSER('go on'))
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+      const escAt = seen.conversation.interruptedAt
+      expect(timeOfDay(escAt)).toBe('12:30')
+      seen.clock = escAt + 45 * MINUTE
+      await $.prompt.submit(BG_NOTICE)
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't2', reason: 'aborted' })
+      expect(seen.conversation).toMatchObject({ interrupted: true, interruptedAt: escAt })
+      // The gate has held since the first Esc: 50 minutes at 13:20, and not the five since the second.
+      seen.clock = escAt + 50 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 50m')
+      expect(await stateRowOf(ui)).toBe('held after your Esc · since 12:30 · waits for your prompt')
+    })
+
+    test('an Esc the clock could not be read at still holds the gate, and its age counts from the latest dispatch as before', ON, async ($, on) => {
+      // The Esc's is the first clock read of the test: the prompt and the model request read none.
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [] }, clockFailsAt: 1 })
+      otherMods(on)
+      seen.clock = MORNING + 3 * HOUR
+      await $.prompt.submit(COMPOSER('go on'))
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+      expect(seen.conversation).toMatchObject({ interrupted: true, lastDispatchAt: MORNING })
+      expect(seen.conversation.interruptedAt).toBeUndefined()
+      expect(debugLines(seen, 'Esc clock read failed')).toHaveLength(1)
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 3h')
+      expect(await stateRowOf(ui)).toBe('held after your Esc · since 09:30 · waits for your prompt')
+    })
+
+    test('a dispatch after the Esc ends it: the next held gate counts from that dispatch, not from the Esc before it', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [] }, noteFailsAt: [1], refusal: STOPPED_MAIN })
+      otherMods(on)
+      // The Esc at 12:30 holds the gate. The user's next prompt lifts the mark, and the turn's Stop dispatches review 2 at 12:40, whose note the stopped session refuses, so it is held; a peer's turn then leaves an entry waiting.
+      seen.clock = MORNING + 3 * HOUR
+      await $.prompt.submit(COMPOSER('go on'))
+      await step($, 'working')
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+      const escAt = seen.conversation.interruptedAt
+      expect(timeOfDay(escAt)).toBe('12:30')
+      seen.clock = escAt + 10 * MINUTE
+      await $.prompt.submit(COMPOSER('carry on'))
+      await workerTurn($)
+      await noteSent($, BODY)
+      await $.turn.complete(TURN_END('ag1', 'Sent.'))
+      await peerTurn($)
+      expect(seen.conversation).toMatchObject({ dispatches: 2, interrupted: false, pendingNotes: [{ number: 2 }] })
+      expect(timeOfDay(seen.conversation.lastDispatchAt)).toBe('12:40')
+      seen.clock = seen.conversation.lastDispatchAt + 40 * MINUTE
+      const ui = await mountMode($)
+      await buttonReads(ui, 'held 40m')
+      expect(await stateRowOf(ui)).toBe('1 note held for your next prompt · since 12:40')
+    })
+
     test('the interrupt mark with a note held says both, the notes\' words as they were', ON, async ($, on) => {
       const seen = engine(on, { stateSeed: { ...NOTES_HELD, interrupted: true } })
       otherMods(on)
@@ -10460,6 +10541,25 @@ describe('the silence the footer names', () => {
         await started($)
         await minutePasses(seen)
         const told = 'auditor: no review since 09:30: held after your Esc. Your next prompt resumes reviews.'
+        expect(pushes(seen)).toEqual([told])
+        expect(seen.toasts).toEqual([told])
+      })
+
+      test('an Esc after a long gap is told 30 minutes after the Esc, with the Esc as the time it began, and not at the Esc', ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: { ...NOTES_HELD, pendingNotes: [] } })
+        seen.clock = at(3 * 60)
+        await started($)
+        await $.prompt.submit(COMPOSER('go on'))
+        await step($, 'working')
+        await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' })
+        // The Esc is at 12:30, three hours after the latest dispatch, and the gate has held no time yet.
+        expect(pushes(seen)).toEqual([])
+        expect(seen.toasts).toEqual([])
+        seen.clock = seen.conversation.interruptedAt + 28 * MINUTE + 30_000
+        await minutePasses(seen)
+        expect(pushes(seen)).toEqual([])
+        await minutePasses(seen)
+        const told = 'auditor: no review since 12:30: held after your Esc. Your next prompt resumes reviews.'
         expect(pushes(seen)).toEqual([told])
         expect(seen.toasts).toEqual([told])
       })
