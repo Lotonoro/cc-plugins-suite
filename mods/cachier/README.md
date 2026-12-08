@@ -69,7 +69,9 @@ keepalive on against keepalive off over your recorded pauses at the cache
 lifetime you are on, and switches to the state that would have cost less. It
 switches only when the saving is at least a cent and at least a twentieth of
 what the state it leaves cost, the same bar the advice uses, and it says so
-each time with a notice that names the saving and the pauses behind it.
+each time with a notice that names the saving and the pauses behind it. It does
+not switch keepalive on while your pauses in this hour show that no refresh
+would be sent, and decides again at your next prompt.
 
 Until the pauses can be priced, auto changes nothing. It needs a reading of the
 cache, a price for the model, and five pauses that can be priced; the Keepalive
