@@ -87,7 +87,15 @@ at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
   the next slice starts as soon as the one before it completes, even while the
   agent is still working. A slice whose review fails goes back ahead of the
   backlog and is retried as set out under “Recover from a failed review”, at
-  half its size.
+  half its size. The record of work not yet reviewed is held to a budget of
+  1,000,000 characters of the conversation’s stored text, and each entry to
+  what one page holds, so a backlog that grows while reviews fail cannot fill
+  the stored conversation. Past the budget the oldest entries are dropped into
+  one counted mark. The reviewer reads it in its pages, and its brief names it:
+  the range dropped, how many entries that was, and how many of them were your
+  prompts, shipped, held gap lines, or were a worker subagent’s calls. The
+  dropped entries can still be searched in the session transcript, except the
+  worker subagent calls, which the transcript tool cannot search.
 - **Reuse the warm cache.** A reviewer stays around between turns while its
   context is within the limit below, so later reviews can reuse its prompt
   cache. After five minutes idle, the cache expires and Auditor retires the
