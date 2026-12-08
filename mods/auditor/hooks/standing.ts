@@ -6,9 +6,8 @@ import { clip, markedWindow, windowOf } from './record'
 // The match is a heuristic: a fixed list of phrases, read in any letter case at word boundaries, a curly apostrophe as a straight one. A role given in other words, or through a slash command, is missed silently; a pasted text that holds a phrase stands in for the user's own statement.
 const ROLE = /\b(?:you are the|you['’]re the|you are now|your role|your job is|act as)\b/i
 const STANDING = /\b(?:from now on|going forward|for the rest of this session|until i say otherwise|standing instructions?)\b/i
-const TRIGGER = new RegExp(`${ROLE.source}|${STANDING.source}`, 'i')
 
-// How many quotes are kept at most, how many characters a quote keeps before its first trigger phrase and from it on, and how many a `/auditor state` line shows of it.
+// How many quotes are kept at most, how many characters a quote keeps before the phrase it is cut around and from it on, and how many a `/auditor state` line shows of it.
 const QUOTES_CAP = 4
 const BEFORE_CHARS = 100
 const AFTER_CHARS = 200
@@ -27,9 +26,10 @@ export const renderStanding = (quotes: readonly StandingQuote[]): string => (quo
 // The lines `/auditor state` adds: each quote on a line of its own, its kind first, clipped to LINE_CHARS characters.
 export const printStanding = (quotes: readonly StandingQuote[]): string[] => quotes.map(q => `${q.role ? 'role' : 'standing'} quote: ${clip(q.text, LINE_CHARS)}`)
 
-// The quote a prompt gives, or none when it holds no trigger phrase: a window of the BEFORE_CHARS characters before the first phrase, of either kind, and the AFTER_CHARS from its start, folded to one line, the characters left out on each side counted (`markedWindow`) from the prompt's original length. The window is a prompt's text itself, in the user's words. `length` is that original length where `text` was cut before it came here.
+// The quote a prompt gives, or none when it holds no trigger phrase: a window of the BEFORE_CHARS characters before the phrase it is cut around and the AFTER_CHARS from its start, folded to one line, the characters left out on each side counted (`markedWindow`) from the prompt's original length. A role prompt is cut around its first role phrase, whatever standing phrase comes before it, so that its quote shows the role it is classed by; any other prompt around its first standing phrase. The window is a prompt's text itself, in the user's words. `length` is that original length where `text` was cut before it came here.
 const quoteOf = (text: string, length: number | undefined): StandingQuote | undefined => {
-  const found = text.search(TRIGGER)
+  const role = ROLE.test(text)
+  const found = text.search(role ? ROLE : STANDING)
   if (found < 0) return undefined
   const chars = Array.from(text)
   const at = Array.from(text.slice(0, found)).length
@@ -40,7 +40,7 @@ const quoteOf = (text: string, length: number | undefined): StandingQuote | unde
   // White space the trim takes from a cut side is left out there too, so it joins that side's count; at an uncut side it is the prompt's own edge, and no mark names it.
   const after = (length ?? chars.length) - end
   const before = start > 0 ? start + raw.length - raw.trimStart().length : 0
-  return { role: ROLE.test(text), text: markedWindow(before, window, after > 0 ? after + raw.length - raw.trimEnd().length : 0) }
+  return { role, text: markedWindow(before, window, after > 0 ? after + raw.length - raw.trimEnd().length : 0) }
 }
 
 // The quotes cut to their bounds: at most QUOTES_CAP, and SECTION_BYTES once rendered. The oldest standing quote goes first, then, with none left, the newest role quote; the first role quote stays.
