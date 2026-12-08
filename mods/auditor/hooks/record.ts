@@ -623,15 +623,20 @@ export const droppedLines = (blocks: readonly string[], transcript: string): str
 // The most code points the worker's last message is kept to.
 export const LAST_MESSAGE_CHARS = 20_000
 
-// The last `max` code points of `text` behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The count the mark states is the count of what the tail it leaves cuts, and the tail is what the mark leaves of `max`, so the number of digits the mark has is found by trying one, two, three and so on until the count has that many.
+// The last code points of `text` that `max` has room for behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The count the mark states is the count of what the tail it leaves cuts, and the tail is what the mark leaves of the room, so the number of digits the mark has is found by trying one, two, three and so on until the count has that many. A tail that ends as a mark does carries a mark after it as well (`markedWindow`), which the first cut leaves no room for: the cut is made again with the room that mark took.
 export const keptTail = (text: string, max: number): string => {
   if (text.length <= max) return text
   const chars = Array.from(text)
   if (chars.length <= max) return text
-  for (let digits = 1; ; digits++) {
-    const cut = chars.length - (max - markedWindow(10 ** (digits - 1), '', 0).length)
-    if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
+  const cutTo = (room: number): string => {
+    for (let digits = 1; ; digits++) {
+      const cut = chars.length - (room - markedWindow(10 ** (digits - 1), '', 0).length)
+      if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
+    }
   }
+  const first = cutTo(max)
+  const over = Array.from(first).length - max
+  return over > 0 ? cutTo(max - over) : first
 }
 
 // One page: the numbers of its first and last entries, and its text, header first.

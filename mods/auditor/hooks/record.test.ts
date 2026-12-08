@@ -692,6 +692,16 @@ describe('keptTail', () => {
     expect(kept.endsWith('t'.repeat(100))).toBe(true)
     expect(Number(mark?.[1]) + Array.from(kept.slice(mark?.[0].length)).length).toBe(length)
   }
+  // `source` kept to `max` code points or fewer: the mark before the window counts what the cut took, no mark after it counts anything, and the window is the end of `source`.
+  const heldAndCounted = (source: string, max: number): string => {
+    const kept = keptTail(source, max)
+    const { before, window, after } = readWindow(kept)
+    expect(Array.from(kept).length).toBeLessThanOrEqual(max)
+    expect(after).toBe(0)
+    expect(source.endsWith(window)).toBe(true)
+    expect(before + Array.from(window).length).toBe(Array.from(source).length)
+    return kept
+  }
 
   test('the worker\'s last message is kept to its last 20,000 code points', () => {
     expect(LAST_MESSAGE_CHARS).toBe(20_000)
@@ -723,6 +733,39 @@ describe('keptTail', () => {
     const tail = kept.replace(/^…\+\d+ characters before /, '')
     expect(Array.from(kept).length).toBe(LAST_MESSAGE_CHARS)
     expect(tail).toBe('😀'.repeat(Array.from(tail).length))
+  })
+
+  test('a tail that ends as a cut mark does is held to the bound too, the mark it carries after counted in it', () => {
+    const kept = heldAndCounted(`${'a'.repeat(LAST_MESSAGE_CHARS)} …+3 characters after`, LAST_MESSAGE_CHARS)
+    expect(kept).toBe(`…+65 characters before ${'a'.repeat(19_935)} …+3 characters after …+0 characters after`)
+    expect(Array.from(kept).length).toBe(LAST_MESSAGE_CHARS)
+  })
+
+  test('a tail that starts as a cut mark does is held to the bound, its words no mark before it', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(19_955)}`, LAST_MESSAGE_CHARS)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(19_955)}`)
+  })
+
+  test('a tail that starts and ends as cut marks do is held to the bound, both its marks words only', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(19_913)} …+3 characters after`, LAST_MESSAGE_CHARS)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(19_913)} …+3 characters after …+0 characters after`)
+  })
+
+  test('a tail whose words read as no mark is cut as it always was', () => {
+    expect(keptTail('0123456789'.repeat(10), 40)).toBe('…+83 characters before 34567890123456789')
+  })
+
+  test('the bound holds exactly where the count the mark states gains a digit for a tail that ends as a cut mark does, too', () => {
+    const exactlyHeld = (length: number): void => {
+      expect(Array.from(heldAndCounted(`${'h'.repeat(length - 21)} …+4 characters after`, LAST_MESSAGE_CHARS)).length).toBe(LAST_MESSAGE_CHARS)
+    }
+    for (let length = 29_930; length <= 30_000; length++) exactlyHeld(length)
+    for (let length = 119_930; length <= 120_000; length++) exactlyHeld(length)
+    for (let length = 1_019_930; length <= 1_020_020; length++) exactlyHeld(length)
+  })
+
+  test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
+    for (const source of [`${'x'.repeat(100)} …+4 characters after`, `${'x'.repeat(50)}…+4 characters before ${'y'.repeat(15)}`, 'x'.repeat(200)]) heldAndCounted(source, 60)
   })
 })
 
