@@ -1,5 +1,5 @@
 import type { Store, TodoItem } from '../types'
-import { PLUGIN, TOOL, EMPTY, act, parseInput, type ToolInput } from './items'
+import { PLUGIN, TOOL, EMPTY, act, parseInput, sameItems, withStamp, type ToolInput } from './items'
 import { TODO_TOOL, parseTodo } from './todo'
 
 type Block = Record<string, unknown>
@@ -279,9 +279,16 @@ export const replay = async (sources: readonly Source[]): Promise<Replayed> => {
     for (const stated of read.names) if (stated.k < 0 || live(stated.k)) name = stated.name
   }
   steps.sort((a, b) => a.at - b.at || a.seq - b.seq)
-  const replayed = steps.reduce<Store>((store, step) => step.run(store), EMPTY)
+  // The stamp is the row time of the last step that changed an item's content (sameItems): a step that changed nothing, as a refused call and a term alone, stamps nothing, and neither
+  // does one on a rewound branch, which was never a step. A row's time is not the live clock, so it can differ from the live stamp by the milliseconds a write took (the merge keeps the later).
+  let stamp: number | undefined
+  const replayed = steps.reduce<Store>((store, step) => {
+    const after = step.run(store)
+    if (!sameItems(store.items, after.items)) stamp = step.at
+    return after
+  }, EMPTY)
   let next = replayed.next
   for (const id of known) next = Math.max(next, id + 1)
-  const store = { items: replayed.items.map(it => ({ ...it, unread: false })), next, term: replayed.term }
+  const store = withStamp({ items: replayed.items.map(it => ({ ...it, unread: false })), next, term: replayed.term }, stamp)
   return { store, todo, name, skipped, unreadable, known: [...known] }
 }

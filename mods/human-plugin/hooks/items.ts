@@ -74,15 +74,43 @@ const termStored = (raw: unknown): string | null => {
   return raw.trim() === '' ? '' : raw
 }
 
+// The later of two stamps, an absent one counting as none.
+export const laterStamp = (a: number | undefined, b: number | undefined): number | undefined => (a === undefined ? b : b === undefined ? a : Math.max(a, b))
+
+// The list with the stamp `stamp`, or with none when it is undefined: the field is left out, never set to undefined, since the state holds JSON.
+export const withStamp = (store: Store, stamp: number | undefined): Store => {
+  const { items, next, term } = store
+  return stamp === undefined ? { items, next, term } : { items, next, term, stamp }
+}
+
 // The whole list as stored: its items normalized (the garbage ones dropped), the id counter kept at least one above the highest
-// id, so an id is never handed out twice, and the term as stored.
+// id, so an id is never handed out twice, the term as stored, and the stamp when it is a finite number, 0 included: any other value reads as a list never stamped.
 export const normalizeStore = (raw: unknown): Store => {
   const r = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
   const items = Array.isArray(r.items) ? r.items.map(normalizeItem).filter((it): it is Item => it !== null) : []
   const highest = items.reduce((max, it) => Math.max(max, it.id), 0)
   const saved = typeof r.next === 'number' && Number.isInteger(r.next) && r.next >= 1 ? r.next : 1
-  return { items, next: Math.max(saved, highest + 1), term: termStored(r.term) }
+  return withStamp({ items, next: Math.max(saved, highest + 1), term: termStored(r.term) }, typeof r.stamp === 'number' && Number.isFinite(r.stamp) ? r.stamp : undefined)
 }
+
+// Two values of the list's JSON have the same content when they are equal field by field, at any depth, whatever order the keys came in; a field that is undefined is no field.
+const sameValue = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, k) => sameValue(value, b[k]))
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  const keys = Object.keys(x).filter(key => x[key] !== undefined)
+  return keys.length === Object.keys(y).filter(key => y[key] !== undefined).length && keys.every(key => sameValue(x[key], y[key]))
+}
+
+// What an item's content is, the one rule of the list: the item as the person can read it, so two items have the same content when they are equal under sameValue with the two marks that
+// only record what the person has seen, `unread` and `posed`, cleared. The list's stamp (shared.ts) moves only on a write that changes content; the pane's guards (pane.ts) read an item
+// still as printed or shown by the same rule. A new mark of that kind is cleared here, once.
+export const sameItem = (a: Item, b: Item): boolean => sameValue({ ...a, unread: false, posed: false }, { ...b, unread: false, posed: false })
+
+// Two lists of items have the same content when they are as long and their items pair off in order, each pair by sameItem. The term and the id counter are no item's.
+export const sameItems = (a: readonly Item[], b: readonly Item[]): boolean => a.length === b.length && a.every((it, k) => sameItem(it, b[k] as Item))
 
 // The ranking, the one order of the list: an item no walk has shown above one a walk has (`posed`), then a blocking item above a non-blocking one, then the
 // oldest filed first. So the tiers run unposed blocking, unposed non-blocking, posed blocking, posed non-blocking, and an item a walk skipped, or closed, is asked
@@ -374,7 +402,7 @@ export const outcomeOf = (reply: string): string => {
 export const act = (store: Store, input: ToolInput, ctx: Ctx): Outcome => {
   if (input.action === 'list') return { store, reply: listText(store.items), added: null, changed: null }
   if (input.action === 'add') {
-    // The keys come in the order normalizeItem writes them, since the pane compares whole items as JSON text (sameContent, pane.ts).
+    // The keys come in the order normalizeItem writes them, so the item as built and as stored read as the same JSON text.
     const item: Item = {
       id: store.next,
       title: input.title,
@@ -445,7 +473,7 @@ export const nextItem = (items: readonly Item[]): Item | undefined => openRanked
 // shown, is the guard of pane.ts's markPosed.
 export const poseItem = (store: Store, id: number): Store => ({ ...store, items: store.items.map(it => (it.id === id ? { ...it, posed: true } : it)) })
 
-// Empties the list and keeps the id counter: an id is never handed out twice, even across /clear. The term goes with the items.
+// Empties the list and keeps the id counter: an id is never handed out twice, even across /clear. The term goes with the items, and so does the stamp.
 export const clearAll = (store: Store): Store => ({ items: [], next: store.next, term: null })
 
 // Carries the id counter a /clear saved in the plugin store into the new session. The store is the plugin's own JSON, so
@@ -458,11 +486,12 @@ export const carryNext = (store: Store, saved: unknown): Store => {
 // Joins the list rebuilt from a transcript with the list as it stands. The transcript decides every item whose id it
 // handed out (`known`, on any branch): kept as replayed, or gone if the replay dropped it. An item it does not know was
 // added after the transcript was read, and stays. The counter never goes down. A term the main agent stated live is kept, a cleared one ('')
-// included; the rebuilt term fills only a list on which none was stated (null).
+// included; the rebuilt term fills only a list on which none was stated (null). The stamp is the later of the two, a stamp absent from both left out: the replay's is the time of a
+// transcript row (replay.ts), the live one the clock of a write, and the time of the rebuild itself is neither.
 export const mergeRestored = (live: Store, replayed: Store, known: readonly number[]): Store => {
   const decided = new Set([...known, ...replayed.items.map(it => it.id)])
   const added = live.items.filter(it => !decided.has(it.id))
-  return { items: [...replayed.items, ...added], next: Math.max(live.next, replayed.next), term: live.term ?? replayed.term }
+  return withStamp({ items: [...replayed.items, ...added], next: Math.max(live.next, replayed.next), term: live.term ?? replayed.term }, laterStamp(live.stamp, replayed.stamp))
 }
 
 // A line break as the tool row's `^` takes one: a carriage return, a line feed, a Unicode line or paragraph separator, or a CRLF pair as one.

@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { mergeRestored } from './items'
 import { replay, rowsOf, type Source } from './replay'
-import { inBackground, updateList } from './shared'
+import { inBackground, rewriteList } from './shared'
 import { fillName, fillTodo } from './todo'
 
 // A file's text as the host streams it, piece by piece. A one-shot read is capped at 4 MiB and a streamed child is not, so a
@@ -39,7 +39,7 @@ let generation = 0
 const RESTORE_WAIT_MS = 5000
 
 // Rebuilds the lists from a session's transcript and its subagents', off the session start. The human list is joined with whatever it
-// gained while the rebuild ran; the Claude list fills only a list nothing has written in this session, and the name the agent stated for it
+// gained while the rebuild ran, in a write that states its own stamp (rewriteList, mergeRestored), so the rebuild's own clock is never the list's; the Claude list fills only a list nothing has written in this session, and the name the agent stated for it
 // only while none was stated. The three are written independently, in that order: a write that fails is logged, leaves its own as it was, and does not stop the others.
 async function restore($: EngineInterface, path: string, of: number): Promise<void> {
   const sources: Source[] = [{ rows: rowsOf(textOf($, path)), agent: null }, ...(await subagentSources($, path))]
@@ -48,7 +48,7 @@ async function restore($: EngineInterface, path: string, of: number): Promise<vo
   for (const { agent, reason } of unreadable) $.ui.log(`human-plugin: subagent ${agent}'s transcript was left out of the rebuild: ${reason}`)
   if (of !== generation) return
   try {
-    await updateList($, live => mergeRestored(live, store, known))
+    await rewriteList($, live => mergeRestored(live, store, known))
   } catch (err) {
     $.ui.log(`human-plugin: the list was not rebuilt: ${String(err)}`)
   }

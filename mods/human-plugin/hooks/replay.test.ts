@@ -976,3 +976,94 @@ test('a transcript holding the reminder rebuilds the same human list and Claude 
   expect(withReminder.store).toEqual(plain.store)
   expect(withReminder.todo).toEqual(plain.todo)
 })
+
+// The rebuilt list's stamp is the time of the last live step that changed an item's content (the content rule, items.ts): a step is a transcript row's time, the row that answers a call
+// or carries a notice. The rule says what is not a change: the unread and posed marks, a term alone, a call that changed nothing.
+const stampAt = (s: number): number => Date.parse(at(s))
+
+test('the rebuilt list is stamped with the row time of the last step that changed an item: the answer to a call, or a done notice', async () => {
+  // MAIN's last change is the note on #1, answered at 10:00:06; the denied update after it and the refused remove change nothing.
+  expect((await replay([sourceOf(MAIN), sourceOf(SUB, 'sub-1')])).store.stamp).toBe(stampAt(6))
+  // Cut after the done notice, whose row is 10:00:04: it marks #1 done and stamps the list there.
+  expect((await replay([sourceOf(MAIN.split('\n').slice(0, 5).join('\n') + '\n')])).store.stamp).toBe(stampAt(4))
+  // The first add alone.
+  expect((await replay([sourceOf(MAIN.split('\n').slice(0, 2).join('\n') + '\n')])).store.stamp).toBe(stampAt(1))
+})
+
+test('a remove is a change: the stamp is the row time of the remove that emptied the list', async () => {
+  const text = [
+    call(at(0), 'a', { action: 'add', title: 'Pick a db' }),
+    result(at(1), 'a', 'added #1'),
+    call(at(2), 'b', { action: 'remove', id: 1 }),
+    result(at(3), 'b', 'removed #1'),
+  ].join('\n') + '\n'
+  const { store } = await replay([sourceOf(text)])
+  expect(store.items).toEqual([])
+  expect(store.stamp).toBe(stampAt(3))
+})
+
+test('the stamp is the latest change in time over every transcript, not the change of the transcript read last', async () => {
+  const main = [call(at(0), 'a', { action: 'add', title: 'Main ask' }), result(at(5), 'a', 'added #1')].join('\n') + '\n'
+  const later = [call(at(6), 'e', { action: 'add', title: 'Sub ask' }), result(at(9), 'e', 'added #2')].join('\n') + '\n'
+  const earlier = [call(at(0), 'e', { action: 'add', title: 'Sub ask' }), result(at(2), 'e', 'added #2')].join('\n') + '\n'
+  expect((await replay([sourceOf(main), sourceOf(later, 'sub-1')])).store.stamp).toBe(stampAt(9))
+  expect((await replay([sourceOf(main), sourceOf(earlier, 'sub-1')])).store.stamp).toBe(stampAt(5))
+})
+
+test('a call that changed nothing gives no later stamp: a refused call, an error result, an update with the same words, a term alone, an id no item has', async () => {
+  const text = [
+    call(at(0), 'a', { action: 'add', title: 'Pick a db', detail: 'pg or sqlite' }),
+    result(at(1), 'a', 'added #1'),
+    call(at(2), 'b', { action: 'update', id: 1, detail: 'pg or sqlite' }),
+    result(at(3), 'b', 'no change to #1'),
+    call(at(4), 'c', { action: 'update', id: 1, term: 'lead' }),
+    result(at(5), 'c', 'no change to #1 (term set to "lead")'),
+    call(at(6), 'd', { action: 'update', id: 1, detail: 'refused' }),
+    result(at(7), 'd', 'Denied by the user', true),
+    call(at(8), 'e', { action: 'remove', id: 9 }),
+    result(at(9), 'e', 'no item #9', true),
+    call(at(10), 'f', { action: 'update', id: 9, title: 'No such item' }),
+    result(at(11), 'f', 'no item #9'),
+  ].join('\n') + '\n'
+  const { store } = await replay([sourceOf(text)])
+  expect(store.term).toBe('lead')
+  expect(store.items[0]).toMatchObject({ title: 'Pick a db', detail: 'pg or sqlite' })
+  expect(store.stamp).toBe(stampAt(1))
+})
+
+test('a step on a branch a /rewind abandoned gives no stamp, though it came after the last live change in time', async () => {
+  const abandoned = lines(
+    link('u0', null, at(0), prompt('start')),
+    link('a1', 'u0', at(1), toolUse('t1', { action: 'add', title: 'Kept' })),
+    link('r1', 'a1', at(2), toolResult('t1', 'added #1')),
+    link('p-old', 'r1', at(3), prompt('ask for gone')),
+    link('a-old', 'p-old', at(4), toolUse('old', { action: 'add', title: 'Gone' })),
+    link('r-old', 'a-old', at(5), toolResult('old', 'added #2')),
+    link('n-old', 'r-old', at(6), note('#1 is done: Kept')),
+    link('p-new', 'r1', at(7), prompt('nothing to add')),
+    link('tail', 'p-new', at(8), { type: 'assistant', message: { role: 'assistant', content: 'ok' } }),
+  )
+  const { store } = await replay([sourceOf(abandoned)])
+  expect(store.items.map(it => `${it.id}:${it.title}:${it.state}`)).toEqual(['1:Kept:open'])
+  expect(store.stamp).toBe(stampAt(2))
+})
+
+test('a transcript with no step on the list gives no stamp, no key, and so does one with no rows', async () => {
+  const talk = lines(link('u0', null, at(0), prompt('hello')), link('a0', 'u0', at(1), { type: 'assistant', message: { role: 'assistant', content: 'hi' } }))
+  expect((await replay([sourceOf(talk)])).store).toStrictEqual({ items: [], next: 1, term: null })
+  expect((await replay([sourceOf('')])).store).toStrictEqual({ items: [], next: 1, term: null })
+  // A notice for an item the transcript never added, and a call the mod would have refused as malformed, step nothing.
+  const stray = lines(
+    link('n0', null, at(0), note('#7 is done: Ghost')),
+    link('u1', 'n0', at(1), prompt('hello')),
+    link('a1', 'u1', at(2), toolUse('bad', { action: 'bogus' })),
+    link('r1', 'a1', at(3), toolResult('bad', 'added #1')),
+  )
+  expect((await replay([sourceOf(stray)])).store).toStrictEqual({ items: [], next: 1, term: null })
+})
+
+test('the replayed stamp is the same whatever the rows\' pieces, and the live stamp reaches the rebuilt list as a row time, never a clock time', async () => {
+  const whole = await replay([sourceOf(MAIN)])
+  for (const size of [1, 7, 300]) expect((await replay([sourceOf(MAIN, null, size)])).store.stamp).toBe(whole.store.stamp)
+  expect(whole.store.stamp).toBe(Date.parse('2026-10-20T10:00:06.000Z'))
+})

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { DONE_MAX, EMPTY, LINE_BREAK, act, carryNext, clearAll, listText, mergeRestored, nextItem, normalizeItem, normalizeStore, openRanked, parseInput, poseItem, rankOrder, selectedItem, type Ctx, type ToolInput } from './items'
+import { DONE_MAX, EMPTY, LINE_BREAK, act, carryNext, clearAll, laterStamp, listText, mergeRestored, nextItem, normalizeItem, normalizeStore, openRanked, parseInput, poseItem, rankOrder, sameItem, sameItems, selectedItem, withStamp, type Ctx, type ToolInput } from './items'
 import { openOf } from './commands'
 import { doneNotice, expire, press, reply, turnsOf } from './done'
 import type { Item, Store } from '../types'
@@ -1418,4 +1418,90 @@ test('a to-do whose bare done press was sent shows the press as a turn until it 
   expect(reasked.items[0]).toMatchObject({ state: 'open', thread: [], reasks: 1 })
   expect(turnsOf(reasked.items[0] as Item)).toEqual([])
   expect(listText(reasked.items)).toBe('#1 non-blocking, open: Install the db - Install postgres 16.')
+})
+
+// What the list's stamp is, and what counts as an update of it: an item's content, never the unread and posed marks, the term or the id counter.
+
+const option = (label: string, description = ''): Item['options'][number] => ({ label, description, recommended: false })
+
+test('two items have the same content when they match field by field, whatever order their keys came in, the unread and posed marks aside', () => {
+  const item = withState(1, 'open')
+  expect(sameItem(item, { ...item })).toBe(true)
+  expect(sameItem(item, { ...item, unread: true })).toBe(true)
+  expect(sameItem(item, { ...item, posed: true })).toBe(true)
+  expect(sameItem({ ...item, unread: true }, { ...item, posed: true })).toBe(true)
+  const { id, title, ...others } = item
+  const reordered: Item = { ...others, title, id }
+  expect(Object.keys(reordered)).not.toEqual(Object.keys(item))
+  expect(sameItem(item, reordered)).toBe(true)
+  expect(sameItem(reordered, item)).toBe(true)
+})
+
+test('every other field of an item is content: one that differs, at any depth, makes two items differ, and a nested value with its keys in another order does not', () => {
+  const decision: Item = {
+    ...withState(1, 'open'),
+    options: [option('Go', 'now'), option('Stop')],
+    thread: [{ speaker: 'agent', words: 'Why?' }],
+    windowTurns: [{ speaker: 'human', words: 'yes' }],
+  }
+  const changes: Partial<Item>[] = [
+    { id: 2 }, { title: 'Other' }, { detail: 'brief' }, { blocking: true }, { createdAt: 1 }, { state: 'done-pending' }, { pressedAt: 5 }, { note: 'n' }, { agent: 'sub' },
+    { yesno: true }, { answer: 'yes' }, { replied: true }, { doneLabel: 'Go' }, { windowChanged: true }, { reasks: 1 },
+    { options: [option('Go', 'later'), option('Stop')] }, { options: [option('Stop'), option('Go', 'now')] }, { options: [] },
+    { thread: [{ speaker: 'agent', words: 'Why not?' }] }, { thread: [] }, { windowTurns: [{ speaker: 'human', words: 'no' }] },
+  ]
+  for (const change of changes) expect(sameItem(decision, { ...decision, ...change }), JSON.stringify(change)).toBe(false)
+  const reorderedOption = { recommended: false, description: 'now', label: 'Go' }
+  expect(sameItem(decision, { ...decision, options: [reorderedOption, option('Stop')] })).toBe(true)
+  expect(sameItem(decision, { ...decision, thread: [{ words: 'Why?', speaker: 'agent' }] })).toBe(true)
+})
+
+test('two item lists have the same content when they are as long and their items pair off in order, each pair by the item rule', () => {
+  const one = withState(1, 'open')
+  const two = withState(2, 'open')
+  expect(sameItems([], [])).toBe(true)
+  expect(sameItems([one, two], [{ ...one, unread: true }, { ...two, posed: true }])).toBe(true)
+  expect(sameItems([one, two], [two, one])).toBe(false)
+  expect(sameItems([one], [one, two])).toBe(false)
+  expect(sameItems([one, two], [one])).toBe(false)
+  expect(sameItems([one, two], [one, { ...two, title: 'Other' }])).toBe(false)
+})
+
+test('a stored stamp is kept when it is a finite number, 0 included, and any other value reads as a list never stamped, with no key left behind', () => {
+  expect(normalizeStore({ items: [], next: 2, stamp: 1_700_000_000_000 })).toStrictEqual({ items: [], next: 2, term: null, stamp: 1_700_000_000_000 })
+  expect(normalizeStore({ items: [], next: 2, stamp: 0 })).toStrictEqual({ items: [], next: 2, term: null, stamp: 0 })
+  for (const stored of ['1700', null, undefined, Number.NaN, Infinity, -Infinity, true, {}, [], [1]]) {
+    expect(normalizeStore({ items: [], next: 2, stamp: stored }), String(stored)).toStrictEqual({ items: [], next: 2, term: null })
+  }
+  expect(normalizeStore({ items: [], next: 2 })).toStrictEqual({ items: [], next: 2, term: null })
+  expect(normalizeStore(undefined)).toStrictEqual(EMPTY)
+})
+
+test('clearing the list unstamps it with the items and keeps the counter, and a carry of the counter keeps the stamp', () => {
+  expect(clearAll({ items: [withState(1, 'open')], next: 3, term: 'owner', stamp: 99 })).toStrictEqual({ items: [], next: 3, term: null })
+  expect(carryNext({ items: [], next: 3, term: null, stamp: 99 }, 7)).toStrictEqual({ items: [], next: 7, term: null, stamp: 99 })
+  expect(carryNext(EMPTY, 7)).toStrictEqual({ items: [], next: 7, term: null })
+})
+
+test('a rebuilt list takes the later of the live and the replayed stamps, an absent one counting as none and 0 as a stamp, and carries none when neither has one', () => {
+  const store = (stamp?: number): Store => ({ items: [], next: 1, term: null, ...(stamp === undefined ? {} : { stamp }) })
+  expect(mergeRestored(store(900), store(500), []).stamp).toBe(900)
+  expect(mergeRestored(store(500), store(900), []).stamp).toBe(900)
+  expect(mergeRestored(store(), store(500), []).stamp).toBe(500)
+  expect(mergeRestored(store(900), store(), []).stamp).toBe(900)
+  expect(mergeRestored(store(0), store(), []).stamp).toBe(0)
+  expect(mergeRestored(store(), store(0), []).stamp).toBe(0)
+  expect(mergeRestored(store(), store(), [])).toStrictEqual(store())
+})
+
+test('the later of two stamps is the greater, an absent stamp is none, and a store takes a stamp or loses it without a key left behind', () => {
+  expect(laterStamp(undefined, undefined)).toBeUndefined()
+  expect(laterStamp(0, undefined)).toBe(0)
+  expect(laterStamp(undefined, 0)).toBe(0)
+  expect(laterStamp(3, 5)).toBe(5)
+  expect(laterStamp(5, 3)).toBe(5)
+  const stamped: Store = { items: [], next: 1, term: null, stamp: 4 }
+  expect(withStamp(stamped, undefined)).toStrictEqual({ items: [], next: 1, term: null })
+  expect(withStamp(stamped, 9)).toStrictEqual({ items: [], next: 1, term: null, stamp: 9 })
+  expect(withStamp(EMPTY, 0)).toStrictEqual({ items: [], next: 1, term: null, stamp: 0 })
 })

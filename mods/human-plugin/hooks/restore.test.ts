@@ -2,6 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
 import { TOOL } from './items'
 import { NO_ETA, TODO_TOOL } from './todo'
+import type { Store } from '../types'
 
 // The rebuild through the session's own hooks: classic.SessionStart (or, for a fork, session.start and the first turn)
 // starts it, `cat` streams each transcript, and the tool waits for it. The test's hooks stand for the host beneath.
@@ -587,3 +588,73 @@ for (const [what, text, want] of [
     expect(await todoList($)).toBe(want)
   })
 }
+
+// The list's stamp after a rebuild (items.ts, shared.ts, replay.ts): the later of the stamp the list holds and the one the transcript's last change gives, which is that row's time. The
+// rebuild's own clock is never a stamp. The list is read as it is stored: a hook beneath the mod records each value the mod writes to it, and the last is the list.
+const listWrites = (on: On): Store[] => {
+  const writes: Store[] = []
+  on('state.set', (_$, e, next) => {
+    if (e.key === 'list') writes.push(e.value as Store)
+    return next(e)
+  })
+  return writes
+}
+const THEN = Date.parse('2026-10-20T10:30:00.000Z')
+const NEXT_DAY = Date.parse('2026-10-21T09:00:00.000Z')
+
+test('a rebuild stamps the list with the row time of the transcript\'s last change, and never with the rebuild\'s own clock', async ($, on) => {
+  mock.clock(on, { now: NEXT_DAY })
+  const writes = listWrites(on)
+  host(on, { [MAIN]: SESSION })
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  await titles($)
+  // SESSION's last live change is the remove of #2, answered at 10:00:08; #4 was added on a branch a /rewind abandoned, at 10:00:11.
+  expect(writes.length).toBeGreaterThan(0)
+  expect(writes.at(-1)?.stamp).toBe(Date.parse(at(8)))
+})
+
+test('a list written live while the rebuild runs keeps its live stamp when that is later than the transcript\'s change', async ($, on) => {
+  const clock = mock.clock(on, { now: THEN })
+  const writes = listWrites(on)
+  host(on, { [MAIN]: SESSION })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Live' })
+  expect(writes.at(-1)?.stamp).toBe(THEN)
+  const live = writes.length
+  await clock.advance(60_000)
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  await titles($)
+  // The rebuild wrote the list, and the stamp is the live one: later than the row time of the transcript's last change.
+  expect(writes.length).toBeGreaterThan(live)
+  expect(writes.at(-1)?.stamp).toBe(THEN)
+})
+
+test('a live stamp earlier than the transcript\'s last change gives way to it, not to the rebuild\'s clock', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.parse('2026-10-20T09:00:00.000Z') })
+  const writes = listWrites(on)
+  host(on, { [MAIN]: SESSION })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Live' })
+  const live = writes.length
+  await clock.set(NEXT_DAY)
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  await titles($)
+  expect(writes.length).toBeGreaterThan(live)
+  expect(writes.at(-1)?.stamp).toBe(Date.parse(at(8)))
+})
+
+test('a transcript with no step on the list leaves a list never stamped unstamped, and a live stamp as it was', async ($, on) => {
+  const clock = mock.clock(on, { now: THEN })
+  const writes = listWrites(on)
+  host(on, { [MAIN]: jsonl(prompt('u0', null, 0)) })
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  await titles($)
+  expect(writes.length).toBeGreaterThan(0)
+  expect(writes.every(written => !('stamp' in written))).toBe(true)
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Live' })
+  expect(writes.at(-1)?.stamp).toBe(THEN)
+  const live = writes.length
+  await clock.advance(60_000)
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  await titles($)
+  expect(writes.length).toBeGreaterThan(live)
+  expect(writes.at(-1)?.stamp).toBe(THEN)
+})

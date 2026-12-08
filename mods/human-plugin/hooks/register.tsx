@@ -20,7 +20,7 @@ import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, markRead, openItem
 import { endPushes, pushAnswer } from './push'
 import { pressAnswer, pressDone, pressReply, rearmWindows, stopTicker } from './windows'
 import { isRestoring, restored, resetRebuild, setForkedTranscript, startForkRestore, startRestore } from './rebuild'
-import { emptyList, inBackground, readList, updateList } from './shared'
+import { emptyList, inBackground, readList, rewriteList, updateList } from './shared'
 import { endWalk, observeAsked, walk, walkDo } from './walk'
 import { readAgents } from './agents'
 import { atStop, clearTurn, recordBatch } from './idle'
@@ -449,7 +449,7 @@ export const wireHooks = (on: On, windowMs: number): void => {
   // A session's end ends what the mod holds for its conversation: the turn's notices, the undo countdown's redraw, a rebuild in progress
   // (its generation is dropped after a /clear or a /resume alike, so it cannot fill the next conversation's list), a fork waiting for
   // its transcript, the walk that is asking (its flag is released, so a dialog it leaves open cannot block the next walk) and what the idle rule kept of the
-  // turn (idle.ts). /clear also empties the list; a resume starts with a fresh one (the state is held per session), which its rebuild fills.
+  // turn (idle.ts). /clear also empties the list, and with it the stamp (rewriteList: the write that states its own); a resume starts with a fresh one (the state is held per session), which its rebuild fills.
   // The id counter goes to the plugin store for the new session to carry (see carry).
   on('session.end', async ($, e, next) => {
     endPushes()
@@ -464,7 +464,7 @@ export const wireHooks = (on: On, windowMs: number): void => {
     if (e.reason === 'clear') {
       const kept = carryNext(await readList($), await $.store.get(NEXT_KEY))
       await $.store.set(NEXT_KEY, kept.next)
-      await updateList($, clearAll)
+      await rewriteList($, clearAll)
       await emptyTodo($)
     }
     return next(e)
