@@ -32,12 +32,12 @@ describe('markedWindow', () => {
     expect(markedWindow(12_345, 'abc', 1_000_000)).toBe('…+12345 characters before abc …+1000000 characters after')
   })
 
-  test('a window whose own words start or end as a mark does carries both marks, a count of 0 for a side that cut nothing, so that they are not taken for a mark', () => {
+  test('a window that starts or ends with words that read as a mark carries both marks, a count of 0 for a side that cut nothing, so that its own words are not taken for a mark', () => {
     expect(markedWindow(0, '…+3 characters before abc', 0)).toBe('…+0 characters before …+3 characters before abc …+0 characters after')
     expect(markedWindow(5, 'abc …+3 characters after', 0)).toBe('…+5 characters before abc …+3 characters after …+0 characters after')
   })
 
-  test('a window whose own words read as a mark but whose cut sides carry theirs is marked as any other is', () => {
+  test('a window that starts with words that read as a mark, and cut on both sides, is marked as any other window is', () => {
     expect(markedWindow(1100, '…+3 characters before abc', 600)).toBe('…+1100 characters before …+3 characters before abc …+600 characters after')
   })
 })
@@ -64,7 +64,7 @@ describe('windowOf', () => {
     for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, 'abc', after))).toBe('abc')
   })
 
-  test('a window whose own words start or end as a mark does is given back whole, whichever sides were cut', () => {
+  test('a window that starts or ends with words that read as a mark is given back whole, whichever sides were cut', () => {
     for (const window of ['…+3 characters before abc', 'abc …+3 characters after', '…+3 characters before abc …+4 characters after', '…+3 characters before']) {
       for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, window, after))).toBe(window)
     }

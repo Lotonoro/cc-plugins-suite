@@ -214,7 +214,7 @@ describe('the slots for the quotes', () => {
     expect(after(`${lead}${'b'.repeat(100)}`, longer)).toEqual([quoteOf(longer)])
   })
 
-  test('a prompt whose own words read as a cut mark is no repeat of the prompt whose words they quote', () => {
+  test('a prompt that begins with words that read as a cut mark is no repeat of the prompt that holds the words after them', () => {
     const rule = 'From now on, use tabs.'
     const quoted = `…+5 characters before ${rule}`
     expect(after(rule, quoted)).toEqual([instruction(rule), instruction(markedWindow(0, quoted, 0))])

@@ -38,7 +38,7 @@ export const markedWindow = (before: number, window: string, after: number): str
   return windowOf(plain) === window ? plain : marked(true)
 }
 
-// The window a `markedWindow` text holds with the counts of the characters cut before and after it, its side marks, one at each end at most, taken off.
+// The window a `markedWindow` text holds, its side marks taken off, with the counts of the characters cut before and after it that they state; a side with no mark cut nothing.
 export const readWindow = (text: string): { before: number; window: string; after: number } => {
   const lead = BEFORE_MARK.exec(text)
   const rest = lead === null ? text : text.slice(lead[0].length)
