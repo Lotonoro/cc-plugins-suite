@@ -789,9 +789,27 @@ describe('keptTail', () => {
     expect(keptTail(`${'h'.repeat(99)} …+4 characters after`, 44)).toBe('…+100 characters before …+4 characters after')
   })
 
-  test('a bound with no room for the mark gets the mark alone, counting every character as cut', () => {
-    expect(keptTail('x'.repeat(100), 10)).toBe('…+100 characters before ')
-    expect(keptTail(`${'x'.repeat(100)} …+4 characters after`, 20)).toBe('…+121 characters before ')
+  test('a bound with no room for even the mark that counts every character as cut keeps nothing, so nothing is claimed and the bound holds', () => {
+    expect(keptTail('x'.repeat(100), 10)).toBe('')
+    expect(keptTail(`${'x'.repeat(100)} …+4 characters after`, 20)).toBe('')
+  })
+
+  test('the smallest bound that holds a mark that counts the cut keeps a mark and the count it states is true, and one less keeps nothing', () => {
+    const sources = (length: number): string[] => ['x'.repeat(length), `${'x'.repeat(length - 21)} …+4 characters after`]
+    for (const length of [24, 99, 100, 101, 999, 1000, 1001, 12_345]) {
+      const smallest = markedWindow(length, '', 0).length
+      for (const source of sources(length)) {
+        expect(heldAndCounted(source, smallest)).not.toBe('')
+        expect(keptTail(source, smallest - 1)).toBe('')
+      }
+    }
+  })
+
+  test('a bound of nothing or less keeps nothing, and does not throw', () => {
+    for (const max of [0, -1, -100]) {
+      expect(keptTail('x'.repeat(100), max)).toBe('')
+      expect(keptTail('', max)).toBe('')
+    }
   })
 })
 
