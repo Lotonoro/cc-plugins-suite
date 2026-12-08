@@ -4,7 +4,7 @@ import { STEERING } from './steering'
 import { displayColumns } from './columns'
 import { TOOL } from './items'
 import { headerLines, rowLayout, type Control, type RowLayout, type RowTexts } from './layout'
-import { TODO_TOOL } from './todo'
+import { LIST_QUESTION, LIST_QUESTION_POINTER, LIST_TOASTS, TODO_TOOL } from './todo'
 import { correctionText } from './restatement'
 
 const FACTS: PromptComposeInput = {
@@ -1505,7 +1505,7 @@ const backlogRow = (state: 'in_flight' | 'queued', title: string, tail: string):
   [0, [[tail, undefined, undefined, true]]],
 ]
 
-test('a press on the band\'s Claude counts and on +N queued each opens the pane on the Claude list, titled Agent TODO, with a row for the header, one for the stamp and one for each item, and the keyboard; the Pane drawn through the terminal\'s table is a header line, the stamp\'s line and a row for each item, a glyph, a title set to cut at its end and its dim ETA tail, and no control', async ($, on) => {
+test('a press on the band\'s Claude counts and on +N queued each opens the pane on the Claude list, titled Agent TODO, with a row for the header, one for the stamp and one for each item, and the keyboard; the Pane drawn through the terminal\'s table is a header line, the stamp\'s line and a row for each item, a glyph, a title set to cut at its end and its dim ETA tail, and no control but the stamp\'s button', async ($, on) => {
   mock.clock(on)
   mock.store(on)
   const { shown, opens } = backlogRecord(on)
@@ -1526,10 +1526,11 @@ test('a press on the band\'s Claude counts and on +N queued each opens the pane 
   const tree = (await pane.drawn()) as El
   const [header, stamp, ...rows] = (tree.children ?? []) as El[]
   expect([shownOf(header), header?.props?.wrap]).toEqual(['Agent TODO 1 in flight, 5 queued', 'truncate-end'])
-  // The write stamped the list, and the Pane draws the stamp on the line under the header, dim and set to cut at its end.
-  expect([shownOf(stamp), stamp?.props?.dimColor, stamp?.props?.wrap]).toEqual(['updated just now', true, 'truncate-end'])
+  // The write stamped the list, and the Pane draws the stamp on the line under the header, as a plain, dim button.
+  expect(shownOf(stamp)).toBe('updated just now')
+  expect(elementsOf(stamp, 'Button').map(button => [button.props?.key, button.props?.plain, button.props?.dimColor])).toEqual([['backlog-stamp', true, true]])
   expect(rows.map(partsOf)).toEqual([backlogRow('in_flight', 'Build it', ' · ~10 min'), ...[1, 2, 3, 4, 5].map(k => backlogRow('queued', `Queued ${k}`, ' · no ETA'))])
-  expect(elementsOf(tree, 'Button')).toEqual([])
+  expect(elementsOf(tree, 'Button').map(button => button.props?.key)).toEqual(['backlog-stamp'])
   expect(elementsOf(tree, 'Input')).toEqual([])
 })
 
@@ -1572,7 +1573,7 @@ test('with the pane open on the Claude list the Pane draws each ETA and the band
   expect(shownOf(column)).toContain('○ Test it · after tests')
 })
 
-test('the band\'s Claude column has a button for its counts and one for +N queued, and its rows are a glyph text, a title text and a tail text with no address, so two rows with one title are two title texts; a long title is cut with an ellipsis within the column, and +N queued is dim', async ($, on) => {
+test('the band\'s Claude column has a button for its counts, one for its stamp and one for +N queued, and its rows are a glyph text, a title text and a tail text with no address, so two rows with one title are two title texts; a long title is cut with an ellipsis within the column, and the stamp and +N queued are dim', async ($, on) => {
   mock.clock(on)
   mock.store(on)
   backlogRecord(on)
@@ -1582,10 +1583,10 @@ test('the band\'s Claude column has a button for its counts and one for +N queue
   await $.tool.call({ tool: TODO_TOOL, entries: [{ title: 'Same title', state: 'in_flight' }, { title: 'Same title', state: 'in_flight' }, { title: long, state: 'in_flight' }, { title: 'Later', state: 'queued' }, { title: 'Latest', state: 'queued' }] })
   const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 96 } })
   const buttons = elementsOf((await band.drawn()) as El, 'Button').filter(button => String(button.props?.key).startsWith('claude-'))
-  expect(buttons.map(button => button.props?.key)).toEqual(['claude-header', 'claude-queued'])
+  expect(buttons.map(button => button.props?.key)).toEqual(['claude-header', 'claude-stamp', 'claude-queued'])
   // The column is 32 wide with one column kept empty: 31 columns of text, the heading's 12 and the counts' 19.
-  expect(buttons.map(button => button.props?.label)).toEqual(['3 active, 2 queued', '+2 queued'])
-  expect(buttons.map(button => button.props?.dimColor)).toEqual([undefined, true])
+  expect(buttons.map(button => button.props?.label)).toEqual(['3 active, 2 queued', 'updated just now', '+2 queued'])
+  expect(buttons.map(button => button.props?.dimColor)).toEqual([undefined, true, true])
   // The glyphs, the titles and the tails are texts found by their text, each with no key, and no element answers at the address a row had. The long title's 21 columns are the 31 less the glyph's and the tail's.
   const glyphs = await band.findAll({ type: 'Text', text: '◐' })
   expect(glyphs.map(glyph => [glyph.key, glyph.text, glyph.props.color, glyph.props.dimColor])).toEqual(Array.from({ length: 3 }, () => [undefined, '◐', 'suggestion', undefined]))
@@ -1767,6 +1768,95 @@ test('the pane on the Claude list draws the stamp under its header and draws it 
   // A body narrower than the text, `updated 1h ago` of 14 columns, leaves the row blank, with no character of the stamp.
   await pane.redraw({ ...CLAUDE_PANE, bodyColumns: 13 })
   expect((await lines())[1]).toBe('')
+})
+
+// A press of the stamp, through the engine: it asks the main agent the question todo.ts words, whether its list is current, and toasts what it did. The toasts the plugin raises, as the engine hears them.
+const toastsOf = (on: On): string[] => {
+  const toasts: string[] = []
+  on('ui.toast', (_$, e, next) => {
+    toasts.push(e.text)
+    return next(e)
+  })
+  return toasts
+}
+const questionRows = (rows: { appended: () => readonly SessionAppendInput[] }) => rows.appended().filter(r => JSON.stringify(r.message.content).includes(LIST_QUESTION))
+
+test('a press on the column\'s stamp line while the session is idle submits the question once as a prompt of its own and toasts that Claude was asked; the press moves no stamp, and the agent\'s write of the list, unchanged, does', async ($, on) => {
+  const { submitted } = turnEngine(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  const toasts = toastsOf(on)
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  await clock.advance(5 * 60_000)
+  const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
+  const lines = async (): Promise<string[]> => (boxes(await band.drawn()).column?.children ?? []).map(line => shownOf(line))
+  expect((await lines())[1]).toBe('updated 5m ago')
+  await band.press({ key: 'claude-stamp' })
+  expect(submitted).toEqual([LIST_QUESTION])
+  expect(toasts).toEqual([LIST_TOASTS.asked])
+  expect((await lines())[1]).toBe('updated 5m ago')
+  // The engine starts the turn the prompt entered, and the agent writes its list again, as it was.
+  await $.turn.start({ text: LIST_QUESTION, turnId: 't1' })
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  expect((await lines())[1]).toBe('updated just now')
+  expect(submitted).toEqual([LIST_QUESTION])
+})
+
+test('a press while a turn runs appends the question as one row the human sees as sent, and a second press before the agent has read it toasts that Claude was already asked and appends nothing more; the turn\'s end points to the row once', async ($, on) => {
+  const { submitted, rows } = turnEngine(on)
+  mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  const toasts = toastsOf(on)
+  const sent: string[] = []
+  on('ui.log', (_$, e, next) => {
+    if (e.to !== 'debug') sent.push(e.text)
+    return next(e)
+  })
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
+  await $.turn.start({ text: 'work', turnId: 't1' })
+  await band.press({ key: 'claude-stamp' })
+  await band.press({ key: 'claude-stamp' })
+  expect(toasts).toEqual([LIST_TOASTS.asked, LIST_TOASTS.waiting])
+  expect(submitted).toEqual([])
+  expect(questionRows(rows)).toEqual([])
+  await $.classic.PostToolBatch({ tool_calls: [] })
+  expect(questionRows(rows).length).toBe(1)
+  expect(sent).toEqual([`sent to Claude: ${LIST_QUESTION}`])
+  // Appended and not yet read: a press says so, and appends nothing.
+  await band.press({ key: 'claude-stamp' })
+  expect(toasts).toEqual([LIST_TOASTS.asked, LIST_TOASTS.waiting, LIST_TOASTS.waiting])
+  expect(questionRows(rows).length).toBe(1)
+  // The turn's end submits the pointer line alone.
+  await end($)
+  expect(submitted).toEqual([LIST_QUESTION_POINTER])
+  expect(questionRows(rows).length).toBe(1)
+})
+
+test('a press on the pane\'s stamp row asks the same question, and a press after the question was delivered asks it again', async ($, on) => {
+  const { submitted } = turnEngine(on)
+  mock.clock(on)
+  mock.store(on)
+  backlogRecord(on)
+  const toasts = toastsOf(on)
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
+  await band.press({ key: 'claude-header' })
+  await band.unmount()
+  const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: CLAUDE_PANE })
+  await pane.press({ key: 'backlog-stamp' })
+  expect(submitted).toEqual([LIST_QUESTION])
+  expect(toasts).toEqual([LIST_TOASTS.asked])
+  // The turn the prompt started has read the question and ended with no write of the list: the next press asks again.
+  await runAndEndTurn($)
+  await pane.press({ key: 'backlog-stamp' })
+  expect(submitted).toEqual([LIST_QUESTION, LIST_QUESTION])
+  expect(toasts).toEqual([LIST_TOASTS.asked, LIST_TOASTS.asked])
 })
 
 test('/claude-todo prints the stamp right after the line that names the list, the clock time of the last write and its date once the day has turned, and after the empty line when the agent emptied the list', async ($, on) => {

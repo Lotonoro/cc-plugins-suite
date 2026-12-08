@@ -92,7 +92,7 @@ const check = async (f: Facts): Promise<Checked> => {
   if (open.some(it => it.blocking)) return withheld('an open item is blocking')
   const windowed = f.items.filter(it => it.state === 'done-waiting')
   if (windowed.length > 0) return withheld(`an answer on its way: ${numbers(windowed.map(it => it.id))} in its undo window`)
-  if (f.delivery === 'answer') return withheld("an answer on its way: a done notice waits for a request or the turn's end")
+  if (f.delivery === 'answer') return withheld("an answer on its way: a notice or the list question waits for a request or the turn's end")
   if (f.delivery === 'walk') return withheld('a walk asking')
   const { background_tasks: tasks, session_crons: crons } = f.stop
   if (tasks === undefined) return withheld('task list unknown')

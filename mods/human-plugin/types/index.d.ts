@@ -58,8 +58,15 @@ export type Item = {
 // The stamp is absent, never a falsy value, while the list has never been stamped: a fresh list, an emptied one, one an older release wrote. 0 is a real stamp.
 export type Store = { items: Item[]; next: number; term: string | null; stamp?: number }
 
-// A done notice the agent is still owed (turns.ts). It is kept in the state, since a reload starts the module's own variables over.
-export type Notice = { id: number; text: string }
+// An entry of what the agent is still owed (turns.ts), kept in the state, since a reload starts the module's own variables over. Most are the done notice of an item: `id` is the item's number and `text` the notice.
+export type ItemNotice = { id: number; text: string }
+
+// An entry about no item, such as the question whether the Agent TODO list is current (todo.ts words it, deliver.ts offers it). It has no `id`, so what the human list holds never decides whether it is owed. `text` is what the
+// agent is told; `pointer` the line that stands for the text once its row is in the conversation and no request has carried it (a turn's end then submits the line, not the text again); `name` a short name for the debug
+// lines, which also tells entries of one kind from the rest (turns.ts, undelivered).
+export type NoItemNotice = { id?: undefined; text: string; pointer: string; name: string }
+
+export type Notice = ItemNotice | NoItemNotice
 
 // The owed notices as the state keeps them: held for the human's next prompt, or waiting for a read point or a turn.
 export type OwedNotices = { held: Notice[]; waiting: Notice[] }

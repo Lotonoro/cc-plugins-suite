@@ -92,7 +92,8 @@ export const TODO_SPEC = {
     'steps queued after it (queued). A call gives the whole list in entries, in the order you want it kept, and replaces the last ' +
     'one; an entry marked done is dropped at once. An empty entries array empties the list. Call with no entries to read the list back, ' +
     'for example after a compaction. Write it when a step starts or finishes, or when the plan of steps changes, not on a turn where ' +
-    'nothing moved. Keep it short: titles are a few words. Give every entry an `eta`: short text, at most ' +
+    'nothing moved. The one exception: when the plugin asks whether the list is current, answer with a write, unchanged if nothing moved. ' +
+    'Keep it short: titles are a few words. Give every entry an `eta`: short text, at most ' +
     `${ETA_MAX} characters, such as \`~10 min\` or \`after tests\`; write \`${NO_ETA}\` when you cannot say, rather than leaving it out. ` +
     'The answer to a call, to a read as to a write, lists every entry with its ETA as stored. Only the main agent keeps this list. ' +
     'Asks of the human never go here: file them with human_items.',
