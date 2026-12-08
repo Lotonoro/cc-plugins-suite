@@ -253,6 +253,15 @@ describe('the cap on an entry', () => {
     expect(gap?.more).toBe(1)
   })
 
+  test('the line a note names is the hand-back\'s own, with no part of its entry\'s number or label ahead of it', () => {
+    // A hand-back of one line, which the cut falls in, with a gap phrase past the cut.
+    const block = stored(promptEntry('peer', `[Subagent hand-back] ${'y'.repeat(20_000)} skipped by design`))
+    const [gap, ...rest] = gapsOf([block])
+    expect(rest).toEqual([])
+    expect(gap?.line.startsWith('[Subagent hand-back] yyy')).toBe(true)
+    expect(gap?.more).toBe(0)
+  })
+
   test('an entry that is no hand-back ends in the cut mark alone, whatever its cut text holds, and nothing reads a gap line from it', () => {
     const tail = `${'y'.repeat(20_000)}\nskipped: gone`
     for (const body of [`USER: ${tail}`, `ASSISTANT: ${tail}`, promptEntry('peer', `a helper said ${tail}`), promptEntry('plugin', `[Subagent hand-back] ${tail}`)]) {

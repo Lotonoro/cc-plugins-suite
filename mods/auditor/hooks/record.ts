@@ -506,10 +506,13 @@ const NOTE_BYTES = bytesOf(noteText('😀'.repeat(GAP_LINE_CHARS), LONGEST_NUMBE
 const storedEntry = (n: number, body: string): string => {
   const block = entryBlock(n, body)
   if (bytesOf(block) <= ENTRY_BYTES) return block
-  if (handBackOf(body) === undefined) return clipBlock(block, ENTRY_BYTES)
+  const hand = handBackOf(body)
+  if (hand === undefined) return clipBlock(block, ENTRY_BYTES)
   const text = block.replace(/\n\n$/, '')
   const head = headOf(text, ENTRY_BYTES - NOTE_BYTES)
-  return `${head}${cutMark(Array.from(text).length - Array.from(head).length)}${noteOf(cutGapLines(text, head))}\n\n`
+  // The gap lines are those of the hand-back's text, which the entry's number and label ahead of it are no part of.
+  const ahead = text.length - hand.length
+  return `${head}${cutMark(Array.from(text).length - Array.from(head).length)}${noteOf(cutGapLines(hand, head.slice(ahead)))}\n\n`
 }
 
 // The most characters of JSON text the record holds where it grows. The engine refuses a conversation of over 4,194,304 characters, and the record is the one field that grows without bound, so it is held to under a quarter of that: the rest of a conversation, estimated at about 250,000 characters in a heavy one, has the room it needs. Escapes count as they are stored: a newline or a quote is two characters, a control character six.
