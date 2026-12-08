@@ -1,6 +1,6 @@
 import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, Timer, TurnRefusal, TurnUsage } from 'claude-code'
 import { update } from 'claude-code'
-import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, Silence, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
+import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, Silence, StopVerdict, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
 import { attemptOf, causeOf, errorLine, failedLine, failingToTell, heldSinceOf, heldToTell, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withoutFailure, withSilenceSeen, withTold } from './gate'
@@ -11,15 +11,16 @@ import { answerOf, buttonOf, footerWordsOf, modelAnswerOf, modelFiguresOf, silen
 import type { Figures } from './button'
 import { MAIN, admitSend, committedNudge, countsForPrompt, decideRefusal, endClassOf, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, settleOutcome } from './notes'
 import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
-import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
-import type { Beneath } from './ping'
+import { linesOf, pingText, readLists, readingOf, withPing, withText } from './ping'
 import { REVIEWER_PROMPT } from './prompt'
 import { budgetOf, clip, droppedLines, editedLines, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markedLive, pageFrom, pageOf, promptEntry, rangeOf, recordTitle, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
-import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
+import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
 import type { Counted, Identity, IdleTimer, LapseListFacts, Limits, Release, ReviewModels, UnmatchedReason } from './reviewer'
 import { keep, printStanding, renderStanding } from './standing'
+import { guardOf, listVerdictOf, openOf, stallFact, wakeOf, wakesNothing, withheld } from './stop'
+import type { Beneath, Reading, StopFacts } from './stop'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
 import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
@@ -861,30 +862,6 @@ const followUp = async ($: Scope, log: boolean, agentId: string, done: Finished,
   await settle($, log, agentId, done, dispatched, true)
 }
 
-// A guard withholds the stall fact: the turn's last tool call asked the user; a stall note on a review dispatched since the user's last prompt was delivered, or a ping went out (either sets the guard); or the turn's main loop sent a broadcast (`"*"`), which names no listed agent, so the agent list cannot say what it wakes.
-const withheld = (c: Conversation): boolean => c.lastAsked || c.nudged || c.messaged.includes('*')
-
-// A SendMessage may address a listed name with its ` [ref]` appended, so the suffix is set aside before matching.
-const addressedBy = (a: AgentInfo, to: string): boolean => {
-  const bare = to.replace(/ \[[^\]]*\]$/, '')
-  return a.name === bare || a.teammateId === bare || a.id === bare
-}
-
-// The stall fact at the worker's Stop: what is in flight that will wake it. The agents are the subagents and teammates the agent list shows working, plus any the worker messaged this turn whatever their status, the reviewer's own left out; Stop's tasks count only when they are neither (a shell, a monitor, ...). Null when a guard withholds it, or when the agent list is unread. A Stop that omits either list is unknown, not empty, so it is withheld too.
-type StopFacts = { background_tasks?: { id: string; type: string; description: string }[]; session_crons?: readonly unknown[] }
-const stallFact = (c: Conversation, e: StopFacts, listed: AgentInfo[] | undefined): Wake | null => {
-  if (withheld(c)) return null
-  const { background_tasks: running, session_crons: crons } = e
-  if (running === undefined || crons === undefined || listed === undefined) return null
-  const agents = listed.filter(a => !isReviewerEntry(IDENTITY, c, a) && (WORKING.includes(a.status) || c.messaged.some(to => addressedBy(a, to))))
-  // An agent's task is set aside by its id as well as its label: a task carries its agent's id, and a label the engine spells another way must not count an idle agent.
-  const tasks = running.filter(t => t.type !== 'teammate' && t.type !== 'subagent' && !listed.some(a => a.id === t.id))
-  return { tasks: [...agents.map(a => `${a.teammateId === undefined ? 'subagent' : 'teammate'} "${a.description}"`), ...tasks.map(t => `${t.type} "${t.description}"`)], crons: crons.length }
-}
-
-// Nothing is in flight to wake the worker: no task and no scheduled wake-up. The brief's line and the review's record of it both read this.
-const wakesNothing = (wake: Wake | null): boolean => wake !== null && wake.tasks.length === 0 && wake.crons === 0
-
 // The line that says what will wake the worker: nothing, or what is in flight. No line when the stall fact is withheld.
 const wakeLines = (wake: Wake | null): string[] => {
   if (wake === null) return []
@@ -1086,27 +1063,38 @@ const promptsCounted = async ($: Pick<Scope, 'state' | 'ui'>): Promise<number | 
 
 // What the worker's Stop does once the hooks beneath have answered (`beneath`, undefined where they rejected; `started`: the prompts counted when the Stop began). It stores the last message, the transcript path, the stall fact and that the worker has stopped (`stopped`), and then either pings the worker (`ping.ts`) or dispatches the review. Resolves to the ping's text when one goes out, and dispatches nothing then: the worker answers the ping in the turn it continues, and that turn's end dispatches one review covering the stop and the reply. It rejects nothing: a failure is logged and the Stop goes on.
 // The stall fact is stored withheld when the user's own prompt arrived while the hooks beneath ran: the review dispatched here is numbered above the dispatch count that prompt marked, so a note it sent on the fact would spend the new prompt's nudge on the old prompt's stop. The worker is not marked stopped then either, since that prompt began a turn that has not stopped, nor where the prompt count could not be read, which leaves the stop unverified.
-// The agent list is read before the state change, and only when the auditor is on and no guard withholds the fact. The two lists of human-plugin's state are read last, and only when the Stop could ping on what its start showed; the decision itself is made in the state change, on the state it lands on.
+// The agent list is read before the state change, and only when the auditor is on and no guard withholds the fact. The Stop's guard verdict (`stop.ts`) is judged on what the Stop's start showed: the guards before the lists decide first, and the two lists of human-plugin's state are read last, where none of them holds and, with the `log` option on, at every Stop the auditor is on for, so the log can say what they held. The ping is written in the state change, which checks again what can have moved.
 const atStop = async ($: Scope, log: boolean, e: StopInput, beneath: Beneath | undefined, started: number | undefined): Promise<string | undefined> => {
   let text: string | undefined
   await atTurnEnd($, async () => {
     const prior = await readConversation($)
     const listed = prior.off || withheld(prior) ? undefined : await listAgents($)
-    const stopped = { active: e.stop_hook_active, beneath, nothingWakes: wakesNothing(stallFact(prior, e, listed)), started }
-    const lists = mayPing(prior, stopped) ? await readLists($) : undefined
-    const reading = lists === undefined ? undefined : readingOf(lists)
-    for (const line of reading?.lines ?? []) $.ui.log(line, { to: 'debug' })
-    const ping = reading === undefined || reading.entries.length === 0 ? undefined : { text: pingText(reading.entries), epoch: prior.epoch, count: reading.entries.length }
+    const stopped = { active: e.stop_hook_active, beneath, stall: stallFact(IDENTITY, prior, e, listed), started }
+    const readBoth = async (): Promise<Reading> => readingOf(await readLists($))
+    const held = guardOf(prior, stopped)
+    let verdict: StopVerdict
+    let reading: Reading | undefined
+    if (held === undefined) {
+      reading = await readBoth()
+      verdict = listVerdictOf(reading)
+      // The debug lines say why the lists withheld the ping, so a Stop the lists were read at for the log alone writes none.
+      for (const line of linesOf(reading)) $.ui.log(line, { to: 'debug' })
+    } else {
+      verdict = held
+      reading = log && !prior.off ? await readBoth() : undefined
+    }
+    const open = reading === undefined ? [] : openOf(reading)
+    const ping = verdict === 'pinged' ? { text: pingText(open), epoch: prior.epoch, count: open.length } : undefined
     const got = { pinged: false }
     // The change may run again, so the cut of a long message is made once, before it.
     const lastMessage = keptTail(e.last_assistant_message ?? '', LAST_MESSAGE_CHARS)
     const before = await change($, c => {
       got.pinged = false
       const latest = started !== undefined && c.prompts === started
-      const wake = latest ? stallFact(c, e, listed) : null
+      const wake = latest ? wakeOf(stallFact(IDENTITY, c, e, listed)) : null
       const stored = withTranscript({ ...c, lastMessage, wake, stopped: latest }, e.transcript_path)
       if (ping === undefined) return stored
-      const written = withPing(stored, { text: ping.text, epoch: ping.epoch, stopped: { ...stopped, nothingWakes: wakesNothing(wake) } })
+      const written = withPing(stored, { text: ping.text, epoch: ping.epoch, stopped })
       got.pinged = written.pinged
       return written.next
     })

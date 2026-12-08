@@ -2810,6 +2810,9 @@ describe('the ping at a stop', () => {
   }
   const switchOff = ($: any) => $.command.run({ command: 'auditor', args: 'off' } as any)
   const switchOn = ($: any) => $.command.run({ command: 'auditor', args: 'on' } as any)
+  // The keys of human-plugin's state the plugin read, sorted: both lists, once each, or none.
+  const BOTH_LISTS = ['list', 'todo']
+  const listsRead = (seen: { humanReads: string[] }) => [...seen.humanReads].sort()
 
   test('a stop of the user\'s turn with entries open on the TODO list and nothing in flight returns the ping as the last context entry, and dispatches no review', ON, async ($, on) => {
     const seen = engine(on, { human: { todo: OPEN } })
@@ -2820,7 +2823,7 @@ describe('the ping at a stop', () => {
     expect(PINGED).toContain('"Fix the parser" (in_flight), "Update the config" (queued)')
     expect(seen.spawns).toEqual([])
     expect(seen.conversation).toMatchObject({ nudged: true, wake: null, lastMessage: 'Done.', transcript: '/tmp/w.jsonl' })
-    expect([...seen.humanReads].sort()).toEqual(['list', 'todo'])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(debugLines(seen, 'pinged the worker')).toEqual(['auditor: pinged the worker: nothing in flight to wake it; TODO entries open: 2'])
   })
 
@@ -2869,7 +2872,7 @@ describe('the ping at a stop', () => {
     const seen = engine(on, { human: { todo: OPEN } })
     await $.prompt.submit(COMPOSER('fix the parser'))
     expect(await stopped($, { ...QUIET_STOP, stop_hook_active: true })).toEqual({})
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation.nudged).toBe(false)
     expect(seen.spawns.length).toBe(1)
   })
@@ -2884,7 +2887,7 @@ describe('the ping at a stop', () => {
       await $.prompt.submit(COMPOSER('pick one'))
       await $.tool.call(call as any)
       expect(await stopped($)).toEqual({})
-      expect(seen.humanReads).toEqual([])
+      expect(listsRead(seen)).toEqual(BOTH_LISTS)
       expect(seen.conversation.nudged).toBe(false)
       expect(seen.spawns.length).toBe(1)
       expect(seen.spawns[0].prompt).not.toContain('wake the worker')
@@ -2900,7 +2903,7 @@ describe('the ping at a stop', () => {
       const seen = engine(on, { human: { todo: OPEN }, agents: [...agents] })
       await $.prompt.submit(COMPOSER('fix the parser'))
       expect(await stopped($, input)).toEqual({})
-      expect(seen.humanReads).toEqual([])
+      expect(listsRead(seen)).toEqual(BOTH_LISTS)
       expect(seen.conversation.nudged).toBe(false)
       expect(seen.spawns[0].prompt).toContain('Will wake the worker:')
     })
@@ -2915,7 +2918,7 @@ describe('the ping at a stop', () => {
       const seen = engine(on, { human: { todo: OPEN }, ...opts })
       await $.prompt.submit(COMPOSER('fix the parser'))
       expect(await stopped($, input)).toEqual({})
-      expect(seen.humanReads).toEqual([])
+      expect(listsRead(seen)).toEqual(BOTH_LISTS)
       expect(seen.spawns.length).toBe(1)
       expect(seen.spawns[0].prompt).not.toContain('wake the worker')
     })
@@ -3019,7 +3022,7 @@ describe('the ping at a stop', () => {
     seen.conversationReadFailsAt = seen.conversationReads + 1
     expect(await $.classic.Stop(QUIET_STOP)).toEqual({})
     expect(debugLines(seen, 'prompt count read failed').length).toBe(1)
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation).toMatchObject({ nudged: false, wake: null })
     expect(seen.spawns.length).toBe(1)
     expect(seen.spawns[0].prompt).not.toContain('wake the worker')
@@ -3035,7 +3038,8 @@ describe('the ping at a stop', () => {
     await mainTurnEnd($)
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(await stopped($)).toEqual({})
-    expect(seen.humanReads.length).toBe(2)
+    // Each of the three stops read both lists.
+    expect(seen.humanReads.length).toBe(6)
   })
 
   test('the user\'s next own prompt re-arms the ping', ON, async ($, on) => {
@@ -3071,7 +3075,7 @@ describe('the ping at a stop', () => {
     const reads = seen.humanReads.length
     expect(await stopped($)).toEqual({})
     expect(toMain(seen)).toEqual([FRAMED(1, STALL_NOTE)])
-    expect(seen.humanReads.length).toBe(reads)
+    expect(seen.humanReads.length).toBe(reads + 2)
   })
 
   test('a stall note held for the user\'s next prompt withholds the ping', ON, async ($, on) => {
@@ -3084,7 +3088,7 @@ describe('the ping at a stop', () => {
     seen.human.todo = OPEN
     const reads = seen.humanReads.length
     expect(await stopped($)).toEqual({})
-    expect(seen.humanReads.length).toBe(reads)
+    expect(seen.humanReads.length).toBe(reads + 2)
   })
 
   test('a stall note admitted with its send in flight withholds the ping, and once delivered it is the prompt\'s one nudge', ON, async ($, on) => {
@@ -3107,7 +3111,8 @@ describe('the ping at a stop', () => {
     await $.turn.complete(TURN_END('ag1', 'Sent.'))
     expect(await stopped($)).toEqual({})
     expect(toMain(seen)).toEqual([FRAMED(1, STALL_NOTE)])
-    expect(seen.humanReads.length).toBe(reads)
+    // Each of the two stops read both lists.
+    expect(seen.humanReads.length).toBe(reads + 4)
   })
 
   test('a stall note admitted for a review dispatched before the user\'s last prompt, its send in flight, does not withhold the ping', ON, async ($, on) => {
@@ -3230,7 +3235,7 @@ describe('the ping at a stop', () => {
     const seen = engine(on, { human: { todo: OPEN }, beneath: () => ({ block: 'keep going' }) })
     await $.prompt.submit(COMPOSER('fix the parser'))
     expect(await stopped($)).toEqual({ block: 'keep going' })
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation.nudged).toBe(false)
     expect(seen.spawns.length).toBe(1)
     expect(seen.spawns[0].prompt).toContain(NOTHING_WAKES)
@@ -3240,7 +3245,7 @@ describe('the ping at a stop', () => {
     const seen = engine(on, { human: { todo: OPEN }, beneath: () => ({ preventContinuation: true, stopReason: 'done for the day' }) })
     await $.prompt.submit(COMPOSER('fix the parser'))
     expect(await stopped($)).toEqual({ preventContinuation: true, stopReason: 'done for the day' })
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation.nudged).toBe(false)
     expect(seen.spawns.length).toBe(1)
     expect(seen.spawns[0].prompt).toContain(NOTHING_WAKES)
@@ -3263,7 +3268,7 @@ describe('the ping at a stop', () => {
       caught = err
     }
     expect(String(caught)).toContain('no implementation for classic.Stop')
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation).toMatchObject({ nudged: false, lastMessage: 'Done.' })
     expect(seen.spawns.length).toBe(1)
   })
@@ -3466,6 +3471,90 @@ describe('the ping at a stop', () => {
     expect(seen.spawns.length).toBe(1)
     expect(seen.conversation.review).toMatchObject({ number: 2 })
   })
+
+  // The Stops the ping's guards judge, run with the log option on and off: what the worker does and the engine it runs in, what the Stop answers, whether every guard before the lists passes (`passes`), and the debug lines about the lists it writes.
+  type GuardCase = { why: string; opts?: ($: any) => Opts; act: ($: any, seen: ReturnType<typeof engine>) => Promise<unknown>; result: unknown; passes: boolean; lines?: string[]; off?: boolean }
+  const PINGS = { additionalContext: [PINGED] }
+  const submitted = ($: any) => $.prompt.submit(COMPOSER('fix the parser'))
+  // A Stop after the user's prompt, with `input` as the Stop's own facts.
+  const afterPrompt = (input: Record<string, unknown> = QUIET_STOP) => async ($: any) => {
+    await submitted($)
+    return stopped($, input)
+  }
+  // The Stop of a turn whose last tool call is `call`.
+  const afterCall = (call: Record<string, unknown>) => async ($: any) => {
+    await submitted($)
+    await $.tool.call(call as any)
+    return stopped($)
+  }
+  const GUARDS: GuardCase[] = [
+    { why: 'every guard passes: the worker is pinged', act: afterPrompt(), result: PINGS, passes: true },
+    { why: 'a stop that follows a continuation', act: afterPrompt({ ...QUIET_STOP, stop_hook_active: true }), result: {}, passes: false },
+    { why: 'a stop whose last tool call asked the user', act: afterCall({ tool: 'AskUserQuestion', questions: [] }), result: {}, passes: false },
+    { why: 'a stop whose main loop sent a broadcast', act: afterCall({ tool: 'SendMessage', to: '*', message: 'Stop for the day.' }), result: {}, passes: false },
+    { why: 'a background task in flight', act: afterPrompt({ ...stop, background_tasks: [SHELL], session_crons: [] }), result: {}, passes: false },
+    { why: 'a scheduled wake-up in flight', act: afterPrompt({ ...stop, background_tasks: [], session_crons: [CRON] }), result: {}, passes: false },
+    { why: 'a working agent', opts: () => ({ agents: [WORKING_SUB] }), act: afterPrompt(), result: {}, passes: false },
+    { why: 'a stop that omits its task list', act: afterPrompt({ ...stop, session_crons: [] }), result: {}, passes: false },
+    { why: 'a stop whose agent list cannot be read', opts: () => ({ listFails: true }), act: afterPrompt(), result: {}, passes: false },
+    { why: 'a block from the hooks beneath', opts: () => ({ beneath: () => ({ block: 'keep going' }) }), act: afterPrompt(), result: { block: 'keep going' }, passes: false },
+    { why: 'a stop of the session by the hooks beneath', opts: () => ({ beneath: () => ({ preventContinuation: true }) }), act: afterPrompt(), result: { preventContinuation: true }, passes: false },
+    {
+      why: 'hooks beneath that reject',
+      opts: () => ({
+        beneath: () => {
+          throw new Error('beneath failed')
+        },
+      }),
+      act: async $ => {
+        await submitted($)
+        return stopped($).catch(() => 'rejected')
+      },
+      result: 'rejected',
+      passes: false,
+    },
+    {
+      why: 'a prompt count that cannot be read',
+      act: async ($, seen) => {
+        await submitted($)
+        await step($, 'working')
+        seen.conversationReadFailsAt = seen.conversationReads + 1
+        return $.classic.Stop(QUIET_STOP)
+      },
+      result: {},
+      passes: false,
+    },
+    { why: 'the prompt\'s one nudge already out', opts: () => ({ stateSeed: { dispatches: 0, nudged: true } }), act: ($: any) => $.classic.Stop(QUIET_STOP), result: {}, passes: false },
+    { why: 'a TODO list with no entry', opts: () => ({ human: { todo: [] } }), act: afterPrompt(), result: {}, passes: true, lines: [] },
+    { why: 'a TODO list of a shape not known', opts: () => ({ human: { todo: 'oops' } }), act: afterPrompt(), result: {}, passes: true, lines: [UNKNOWN_TODO] },
+    { why: 'an open blocking item', opts: () => ({ human: { todo: OPEN, list: listing(item()) } }), act: afterPrompt(), result: {}, passes: true, lines: [BLOCKING] },
+    { why: 'a human list that cannot be read', opts: () => ({ humanReadFails: 'list' }), act: afterPrompt(), result: {}, passes: true, lines: [] },
+    { why: 'a stop that follows a continuation, with lists of a shape not known', opts: () => ({ human: { todo: 'oops', list: 'oops' } }), act: afterPrompt({ ...QUIET_STOP, stop_hook_active: true }), result: {}, passes: false, lines: [] },
+    {
+      why: 'the auditor off',
+      act: async $ => {
+        await switchOff($)
+        return afterPrompt()($)
+      },
+      result: {},
+      passes: false,
+      off: true,
+    },
+  ]
+  for (const [variant, options, reads] of [
+    ['with the log option on', ON, (c: GuardCase) => (c.off === true ? 0 : 2)],
+    ['with the log option off', { options: { log: false } }, (c: GuardCase) => (c.passes ? 2 : 0)],
+  ] as const) {
+    for (const c of GUARDS) {
+      test(`${variant}, ${c.why}: the ping goes out on the same stops, and the lists are read ${reads(c) === 0 ? 'by none' : 'by both reads'}`, options, async ($, on) => {
+        const seen = engine(on, { human: { todo: OPEN }, ...c.opts?.($) })
+        expect(await c.act($, seen)).toEqual(c.result)
+        expect(listsRead(seen)).toEqual(reads(c) === 0 ? [] : BOTH_LISTS)
+        expect(debugLines(seen, 'pinged the worker').length).toBe(c.result === PINGS ? 1 : 0)
+        if (c.lines !== undefined) expect(debugLines(seen, 'no ping: human-plugin')).toEqual(c.lines)
+      })
+    }
+  }
 })
 
 describe('the entries tool', () => {
