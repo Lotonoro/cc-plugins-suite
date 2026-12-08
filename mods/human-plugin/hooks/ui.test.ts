@@ -2,9 +2,9 @@ import { expect, test } from 'claude-code/testing'
 import { displayColumns } from './columns'
 import { act, listText, normalizeItem, parseInput } from './items'
 import { answerOf, doneNotice, expire, press, reply, type Form } from './done'
-import { backlogTail, bandDraws, cutToColumns, headerLines, rowLayout, wrapText } from './layout'
+import { backlogTail, bandDraws, cutToColumns, foldCount, headerLines, rowLayout, wrapText } from './layout'
 import { liveStamp, stampChange } from './stamp'
-import { backlogPane, backlogRows, band, claudeColumn, drawnStamps, pane, paneRows, rowTexts, toolLine, type Handlers, type Table, type View } from './ui'
+import { backlogPane, backlogRows, backlogStamps, band, claudeColumn, drawnStamps, pane, paneRows, rowTexts, toolLine, type Handlers, type Table, type View } from './ui'
 import { GLYPH, etaTail } from './todo'
 import type { Item, Store, TodoItem, Turn } from '../types'
 
@@ -1355,7 +1355,7 @@ test('wherever the column is laid out in as many columns as its widest step row,
 })
 
 test('the pane\'s backlog draws each step of the named lists as the row it always drew: the glyph, the title and the ETA tail, a wide title\'s whole', () => {
-  const rows = (todo: TodoItem[]): string[] => ((backlogPane(table, todo, 250) as Node).children?.slice(1) as Node[]).map(row => shown(row))
+  const rows = (todo: TodoItem[]): string[] => ((backlogPane(table, todo, 250) as Node).children?.slice(2) as Node[]).map(row => shown(row))
   expect(rows(SHORT_LIST)).toEqual(['◐ M16 run 1 and 2 with tuner · ~1 h', '○ q1 · no ETA', '○ q2 · no ETA', '○ q3 · no ETA'])
   expect(rows(LONG_QUEUED_LIST)).toEqual(['◐ M16 run 1 and 2 with tuner · ~1 h', '○ q1 · no ETA', '○ q2 · no ETA', '○ q3 · no ETA', `○ ${'y'.repeat(80)} · no ETA`])
   expect(rows(LONG_LIST)).toEqual([`◐ ${'x'.repeat(80)} · ~1 h`])
@@ -2396,9 +2396,11 @@ test('a step row with an ETA is never wider than the layout width, at every widt
   expect(rowsAt(2, [...flight(1), ...queue(2)]).map(row => shown(row))).toEqual(['◐…', '○…'])
 })
 
-// The backlog pane: the Claude list whole, read-only. The header is one line the engine cuts at its end. Each item is one row of three parts: its glyph, which does not shrink, its title, which gives
+// The backlog pane: the Claude list whole, read-only. The header is one line the engine cuts at its end, and under it the stamp's row: the stamp's live text, or a blank row where the list has no
+// stamp or the body is too narrow for the whole text. Each item is one row of three parts: its glyph, which does not shrink, its title, which gives
 // way and which the engine cuts at its end in the room the glyph and the tail leave, and the item's ETA tail, dim and never shrunk.
-test('the backlog view is a header line with the counts in the long form and then every item, in-flight first and each group in written order: each a row of the glyph in a box that does not shrink, the space and the whole title in a box that gives way, set to cut at its end, and a dim part that does not shrink, holding its tail', () => {
+const BLANK_ROW = { type: 'Box', height: 1 }
+test('the backlog view is a header line with the counts in the long form, the stamp row, and then every item, in-flight first and each group in written order: each a row of the glyph in a box that does not shrink, the space and the whole title in a box that gives way, set to cut at its end, and a dim part that does not shrink, holding its tail', () => {
   const todo: TodoItem[] = [
     { title: 'Queued first', state: 'queued', eta: 'no ETA' },
     { title: 'x'.repeat(80), state: 'in_flight', eta: '~10 min' },
@@ -2415,6 +2417,7 @@ test('the backlog view is a header line with the counts in the long form and the
   })
   expect((backlogPane(table, todo, 120) as Node).children).toStrictEqual([
     { type: 'Text', wrap: 'truncate-end', children: ['Agent TODO 2 in flight, 2 queued'] },
+    BLANK_ROW,
     row('in_flight', 'x'.repeat(80), ' · ~10 min'),
     row('in_flight', '漢'.repeat(40), ' · no ETA'),
     row('queued', 'Queued first', ' · no ETA'),
@@ -2434,7 +2437,7 @@ test('the last part of each backlog row is its entry\'s ETA tail, dim in both st
     { title: 'Ship it', state: 'queued', eta: 'z'.repeat(30) },
     { title: 'Wait', state: 'queued', eta: 'no ETA' },
   ]
-  const rows = (backlogPane(table, todo, 120) as Node).children?.slice(1) as Node[]
+  const rows = (backlogPane(table, todo, 120) as Node).children?.slice(2) as Node[]
   expect(rows.map(row => nodes(rowParts(row).tail, 'Text').map(text => [shown(text), text.dimColor]))).toEqual(todo.map(it => [[etaTail(it), true]]))
   expect(rows.map(row => shown(row))).toEqual(['◐ Run the tests · ~10 min', `○ Ship it · ${'z'.repeat(30)}`, '○ Wait · no ETA'])
 })
@@ -2445,25 +2448,25 @@ test('a backlog row\'s tail is cut to the room the body leaves beside the head\'
     { title: 'x'.repeat(80), state: 'in_flight', eta: cjk },
     { title: 'x'.repeat(80), state: 'queued', eta: '~10 min' },
   ]
-  const tails = (body: number): string[][] => ((backlogPane(table, todo, body) as Node).children?.slice(1) as Node[]).map(row => nodes(rowParts(row).tail, 'Text').map(text => shown(text)))
+  const tails = (body: number): string[][] => ((backlogPane(table, todo, body) as Node).children?.slice(2) as Node[]).map(row => nodes(rowParts(row).tail, 'Text').map(text => shown(text)))
   expect(tails(48)).toEqual([[` · ${'漢'.repeat(16)}…`], [' · ~10 min']])
   expect(tails(97)).toEqual([[etaTail(todo[0] as TodoItem)], [' · ~10 min']])
   expect(tails(14)).toEqual([[], []])
-  const heads = ((backlogPane(table, todo, 14) as Node).children?.slice(1) as Node[]).map(row => shown(rowParts(row).glyph) + shown(rowParts(row).title))
+  const heads = ((backlogPane(table, todo, 14) as Node).children?.slice(2) as Node[]).map(row => shown(rowParts(row).glyph) + shown(rowParts(row).title))
   expect(heads).toEqual([`◐ ${'x'.repeat(80)}`, `○ ${'x'.repeat(80)}`])
 })
 
 test('a backlog row whose head is under the 12-column minimum keeps its tail beside the head\'s own columns: the head handed to the tail rule is the glyph, a space and the title', () => {
   // `◐ Wait` is 6 columns, so a body of 12 leaves the tail 6, ` · ~1…`; handed the title alone, 4 columns, the tail would keep 8.
   const todo: TodoItem[] = [{ title: 'Wait', state: 'in_flight', eta: '~10 min' }, { title: 'Wait', state: 'queued', eta: '~10 min' }]
-  const rows = (backlogPane(table, todo, 12) as Node).children?.slice(1) as Node[]
+  const rows = (backlogPane(table, todo, 12) as Node).children?.slice(2) as Node[]
   expect(rows.map(row => nodes(rowParts(row).tail, 'Text').map(text => shown(text)))).toEqual([[' · ~1…'], [' · ~1…']])
 })
 
 test('a step has the same style in the column and in the pane: the glyph in the state\'s colour and not dim, an in-flight title with no colour and no dim and a queued title dim with no colour, and the ETA tail dim with no colour in both states; no node of a step row takes a press, has an address or has a hover', () => {
   const todo = [...flight(1), ...queue(1)]
   const inColumn = claudeLines(claudeColumn(table, handlers, todo, { box: 40, layout: 40 }, 10) as Node).slice(1)
-  const inPane = (backlogPane(table, todo, 80) as Node).children?.slice(1) as Node[]
+  const inPane = (backlogPane(table, todo, 80) as Node).children?.slice(2) as Node[]
   // A row's glyph and title by their props alone: the cut text and the pane's wrap are not the style.
   const styleOf = (row: Node) => [rowParts(row).glyph, rowParts(row).title].flatMap(part => nodes(part, 'Text')).map(({ children, wrap, ...style }) => style)
   const flying = [{ type: 'Text', color: 'suggestion' }, { type: 'Text' }]
@@ -2475,19 +2478,20 @@ test('a step has the same style in the column and in the pane: the glyph in the 
   for (const row of [...inColumn, ...inPane]) for (const node of [...nodes(row, 'Box'), ...nodes(row, 'Text')]) expect([node.key, node.onPress, node.hover], JSON.stringify(node)).toEqual([undefined, undefined, undefined])
 })
 
-test('the backlog view asks for one row for its header and one for each item, as many as it draws: 2, 4 and 13 rows for lists of 1, 3 and 12 items', () => {
-  for (const [items, rows] of [[1, 2], [3, 4], [12, 13]] as const) {
+test('the backlog view asks for one row for its header, one for its stamp and one for each item, as many as it draws, stamped or not: 3, 5 and 14 rows for lists of 1, 3 and 12 items', () => {
+  for (const [items, rows] of [[1, 3], [3, 5], [12, 14]] as const) {
     const todo = [...flight(Math.ceil(items / 2)), ...queue(Math.floor(items / 2))]
     expect(todo).toHaveLength(items)
     expect(backlogRows(todo), `${items} items`).toBe(rows)
-    expect((backlogPane(table, todo, 120) as Node).children, `${items} items`).toHaveLength(rows)
+    expect((backlogPane(table, todo, 120) as Node).children, `${items} items, unstamped`).toHaveLength(rows)
+    expect((backlogPane(table, todo, 120, '', { stamp: STAMP_NOW, now: STAMP_NOW }) as Node).children, `${items} items, stamped`).toHaveLength(rows)
   }
 })
 
-test('the backlog view drawn from an empty list is its header line alone, and asks for that one row', () => {
+test('the backlog view drawn from an empty list is its header line and its blank stamp row, and asks for those two rows', () => {
   const tree = backlogPane(table, [], 120) as Node
-  expect((tree.children as Node[]).map(line => [line.type, line.wrap, shown(line)])).toEqual([['Text', 'truncate-end', 'Agent TODO 0 in flight, 0 queued']])
-  expect(backlogRows([])).toBe(1)
+  expect((tree.children as Node[]).map(line => [line.type, line.wrap, shown(line)])).toEqual([['Text', 'truncate-end', 'Agent TODO 0 in flight, 0 queued'], ['Box', undefined, '']])
+  expect(backlogRows([])).toBe(2)
 })
 
 test('the backlog view\'s header line is the heading of the name stated and the counts in the long form, set to cut at its end, and its rows are the ones it draws with no name', () => {
@@ -2496,7 +2500,7 @@ test('the backlog view\'s header line is the heading of the name stated and the 
   expect((tree.children as Node[])[0]).toStrictEqual({ type: 'Text', wrap: 'truncate-end', children: ['Ada TODO 2 in flight, 2 queued'] })
   sameTree((tree.children as Node[]).slice(1), ((backlogPane(table, todo, 120) as Node).children as Node[]).slice(1))
   expect(shown((backlogPane(table, [], 120, 'Ada: backend') as Node).children?.[0])).toBe('Ada: backend TODO 0 in flight, 0 queued')
-  expect(backlogRows(todo)).toBe(5)
+  expect(backlogRows(todo)).toBe(6)
 })
 
 test('the backlog view cuts the name first at its body width: a name of 60 columns is `xxxxxxxxxxxxxxxxxxxx…` in 48 with the counts whole, and once it is an ellipsis the line is `… TODO <counts>` cut at the width, never wider than it', () => {
@@ -2548,12 +2552,12 @@ const DAY = 24 * HOUR
 // A time on the local calendar, as the stamp module's own tests build theirs, so the dated texts hold in any time zone.
 const STAMP_NOW = new Date(2026, 11, 7, 12, 0).getTime()
 
-// The view the band is drawn with at `now`: `todo` is the Claude list beside it (none: the human list alone).
-const viewAt = (now: number, columns: number, over: { todo?: TodoItem[]; maxRows?: number; isDocked?: boolean } = {}): View => ({
+// The view the band is drawn with at `now`: `todo` is the Claude list beside it (none: the human list alone), and `stamp` the time of its last update (left out: never stamped).
+const viewAt = (now: number, columns: number, over: { todo?: TodoItem[]; maxRows?: number; isDocked?: boolean; stamp?: number } = {}): View => ({
   ...view(),
   now,
   maxRows: over.maxRows ?? 50,
-  claude: { items: over.todo ?? [], columns, isDocked: over.isDocked ?? false },
+  claude: { items: over.todo ?? [], columns, isDocked: over.isDocked ?? false, ...(over.stamp === undefined ? {} : { stamp: over.stamp }) },
 })
 const stampedList = (n: number, stamp: number | undefined, over: Partial<Store> = {}): Store => ({ ...humans(n), ...(stamp === undefined ? {} : { stamp }), ...over })
 const drawnAt = (store: Store, v: View): Node => band(table, handlers, store, v) as Node
@@ -2759,4 +2763,231 @@ test('the band\'s lines are its header\'s and its rows, as the fold counts them,
       }
     }
   }
+})
+
+// The Agent TODO's stamp: the time of the agent's last write of the list (`view.claude.stamp`), drawn on a line of its own under the Claude column's header and under the backlog pane's header, as
+// the stamp module's live text, dim. Each is drawn whole or not at all, and the column counts its line in its fold count only while it draws it (layout.ts).
+// The column of a band of `humanCount` human items (none: the column alone) beside the Claude list `todo` stamped at `stamp` (undefined: never stamped), read at `now`.
+const columnAt = (humanCount: number, columns: number, todo: TodoItem[], stamp: number | undefined, over: { now?: number; maxRows?: number; isDocked?: boolean } = {}): Node => {
+  const tree = drawnAt(humans(humanCount), viewAt(over.now ?? STAMP_NOW, columns, { todo, stamp, maxRows: over.maxRows, isDocked: over.isDocked }))
+  return columnsOf(tree)[humanCount === 0 ? 0 : 1] as Node
+}
+// Five human items are a human list of 6 lines, tall enough for the column below to draw every row of the lists these tests use.
+const TALL = 5
+
+test('a stamped Agent TODO\'s column draws its header, then the stamp whole on a line of its own, dim, then its rows: at 96 and at 140 columns, beside the human list and alone', () => {
+  const todo = [...flight(1), ...queue(2)]
+  for (const columns of [96, 140]) {
+    for (const humanCount of [0, TALL]) {
+      const where = `${columns} columns, ${humanCount === 0 ? 'alone' : 'beside the human list'}`
+      const column = columnAt(humanCount, columns, todo, STAMP_NOW)
+      // A column drawn alone has no human list's height to fill, so its queued steps are the one line that sums them up.
+      const queued = humanCount === 0 ? ['+2 queued'] : ['○ q1 · eta q1', '○ q2 · eta q2']
+      expect(lineTexts(column), where).toEqual(['Agent TODO 1 active, 2 queued', 'updated just now', '◐ f1 · eta f1', ...queued])
+      // The line is a row of its own holding the stamp's text in one dim Text, which sets no colour and holds no press.
+      expect(column.children?.[1], where).toStrictEqual({ type: 'Box', children: [{ type: 'Text', dimColor: true, children: ['updated just now'] }] })
+      // The text is the stamp module's at the time the draw read.
+      expect(lineTexts(columnAt(humanCount, columns, todo, STAMP_NOW, { now: STAMP_NOW + 5 * MINUTE }))[1], where).toBe('updated 5m ago')
+      expect(lineTexts(columnAt(humanCount, columns, todo, STAMP_NOW, { now: STAMP_NOW + 3 * HOUR }))[1], where).toBe('updated 3h ago')
+    }
+  }
+})
+
+test('at the 32-column floor every live text the stamp has draws whole on the line: one age in each tier, in the 31 columns the column lays out in beside the human list and in the 32 it has alone', () => {
+  for (const age of TIER_AGES) {
+    const text = liveStamp(STAMP_NOW - age, STAMP_NOW)
+    for (const humanCount of [0, TALL]) {
+      const where = `${text}, ${humanCount === 0 ? 'alone' : 'beside the human list'}`
+      const column = columnAt(humanCount, 96, flight(1), STAMP_NOW - age)
+      const layout = Number(column.width) - Number(column.paddingLeft ?? 0)
+      expect(layout, where).toBe(humanCount === 0 ? 32 : 31)
+      expect(displayColumns(text), where).toBeLessThanOrEqual(layout)
+      expect(lineTexts(column)[1], where).toBe(text)
+    }
+  }
+})
+
+test('an unstamped Agent TODO draws its column exactly as it always did, with no stamp line and no blank row, and a stamp of 0 is a stamp that draws', () => {
+  const todo = [...flight(1), ...queue(1)]
+  for (const columns of [96, 140]) {
+    for (const humanCount of [0, TALL]) {
+      const where = `${columns} columns, ${humanCount === 0 ? 'alone' : 'beside the human list'}`
+      const plain = columnAt(humanCount, columns, todo, undefined)
+      expect(lineTexts(plain), where).toEqual(['Agent TODO 1 active, 1 queued', '◐ f1 · eta f1', '○ q1 · eta q1'])
+      sameTree(plain, columnsOf(drawn(humans(humanCount), todo, columns))[humanCount === 0 ? 0 : 1], where)
+      expect(JSON.stringify(plain), where).not.toContain('updated')
+    }
+  }
+  // 0 is a stamp, and 30 seconds on it reads just now.
+  for (const humanCount of [0, TALL]) expect(lineTexts(columnAt(humanCount, 120, todo, 0, { now: 30_000 }))[1], `${humanCount} human`).toBe('updated just now')
+})
+
+test('the column draws the stamp line as it is handed it: a text is the second line, none is no line, and the rows below it follow the queued rows\' room', () => {
+  const todo = [...flight(1), ...queue(4)]
+  const width = { box: 40, layout: 40 }
+  const lines = (stamp: string | null): string[] => lineTexts(claudeColumn(table, handlers, todo, width, 6, '', stamp) as Node)
+  // At a height of 6 the header, the in-flight row and the four queued rows fill it; with the stamp line the queued rows have one row less, so the last is the summary of two.
+  expect(lines(null)).toEqual(['Agent TODO 1 active, 4 queued', '◐ f1 · eta f1', '○ q1 · eta q1', '○ q2 · eta q2', '○ q3 · eta q3', '○ q4 · eta q4'])
+  expect(lines('updated just now')).toEqual(['Agent TODO 1 active, 4 queued', 'updated just now', '◐ f1 · eta f1', '○ q1 · eta q1', '○ q2 · eta q2', '+2 queued'])
+  expect(lines(null)).toEqual(lineTexts(claudeColumn(table, handlers, todo, width, 6) as Node))
+})
+
+test('the column\'s lines are its fold count: alone, a stamped column is its fold count, one more than the same list unstamped; beside a human list it is the fold count at least and the larger of the fold count and the human list\'s lines at most', () => {
+  const lists: [string, TodoItem[]][] = [['in flight only', flight(3)], ['queued only', queue(4)], ['both', [...flight(2), ...queue(3)]]]
+  for (const [name, todo] of lists) {
+    for (const columns of [96, 140]) {
+      const alone = columnAt(0, columns, todo, STAMP_NOW)
+      expect(alone.children, `${name}, ${columns}, alone`).toHaveLength(foldCount(todo, true))
+      expect(foldCount(todo, true), name).toBe(foldCount(todo, false) + 1)
+      expect(columnAt(0, columns, todo, undefined).children, `${name}, ${columns}, alone, unstamped`).toHaveLength(foldCount(todo, false))
+      for (const humanCount of [1, 2, 3, 5, 9]) {
+        const where = `${name}, ${columns}, ${humanCount} human`
+        const view = viewAt(STAMP_NOW, columns, { todo, stamp: STAMP_NOW })
+        const tree = drawnAt(humans(humanCount), view)
+        const [left, right] = columnsOf(tree) as [Node, Node]
+        expect(right.children?.length, where).toBeGreaterThanOrEqual(foldCount(todo, true))
+        expect(right.children?.length, where).toBeLessThanOrEqual(Math.max(foldCount(todo, true), left.children?.length ?? 0))
+      }
+    }
+  }
+})
+
+test('beside a human list of height h a stamped column shows one queued row fewer than the same list unstamped, never fewer than its queued line, and the same in-flight rows', () => {
+  const todo = [...flight(1), ...queue(5)]
+  // Five human items are a list of 6 lines: the column's header and the in-flight row leave 4 rows for the queued steps, and the stamp line takes one.
+  expect(lineTexts(columnAt(TALL, 120, todo, undefined)).slice(1)).toEqual(['◐ f1 · eta f1', '○ q1 · eta q1', '○ q2 · eta q2', '○ q3 · eta q3', '+2 queued'])
+  expect(lineTexts(columnAt(TALL, 120, todo, STAMP_NOW)).slice(2)).toEqual(['◐ f1 · eta f1', '○ q1 · eta q1', '○ q2 · eta q2', '+3 queued'])
+  // One human item is a list of 2 lines, so the column keeps the one queued line, stamped or not.
+  expect(lineTexts(columnAt(1, 120, todo, undefined)).slice(1)).toEqual(['◐ f1 · eta f1', '+5 queued'])
+  expect(lineTexts(columnAt(1, 120, todo, STAMP_NOW)).slice(2)).toEqual(['◐ f1 · eta f1', '+5 queued'])
+})
+
+test('a stamped column taller than the band folds the human list one row earlier than an unstamped one: its fold count is one more', () => {
+  // The column of 9 in-flight steps is 10 lines unstamped, which fills maxRows 10, and 11 stamped, which is taller than the band.
+  const todo = flight(9)
+  const human = (stamp: number | undefined): Node => {
+    const tree = drawnAt(humans(20), viewAt(STAMP_NOW, 120, { todo, maxRows: 10, stamp }))
+    return columnsOf(tree)[0] as Node
+  }
+  expect(human(undefined).children).toHaveLength(10)
+  expect(human(STAMP_NOW).children).toHaveLength(9)
+})
+
+test('the band asks for the column\'s stamp as it asks for the human list\'s: its next change, in the same call, when the column draws it whole, and for none when the Claude list is unstamped or its column is not drawn', () => {
+  const todo = flight(1)
+  const stamp = STAMP_NOW - 30_000
+  const store = stampedList(3, STAMP_NOW)
+  const humanChange = STAMP_NOW + MINUTE
+  const columnChange = stamp + MINUTE
+  for (const columns of [96, 140]) {
+    expect(drawnStamps(store, viewAt(STAMP_NOW, columns, { todo, stamp })), `${columns}, both stamped`).toEqual([humanChange, columnChange])
+    expect(drawnStamps(humans(3), viewAt(STAMP_NOW, columns, { todo, stamp })), `${columns}, the human list unstamped`).toEqual([columnChange])
+    expect(drawnStamps(humans(0), viewAt(STAMP_NOW, columns, { todo, stamp })), `${columns}, the column alone`).toEqual([columnChange])
+    expect(drawnStamps(store, viewAt(STAMP_NOW, columns, { todo })), `${columns}, the Claude list unstamped`).toEqual([humanChange])
+  }
+  // Under 96 columns beside the human list the column is not drawn, so its stamp is not asked for; alone, the column draws at any width its stamp fits.
+  expect(drawnStamps(store, viewAt(STAMP_NOW, 90, { todo, stamp }))).toEqual([humanChange])
+  expect(drawnStamps(humans(0), viewAt(STAMP_NOW, 90, { todo, stamp }))).toEqual([columnChange])
+  // A stamp of 0 is asked for too, and a stamp that never changes again asks for nothing.
+  expect(drawnStamps(humans(0), viewAt(30_000, 120, { todo, stamp: 0 }))).toEqual([60_000])
+  expect(drawnStamps(humans(0), viewAt(STAMP_NOW, 120, { todo, stamp: STAMP_NOW - 400 * DAY }))).toEqual([])
+})
+
+test('a column narrower than the whole stamp draws no stamp line and counts none: alone in a band of 11 or 15 columns, and from the 16 columns `updated just now` takes, the line is there', () => {
+  const todo = flight(1)
+  for (const [columns, isDrawn] of [[11, false], [15, false], [16, true], [31, true], [32, true]] as const) {
+    const where = `${columns} columns`
+    const column = columnAt(0, columns, todo, STAMP_NOW)
+    expect(JSON.stringify(column).includes('updated'), where).toBe(isDrawn)
+    expect(column.children, where).toHaveLength(foldCount(todo, isDrawn))
+    // At 11 nothing of the stamp is on screen, not a part of it.
+    if (!isDrawn) expect(JSON.stringify(column), where).not.toMatch(/upda|just now/)
+    expect(drawnStamps(humans(0), viewAt(STAMP_NOW, columns, { todo, stamp: STAMP_NOW })), where).toEqual(isDrawn ? [STAMP_NOW + MINUTE] : [])
+  }
+})
+
+test('the band asks for exactly the Claude stamps it draws whole: in every combination of width, human list, dock, list and age of a sweep, any trace of the stamp in the tree is the whole of it, and the ask follows', () => {
+  let drew = 0
+  let left = 0
+  for (const columns of [10, 11, 15, 16, 31, 32, 51, 52, 60, 95, 96, 140]) {
+    for (const humanCount of [0, 1, TALL]) {
+      for (const isDocked of [false, true]) {
+        for (const todo of [flight(1), [...flight(3), ...queue(2)]]) {
+          for (const maxRows of [3, 50]) {
+            for (const age of TIER_AGES) {
+              const stamp = STAMP_NOW - age
+              const v = viewAt(STAMP_NOW, columns, { todo, maxRows, isDocked, stamp })
+              const where = `${columns} columns, ${humanCount} human, docked ${isDocked}, ${todo.length} steps, ${maxRows} rows, age ${age / MINUTE} min`
+              const tree = drawnAt(humans(humanCount), v)
+              const json = JSON.stringify(tree)
+              const hasWhole = json.includes(liveStamp(stamp, STAMP_NOW))
+              expect(/updated|just now/.test(json), where).toBe(hasWhole)
+              const change = stampChange(stamp, STAMP_NOW)
+              expect(drawnStamps(humans(humanCount), v), where).toEqual(hasWhole && change !== null ? [change] : [])
+              if (hasWhole) drew++
+              else left++
+            }
+          }
+        }
+      }
+    }
+  }
+  expect(drew).toBeGreaterThan(100)
+  expect(left).toBeGreaterThan(100)
+})
+
+// The backlog pane's stamp row: the second line of the pane, between the header and the items.
+const stampRowOf = (tree: unknown): Node => (tree as Node).children?.[1] as Node
+
+test('the backlog view draws the stamp row under its header, the stamp\'s live text, dim and set to cut at its end, then the items: header, stamp, rows', () => {
+  const todo = [...flight(1), ...queue(1)]
+  for (const [age, text] of [[0, 'updated just now'], [5 * MINUTE, 'updated 5m ago'], [3 * HOUR, 'updated 3h ago']] as const) {
+    const tree = backlogPane(table, todo, 120, '', { stamp: STAMP_NOW - age, now: STAMP_NOW }) as Node
+    expect((tree.children as Node[]).map(row => shown(row)), text).toEqual(['Agent TODO 1 in flight, 1 queued', text, '◐ f1 · eta f1', '○ q1 · eta q1'])
+    expect(stampRowOf(tree), text).toStrictEqual({ type: 'Text', dimColor: true, wrap: 'truncate-end', children: [text] })
+  }
+})
+
+test('the backlog view\'s stamp row is blank for a list with no stamp, and a stamp of 0 draws', () => {
+  const todo = flight(1)
+  expect(stampRowOf(backlogPane(table, todo, 120))).toStrictEqual(BLANK_ROW)
+  expect(stampRowOf(backlogPane(table, todo, 120, '', undefined))).toStrictEqual(BLANK_ROW)
+  expect(shown(stampRowOf(backlogPane(table, todo, 120, '', { stamp: 0, now: 30_000 })))).toBe('updated just now')
+  // A name that heads the list changes nothing below its header.
+  expect(shown(stampRowOf(backlogPane(table, todo, 120, 'Ada', { stamp: STAMP_NOW, now: STAMP_NOW })))).toBe('updated just now')
+})
+
+test('a body narrower than the stamp text leaves the stamp row blank with no character of the stamp, and the pane asks for no redraw for it; a body that holds the text draws it and asks for its next change, at every tier', () => {
+  let wholes = 0
+  let blanks = 0
+  for (const age of TIER_AGES) {
+    const stamp = STAMP_NOW - age
+    const stamped = { stamp, now: STAMP_NOW }
+    const text = liveStamp(stamp, STAMP_NOW)
+    const change = stampChange(stamp, STAMP_NOW)
+    for (let body = 1; body <= 40; body++) {
+      const where = `${text}, a body of ${body}`
+      const row = stampRowOf(backlogPane(table, flight(1), body, '', stamped))
+      const fits = displayColumns(text) <= body
+      expect(shown(row), where).toBe(fits ? text : '')
+      if (!fits) expect(row, where).toStrictEqual(BLANK_ROW)
+      expect(backlogStamps(stamped, body), where).toEqual(fits && change !== null ? [change] : [])
+      if (fits) wholes++
+      else blanks++
+    }
+  }
+  expect(wholes).toBeGreaterThan(50)
+  expect(blanks).toBeGreaterThan(50)
+  // No stamp, no ask.
+  expect(backlogStamps(undefined, 120)).toEqual([])
+})
+
+test('the pane\'s rows are the same lines whether the list is stamped or not: the header and the items are what they were, only the second line differs', () => {
+  const todo = [...flight(2), ...queue(2)]
+  const plain = (backlogPane(table, todo, 120, 'Ada') as Node).children as Node[]
+  const stamped = (backlogPane(table, todo, 120, 'Ada', { stamp: STAMP_NOW, now: STAMP_NOW }) as Node).children as Node[]
+  expect(stamped).toHaveLength(plain.length)
+  sameTree([stamped[0], ...stamped.slice(2)], [plain[0], ...plain.slice(2)])
+  expect(shown(stamped[1])).toBe('updated just now')
+  expect(shown(plain[1])).toBe('')
 })

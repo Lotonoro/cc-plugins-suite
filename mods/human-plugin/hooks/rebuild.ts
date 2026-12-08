@@ -39,11 +39,12 @@ let generation = 0
 const RESTORE_WAIT_MS = 5000
 
 // Rebuilds the lists from a session's transcript and its subagents', off the session start. The human list is joined with whatever it
-// gained while the rebuild ran, in a write that states its own stamp (rewriteList, mergeRestored), so the rebuild's own clock is never the list's; the Claude list fills only a list nothing has written in this session, and the name the agent stated for it
-// only while none was stated. The three are written independently, in that order: a write that fails is logged, leaves its own as it was, and does not stop the others.
+// gained while the rebuild ran, in a write that states its own stamp (rewriteList, mergeRestored), so the rebuild's own clock is never the list's; the Claude list fills only a list nothing has written in this session, with the time of
+// the transcript's last write for its stamp (fillTodo), and the name the agent stated for it only while none was stated. The three are written independently, in that order: a write that fails is logged, leaves its own as it was, and does not
+// stop the others.
 async function restore($: EngineInterface, path: string, of: number): Promise<void> {
   const sources: Source[] = [{ rows: rowsOf(textOf($, path)), agent: null }, ...(await subagentSources($, path))]
-  const { store, todo, name, skipped, unreadable, known } = await replay(sources)
+  const { store, todo, todoStamp, name, skipped, unreadable, known } = await replay(sources)
   if (skipped > 0) $.ui.log(`human-plugin: skipped ${skipped} unreadable transcript row(s) in the rebuild`, { to: 'debug' })
   for (const { agent, reason } of unreadable) $.ui.log(`human-plugin: subagent ${agent}'s transcript was left out of the rebuild: ${reason}`)
   if (of !== generation) return
@@ -55,7 +56,7 @@ async function restore($: EngineInterface, path: string, of: number): Promise<vo
   // The first write is awaited, so the session may have ended meanwhile: the old conversation's list must not fill the next one's.
   if (of !== generation) return
   try {
-    await fillTodo($, todo)
+    await fillTodo($, todo, todoStamp)
   } catch (err) {
     $.ui.log(`human-plugin: the Claude TODO list was not rebuilt: ${String(err)}`)
   }

@@ -4,7 +4,7 @@ import type { OwedNotices, Store } from '../types'
 import { PLUGIN, TOOL, act, carryNext, clearAll, parseInput, type Outcome } from './items'
 import { STEERING, TODO_SPEC, TOOL_SPEC } from './steering'
 import { countBatch } from './reminder'
-import { SUBAGENT_REFUSAL, TODO_NAME, TODO_TOOL, emptyTodo, parseTodo, readName, readTodo, todoLine, todoReply, writeName, writeTodo } from './todo'
+import { SUBAGENT_REFUSAL, TODO_NAME, TODO_TOOL, emptyTodo, parseTodo, readName, readTodo, readTodoStamp, todoLine, todoReply, writeName, writeTodo } from './todo'
 import { oneLine } from './cut'
 import { messageOf, stateOf } from './done'
 import {
@@ -12,7 +12,7 @@ import {
   DO_USAGE, FAILED, PHONE_REBUILDING, REBUILDING, USAGE, answerLine, answerTo, claudeTodoText, hasArgument, parseAsk, parseDo, phoneBlock,
 } from './commands'
 import { carried, carryHeld, endTurn, giveBack, handOver, notEntered, offer, onItsWay, pending, reset, setOnChange, startTurn } from './turns'
-import { backlogPane, band, drawnStamps, pane, toolLine, type Handlers, type View } from './ui'
+import { backlogPane, backlogStamps, band, drawnStamps, pane, toolLine, type Handlers, type View } from './ui'
 import { bandDraws } from './layout'
 import { askRefresh, cancelRefresh } from './refresh'
 import { correctionText, newlyRestated, restatedIds } from './restatement'
@@ -202,10 +202,14 @@ const todoCommand = async ($: EngineInterface, args: string, windowMs: number): 
 }
 
 // The `/claude-todo` command's answer: the Claude TODO list under the name the agent stated for it, once a rebuild in progress has ended, as the print commands.ts words. It takes no argument.
+// The list's stamp follows the line that names it, as the clock time of the write or its date (stamp.ts): the clock is read for that alone, and only for a stamped list's print.
 const claudeTodo = async ($: EngineInterface, args: string): Promise<string> => {
   if (hasArgument(args)) return CLAUDE_USAGE
   if (!(await restored($))) return CLAUDE_REBUILDING
-  return claudeTodoText(await readTodo($), await readName($))
+  const items = await readTodo($)
+  const name = await readName($)
+  const stamp = await readTodoStamp($)
+  return claudeTodoText(items, name, stamp === undefined ? undefined : { stamp, now: await $.clock.now() })
 }
 
 // The `/do` command's answer: the walk or the ask about one item (walk.ts), once a rebuild in progress has ended. An argument that is neither blank nor a number alone prints
@@ -233,7 +237,7 @@ const storeName = async ($: EngineInterface, name: string): Promise<void> => {
 
 // The Claude list tool's answer: a write replaces the list whole, a call with no list reads it, and a call that states a name sets it, a blank one clearing it. Only the main agent keeps
 // the list, so a subagent's call is refused. Like the human tool's, a call waits for a rebuild in progress, so it never reads or replaces a list the rebuild has not filled in. A refused
-// call changes nothing and takes no turn. The list is written before the name, so a list write that fails fails the call before the name changes. A call that writes either is followed up
+// call changes nothing and takes no turn. A write stores the list with its stamp (writeTodo), and both are written before the name, so a list or stamp write that fails fails the call before the name changes. A call that writes either is followed up
 // once, after both writes and before the call answers, inside its place in the call order (todoTurn), so the pane that shows the list follows each call in order. A call that states a
 // name and no list writes no list, and is a read in every other way.
 const todoAnswer = async ($: EngineInterface, e: unknown) => {
@@ -526,10 +530,10 @@ export const wireHooks = (on: On, windowMs: number): void => {
       now: await $.clock.now(),
       windowMs,
       openItem: openItem(),
-      claude: { items: todo, columns: e.props.bodyColumns, isDocked: paneDocked(e.surface), name },
+      claude: { items: todo, columns: e.props.bodyColumns, isDocked: paneDocked(e.surface), name, stamp: await readTodoStamp($) },
     }
     const tree = band($.ui.resolve(e), handlers($, windowMs), store, view)
-    // The draw asks for a redraw at the next change of each stamp it drew whole, from the time it read (refresh.ts); a band that drew none asks for nothing.
+    // The draw asks for a redraw at the next change of each stamp it drew whole, the human list's and the Claude column's, from the time it read (refresh.ts); a band that drew none asks for nothing.
     const changes = drawnStamps(store, view)
     if (changes.length > 0) askRefresh($, Math.min(...changes), view.now)
     return tree
@@ -544,7 +548,15 @@ export const wireHooks = (on: On, windowMs: number): void => {
       const todo = await readTodo($)
       const name = await readName($)
       setDrawnTodo(todo, name)
-      return backlogPane($.ui.resolve(e), todo, e.props.bodyColumns, name)
+      // The pane draws the list's stamp under its header, and asks for the redraw at its next change where it drew it whole, from the time it read, as the band does: with the pane open on the
+      // Claude list and no band drawn, this draw is the only one that asks.
+      const stamp = await readTodoStamp($)
+      const now = await $.clock.now()
+      const stamped = stamp === undefined ? undefined : { stamp, now }
+      const tree = backlogPane($.ui.resolve(e), todo, e.props.bodyColumns, name, stamped)
+      const changes = backlogStamps(stamped, e.props.bodyColumns)
+      if (changes.length > 0) askRefresh($, Math.min(...changes), now)
+      return tree
     }
     const view: View = { maxRows: 0, now: await $.clock.now(), windowMs, selected }
     const store = await readList($)

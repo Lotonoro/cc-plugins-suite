@@ -34,9 +34,13 @@ export const squeezedFold = (items: readonly Item[], room: number): { top: numbe
 
 const isInFlight = (item: TodoItem): boolean => item.state === 'in_flight'
 
-// The Claude column's lines that never fold: its header, every in-flight row and, while a step is queued, the one line it keeps for the queued steps whatever height it is given
+// The Claude column's top lines, the ones above its rows: its header, and under it the line of the list's stamp while the column draws one (`isStamped`). Counted here once: the fold count and
+// the queued rows' fill base both read it, so a line added to the column's top is added to both.
+export const columnTop = (isStamped: boolean): number => (isStamped ? 2 : 1)
+
+// The Claude column's lines that never fold: its top lines (columnTop), every in-flight row and, while a step is queued, the one line it keeps for the queued steps whatever height it is given
 // (claudeRows). The band's fold and scroll count them, the queued line as they count the in-flight rows (humanFoldRows).
-export const foldCount = (todo: readonly TodoItem[]): number => 1 + todo.filter(isInFlight).length + (todo.some(item => !isInFlight(item)) ? 1 : 0)
+export const foldCount = (todo: readonly TodoItem[], isStamped: boolean): number => columnTop(isStamped) + todo.filter(isInFlight).length + (todo.some(item => !isInFlight(item)) ? 1 : 0)
 
 // The lines the human list folds to, header and summary row included, beside a Claude column of `columnLines` lines (its fold count). A band taller than `maxRows` is scrolled by
 // the engine's window, which shows `maxRows` less one row (the `n more` row) at its top at first draw, so the list folds to that and its summary row is in view; a band that fits
@@ -94,19 +98,19 @@ export const isSqueezed = (widths: BandWidths): boolean => widths.human !== null
 
 export type ClaudeRow = { kind: 'item'; item: TodoItem } | { kind: 'queued'; count: number }
 
-// The Claude column's rows under its header, within `height` lines (the human list's, header included; 0 beside none): every in-flight item, then queued items down to `height`.
-// The queued items' room is `height` less the header and the in-flight rows, but at least 1: the queued steps keep one line however small `height` is, the in-flight rows not
+// The Claude column's rows under its top lines, within `height` lines (the human list's, header included; 0 beside none): every in-flight item, then queued items down to `height`.
+// The queued items' room is `height` less the top lines and the in-flight rows, but at least 1: the queued steps keep one line however small `height` is, the in-flight rows not
 // counting toward it. When the queued items do not all fit the room the last row is `+N queued`, held back from the items, and with one row left for several queued items it is
 // the summary alone. `hasPress`: whether the column's header has a press (columnHeader). Without one the queued steps are the column's only way to the pane, so the last queued
-// row is always `+N queued`, `+1 queued` included, after the queued items that the room holds.
-export const claudeRows = (todo: readonly TodoItem[], height: number, hasPress = true): ClaudeRow[] => {
+// row is always `+N queued`, `+1 queued` included, after the queued items that the room holds. `isStamped`: whether the column draws the stamp's line under its header (columnTop).
+export const claudeRows = (todo: readonly TodoItem[], height: number, hasPress = true, isStamped: boolean): ClaudeRow[] => {
   const ordered = inDisplayOrder(todo)
   const flying = ordered.filter(isInFlight)
   const queued = ordered.filter(item => !isInFlight(item))
   const asRows = (items: readonly TodoItem[]): ClaudeRow[] => items.map((item): ClaudeRow => ({ kind: 'item', item }))
   if (queued.length === 0) return asRows(flying)
-  // The fill base: the header and every in-flight row, the lines before the queued rows start.
-  const fillBase = 1 + flying.length
+  // The fill base: the top lines and every in-flight row, the lines before the queued rows start.
+  const fillBase = columnTop(isStamped) + flying.length
   const room = Math.max(1, height - fillBase)
   if (hasPress && queued.length <= room) return [...asRows(flying), ...asRows(queued)]
   // The queued items drawn above the `+N queued` row, which takes a line of the room and stands for at least one queued item.

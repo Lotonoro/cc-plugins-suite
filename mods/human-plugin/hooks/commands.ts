@@ -88,12 +88,15 @@ export const hasArgument = (args: string): boolean => trimmed(args) !== ''
 // The Claude TODO list as `/claude-todo` prints it: a line that counts it, then the in-flight entries and the queued ones, each group in written
 // order under a heading of its own, an entry as its state's glyph, its title cut to the list's width and its ETA whole. At most LIMITS.listItems entries are
 // named, in-flight first, and a last line counts what is left out of each group that lost any. The entry lines are indented twice, so no line
-// of the print starts short of the indent. The heading is the list's (headingOf `name`): the name the agent stated, printed whole, or Agent TODO where it stated none.
-export const claudeTodoText = (items: readonly TodoItem[], name = ''): string => {
+// of the print starts short of the indent. The heading is the list's (headingOf `name`): the name the agent stated, printed whole, or Agent TODO where it stated none. `stamped`: the list's stamp and
+// the time now, when the list has a stamp; its printed text (stamp.ts) is a line of its own, with the indent, right after the line that names the list: the counting line, or the line that says the
+// list is empty. That is `/todo`'s rule for its stamp, which leads its print because `/todo` has no such line.
+export const claudeTodoText = (items: readonly TodoItem[], name = '', stamped?: { stamp: number; now: number }): string => {
   const listHeading = headingOf(name)
-  if (items.length === 0) return `${INDENT}The ${listHeading} list is empty.`
+  const stampLine = stamped === undefined ? [] : [`${INDENT}${printedStamp(stamped.stamp, stamped.now)}`]
+  if (items.length === 0) return [`${INDENT}The ${listHeading} list is empty.`, ...stampLine].join('\n')
   const named = inDisplayOrder(items).slice(0, LIMITS.listItems)
-  const lines = [`${INDENT}${listHeading}: ${countsText(items)}`]
+  const lines = [`${INDENT}${listHeading}: ${countsText(items)}`, ...stampLine]
   const left: string[] = []
   for (const [state, heading] of [['in_flight', 'in flight'], ['queued', 'queued']] as const) {
     const group = named.filter(it => it.state === state)

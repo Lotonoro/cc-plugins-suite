@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { ETA_MAX, GLYPH, HEADING, HEADING_TAIL, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL, bandCountsText, countsText, etaTail, headingOf, inDisplayOrder, normalizeTodo, parseTodo, stepHead, stepParts, todoLine, todoReply } from './todo'
+import { ETA_MAX, GLYPH, HEADING, HEADING_TAIL, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL, bandCountsText, countsText, etaTail, headingOf, inDisplayOrder, normalizeStamp, normalizeTodo, parseTodo, stepHead, stepParts, todoLine, todoReply } from './todo'
 import { displayColumns } from './columns'
 import { HEAD_MIN, TITLE_MIN } from './layout'
 import type { TodoItem } from '../types'
@@ -160,6 +160,11 @@ test('a stored list keeps an entry whose title is text and whose state is known,
 test('a stored value that is no list is a list not yet written, and an empty list is a written one', () => {
   for (const raw of [undefined, null, 'x', 3, {}]) expect(normalizeTodo(raw)).toBe(null)
   expect(normalizeTodo([])).toEqual([])
+})
+
+test('a stored stamp is a finite number, 0 included; any other value is a list never stamped', () => {
+  for (const raw of [1_700_000_000_000, 0, -5, 1.5]) expect(normalizeStamp(raw)).toBe(raw)
+  for (const raw of [undefined, null, '5', '', true, {}, [], Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) expect(normalizeStamp(raw)).toBeUndefined()
 })
 
 test('the display order puts in-flight entries ahead of queued ones, each in written order, and leaves its input as it was', () => {

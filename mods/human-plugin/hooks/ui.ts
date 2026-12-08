@@ -65,14 +65,15 @@ export type Handlers = {
 // left out, or naming no row the band draws (an item the list lacks, or one folded into the summary row), no row is marked. `claude`: the Claude list and the columns the band is laid out in, which the Claude column is drawn from. It also gives the human
 // list its width, which its rows are laid out and cut in; without it the band has no width to fit its rows to, and draws each whole, nothing cut.
 // `isDocked`: whether this plugin's pane is docked on the band's surface (pane.ts), which narrows the width the two lists need. `name`: the name the agent stated for the Claude list, which heads its column;
-// left out, or the empty text, where it stated none or cleared it.
+// left out, or the empty text, where it stated none or cleared it. `stamp`: the time of the agent's last write of the Claude list (todo.ts), which the column draws on a line under its header as its live text;
+// left out where the list has none, and then the column has no such line.
 export type View = {
   maxRows: number
   now: number
   windowMs: number
   selected?: Selection
   openItem?: number
-  claude?: { items: readonly TodoItem[]; columns: number; isDocked?: boolean; name?: string }
+  claude?: { items: readonly TodoItem[]; columns: number; isDocked?: boolean; name?: string; stamp?: number }
 }
 
 const CHECK = { color: 'green' }
@@ -380,7 +381,9 @@ const stepRow = (t: Table, item: TodoItem, room: number): RenderElement => {
 // button inverts, so those two reverse their colours and nothing else in the column does. The item rows (stepRow) are a glyph Text, a title Text and, for every step, a tail Text wherever the room keeps a character of it,
 // side by side, with no address, press or hover: no pane shows one Claude item alone, so a row offers nothing to press. Text and button alike wrap their text rather than cutting it, so
 // each is handed its text cut already. The heading is the default one with no `name`, cut as columnHeader cuts it; a name the agent stated is the heading's cuttable part, which gives way first (nameFirstHeader).
-export const claudeColumn = (t: Table, h: Handlers, todo: readonly TodoItem[], width: ListWidth, height: number, name = ''): RenderElement => {
+// `stamp`: the text of the stamp's line, drawn dim under the header, or null for no line. The text is the whole of a live text (stamp.ts) that fits the layout width, or there is no line (columnStamp), so the
+// column holds no cut stamp; the line is one of the column's top lines, which the queued rows' room counts (claudeRows, columnTop).
+export const claudeColumn = (t: Table, h: Handlers, todo: readonly TodoItem[], width: ListWidth, height: number, name = '', stamp: string | null = null): RenderElement => {
   const counts = bandCountsText(todo)
   const header = name === '' ? columnHeader(HEADING, counts, width.layout) : nameFirstHeader(name, HEADING_TAIL, counts, width.layout)
   const hasPress = header.counts !== ''
@@ -391,7 +394,8 @@ export const claudeColumn = (t: Table, h: Handlers, todo: readonly TodoItem[], w
     ...(marginOf(width) > 0 ? { paddingLeft: marginOf(width) } : {}),
     children: [
       t.Box({ children: [t.Text({ children: [header.heading] }), ...(hasPress ? [button('claude-header', header.counts, false)] : [])] }),
-      ...claudeRows(todo, height, hasPress).map(row =>
+      ...(stamp === null ? [] : [t.Box({ children: [t.Text({ dimColor: true, children: [stamp] })] })]),
+      ...claudeRows(todo, height, hasPress, stamp !== null).map(row =>
         row.kind === 'item'
           ? stepRow(t, row.item, width.layout)
           : t.Box({ children: [button('claude-queued', cutToColumns(`+${row.count} queued`, width.layout), true)] }),
@@ -432,20 +436,43 @@ const squeezedHeader = (t: Table, chip: string, count: string, fill: Fill, lines
     ],
   })
 
-// What the human list's header and rows are, from the store and the view alone: the widths, the header's chip and count text, its lines (`top`) and the rows under it, and the stamp the header
-// draws, if it draws one (`stamp`: the stamp itself, null where there is none or it is left out). The band draws from this, and so does `drawnStamps`, so what the band asks the refresh for is
-// what it drew.
+// The Claude column's stamp line: the live text (stamp.ts) of the Claude list's stamp, with the stamp, where the column is drawn and the whole text fits its layout width; else none, and the column's fold
+// count then counts none. The column is never narrower than its floor of 32 columns but alone in a band of fewer, where it is the band's width and a text may not fit: the line is then left out, as
+// every stamp is drawn whole or not at all.
+type ColumnStamp = { stamp: number; text: string }
+const columnStamp = (view: View, claude: ListWidth | null): ColumnStamp | null => {
+  const stamp = view.claude?.stamp
+  if (stamp === undefined || claude === null) return null
+  const text = liveStamp(stamp, view.now)
+  return stampFits(text, claude.layout) ? { stamp, text } : null
+}
+
+// What the human list's header and rows are, from the store and the view alone: the widths, the header's chip and count text, its lines (`top`) and the rows under it, the stamp the header
+// draws, if it draws one (`stamp`: the stamp itself, null where there is none or it is left out), and the Claude column's stamp line (`column`, columnStamp). The band draws from this, and so does
+// `drawnStamps`, so what the band asks the refresh for is what it drew.
 // A stamp follows the counts after a ` · ` and is drawn whole or not at all (stampFits). A plain header wraps its count over as many lines as it needs, so it draws the stamp whole and the
 // fold counts the lines the longer text takes. A stacked header (a squeezed list, or one narrower than its chip) draws it on the count's line only when the fold leaves it that line (`top` 2) and the
 // whole text fits the list's layout width, where the count would otherwise be cut; else the line holds the counts alone. A band with no human list (a Claude column alone) draws no header.
-type HeaderPlan = { widths: BandWidths; fit: number | null; chip: string; count: string; stamp: number | null; squeezed: boolean; stacked: boolean; top: number; rows: BandRow[] }
+type HeaderPlan = {
+  widths: BandWidths
+  fit: number | null
+  chip: string
+  count: string
+  stamp: number | null
+  column: ColumnStamp | null
+  squeezed: boolean
+  stacked: boolean
+  top: number
+  rows: BandRow[]
+}
 const headerPlan = (store: Store, view: View): HeaderPlan => {
   const todo = view.claude?.items ?? []
   const widths: BandWidths = view.claude === undefined ? { human: null, claude: null } : bandWidths(view.claude.columns, store.items.length, todo, view.claude.isDocked)
   // The columns the human rows are laid out in; null for a band with no width to lay them out in, which draws them whole.
   const fit = widths.human === null ? null : widths.human.layout
-  // The column's fold count (its header, every in-flight row and its queued line) can make the band taller than `maxRows` beside the human list.
-  const columnLines = widths.human !== null && widths.claude !== null ? foldCount(todo) : 0
+  const column = columnStamp(view, widths.claude)
+  // The column's fold count (its top lines, every in-flight row and its queued line) can make the band taller than `maxRows` beside the human list.
+  const columnLines = widths.human !== null && widths.claude !== null ? foldCount(todo, column !== null) : 0
   const { chip, counts } = headerTexts(store)
   const squeezed = isSqueezed(widths)
   const stacked = squeezed || isChipShort(widths, chip)
@@ -454,7 +481,7 @@ const headerPlan = (store: Store, view: View): HeaderPlan => {
   const stamp = hasHeader && store.stamp !== undefined ? store.stamp : null
   const bare = `${counts} `
   const stamped = stamp === null ? null : `${counts} · ${liveStamp(stamp, view.now)} `
-  const plan = { widths, fit, chip, squeezed, stacked }
+  const plan = { widths, fit, chip, column, squeezed, stacked }
   if (!stacked) {
     // The header's lines, and the rows that fit under it: the lines its count wraps to.
     const count = stamped ?? bare
@@ -467,11 +494,14 @@ const headerPlan = (store: Store, view: View): HeaderPlan => {
   return { ...plan, count: whole ?? bare, stamp: whole === null ? null : stamp, top, rows }
 }
 
-// The next time the text of each stamp the band draws whole changes (stamp.ts), for the band's hook to ask the refresh for: none for a stamp that is not drawn or that never changes again.
+// The next time the text of each stamp the band draws whole changes (stamp.ts), for the band's hook to ask the refresh for: the human list's stamp, then the Claude column's. None for a stamp that is
+// not drawn or that never changes again.
 export const drawnStamps = (store: Store, view: View): number[] => {
-  const { stamp } = headerPlan(store, view)
-  const change = stamp === null ? null : stampChange(stamp, view.now)
-  return change === null ? [] : [change]
+  const { stamp, column } = headerPlan(store, view)
+  return [stamp, column?.stamp ?? null].flatMap(at => {
+    const change = at === null ? null : stampChange(at, view.now)
+    return change === null ? [] : [change]
+  })
 }
 
 // The band above the prompt: a header with the count, then the rows that fit. When items are folded, the summary row is the way into
@@ -483,7 +513,7 @@ export const drawnStamps = (store: Store, view: View): number[] => {
 export const band = (t: Table, h: Handlers, store: Store, view: View): RenderElement => {
   const open = store.items.filter(it => it.state === 'open')
   const todo = view.claude?.items ?? []
-  const { widths, fit, chip, count, squeezed, stacked, top, rows } = headerPlan(store, view)
+  const { widths, fit, chip, count, column, squeezed, stacked, top, rows } = headerPlan(store, view)
   const fill = open.some(it => it.blocking) ? 'warning' : 'permission'
   const header = stacked ? squeezedHeader(t, chip, count, fill, top) : plainHeader(t, chip, count, fill)
   const body = rows.map(row => (row.kind === 'item' ? itemRow(t, h, row.item, view, fit, squeezed) : summaryRow(t, h, row, fit)))
@@ -504,7 +534,7 @@ export const band = (t: Table, h: Handlers, store: Store, view: View): RenderEle
     flexDirection: 'row',
     justifyContent: 'flex-end',
     width: view.claude.columns,
-    children: [...humanList, claudeColumn(t, h, todo, widths.claude, widths.human === null ? 0 : top + rows.length, view.claude.name)],
+    children: [...humanList, claudeColumn(t, h, todo, widths.claude, widths.human === null ? 0 : top + rows.length, view.claude.name, column?.text ?? null)],
   })
 }
 
@@ -557,8 +587,9 @@ export const pane = (t: Table, h: Handlers, store: Store, view: View): RenderEle
   return store.items.length === 0 ? t.Text({ dimColor: true, children: ['Nothing to do for you.'] }) : t.Box({ children: [] })
 }
 
-// The rows the backlog asks for: its header line and one for each item.
-export const backlogRows = (todo: readonly TodoItem[]): number => 1 + todo.length
+// The rows the backlog asks for: its header line, its stamp's row and one for each item. The stamp's row is asked for whether the list is stamped or not (an unstamped list leaves it blank,
+// backlogPane), so the request is the same for a list with and without a stamp, and the pane's records of what it asked (pane.ts) hold no stamp.
+export const backlogRows = (todo: readonly TodoItem[]): number => 2 + todo.length
 
 // One backlog item's row: its glyph in a box that does not shrink, then its whole title as one text set to cut at its end, in a box that shrinks, then its ETA tail, dim, in a box that
 // does not. The three take their state's style (STEP_STYLE). The title and the tail come from stepTexts, the tail cut beforehand to the room `body` leaves beside the head's minimum and
@@ -584,17 +615,38 @@ const backlogHeader = (todo: readonly TodoItem[], body: number, name: string): s
   return `${header.heading}${header.counts}`
 }
 
-// The backlog: the whole Claude list, read-only, in the pane that shows a human item otherwise. A header line with the counts in the long form (backlogHeader), then the in-flight items and the
-// queued ones, each in the agent's written order and each one row (backlogItem) in a `body`-column pane. The header is set to cut at its end and the engine cuts it, at the body's
-// edge by the measure it draws by, so it never wraps. It presses nothing: the human never changes this list.
-export const backlogPane = (t: Table, todo: readonly TodoItem[], body: number, name = ''): RenderElement =>
-  t.Box({
+// The backlog's stamp row: the live text (stamp.ts) of the Claude list's stamp, at the time `stamped.now`, when the list has a stamp and the whole text fits the pane's `body` columns; else none, which
+// leaves the row blank, so no part of a text is drawn. The pane's draw and the redraw asked for it (backlogStamps) both read this, so a text is on screen only where its redraw is asked for. This is
+// the band's rule (stampFits), for the pane's width.
+type Stamped = { stamp: number; now: number }
+const backlogStamp = (stamped: Stamped | undefined, body: number): string | null => {
+  if (stamped === undefined) return null
+  const text = liveStamp(stamped.stamp, stamped.now)
+  return stampFits(text, body) ? text : null
+}
+
+// The next time the backlog's stamp row changes its text (stamp.ts), for the pane's hook to ask the refresh for, as the band's hook does with `drawnStamps`: none for a row that draws no stamp, or one
+// that never changes again.
+export const backlogStamps = (stamped: Stamped | undefined, body: number): number[] => {
+  const change = stamped === undefined || backlogStamp(stamped, body) === null ? null : stampChange(stamped.stamp, stamped.now)
+  return change === null ? [] : [change]
+}
+
+// The backlog: the whole Claude list, read-only, in the pane that shows a human item otherwise. A header line with the counts in the long form (backlogHeader), then the stamp's row (backlogStamp: the live
+// text, dim, or a blank row), then the in-flight items and the queued ones, each in the agent's written order and each one row (backlogItem) in a `body`-column pane. The header and the stamp are set to
+// cut at their end and the engine cuts them, at the body's edge by the measure it draws by, so neither wraps. It presses nothing: the human never changes this list. `stamped`: the list's stamp and the
+// time now, where it has a stamp.
+export const backlogPane = (t: Table, todo: readonly TodoItem[], body: number, name = '', stamped?: Stamped): RenderElement => {
+  const stamp = backlogStamp(stamped, body)
+  return t.Box({
     flexDirection: 'column',
     children: [
       t.Text({ wrap: 'truncate-end', children: [backlogHeader(todo, body, name)] }),
+      stamp === null ? t.Box({ height: 1 }) : t.Text({ dimColor: true, wrap: 'truncate-end', children: [stamp] }),
       ...inDisplayOrder(todo).map(item => backlogItem(t, item, body)),
     ],
   })
+}
 
 // The reply field under an open item's controls: one line, Enter sends the text trimmed, and a blank one is nothing. Not drawn where the
 // surface's table has no Input, nor for an item whose press is in its window or sent.

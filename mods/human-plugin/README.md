@@ -79,6 +79,14 @@ from the repository root.
   alone, in the same dialog.
 - **See what Claude is doing.** Look for **Agent TODO** beside your requests on a
   wide terminal, or run `/claude-todo` to read the same list as text.
+- **See when the Agent TODO last changed.** A dim line under its header, in the
+  column beside your requests and in the pane its counts open, says how long ago
+  the agent last wrote the list (`updated 3m ago`; from 48 hours on, the date and
+  time). A write that changes nothing counts; reading the list or naming it does
+  not. `/claude-todo` prints the time of that write on the line after its
+  heading (`updated 14:32`), after “The Agent TODO list is empty.” too. A column
+  or pane too narrow to show the whole line shows none of it, and a list with no
+  recorded write time shows none.
 
 ## On a Remote Control phone
 
