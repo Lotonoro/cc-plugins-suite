@@ -3,9 +3,15 @@ import { clip, markedWindow, windowOf } from './record'
 
 // The user's standing instructions to the worker, kept so that every brief can open with them. A reviewer is retired often and starts knowing only its brief, and a search of the transcript may bury a prompt given long ago, so a role the user assigned the worker would otherwise reach no reviewer. The plugin picks the prompts, not the model, so nothing is paraphrased.
 //
-// The match is a heuristic: a fixed list of phrases, read in any letter case at word boundaries, a curly apostrophe as a straight one. A role given in other words, or through a slash command, is missed silently; a pasted text that holds a phrase stands in for the user's own statement.
-const ROLE = /\b(?:you are the|you['’]re the|you are now|your role|your job is|act as)\b/i
-const STANDING = /\b(?:from now on|going forward|for the rest of this session|until i say otherwise|standing instructions?)\b/i
+// The match is a heuristic: a fixed list of phrases, read in any letter case and standing alone (`alone`), a curly apostrophe as a straight one. A role given in other words, or through a slash command, is missed silently; a pasted text that holds a phrase stands in for the user's own statement.
+
+// A phrase's letters, each spelled out in both cases. The `i` flag would give them, but with `u` it also reads the long s as an s and a Greek iota as a combining mark.
+const caseless = (phrase: string): string => phrase.replace(/[a-z]/g, letter => `[${letter}${letter.toUpperCase()}]`)
+
+// A phrase of the list standing alone: no part of a word touches it. `\b` is no use for it, since it reads only ASCII words. A word is made of letters of Latin script, accented or not, each with the combining marks it carries (a decomposed accent is the letter it is), and of ASCII digits and underscores, as `\b` reads them. A letter of another script is no part of a word: a phrase beside Chinese or Greek text stands alone.
+const alone = (...phrases: string[]): RegExp => new RegExp(String.raw`(?<![0-9_]|\p{Script=Latin}\p{M}*)(?:${phrases.map(caseless).join('|')})(?![\p{Script=Latin}0-9_\p{M}])`, 'u')
+const ROLE = alone('you are the', "you['’]re the", 'you are now', 'your role', 'your job is', 'act as')
+const STANDING = alone('from now on', 'going forward', 'for the rest of this session', 'until i say otherwise', 'standing instructions?')
 
 // How many quotes are kept at most, how many characters a quote keeps before the phrase it is cut around and from it on, and how many a `/auditor state` line shows of it.
 const QUOTES_CAP = 4

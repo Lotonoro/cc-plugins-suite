@@ -67,6 +67,24 @@ describe('a user prompt is kept by the phrase it holds', () => {
     for (const prompt of inside) expect(after(prompt)).toEqual([])
   })
 
+  test('a phrase touching a digit or an underscore is no trigger', () => {
+    for (const prompt of ['2act as', 'act as2', '_act as', 'act as_', 'you are the_', 'from now on2']) expect(after(prompt)).toEqual([])
+  })
+
+  test('a phrase touching an accented letter of Latin script is no trigger, on either side and however the accent is written', () => {
+    const touching = ['éact as', 'Éact as', 'ñact as', 'łact as', 'your roleé', 'you are theé', 'act asü', 'from now onñ', 'going forwardé', 'standing instructioné', 'standing instructionsé', 'éyou’re the', 'you’re theé', 'e\u{301}act as', 'act ase\u{301}', 'act as\u{301}']
+    for (const prompt of touching) expect(after(prompt)).toEqual([])
+  })
+
+  test('a phrase beside a letter or a digit of another script is a trigger', () => {
+    const beside = ['请act as一个翻译', 'あact asい', 'Приветact asжжж', 'αact asα', 'act asΙωάννης', 'שלוםact asשלום', '😀act as😀', '٣act as', 'act as３']
+    for (const prompt of beside) expect(after(prompt)).toEqual([role(prompt)])
+  })
+
+  test('a phrase is read letter by letter, not by case folding: the long s is no s', () => {
+    expect(after('act aſ', 'your job iſ')).toEqual([])
+  })
+
   test('a prompt that holds both classes is a role prompt, whichever phrase comes first', () => {
     expect(after('From now on you are the reviewer.')).toEqual([role('From now on you are the reviewer.')])
     expect(after('You are the reviewer, from now on.')).toEqual([role('You are the reviewer, from now on.')])
