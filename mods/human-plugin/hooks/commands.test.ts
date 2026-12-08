@@ -115,6 +115,51 @@ test('an empty list answers that nothing is on it', () => {
   expect(answerTo([], { kind: 'list' })).toEqual({ text: '  Nothing is on the list.', shown: null })
 })
 
+// A stamped list. `stamp` and `now` are times on the local calendar, as the stamp module's own tests build theirs, so the printed clock time holds in any time zone.
+const STAMPED = new Date(2026, 11, 7, 14, 32).getTime()
+const HOURS = 60 * 60_000
+const stamped = (items: Item[], now: number, stamp: number = STAMPED): string => answerTo(items, { kind: 'list' }, { stamp, now }).text
+
+test('a stamped list prints its stamp first, on a line of its own with the command\'s indent: `  updated 14:32` for a stamp made today, then the item lines as they print without it', () => {
+  const items = [made(2, { blocking: true }), made(1)]
+  expect(lineList(stamped(items, STAMPED + 3 * HOURS))).toEqual(['  updated 14:32', '  #2 blocking: Item 2', '  #1 non-blocking: Item 1'])
+  expect(lineList(stamped(items, STAMPED + 3 * HOURS)).slice(1)).toEqual(lineList(list(items)))
+  expect(answerTo(items, { kind: 'list' }, { stamp: STAMPED, now: STAMPED }).shown).toBeNull()
+})
+
+test('a stamp from an earlier day prints with its date, `  updated Dec 7 14:32`, and one from an earlier year with the year too', () => {
+  const items = [made(1)]
+  expect(lineList(stamped(items, new Date(2026, 11, 8, 9, 0).getTime()))[0]).toBe('  updated Dec 7 14:32')
+  expect(lineList(stamped(items, new Date(2027, 0, 3, 9, 0).getTime()))[0]).toBe('  updated Dec 7 2026 14:32')
+  // The line is the printed text and no age: it is as true when it is read as when it was printed.
+  expect(lineList(stamped(items, STAMPED + 30 * HOURS))[0]).not.toMatch(/ago|just now/)
+})
+
+test('an emptied list that is stamped prints the stamp and then that nothing is on the list; an unstamped list prints as it did', () => {
+  expect(lineList(stamped([], STAMPED + HOURS))).toEqual(['  updated 14:32', '  Nothing is on the list.'])
+  expect(answerTo([], { kind: 'list' })).toEqual({ text: '  Nothing is on the list.', shown: null })
+  const items = [made(1), made(2)]
+  expect(answerTo(items, { kind: 'list' })).toEqual(answerTo(items, { kind: 'list' }, undefined))
+  expect(list(items)).not.toContain('updated')
+})
+
+test('the list folds its long tail into a line of numbers after the stamp line, which is not counted among the listed items', () => {
+  const items = numbered(range(1, 25))
+  const text = lineList(stamped(items, STAMPED + HOURS))
+  expect(text[0]).toBe('  updated 14:32')
+  expect(text).toHaveLength(1 + LIMITS.listItems + 1)
+  expect(text.slice(1)).toEqual(lineList(list(items)))
+})
+
+test('`/todo <n>` for one item prints no stamp line, whether the item exists or not, stamped list or not', () => {
+  const items = [made(1), made(2)]
+  for (const digits of ['1', '2', '3']) {
+    const withStamp = answerTo(items, { kind: 'item', digits }, { stamp: STAMPED, now: STAMPED + HOURS })
+    expect(withStamp, digits).toEqual(answerTo(items, { kind: 'item', digits }))
+    expect(withStamp.text, digits).not.toContain('updated')
+  }
+})
+
 test('the list gives the open items first, a reopened one among them, then the answered ones; within each group blocking first, then by id', () => {
   const items = [
     made(4, { state: 'done-pending', answer: 'Use postgres' }),

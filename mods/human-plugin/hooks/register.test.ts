@@ -12,7 +12,9 @@ import {
   DO_REBUILDING, DO_USAGE, FAILED, NOTHING_OPEN, PHONE_REBUILDING, REBUILDING, USAGE,
 } from './commands'
 import { resetRebuild, setForkedTranscript, startRestore } from './rebuild'
+import { cancelRefresh } from './refresh'
 import { rewriteList, updateList } from './shared'
+import { printedStamp } from './stamp'
 import { pressAnswer, pressDone, stopTicker } from './windows'
 import type { Item, Store } from '../types'
 
@@ -2351,11 +2353,12 @@ test('a subagent\'s turn start leaves the main loop idle: a done notice after it
   expect(submitted).toEqual([{ text: '#1 is done: Item 1\nThe human marked it done. If the item proposed something or carried a recommendation, that is a go-ahead for it. Check that it is finished, then remove it. Keep it only if the human still has a step of their own to take, updated to name that step; your own follow-up work does not stay on the list.' }])
 })
 
-// A reload: the module's variables start over (reset stands in for the new module), while the state keeps what it held. The callback
+// A reload: the module's variables start over (reset stands in for the new module, and so does a cancelled refresh), while the state keeps what it held. The callback
 // that writes the state is cut first, so reset's own write does not clear the state the reload keeps.
 const freshModule = (): void => {
   setOnChange(() => {})
   reset()
+  cancelRefresh()
 }
 
 // The session starts, as a reload starts it again: the mod registers its tool, then re-offers what its state kept.
@@ -2760,7 +2763,9 @@ test('/todo answers that the list is being rebuilt while the rebuild runs past i
     await tickAt(timers, clock, 5000)
     expect(await waiting).toEqual({ text: REBUILDING })
     finish()
-    expect(await ask(host as never, { args: '' } as never, next(false) as never)).toEqual({ text: '  #1 non-blocking: Rebuilt ask' })
+    // The rebuilt list is stamped with the time of the transcript's row that added the item, which `/todo` prints first.
+    const stamp = printedStamp(Date.parse('2026-10-20T10:00:00.000Z'), 0)
+    expect(await ask(host as never, { args: '' } as never, next(false) as never)).toEqual({ text: `  ${stamp}\n  #1 non-blocking: Rebuilt ask` })
   } finally {
     resetRebuild()
   }
@@ -6930,4 +6935,163 @@ test('/todo <n> then a rewrite of the list that changes only its stamp: the unre
   }
   expect(await askText(hooks, env, '1')).toBe('  #1 non-blocking: Item 1\n  brief:\n  Brief 1.\n  /todo 1 done\n  /todo 1 reply <text>')
   expect(values.list).toMatchObject({ items: [{ id: 1, unread: false }], stamp: 123 })
+})
+
+// The stamp's refresh. A draw of the band that drew a stamp asks for a redraw at the stamp's next change (refresh.ts), passing the time it read; one timer serves the mod, and it writes
+// nothing. `timers` is the fake clock's: the refresh's wait is the one-shot one (`oneShotWaits`), and a fire runs it at the time the test sets.
+const MINUTE_MS = 60_000
+// A session whose band is drawn with its `$` counting the redraws the mod asks for: the list of two items stamped at `stamp` (never stamped: null), the clock at `now`.
+const refreshSeat = async (stamp: number | null, now: number, items: unknown[] = [made(1), made(2)]) => {
+  freshModule()
+  const { hooks } = wire()
+  const timers: Timer[] = []
+  const open: string[] = []
+  const mem = memEnv(items, open, null, [], timers)
+  await endSession(hooks, mem.env)
+  if (stamp !== null) stampedAt(mem.values, stamp)
+  mem.clock.now = now
+  return { hooks, ...mem, timers, open, ...asking(mem.env) }
+}
+
+test('a draw of the band that draws a stamp arms one timer for the stamp\'s next change, counted from the time the draw read, and its fire at that time asks for the band to be drawn again', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  expect(textOf(await bandAt(s.hooks, s.$, 80))).toContain(' 2 open · updated just now ')
+  // The stamp's minute is due at 65 000, and the draw read 25 000.
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  expect(s.asked).toEqual([])
+  // A timer the host fires early draws nothing and waits for the rest.
+  await tickAt(s.timers, s.clock, 64_999)
+  expect(s.asked).toEqual([])
+  expect(oneShotWaits(s.timers)).toEqual([1])
+  await tickAt(s.timers, s.clock, 65_000)
+  expect(s.asked).toEqual(['ui.render'])
+  expect(oneShotWaits(s.timers)).toEqual([])
+  // The redraw it asked for reads 65 000, draws `1m ago` and asks for the next change, a minute on.
+  expect(textOf(await bandAt(s.hooks, s.$, 80))).toContain(' 2 open · updated 1m ago ')
+  expect(oneShotWaits(s.timers)).toEqual([MINUTE_MS])
+})
+
+test('a band that draws no stamp asks for no timer: an unstamped list, a list with no band to draw, and a squeezed list too narrow for the whole stamp', async () => {
+  const unstamped = await refreshSeat(null, 25_000)
+  expect(textOf(await bandAt(unstamped.hooks, unstamped.$, 80))).not.toContain('updated')
+  expect(oneShotWaits(unstamped.timers)).toEqual([])
+  // No human item and no step: the hook draws nothing, whatever the list's stamp.
+  const empty = await refreshSeat(5000, 25_000, [])
+  await bandAt(empty.hooks, empty.$, 80)
+  expect(oneShotWaits(empty.timers)).toEqual([])
+  // Beside the docked pane the human list of two is squeezed to 26 columns at a band of 59, which the stamp's 27 do not fit, and to 27 at 60, which they do.
+  const s = await refreshSeat(null, 0)
+  s.values.todo = [entry('Running', 'in_flight')]
+  await dockedPane(s.hooks, s.$, s.open, s.asked)
+  stampedAt(s.values, 5000)
+  s.clock.now = 25_000
+  expect(textOf(await bandAt(s.hooks, s.$, 59))).not.toContain('updated')
+  expect(oneShotWaits(s.timers)).toEqual([])
+  expect(textOf(await bandAt(s.hooks, s.$, 60))).toContain(' 2 open · updated just now ')
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+})
+
+test('one timer is pending at a time: a draw that asks for the same or a later change arms nothing, and one for an earlier change replaces it', async () => {
+  const s = await refreshSeat(20_000, 25_000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([55_000])
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([55_000])
+  // A stamp whose change is earlier replaces the timer: the one for 65 000 is the only one pending.
+  stampedAt(s.values, 5000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  // A later stamp asks for a later change than the pending one, and nothing is armed; the pending fire redraws, and that draw asks for the change after it.
+  stampedAt(s.values, 20_000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  await tickAt(s.timers, s.clock, 65_000)
+  expect(s.asked).toEqual(['ui.render'])
+  expect(oneShotWaits(s.timers)).toEqual([])
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([15_000])
+})
+
+test('a clock whose after throws leaves the band drawn with its stamp, and the failure is logged', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  const logs: string[] = []
+  const failing = {
+    ...s.$,
+    clock: {
+      ...s.$.clock,
+      after: () => {
+        throw new Error('no timers here')
+      },
+    },
+    ui: { ...s.$.ui, log: (text: string) => void logs.push(text) },
+  }
+  const tree = await bandAt(s.hooks, failing, 80)
+  expect(textOf(tree)).toContain(' 2 open · updated just now ')
+  expect(logs.filter(line => line.includes('no timers here'))).toHaveLength(1)
+  // The next draw on a clock that works arms the timer.
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+})
+
+test('a session\'s end cancels the pending timer, and a fire that raced the end asks for nothing', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  await bandAt(s.hooks, s.$, 80)
+  const [timer] = s.timers as [Timer]
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  await endSession(s.hooks, s.env)
+  expect(oneShotWaits(s.timers)).toEqual([])
+  s.clock.now = 65_000
+  await timer.fn()
+  await settle()
+  expect(s.asked).toEqual([])
+  expect(oneShotWaits(s.timers)).toEqual([])
+  // A session after it draws, and asks afresh.
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([MINUTE_MS])
+})
+
+test('a reload asks afresh: the load arms nothing, and the new module\'s first draw arms its timer', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  // The new module's variables start over, and its session starts on the state the old one kept.
+  freshModule()
+  const again = wire()
+  await started(again, s.env)
+  await settle()
+  expect(oneShotWaits(s.timers)).toEqual([])
+  await bandAt(again.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+})
+
+test('the refresh writes no state: an hour of fires, each at its change time and followed by the redraw it asked for, leaves the stored list, its stamp and every other value as they were', async () => {
+  const s = await refreshSeat(5000, 5000)
+  const writes: string[] = []
+  const set = s.env.state.set
+  s.env.state.set = async (ref, value) => {
+    writes.push(ref.key)
+    return set(ref, value)
+  }
+  const before = JSON.stringify(s.values)
+  await bandAt(s.hooks, s.$, 80)
+  for (let minute = 1; minute <= 60; minute++) {
+    await tickAt(s.timers, s.clock, 5000 + minute * MINUTE_MS, 'one-shots')
+    expect(s.asked, `minute ${minute}`).toHaveLength(minute)
+    await bandAt(s.hooks, s.$, 80)
+  }
+  expect(textOf(await bandAt(s.hooks, s.$, 80))).toContain(' 2 open · updated 1h ago ')
+  expect(writes).toEqual([])
+  expect(JSON.stringify(s.values)).toBe(before)
+})
+
+test('/todo prints a stamped list\'s stamp on its first line, the clock time of the update or its date, and /todo <n> and an unstamped list print none', async () => {
+  const stamp = new Date(2026, 11, 7, 14, 32).getTime()
+  const s = await refreshSeat(stamp, stamp + 3 * 60 * MINUTE_MS, [made(1), made(2, { blocking: true })])
+  const lines = ['  #2 blocking: Item 2', '  #1 non-blocking: Item 1']
+  expect(await askText(s.hooks, s.env, '')).toBe(['  updated 14:32', ...lines].join('\n'))
+  s.clock.now = stamp + 26 * 60 * MINUTE_MS
+  expect(await askText(s.hooks, s.env, '')).toBe(['  updated Dec 7 14:32', ...lines].join('\n'))
+  expect(await askText(s.hooks, s.env, '1')).not.toContain('updated')
+  stampedAt(s.values, undefined)
+  expect(await askText(s.hooks, s.env, '')).toBe(lines.join('\n'))
 })
