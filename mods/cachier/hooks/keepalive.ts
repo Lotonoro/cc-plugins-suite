@@ -100,7 +100,7 @@ export const isUserPrompt = (origin: { kind: string }): boolean => origin.kind =
 export const gapOpen = (k: KeepaliveState): boolean => k.gap
 
 // A main-thread turn's first step: it is running, and the gap is closed. Its request writes the cache on the current model,
-// so it also lifts a cold mark still pending: a mark whose write failed would otherwise hold pings for the session.
+// so it also lifts a cold event still pending: an event whose mark write failed would otherwise hold pings for the session.
 // Undefined when the turn was already counted.
 export const turnBegun = (k: KeepaliveState, turnId: string): KeepaliveState | undefined => {
   if (k.lastTurn === turnId) return undefined
@@ -133,14 +133,14 @@ export const reset = (k: KeepaliveState): KeepaliveState => ({
   pauseEpoch: k.pauseEpoch + 1,
 })
 
-// A cold mark is about to be written (a model switch or a compaction). Until it lands, no ping may start, and a ping in flight
-// is stale: no tick that read the cache before the mark can commit a fork after it.
+// A cold event is about to be handled (a compaction, a `/clear` or a model switch), and it may write a cold mark. Until it lands, no ping may start,
+// and a ping in flight is stale: no tick that read the cache before the event can commit a fork after it.
 export const coldBegun = (k: KeepaliveState): KeepaliveState => ({ ...k, coldPending: true, generation: k.generation + 1 })
 
 // A hook carried another transcript than the state names: a ping in flight was sent for the earlier one, so it is stale.
 export const transcriptChanged = (k: KeepaliveState): KeepaliveState => ({ ...k, generation: k.generation + 1 })
 
-// The cold mark has landed; pings may consider the cache cold (the view reads it) from here.
+// The cold event has landed, its mark written or not; pings may consider the cache as the view reads it from here, cold where a mark was written.
 export const coldLanded = (k: KeepaliveState): KeepaliveState => ({ ...k, coldPending: false, generation: k.generation + 1 })
 
 // A user prompt refills the count and clears the stop reason. The count bounds unattended pings; each user prompt is
@@ -334,7 +334,7 @@ const pausedBy = (view: CacheView, leadMs: number, money: Money, reason: string,
   }
 }
 
-// The settled verdict: the one a state with no cold mark pending gives, `gap` being whether the main thread is idle (no turn running).
+// The settled verdict: the one a state with no cold event pending gives, `gap` being whether the main thread is idle (no turn running).
 // `rest` is what the user's daily rest says: a held one stops keepalive whatever the cache, and a due one stops a run that would
 // otherwise go on. It reads no pending flag, so `step` lays the pending-write overlay over it.
 const settledOf = (k: KeepaliveState, leadMs: number, view: CacheView, liveMs: number | null, gap: boolean, nowMs: number, money: Money, rebuild: Spend | null, rest: RestFact): Settled => {
@@ -371,8 +371,8 @@ const settledOf = (k: KeepaliveState, leadMs: number, view: CacheView, liveMs: n
   return { kind: 'ping', ...refreshing, figure: figures }
 }
 
-// While a cold mark's write is pending and no stop is held, the verdict is paused until the write is recorded: the settled reason and
-// figure stay, and the schedule line goes, since a refresh is held while the write is pending. `rebuild` is what the next prompt pays to
+// While a cold event is pending and no stop is held, the verdict is paused until the event is recorded: the settled reason and
+// figure stay, and the schedule line goes, since a refresh is held while the event is pending. `rebuild` is what the next prompt pays to
 // rebuild the cache if it goes cold; handed null, the lines state no rebuild price, as at the tick, which reads only the kind and the stop.
 export const step = (k: KeepaliveState, view: CacheView, liveMs: number | null, gap: boolean, nowMs: number, money: Money, rebuild: Spend | null, rest: RestFact): Step => {
   if (k.config === null) return { kind: 'wait', heading: 'off', why: null, lines: [] }

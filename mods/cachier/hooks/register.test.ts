@@ -2831,6 +2831,8 @@ describe('keepalive: the queue and the race', () => {
     doc.text = cached().text
     await mainStep($)
     await turnEnd($)
+    // The reply is read before the switch: a switch over a cache not yet read writes no mark.
+    await clock.settle()
     const switching = $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.settle()
     expect(holding).toBe(true)
@@ -9842,6 +9844,8 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
     doc.text = cached().text
     await mainStep($)
     await turnEnd($)
+    // The reply is read before the switch: a switch over a cache not yet read writes no mark.
+    await clock.settle()
     const switching = $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.settle()
     try {
@@ -11346,13 +11350,14 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     await surfaces($, '~$0.20')
   })
 
+  // A switch on an expired cache writes no mark, so a compaction is what marks this one.
   test('the figure is the one the same view gives with no cold mark once it has expired', async ($, on) => {
     kaWorld(on, stored())
     const clock = mock.clock(on, { now: T0 + 400000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     expect(await toggle($, 'status')).toContain('expired · rebuild ~$0.13')
-    await $.classic.PostModelSwitch(SWITCH)
+    await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
     await clock.advance(1000)
     await surfaces($, '~$0.13')
   })
@@ -11417,32 +11422,37 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
   const TTL = 300000
   const SW = { from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any
   const at = (s: number) => iso(T0 + s * 1000)
-  // The last value the mod wrote to each state key, and whether the view reads as unread.
+  // The last value the mod wrote to each state key, whether the view reads as unread, and the key whose reads are refused, if any.
   const wrote: Record<string, any> = {}
   let unread = false
-  let broken = false
+  let broken: string | null = null
   const watch = (on: any) => {
     for (const k of Object.keys(wrote)) delete wrote[k]
     unread = false
-    broken = false
+    broken = null
     on('state.set', (_$: any, e: any, next: any) => {
       wrote[e.key] = e.value
       return next(e)
     })
-    on('state.get', (_$: any, e: any, next: any) => (broken && e.key === 'view' ? { deny: 'read refused' } : unread && e.key === 'view' ? { value: { kind: 'unread' }, version: 1 } : next(e)))
+    // A read answers `{ value: { value, version } }`.
+    on('state.get', (_$: any, e: any, next: any) => (e.key === broken ? { deny: 'read refused' } : unread && e.key === 'view' ? { value: { value: { kind: 'unread' }, version: 1 } } : next(e)))
   }
   const held = (key: string): any => wrote[key]
+  // What the scenario's switch left: the reset times, and the mark (null for none).
   let snapshot: number[] = []
+  let marked: any = null
 
-  // A first reply, a main-thread request at T0+1s (the live touch), then `setup`, the switch, and a missing reply 400s later.
-  const scenario = async ($: any, on: any, opts: { afterMs: number; engineWarm?: boolean; setup?: (rec: any, doc: any) => Promise<void>; undo?: (rec: any) => void; withReply?: boolean }) => {
+  // A first reply, a main-thread request at T0+1s (the live touch), then `setup`, the switch, and a missing reply 400s later. `text` replaces the first reply's transcript.
+  const scenario = async ($: any, on: any, opts: { afterMs: number; engineWarm?: boolean; text?: string; setup?: (rec: any, doc: any, clock: any) => Promise<void>; undo?: (rec: any) => void; withReply?: boolean }) => {
     const doc: any = {
-      text: lines([
-        user({ uuid: 'u0', parent: null, ts: at(-60) }),
-        assistant({ uuid: 'a0', parent: 'u0', ts: at(-59), write: 5, tags: FIVE, msg: 'm0' }),
-        user({ uuid: 'u1', parent: 'a0', ts: at(0) }),
-        assistant({ uuid: 'a1', parent: 'u1', ts: at(0.5), read: 20000, write: 100, tags: FIVE, msg: 'm1' }),
-      ]),
+      text:
+        opts.text ??
+        lines([
+          user({ uuid: 'u0', parent: null, ts: at(-60) }),
+          assistant({ uuid: 'a0', parent: 'u0', ts: at(-59), write: 5, tags: FIVE, msg: 'm0' }),
+          user({ uuid: 'u1', parent: 'a0', ts: at(0) }),
+          assistant({ uuid: 'a1', parent: 'u1', ts: at(0.5), read: 20000, write: 100, tags: FIVE, msg: 'm1' }),
+        ]),
     }
     watch(on)
     const rec = kaWorld(on, doc)
@@ -11451,9 +11461,10 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
     await mainStep($)
     await turnEnd($)
     await clock.advance(opts.afterMs)
-    await opts.setup?.(rec, doc)
+    await opts.setup?.(rec, doc, clock)
     await $.classic.PostModelSwitch({ ...SW, prompt_cache_warm: opts.engineWarm ?? true })
     snapshot = wrote.stats?.coldSince ?? []
+    marked = wrote.cold ?? null
     opts.undo?.(rec)
     await clock.advance(1000)
     if (opts.withReply !== false) {
@@ -11471,15 +11482,16 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
   const causes = (rec: any) => debugOf(rec, 'cachier miss').map((m: any) => m.cause)
   const lineOf = (rec: any) => debugOf(rec, 'cachier switch')
 
-  test('a cache read as expired at the switch makes the next miss a lapse and adds nothing to the reset times', { timeoutMs: 60000 }, async ($, on) => {
+  test('a cache read as expired at the switch writes no mark, makes the next miss a lapse and adds nothing to the reset times', { timeoutMs: 60000 }, async ($, on) => {
     const { rec } = await scenario($, on, { afterMs: TTL + 10000 })
+    expect(marked).toBeNull()
     expect(snapshot).toEqual([])
-    expect(held('cold')).toBeDefined()
     expect(causes(rec)).toEqual(['lapse'])
   })
 
-  test('a cache read as warm makes the next miss a reset miss', async ($, on) => {
+  test('a cache read as warm writes a model switch mark and makes the next miss a reset miss', async ($, on) => {
     const { rec } = await scenario($, on, { afterMs: 120000 })
+    expect(marked).toMatchObject({ reason: 'model switch' })
     expect(snapshot).toHaveLength(1)
     expect(causes(rec)).toEqual(['cold'])
   })
@@ -11508,62 +11520,81 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
     expect(lineOf(rec)).toEqual([{ prompt_cache_warm: true, reading: 'expired' }])
   })
 
-  test('a switch with no cache adds nothing', async ($, on) => {
+  test('a switch with no cache writes no mark and adds nothing', async ($, on) => {
     watch(on)
     const rec = world(on, { text: '' })
     mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await $.classic.PostModelSwitch(SW)
+    expect(held('cold') ?? null).toBeNull()
     expect(wrote.stats?.coldSince ?? []).toEqual([])
-    expect(held('cold')).toBeDefined()
     expect(lineOf(rec)).toEqual([{ prompt_cache_warm: true, reading: 'none' }])
   })
 
-  test('a switch after /clear adds nothing beyond the clear\'s own reset time', async ($, on) => {
+  test('a switch after /clear leaves the clear\'s mark and adds nothing beyond its own reset time', async ($, on) => {
     const { rec } = await scenario($, on, {
       afterMs: 1000,
       withReply: false,
-      setup: async () => {
+      setup: async (_rec, _doc, clock) => {
         await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
+        await clock.settle()
       },
     })
+    expect(marked).toMatchObject({ reason: 'cleared' })
     expect(snapshot.length).toBe(1)
     expect(lineOf(rec)[0].reading).toBe('none')
   })
 
-  test('a switch with an unread view adds nothing', async ($, on) => {
+  test('a switch with an unread view writes the mark and adds nothing', async ($, on) => {
     const { rec } = await scenario($, on, {
       afterMs: 1000,
       withReply: false,
       setup: async () => void (unread = true),
     })
+    expect(marked).toMatchObject({ reason: 'model switch' })
     expect(snapshot).toEqual([])
     expect(lineOf(rec)).toEqual([{ prompt_cache_warm: true, reading: 'none' }])
   })
 
-  test('a switch while a compaction mark stands adds nothing, and the next miss is still a reset miss', async ($, on) => {
+  test('a switch with an unknown TTL writes the mark and adds nothing', async ($, on) => {
+    const { rec } = await scenario($, on, {
+      afterMs: 1000,
+      withReply: false,
+      // A write that names no TTL: the reader finds a cache it cannot time.
+      text: lines([user({ uuid: 'u1', parent: null, ts: at(0) }), assistant({ uuid: 'a1', parent: 'u1', ts: at(0.5), write: 100 })]),
+    })
+    expect(marked).toMatchObject({ reason: 'model switch' })
+    expect(snapshot).toEqual([])
+    expect(lineOf(rec)).toEqual([{ prompt_cache_warm: true, reading: 'none' }])
+  })
+
+  test('a switch while a compaction mark stands leaves it and adds nothing, and the next miss is still a reset miss', async ($, on) => {
     const { rec } = await scenario($, on, {
       afterMs: 1000,
       setup: async () => {
         await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
       },
     })
+    expect(marked).toMatchObject({ reason: 'compaction' })
     expect(snapshot).toHaveLength(1)
     expect(lineOf(rec)).toEqual([{ prompt_cache_warm: true, reading: 'cold' }])
     expect(causes(rec)).toEqual(['cold'])
   })
 
-  test('a reading that throws writes the mark, adds nothing and does not fail the hook', async ($, on) => {
-    const { rec } = await scenario($, on, {
-      afterMs: 1000,
-      withReply: false,
-      setup: async () => void (broken = true),
-      undo: () => void (broken = false),
+  // The view's read, or the standing mark's: either one failing leaves the switch unable to judge the cache.
+  for (const [what, key] of [['view', 'view'], ['standing mark', 'cold']] as const) {
+    test(`a read of the ${what} that throws writes the mark, adds nothing and does not fail the hook`, async ($, on) => {
+      const { rec } = await scenario($, on, {
+        afterMs: 1000,
+        withReply: false,
+        setup: async () => void (broken = key),
+        undo: () => void (broken = null),
+      })
+      expect(marked).toMatchObject({ reason: 'model switch' })
+      expect(snapshot).toEqual([])
+      expect(lineOf(rec)).toEqual([{ prompt_cache_warm: true, reading: 'unread' }])
     })
-    expect(snapshot).toEqual([])
-    expect(lineOf(rec)).toEqual([{ prompt_cache_warm: true, reading: 'unread' }])
-    expect(held('cold')).toBeDefined()
-  })
+  }
 
   for (const [what, from, source] of [['a resume', 'a', 'resume'], ['a switch to the model in use', 'b', 'command']] as const) {
     test(`${what} writes no debug line`, async ($, on) => {
@@ -11575,14 +11606,141 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
     })
   }
 
-  test('after a switch no refresh is sent until the next reply', { options: { keepalive_lead_s: 60, keepalive_count: 9 } }, async ($, on) => {
-    const { rec } = await scenario($, on, {
-      afterMs: TTL + 10000,
+  test('after a switch on a warm cache no refresh is sent until the next reply', { options: { keepalive_lead_s: 60, keepalive_count: 9 }, timeoutMs: 60000 }, async ($, on) => {
+    const { rec, clock } = await scenario($, on, {
+      afterMs: 120000,
       withReply: false,
       setup: async () => void (await toggle($, 'keepalive on 60 3')),
     })
+    // The first refresh was due 120 s after the switch.
+    await clock.advance(400000)
     expect(rec.forks).toEqual([])
   })
+
+  // A switch on the stored cache 100 s after it expired.
+  const expiredSwitch = async ($: any, on: any) => {
+    kaWorld(on, opusCached())
+    const clock = mock.clock(on, { now: T0 + 400000 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    await $.classic.PostModelSwitch(SW)
+    await clock.advance(1000)
+    return clock
+  }
+
+  test('a switch on a cache that had already expired writes no mark: the footer and the warmth line read the expiry', async ($, on) => {
+    await expiredSwitch($, on)
+    expect(await hint($)).toBe('~$0.09 to rebuild')
+    expect(await drawnPane($)).toContain('expired · rebuild ~$0.09')
+    expect(await toggle($, 'status')).toContain('Cache ○ expired · rebuild ~$0.09')
+  })
+
+  test('keepalive turned on after a switch on a cache that had already expired is paused on its expiry', async ($, on) => {
+    const clock = await expiredSwitch($, on)
+    await toggle($, 'keepalive on 60 2')
+    await clock.advance(1000)
+    const answer = await toggle($, 'status')
+    expect(answer).toContain('Keepalive  paused cache expired')
+    expect(answer).not.toContain('no live cache')
+  })
+
+  test('two switches with no reply between them leave the first switch\'s mark, which ends when the next request starts, and the second adds nothing to the reset times', async ($, on) => {
+    let first: any = null
+    const { clock } = await scenario($, on, {
+      afterMs: 1000,
+      withReply: false,
+      setup: async (_rec, _doc, ticking) => {
+        await $.classic.PostModelSwitch({ ...SW, from_model: 'z', to_model: 'a' })
+        first = wrote.cold
+        await ticking.advance(5000)
+      },
+    })
+    expect(first).toMatchObject({ reason: 'model switch' })
+    expect(marked).toEqual(first)
+    expect(snapshot).toEqual([first.atMs])
+    await mainStep($)
+    await clock.advance(1000)
+    expect(held('cold')).toBeNull()
+  })
+
+  test('a compaction after a switch, before any reply, names compaction and adds its own reset time', async ($, on) => {
+    await scenario($, on, { afterMs: 1000, withReply: false })
+    expect(marked).toMatchObject({ reason: 'model switch' })
+    await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
+    expect(held('cold')).toMatchObject({ reason: 'compaction' })
+    expect(held('stats').coldSince).toHaveLength(2)
+  })
+
+  test('/clear after a switch, before any reply, names /clear and adds its own reset time', async ($, on) => {
+    const { clock } = await scenario($, on, { afterMs: 1000, withReply: false })
+    expect(marked).toMatchObject({ reason: 'model switch' })
+    await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
+    await clock.settle()
+    expect(held('cold')).toMatchObject({ reason: 'cleared' })
+    expect(held('stats').coldSince).toHaveLength(2)
+  })
+
+  test('/clear after a compaction, before any reply, names /clear and adds its own reset time', async ($, on) => {
+    watch(on)
+    kaWorld(on, opusCached())
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
+    expect(held('cold')).toMatchObject({ reason: 'compaction' })
+    await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
+    await clock.settle()
+    expect(held('cold')).toMatchObject({ reason: 'cleared' })
+    expect(held('stats').coldSince).toHaveLength(2)
+  })
+
+  // Keepalive on, a switch that writes no mark, and its handling held at the write that ends keepalive's hold on pings: `landed` is keepalive's state as it last landed.
+  for (const [what, start, before] of [
+    ['a cache that had already expired', T0 + 400000, async (_$: any) => {}],
+    ['no cache', T0, async (_$: any) => {}],
+    ['a mark standing', T0, async ($: any) => $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)],
+  ] as const) {
+    test(`a switch with ${what} holds pings while it is handled, though it writes no mark`, { timeoutMs: 60000 }, async ($, on) => {
+      const rec = kaWorld(on, what === 'no cache' ? { text: '', exists: false } : opusCached())
+      let watching = false
+      let reached = false
+      let writes = 0
+      let landed: any = null
+      let release: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      on('state.set', async (_$: any, e: any, next: any) => {
+        if (watching && e.key === 'cold' && e.value !== null) writes++
+        if (watching && e.key === 'keepalive' && e.value?.coldPending === false && !reached) {
+          reached = true
+          await gate
+        }
+        const result = await next(e)
+        if (e.key === 'keepalive') landed = e.value
+        return result
+      })
+      const clock = mock.clock(on, { now: start })
+      await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+      await clock.advance(1000)
+      await before($)
+      await toggle($, 'keepalive on 60 2')
+      await clock.advance(1000)
+      watching = true
+      const switching = $.classic.PostModelSwitch(SW)
+      for (let i = 0; i < 200 && !reached; i++) await clock.advance(0)
+      expect(reached).toBe(true)
+      expect(landed.coldPending).toBe(true)
+      await clock.advance(240000)
+      expect(rec.forks).toEqual([])
+      release()
+      await switching
+      await clock.advance(1000)
+      expect(landed.coldPending).toBe(false)
+      expect(rec.forks).toEqual([])
+      expect(writes).toBe(0)
+    })
+  }
 })
 
 // The old pane's lines as each state must still draw them, held as literals since the builders that gave them are retired: the cache's warmth, the

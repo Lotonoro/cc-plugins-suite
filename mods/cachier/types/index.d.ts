@@ -101,7 +101,7 @@ export type Governor = 'none' | 'auto' | 'manual'
 // `count` is the user's pinned count, null for the break-even one; `remaining` counts the pings left of `runCount`; `stop` is why pings stopped, cleared by a user prompt; `last` is
 // the cache read and write of the newest ping, answered or not; `seq` numbers the pings. `active` is whether a main-thread turn is running, and `gap` whether the idle gap is open
 // (a prompt entering closes it, a turn's end opens it); `lastTurn` is the last turn counted. `coldPending` is whether a cold
-// mark has begun and not landed: it holds pings until the mark's completing write lands, or, if that write fails, until a
+// event (a compaction, a `/clear` or a model switch, which may write a cold mark) has begun and not landed: it holds pings until the event's completing write lands, or, if that write fails, until a
 // main-thread turn's first step clears it (`reset` carries it over).
 // `generation` moves with every change that closes the idle gap, a user prompt, or the cache's context, so a ping's result
 // from an older generation changes nothing.
