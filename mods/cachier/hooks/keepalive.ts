@@ -81,7 +81,7 @@ export const off = (k: KeepaliveState): KeepaliveState => ({
   generation: k.generation + 1,
 })
 
-// The mode a session starts in: the `keepalive_default` option, off unless it says on or auto. Under auto a session starts off and switches keepalive itself.
+// The mode a session starts in, from the `keepalive_default` option: on and auto read as themselves, anything else as off. The engine hands the option with the manifest's default, auto, where an install set none or a value outside on, off and auto, so a session starts under auto unless the install chose on or off. Under auto a session starts off and switches keepalive itself.
 export type Mode = 'on' | 'off' | 'auto'
 export const modeOf = (option: unknown): Mode => (option === 'on' || option === 'auto' ? option : 'off')
 

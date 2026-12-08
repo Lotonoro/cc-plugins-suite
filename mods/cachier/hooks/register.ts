@@ -119,7 +119,7 @@ let defaultRun: Defaults | undefined
 const runOf = <D>(k: KeepaliveState, defaults: D) => k.config ?? k.lastUsed ?? defaults
 // The unit costs are shown in, from the plugin's `cost_unit` option.
 let costUnit: Unit = 'dollars'
-// The mode a session starts in, from the plugin's option; `/cachier keepalive default` sets the option.
+// The mode a session starts in, from the plugin's `keepalive_default` option, whose manifest default is auto; `/cachier keepalive default` sets the option. Off only until `register` has read the option.
 let defaultMode: Mode = 'off'
 // Every session's pauses, oldest first: the store's as the last load read them, and each pause a prompt ended since.
 let history: PauseRecord[] = []

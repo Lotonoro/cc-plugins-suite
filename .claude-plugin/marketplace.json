@@ -8,7 +8,7 @@
     {
       "name": "cachier",
       "source": "./mods/cachier",
-      "description": "Prompt-cache time left as a pie on the footer, opt-in keepalive pings, costs in dollars or tokens, and a time on every message."
+      "description": "Prompt-cache time left as a pie on the footer, keepalive that switches itself on or off from your recorded pauses, costs in dollars or tokens, and a time on every message."
     },
     {
       "name": "auditor",
