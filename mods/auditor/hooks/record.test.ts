@@ -320,6 +320,12 @@ describe('withEntriesFirst', () => {
     expect(back).toEqual([...numbered(1, 12), markBlock({ first: 13, last: 15, entries: 3, ...counts }), entryBlock(16, 'ASSISTANT: a'), entryBlock(17, 'ASSISTANT: b')])
     expect(droppedOf(back[12] ?? '')).toEqual({ first: 13, last: 15, entries: 3, ...counts })
   })
+
+  test('a mark that stands for more entries than the review holds is numbered on too: such a record is told by the entry its first block starts at, which for a mark is its first, not its last', () => {
+    const counts = { users: 1, ships: 0, gaps: 2, subagents: 0 }
+    const back = withEntriesFirst(numbered(1, 12), { blocks: [markBlock({ first: 1, last: 20, entries: 20, ...counts }), entryBlock(21, 'ASSISTANT: a')] }).blocks
+    expect(back).toEqual([...numbered(1, 12), markBlock({ first: 13, last: 32, entries: 20, ...counts }), entryBlock(33, 'ASSISTANT: a')])
+  })
 })
 
 // The helpers of the tests of the record's budget.

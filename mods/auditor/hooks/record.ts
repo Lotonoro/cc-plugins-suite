@@ -417,6 +417,9 @@ export const withEntry = (c: Conversation, body: string): Conversation => {
   return { ...c, record: { blocks }, ...(c.review === undefined || taken === 0 || backlog === 0 ? {} : { review: { ...c.review, backlog: followed(backlog, taken) } }) }
 }
 
+// The number of the first entry a block holds or stands for: its own number, or for a mark the first of its entries.
+const startOf = (block: string): number => droppedOf(block)?.first ?? numberOf(block)
+
 // A block of a record that counted from 1, numbered on after the entry `last`: its number raised by `last`, and a mark's too, in the numbers of the entries it stands for.
 const renumbered =
   (last: number) =>
@@ -425,10 +428,11 @@ const renumbered =
     return dropped === undefined ? block.replace(ENTRY_START, (_start, n: string) => `[${last + Number(n)}] `) : markBlock({ ...dropped, first: last + dropped.first, last: last + dropped.last })
   }
 
-// The entries of a review that ended without an answer, put back at the front of the record, ahead of its backlog and the entries recorded since, and the record held to its budget (`heldToBudget`). Entries keep their numbers, which are all below those of the entries behind them, so the record is in order with no number twice, and a mark of dropped entries stays behind the entries put back, whose numbers are lower than its own. A state stored while a review was open, before entries kept their numbers, counted the entries recorded since from 1: those are numbered on after the review's, in order, a mark of dropped entries among them (`renumbered`).
+// The entries of a review that ended without an answer, put back at the front of the record, ahead of its backlog and the entries recorded since, and the record held to its budget (`heldToBudget`). Entries keep their numbers, which are all below those of the entries behind them, so the record is in order with no number twice, and a mark of dropped entries stays behind the entries put back, whose numbers are lower than its own. A state stored while a review was open, before entries kept their numbers, counted the entries recorded since from 1, so its first block starts at no higher an entry than the review's last (`startOf`): those are numbered on after the review's, in order, a mark of dropped entries among them (`renumbered`).
 export const withEntriesFirst = (entries: readonly string[], record: TurnRecord): TurnRecord => {
   const last = numberOf(entries.at(-1))
-  const behind = record.blocks.length === 0 || numberOf(record.blocks[0]) > last ? record.blocks : record.blocks.map(renumbered(last))
+  const [head] = record.blocks
+  const behind = head === undefined || startOf(head) > last ? record.blocks : record.blocks.map(renumbered(last))
   return { blocks: heldToBudget([...entries, ...behind]).blocks }
 }
 
