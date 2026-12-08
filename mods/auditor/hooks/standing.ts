@@ -35,8 +35,12 @@ const quoteOf = (text: string, length: number | undefined): StandingQuote | unde
   const at = Array.from(text.slice(0, found)).length
   const start = Math.max(0, at - BEFORE_CHARS)
   const end = Math.min(chars.length, at + AFTER_CHARS)
-  const window = chars.slice(start, end).join('').replace(/\s+/g, ' ').trim()
-  return { role: ROLE.test(text), text: markedWindow(start, window, (length ?? chars.length) - end) }
+  const raw = chars.slice(start, end).join('')
+  const window = raw.replace(/\s+/g, ' ').trim()
+  // White space the trim takes from a cut side is left out there too, so it joins that side's count; at an uncut side it is the prompt's own edge, and no mark names it.
+  const after = (length ?? chars.length) - end
+  const before = start > 0 ? start + raw.length - raw.trimStart().length : 0
+  return { role: ROLE.test(text), text: markedWindow(before, window, after > 0 ? after + raw.length - raw.trimEnd().length : 0) }
 }
 
 // The quotes cut to their bounds: at most QUOTES_CAP, and SECTION_BYTES once rendered. The oldest standing quote goes first, then, with none left, the newest role quote; the first role quote stays.

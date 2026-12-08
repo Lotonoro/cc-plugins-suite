@@ -101,6 +101,12 @@ describe('a quote is a window around the first trigger phrase of the prompt', ()
     expect(quote.text).not.toContain('manager')
   })
 
+  test('white space the window starts or ends on at a cut side is counted in that side\'s mark, not dropped from it', () => {
+    const prompt = `${'x'.repeat(200)}   ${'w'.repeat(97)} you are the ${'y'.repeat(185)}   ${'z'.repeat(50)}`
+    const window = `${'w'.repeat(97)} you are the ${'y'.repeat(185)}`
+    expect(quoteOf(prompt)).toEqual(role(`…+203 characters before ${window} …+53 characters after`))
+  })
+
   test('characters are code points: a surrogate pair is one character before the phrase and after it', () => {
     const prompt = `${'😀'.repeat(150)} you are the ${'😀'.repeat(300)}`
     expect(quoteOf(prompt)).toEqual(role(`…+51 characters before ${'😀'.repeat(99)} you are the ${'😀'.repeat(188)} …+112 characters after`))
