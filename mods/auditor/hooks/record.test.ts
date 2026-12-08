@@ -313,6 +313,13 @@ describe('withEntriesFirst', () => {
   test('entries a state stored before entries kept their numbers counted from 1 while review entries 1-12 were open are numbered on as 13 and 14, no number twice', () => {
     expect(withEntriesFirst(numbered(1, 12), { blocks: ['[1] TOOL Edit({}) -> ok\n\n', '[2] ASSISTANT: later\n\n'] })).toEqual({ blocks: [...numbered(1, 12), '[13] TOOL Edit({}) -> ok\n\n', '[14] ASSISTANT: later\n\n'] })
   })
+
+  test('a mark of dropped entries in such a record is numbered on with them, and still stands for its entries, now under their new numbers', () => {
+    const counts = { users: 1, ships: 0, gaps: 2, subagents: 0 }
+    const back = withEntriesFirst(numbered(1, 12), { blocks: [markBlock({ first: 1, last: 3, entries: 3, ...counts }), entryBlock(4, 'ASSISTANT: a'), entryBlock(5, 'ASSISTANT: b')] }).blocks
+    expect(back).toEqual([...numbered(1, 12), markBlock({ first: 13, last: 15, entries: 3, ...counts }), entryBlock(16, 'ASSISTANT: a'), entryBlock(17, 'ASSISTANT: b')])
+    expect(droppedOf(back[12] ?? '')).toEqual({ first: 13, last: 15, entries: 3, ...counts })
+  })
 })
 
 // The helpers of the tests of the record's budget.
