@@ -167,6 +167,12 @@ describe('the slots for the quotes', () => {
     expect(after(`${lead}${'b'.repeat(100)}`, `${lead}${'c'.repeat(100)}`)).toHaveLength(1)
   })
 
+  test('two prompts whose windows match but whose lengths differ outside them are one quote, the newer with its own counts', () => {
+    const lead = `${'x'.repeat(150)} from now on ${'a'.repeat(188)}`
+    const longer = `${'y'.repeat(50)}${lead}${'b'.repeat(500)}`
+    expect(after(`${lead}${'b'.repeat(100)}`, longer)).toEqual([quoteOf(longer)])
+  })
+
   test('the quotes given are not changed: keep answers a new list', () => {
     const held = after(MANAGER)
     const next = keep(held, 'From now on, rule 1.')
