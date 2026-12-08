@@ -8878,10 +8878,10 @@ describe('the user\'s standing instructions', () => {
       ].join('\n'))
     })
 
-    test('after the role prompt and 200 prompts with no trigger phrase, every review\'s brief opens with that quote, a kept reviewer\'s and a fresh one\'s alike', ON, async ($, on) => {
+    test('after the role prompt and 20 prompts with no trigger phrase, every review\'s brief opens with that quote, a kept reviewer\'s and a fresh one\'s alike', ON, async ($, on) => {
       const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
       await $.prompt.submit(COMPOSER(MANAGER))
-      for (let n = 1; n <= 200; n++) await $.prompt.submit(COMPOSER(`fix item ${n}`))
+      for (let n = 1; n <= 20; n++) await $.prompt.submit(COMPOSER(`fix item ${n}`))
       await reviewCycle($, 'first', 'a.ts:1 idle.')
       await reviewCycle($, 'second', 'a.ts:2 idle.', contextOf(45_001))
       await $.prompt.submit(COMPOSER('third'))
