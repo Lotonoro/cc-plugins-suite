@@ -11,9 +11,9 @@ export type Source = { rows: AsyncIterable<Row | null>; agent: string | null }
 
 // `skipped` counts rows that could not be read, `unreadable` the subagent transcripts left out because reading them
 // failed, and `known` every id the transcripts handed out, on any branch. `todo` is the Claude list the main transcript's last live write
-// gave: empty when it holds no write. `name` is the name its last live call that stated one gave, with entries or without: null when it holds no such call,
-// and the empty text when the last stated a blank one.
-export type Replayed = { store: Store; todo: TodoItem[]; name: string | null; skipped: number; unreadable: { agent: string; reason: string }[]; known: number[] }
+// gave: empty when it holds no write. `todoStamp` is the time of the row that answered that write: undefined when the transcript holds no write, or when that row carries no time. `name` is the name
+// its last live call that stated one gave, with entries or without: null when it holds no such call, and the empty text when the last stated a blank one.
+export type Replayed = { store: Store; todo: TodoItem[]; todoStamp: number | undefined; name: string | null; skipped: number; unreadable: { agent: string; reason: string }[]; known: number[] }
 
 type Step = { at: number; seq: number; run: (store: Store) => Store }
 
@@ -160,13 +160,13 @@ const noticeText = (row: Row, blocks: Block[]): string | null => {
   return Array.isArray(attachment.content) ? attachment.content.filter((text): text is string => typeof text === 'string').join('\n') : null
 }
 
-// What one transcript holds for the list: its rows' places, the mod's own actions by row, the Claude list's writes by row (in file order), the names its
-// calls stated by row (in file order, held apart from the writes, so a call with entries and no name counts for its entries and a name-only call for its name),
+// What one transcript holds for the list: its rows' places, the mod's own actions by row, the Claude list's writes by row (in file order, each with the time of the row that answered it, null when
+// that row carries none), the names its calls stated by row (in file order, held apart from the writes, so a call with entries and no name counts for its entries and a name-only call for its name),
 // and the subagents it spawned.
 type Read = {
   nodes: Node[]
   own: { k: number; step: Step }[]
-  writes: { k: number; items: TodoItem[] }[]
+  writes: { k: number; items: TodoItem[]; at: number | null }[]
   names: { k: number; name: string }[]
   spawns: { agent: string; k: number }[]
   issued: number[]
@@ -202,7 +202,7 @@ const readSource = async (source: Source, next: () => number): Promise<Read> => 
           pendingTodo.delete(block.tool_use_id)
           // A call whose result is an error was refused or failed and changed nothing.
           if (block.is_error !== true) {
-            if (stated.items !== null) read.writes.push({ k, items: stated.items })
+            if (stated.items !== null) read.writes.push({ k, items: stated.items, at })
             if (stated.name !== null) read.names.push({ k, name: stated.name })
           }
           continue
@@ -255,6 +255,7 @@ export const replay = async (sources: readonly Source[]): Promise<Replayed> => {
   let skipped = 0
   const spawnedLive = new Map<string, boolean>()
   let todo: TodoItem[] = []
+  let todoStamp: number | undefined
   let name: string | null = null
   for (const source of sources) {
     let read: Read
@@ -274,8 +275,14 @@ export const replay = async (sources: readonly Source[]): Promise<Replayed> => {
       continue
     }
     for (const { k, step } of read.own) if (k < 0 || live(k)) steps.push(step)
-    // The last live write is the list: a write gives the whole list, so the ones before it are not replayed. The last live call that stated a name is the name.
-    for (const write of read.writes) if (write.k < 0 || live(write.k)) todo = write.items
+    // The last live write is the list, and the time of the row that answered it the list's stamp: a write gives the whole list, so the ones before it are not replayed, and their times are not used when the last has none.
+    // The last live call that stated a name is the name.
+    for (const write of read.writes) {
+      if (write.k < 0 || live(write.k)) {
+        todo = write.items
+        todoStamp = write.at ?? undefined
+      }
+    }
     for (const stated of read.names) if (stated.k < 0 || live(stated.k)) name = stated.name
   }
   steps.sort((a, b) => a.at - b.at || a.seq - b.seq)
@@ -290,5 +297,5 @@ export const replay = async (sources: readonly Source[]): Promise<Replayed> => {
   let next = replayed.next
   for (const id of known) next = Math.max(next, id + 1)
   const store = withStamp({ items: replayed.items.map(it => ({ ...it, unread: false })), next, term: replayed.term }, stamp)
-  return { store, todo, name, skipped, unreadable, known: [...known] }
+  return { store, todo, todoStamp, name, skipped, unreadable, known: [...known] }
 }

@@ -76,7 +76,8 @@ declare module 'claude-code' {
   interface PluginState {
     // `todo` is null until the Claude list is first written in a session, so a rebuild can tell a list not written yet from an emptied one.
     // `todoName` is the name the agent states for that list (todo.ts): null until a call states one in a session, and the empty text once a call clears it.
+    // `todoStamp` is the time of the call that last wrote that list, in epoch milliseconds (todo.ts): null until a call writes it or a rebuild fills it with a time, and again once a /clear empties it. 0 is a real stamp.
     // `reminder` counts the main agent's tool calls since the Claude list was last stored (reminder.ts).
-    'human-plugin': { list: Store; selection: Selection; corrected: number[]; notices: OwedNotices; todo: TodoItem[] | null; todoName: string | null; reminder: number }
+    'human-plugin': { list: Store; selection: Selection; corrected: number[]; notices: OwedNotices; todo: TodoItem[] | null; todoName: string | null; todoStamp: number | null; reminder: number }
   }
 }

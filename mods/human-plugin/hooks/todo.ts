@@ -52,6 +52,15 @@ const stated = atom(STATED, null as string | null)
 // A stored name, or null when none was stated.
 const normalizeName = (raw: unknown): string | null => (typeof raw === 'string' ? raw : null)
 
+// The time of the call that last wrote the list, in epoch milliseconds, under a key of its own beside the list's: the list's key holds an array, which the auditor's ping reads. A call that gives entries
+// is a write, one identical to the stored list included; a read, a call that states a name alone and a refused call write nothing, so they stamp nothing. The list is unstamped while the key holds no
+// number: null until a write or a rebuild's fill gives it one, and again after a /clear. 0 is a real stamp (the tests' clock reads it), so every reader tests for a number and never for truthiness.
+const STAMP = { plugin: 'human-plugin', key: 'todoStamp' } as const
+const stamped = atom(STAMP, null as number | null)
+
+// A stored stamp, or undefined when the value is no finite number: the list is then unstamped.
+export const normalizeStamp = (raw: unknown): number | undefined => (typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined)
+
 // A stored list, or null when none was written. A stored entry is kept when its title is text and its state is known; its title's length is not
 // re-checked, so a hand-edited list can hold a longer one. Its ETA is read as a write's is, so an entry stored before the field gets NO_ETA.
 export const normalizeTodo = (raw: unknown): TodoItem[] | null => {
@@ -67,14 +76,26 @@ export async function readTodo($: EngineInterface): Promise<TodoItem[]> {
   return normalizeTodo(await read($, todo)) ?? []
 }
 
+// A write stores the list, then its stamp, then starts the reminder's count over. The clock is read first, so a clock that cannot be read fails the call before anything is stored. A stamp that cannot be
+// stored fails the call with the list new under the old stamp, and the agent's retry of the same write stores the list again and stamps it.
 export async function writeTodo($: EngineInterface, items: TodoItem[]): Promise<void> {
+  const now = await $.clock.now()
   await $.state.set(TODO, items)
+  await $.state.set(STAMP, now)
   await resetCount($)
 }
 
-// A rebuild fills the list only while nothing has written it in this session: a write made live is newer than any the transcript can hold.
-export async function fillTodo($: EngineInterface, items: TodoItem[]): Promise<void> {
-  await update($, todo, raw => normalizeTodo(raw) ?? items)
+// A rebuild fills the list only while nothing has written it in this session: a write made live is newer than any the transcript can hold. A list it filled gets the time the transcript gave (`at`: the row time
+// of its last live write, undefined when it holds no write or the row has no time), after the list and only while no stamp is written. A live write stamps after its list, so the fill's stamp either lands first and is
+// replaced by the live one, or finds the live stamp and leaves it. A list the fill did not fill is left as it is, a written one that has no stamp included.
+export async function fillTodo($: EngineInterface, items: TodoItem[], at: number | undefined): Promise<void> {
+  let filled = false
+  await update($, todo, raw => {
+    const stored = normalizeTodo(raw)
+    filled = stored === null
+    return stored ?? items
+  })
+  if (filled && at !== undefined) await update($, stamped, raw => normalizeStamp(raw) ?? at)
 }
 
 // The name the heading is drawn from, as stored: the empty text where the agent has stated none or has cleared it.
@@ -92,12 +113,13 @@ export async function fillName($: EngineInterface, name: string): Promise<void> 
   await update($, stated, raw => normalizeName(raw) ?? name)
 }
 
-// A /clear: the list is written empty and the name is cleared (session.end), each attempted whichever write before it throws. The engine resets the state at a /clear, so the name
+// A /clear: the list is written empty and unstamped, and the name is cleared (session.end), the name attempted whichever write before it throws. The engine resets the state at a /clear, so the name
 // is read as none in the next conversation either way, and the rebuild's generation check is what keeps the old conversation's name out of it (rebuild.ts). Both points that store
 // the list start the reminder's count over (reminder.ts).
 export async function emptyTodo($: EngineInterface): Promise<void> {
   try {
     await $.state.set(TODO, [])
+    await $.state.set(STAMP, null)
     await resetCount($)
   } finally {
     await $.state.set(STATED, '')

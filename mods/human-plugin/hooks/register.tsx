@@ -233,7 +233,7 @@ const storeName = async ($: EngineInterface, name: string): Promise<void> => {
 
 // The Claude list tool's answer: a write replaces the list whole, a call with no list reads it, and a call that states a name sets it, a blank one clearing it. Only the main agent keeps
 // the list, so a subagent's call is refused. Like the human tool's, a call waits for a rebuild in progress, so it never reads or replaces a list the rebuild has not filled in. A refused
-// call changes nothing and takes no turn. The list is written before the name, so a list write that fails fails the call before the name changes. A call that writes either is followed up
+// call changes nothing and takes no turn. A write stores the list with its stamp (writeTodo), and both are written before the name, so a list or stamp write that fails fails the call before the name changes. A call that writes either is followed up
 // once, after both writes and before the call answers, inside its place in the call order (todoTurn), so the pane that shows the list follows each call in order. A call that states a
 // name and no list writes no list, and is a read in every other way.
 const todoAnswer = async ($: EngineInterface, e: unknown) => {

@@ -820,6 +820,86 @@ test('a write whose row carries no id is taken as live, as the human list\'s cal
   expect((await replay([sourceOf(text)])).todo).toEqual(entries(['Build', 'queued']))
 })
 
+// The Claude list's stamp: the time of the row that answered the last live write, the row the list is taken from. Only a write moves it: a read, a call that states a name alone, a refused or
+// errored call, a subagent's call and a call on a rewound branch do not, and an emptying write does.
+test('the replay gives the row time of the answer to the last live write, and none when the transcript holds no write', async () => {
+  expect((await replay([sourceOf(TODO_WRITES)])).todoStamp).toBe(Date.parse(at(6)))
+  expect((await replay([sourceOf(MAIN)])).todoStamp).toBeUndefined()
+  expect((await replay([sourceOf('')])).todoStamp).toBeUndefined()
+})
+
+test('a read, a name-only call, an errored write, a refused call and a call the check refuses leave the stamp at the last write\'s row time', async () => {
+  expect((await replay([sourceOf(NAME_CALLS)])).todoStamp).toBe(Date.parse(at(6)))
+  const text = lines(
+    link('u0', null, at(0), prompt('start')),
+    link('a1', 'u0', at(1), todoUse('w1', { entries: entries(['Good', 'queued']) })),
+    link('r1', 'a1', at(2), toolResult('w1', 'Claude TODO: 0 in flight, 1 queued')),
+    link('a2', 'r1', at(3), todoUse('w2', { entries: entries(['Errored', 'queued']) })),
+    link('r2', 'a2', at(4), todoError('w2', 'the mod failed to answer the call')),
+    link('a3', 'r2', at(5), todoUse('w3', { entries: entries(['Subagent', 'queued']) })),
+    link('r3', 'a3', at(6), todoError('w3', 'claude_todo: only the main agent keeps the Claude TODO list')),
+    link('a4', 'r3', at(7), todoUse('w4', { entries: entries(['x'.repeat(81), 'queued']) })),
+    link('r4', 'a4', at(8), toolResult('w4', 'entry 1: the title is over 80')),
+    link('a5', 'r4', at(9), todoUse('w5', {})),
+    link('r5', 'a5', at(10), toolResult('w5', 'Claude TODO: 0 in flight, 1 queued\n- queued: Good (ETA: no ETA)')),
+  )
+  expect((await replay([sourceOf(text)])).todoStamp).toBe(Date.parse(at(2)))
+})
+
+test('an emptying write is a write: the stamp is the row time of its answer', async () => {
+  const text = lines(
+    link('u0', null, at(0), prompt('start')),
+    link('a1', 'u0', at(1), todoUse('w1', { entries: entries(['Build', 'in_flight']) })),
+    link('r1', 'a1', at(2), toolResult('w1', 'Claude TODO: 1 in flight, 0 queued')),
+    link('a2', 'r1', at(3), todoUse('w2', { entries: [] })),
+    link('r2', 'a2', at(4), toolResult('w2', 'Claude TODO: 0 in flight, 0 queued')),
+  )
+  const { todo, todoStamp } = await replay([sourceOf(text)])
+  expect([todo, todoStamp]).toEqual([[], Date.parse(at(4))])
+})
+
+test('a write on a branch a /rewind abandoned and a subagent\'s write do not move the stamp', async () => {
+  const text = lines(
+    link('u0', null, at(0), prompt('start')),
+    link('a1', 'u0', at(1), todoUse('w1', { entries: entries(['Kept', 'in_flight']) })),
+    link('r1', 'a1', at(2), toolResult('w1', 'Claude TODO: 1 in flight, 0 queued')),
+    link('p-old', 'r1', at(3), prompt('ask for gone')),
+    link('a-old', 'p-old', at(4), todoUse('old', { entries: entries(['Rewound away', 'in_flight']) })),
+    link('r-old', 'a-old', at(5), toolResult('old', 'Claude TODO: 1 in flight, 0 queued')),
+    link('p-new', 'r1', at(6), prompt('ask for new')),
+  )
+  expect((await replay([sourceOf(text)])).todoStamp).toBe(Date.parse(at(2)))
+  const sub = lines(
+    link('sa', null, at(7), todoUse('s1', { entries: entries(['Sub plan', 'in_flight']) })),
+    link('sr', 'sa', at(8), toolResult('s1', 'Claude TODO: 1 in flight, 0 queued')),
+  )
+  expect((await replay([sourceOf(TODO_WRITES), sourceOf(sub, 'sub-1')])).todoStamp).toBe(Date.parse(at(6)))
+  expect((await replay([sourceOf(''), sourceOf(sub, 'sub-1')])).todoStamp).toBeUndefined()
+})
+
+test('a write answered by a row that carries no time, or one that is no date, gives no stamp, and an earlier write\'s time is not used in its place', async () => {
+  const head = lines(
+    link('u0', null, at(0), prompt('start')),
+    link('a1', 'u0', at(1), todoUse('w1', { entries: entries(['First', 'queued']) })),
+    link('r1', 'a1', at(2), toolResult('w1', 'Claude TODO: 0 in flight, 1 queued')),
+    link('a2', 'r1', at(3), todoUse('w2', { entries: entries(['Second', 'in_flight']) })),
+  )
+  const answer = toolResult('w2', 'Claude TODO: 1 in flight, 0 queued')
+  for (const tail of [JSON.stringify({ uuid: 'r2', parentUuid: 'a2', ...answer }) + '\n', link('r2', 'a2', 'not a date', answer) + '\n']) {
+    const replayed = await replay([sourceOf(head + tail)])
+    expect(replayed.todo).toEqual(entries(['Second', 'in_flight']))
+    expect(replayed.todoStamp).toBeUndefined()
+  }
+})
+
+test('a write whose rows carry no id is taken as live and stamped by the time of its answer', async () => {
+  const text = [
+    JSON.stringify({ type: 'assistant', timestamp: at(2), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'w1', name: TODO_TOOL, input: { entries: entries(['Build', 'queued']) } }] } }),
+    result(at(3), 'w1', 'Claude TODO: 0 in flight, 1 queued'),
+  ].join('\n') + '\n'
+  expect((await replay([sourceOf(text)])).todoStamp).toBe(Date.parse(at(3)))
+})
+
 // The name the agent states for its list: the last live, successful, main-agent call that states one, with or without entries. The calls that state a name are held apart from the
 // calls that write entries, so a call with entries and no name counts for its entries, and a name-only call for its name.
 const NAME_CALLS = lines(

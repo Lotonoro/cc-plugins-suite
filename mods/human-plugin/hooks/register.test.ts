@@ -348,8 +348,8 @@ test('a session.end whose carry throws still empties the list, with the id count
   const e = { reason: 'clear' }
   const answered = await (catches['session.end'] as Handler)(broken(logs, [], stored, writes) as never, e as never, next(false) as never)
   expect(answered).toEqual({ passed: e })
-  // The human list emptied with the counter the store holds, then the Claude list, the reminder's count and the name the agent stated for the Claude list.
-  expect(writes).toEqual([{ items: [], next: 7, term: null }, [], 0, ''])
+  // The human list emptied with the counter the store holds, then the Claude list, its stamp (none), the reminder's count and the name the agent stated for the Claude list.
+  expect(writes).toEqual([{ items: [], next: 7, term: null }, [], null, 0, ''])
   expect(logs).toEqual(['human-plugin: the session.end hook throw: list unreadable'])
 })
 
@@ -3405,15 +3405,111 @@ test('a call with a name and no entries sets the name and is a read in every oth
   expect(values.reminder).toBe(42)
 })
 
-test('a call with a name and entries writes the list before the name, and starts the reminder count over once', async () => {
+test('a call with a name and entries writes the list, then its stamp, then the name, and starts the reminder count over once between the stamp and the name', async () => {
   reset()
   const { hooks } = wire()
   const { env, values } = memEnv([], [], null)
   values.reminder = 42
   const { $, keys } = recording(env)
   await runTodo(hooks, $, { name: 'Ada', entries: [entry('Build', 'in_flight')] })
-  expect(keys).toEqual(['todo', 'reminder', 'todoName'])
+  expect(keys).toEqual(['todo', 'todoStamp', 'reminder', 'todoName'])
   expect(values.reminder).toBe(0)
+})
+
+// The Claude list's stamp: the clock time of the call that last wrote the list, a call with entries, kept under a key of its own. memEnv's clock is the test's to move.
+test('a call with entries stamps the list at its own clock time, an identical list and an empty one included, and a stamp of 0 is a stamp', async () => {
+  reset()
+  const { hooks } = wire()
+  const { env, values, clock } = memEnv([], [], null)
+  expect(values.todoStamp).toBeUndefined()
+  await runTodo(hooks, env, { entries: [entry('Build', 'in_flight')] })
+  expect(values.todoStamp).toBe(0)
+  const written = [entry('Build', 'in_flight'), entry('Ship', 'queued')]
+  clock.now = 1_000
+  await runTodo(hooks, env, { entries: written })
+  expect(values.todoStamp).toBe(1_000)
+  clock.now = 5_000
+  await runTodo(hooks, env, { entries: written })
+  expect(values.todo).toEqual(written)
+  expect(values.todoStamp).toBe(5_000)
+  clock.now = 9_000
+  await runTodo(hooks, env, { entries: [] })
+  expect(values.todo).toEqual([])
+  expect(values.todoStamp).toBe(9_000)
+  clock.now = 12_000
+  await runTodo(hooks, env, { entries: [] })
+  expect(values.todoStamp).toBe(12_000)
+  clock.now = 15_000
+  await runTodo(hooks, env, { entries: [entry('Finished', 'done')] })
+  expect(values.todoStamp).toBe(15_000)
+})
+
+test('a read, a name-only call, a subagent\'s call and a call the parse refuses leave the stamp as it was, and none of them writes it', async () => {
+  reset()
+  const { hooks } = wire()
+  const { env, values, clock } = memEnv([], [], null)
+  clock.now = 1_000
+  await runTodo(hooks, env, { entries: [entry('Build', 'in_flight')] })
+  clock.now = 9_000
+  const { $, keys } = recording(env)
+  await runTodo(hooks, $, {})
+  await runTodo(hooks, $, { name: 'Ada' })
+  await runTodo(hooks, $, { entries: [entry('Sub plan', 'queued')], agentId: 'sub-1' })
+  await runTodo(hooks, $, { entries: [], agentId: 'sub-1' })
+  await runTodo(hooks, $, { entries: [entry('', 'queued')] })
+  await runTodo(hooks, $, { name: 3, entries: [entry('Would replace', 'queued')] })
+  expect(keys).toEqual(['todoName'])
+  expect(values.todoStamp).toBe(1_000)
+  expect(values.todo).toEqual([entry('Build', 'in_flight')])
+})
+
+// A call as the engine answers it: the hook's answer, or, when the hook throws, the answer of its `.catch` handler.
+const answered = async (hooks: Record<string, Handler>, catches: Record<string, Handler>, env: unknown, input: Record<string, unknown>): Promise<unknown> => {
+  try {
+    return await runTodo(hooks, env, input)
+  } catch {
+    return (catches[`tool.call ${JSON.stringify({ tool: TODO_TOOL })}`] as Handler)(env as never, { tool: TODO_TOOL, ...input } as never, next(false) as never)
+  }
+}
+
+test('a call whose stamp write throws is answered that the mod failed, leaves the list it stored under the old stamp with the reminder count as it was, and the same call made again stamps it at its own time', async () => {
+  reset()
+  const { hooks, catches } = wire()
+  const { env, values, clock } = memEnv([], [], null)
+  clock.now = 1_000
+  await runTodo(hooks, env, { entries: [entry('Old', 'in_flight')] })
+  values.reminder = 42
+  const written = [entry('Build', 'in_flight'), entry('Ship', 'queued')]
+  clock.now = 2_000
+  expect(await answered(hooks, catches, unwritable(env, 'todoStamp'), { entries: written })).toEqual({ deny: 'claude_todo: the mod failed to answer the call' })
+  expect(values.todo).toEqual(written)
+  expect(values.todoStamp).toBe(1_000)
+  expect(values.reminder).toBe(42)
+  clock.now = 3_000
+  expect(firstLine(await runTodo(hooks, env, { entries: written }))).toBe('Agent TODO: 1 in flight, 1 queued')
+  expect(values.todo).toEqual(written)
+  expect(values.todoStamp).toBe(3_000)
+  expect(values.reminder).toBe(0)
+})
+
+test('a call whose clock cannot be read fails as a call before it writes: the list and the stamp stay as they were', async () => {
+  reset()
+  const { hooks, catches } = wire()
+  const { env, values, clock } = memEnv([], [], null)
+  clock.now = 1_000
+  await runTodo(hooks, env, { entries: [entry('Old', 'in_flight')] })
+  const dead = {
+    ...env,
+    clock: {
+      ...env.clock,
+      now: async () => {
+        throw new Error('clock unreadable')
+      },
+    },
+  }
+  expect(await answered(hooks, catches, dead, { entries: [entry('Would replace', 'queued')] })).toEqual({ deny: 'claude_todo: the mod failed to answer the call' })
+  expect(values.todo).toEqual([entry('Old', 'in_flight')])
+  expect(values.todoStamp).toBe(1_000)
 })
 
 test('a call whose name is not text is refused naming the field and applies neither its name nor its entries, and a subagent\'s call with a name is refused and changes nothing', async () => {
@@ -3531,6 +3627,29 @@ test('a /clear whose session.end hook fails part-way still empties the Claude li
   expect(writes).toContainEqual([])
 })
 
+test('a /clear leaves the Claude list unstamped, and a session end that is not a /clear leaves the stamp', async () => {
+  reset()
+  const { hooks } = wire()
+  const { env, values, clock } = memEnv([], [], null)
+  clock.now = 1_000
+  await runTodo(hooks, env, { entries: [entry('Build', 'in_flight')] })
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+  expect(values.todoStamp).toBe(1_000)
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'clear' } as never, next(false) as never)
+  expect(values.todoStamp).toBeNull()
+  clock.now = 4_000
+  await runTodo(hooks, env, { entries: [entry('Next', 'queued')] })
+  expect(values.todoStamp).toBe(4_000)
+})
+
+test('a /clear whose session.end hook fails part-way still leaves the Claude list unstamped', async () => {
+  reset()
+  const { catches } = wire()
+  const writes: unknown[] = []
+  await (catches['session.end'] as Handler)(broken([], [], { next: 3 }, writes) as never, { reason: 'clear' } as never, next(false) as never)
+  expect(writes).toContainEqual(null)
+})
+
 test('a /clear clears the name: the next answer opens Agent TODO, a call that states a name after it sets it, and a session end that is not a /clear leaves the name', async () => {
   reset()
   const { hooks } = wire()
@@ -3553,8 +3672,8 @@ test('a /clear whose session.end hook fails part-way still clears the name', asy
   expect(writes).toContainEqual('')
 })
 
-test('a /clear clears the name whichever of the two emptyings throws, the human list\'s or the Claude list\'s, once the hook and its failure handler have run, and the failure handler alone clears it too', async () => {
-  for (const key of ['list', 'todo']) {
+test('a /clear clears the name whichever of the emptyings throws, the human list\'s, the Claude list\'s or its stamp\'s, once the hook and its failure handler have run, and the failure handler alone clears it too', async () => {
+  for (const key of ['list', 'todo', 'todoStamp']) {
     reset()
     const { hooks, catches } = wire()
     const { env, values } = memEnv([made(1, { detail: '' })], [], null)
@@ -4303,9 +4422,68 @@ test('a reload of the mod keeps the reminder count: the hooks wired again over t
 test('a rebuild from a transcript fills the Claude list and leaves the reminder count as it was', async () => {
   const { env, values } = memEnv([], [], null)
   values.reminder = 7
-  await fillTodo(env as never, [{ title: 'Rebuilt step', state: 'in_flight', eta: NO_ETA }])
+  await fillTodo(env as never, [{ title: 'Rebuilt step', state: 'in_flight', eta: NO_ETA }], undefined)
   expect(values.todo).toEqual([entry('Rebuilt step', 'in_flight')])
   expect(values.reminder).toBe(7)
+})
+
+// The rebuild's fill of the Claude list's stamp: written only when the fill filled the list, and then only while no stamp is written, after the list. The time is the transcript's row time of the last write.
+const REBUILT = [{ title: 'Rebuilt step', state: 'in_flight' as const, eta: NO_ETA }]
+
+test('a rebuild that fills a list nothing has written stamps it with the time the transcript gave, after the list; one that gave no time leaves it unstamped, and the reminder count is as it was', async () => {
+  const { env, values } = memEnv([], [], null)
+  values.reminder = 7
+  const { $, keys } = recording(env)
+  await fillTodo($ as never, REBUILT, 5_000)
+  expect(values.todo).toEqual([entry('Rebuilt step', 'in_flight')])
+  expect(values.todoStamp).toBe(5_000)
+  expect(keys).toEqual(['todo', 'todoStamp'])
+  expect(values.reminder).toBe(7)
+  const { env: untimed, values: stored } = memEnv([], [], null)
+  const { $: second, keys: secondKeys } = recording(untimed)
+  await fillTodo(second as never, REBUILT, undefined)
+  expect(stored.todo).toEqual([entry('Rebuilt step', 'in_flight')])
+  expect(stored.todoStamp).toBeUndefined()
+  expect(secondKeys).toEqual(['todo'])
+})
+
+test('a rebuild that finds the list written stamps nothing: a stamp a write left stays, and a list with none stays unstamped, an emptied list included', async () => {
+  for (const [what, stored] of [
+    ['a live list', [entry('Live', 'queued')]],
+    ['an emptied list', []],
+  ] as const) {
+    const { env, values } = memEnv([], [], null)
+    values.todo = stored
+    values.todoStamp = 9_000
+    const { $, keys } = recording(env)
+    await fillTodo($ as never, REBUILT, 5_000)
+    expect(values.todo, what).toEqual(stored)
+    expect(values.todoStamp, what).toBe(9_000)
+    expect(keys.filter(key => key === 'todoStamp'), what).toEqual([])
+    delete values.todoStamp
+    await fillTodo($ as never, REBUILT, 5_000)
+    expect(values.todo, what).toEqual(stored)
+    expect(values.todoStamp, what).toBeUndefined()
+    expect(keys.filter(key => key === 'todoStamp'), what).toEqual([])
+  }
+})
+
+test('a rebuild stamps the list it filled only while no stamp is written: a stamp of 0 is written and stays, and a null, as a /clear leaves, or a value that is no number reads as none', async () => {
+  const { env, values } = memEnv([], [], null)
+  values.todoStamp = 0
+  await fillTodo(env as never, REBUILT, 5_000)
+  expect(values.todo).toEqual([entry('Rebuilt step', 'in_flight')])
+  expect(values.todoStamp).toBe(0)
+  const { env: cleared, values: afterClear } = memEnv([], [], null)
+  afterClear.todoStamp = null
+  await fillTodo(cleared as never, REBUILT, 5_000)
+  expect(afterClear.todoStamp).toBe(5_000)
+  for (const junk of ['5000', Number.NaN, {}]) {
+    const { env: odd, values: held } = memEnv([], [], null)
+    held.todoStamp = junk
+    await fillTodo(odd as never, REBUILT, 5_000)
+    expect(held.todoStamp, String(junk)).toBe(5_000)
+  }
 })
 
 test('a /clear whose reminder reset fails logs it, and the human list and the Claude list are still emptied', async () => {
@@ -4456,7 +4634,7 @@ test('the pane on a Claude list stored with a split ETA draws the ETA repaired',
 test('a rebuild over a Claude list stored with a split ETA stores that list with the ETA repaired, whatever the transcript gave', async () => {
   const { env, values } = memEnv([], [], null)
   values.todo = [entry('Build', 'queued', SPLIT_ETA)]
-  await fillTodo(env as never, [{ title: 'From the transcript', state: 'in_flight', eta: NO_ETA }])
+  await fillTodo(env as never, [{ title: 'From the transcript', state: 'in_flight', eta: NO_ETA }], undefined)
   expect(values.todo).toEqual([entry('Build', 'queued', REPAIRED_ETA)])
 })
 

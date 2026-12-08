@@ -658,3 +658,139 @@ test('a transcript with no step on the list leaves a list never stamped unstampe
   expect(writes.length).toBeGreaterThan(live)
   expect(writes.at(-1)?.stamp).toBe(THEN)
 })
+
+// The Claude list's stamp (todo.ts), as the writes the mod makes to its key leave it: `landed` is each value a write stored, in order, so the last is the stamp the state holds (a write made against a
+// version that had moved lands nothing), and `holds` are the first writes to the keys in `held`, kept where they are made, before they land: `reached` settles once one is held and `release` lets it land.
+// A test has one hook on state.set, so this is also the one that refuses the writes to the keys in `refused`, as failingWrite does.
+type Hold = { reached: Promise<void>; release: () => void }
+const watchStamp = (on: On, options: { held?: readonly string[]; refused?: readonly string[] } = {}) => {
+  const landed: unknown[] = []
+  const gates = new Map<string, { enter: () => void; opens: Promise<void> }>()
+  const holds: Record<string, Hold> = {}
+  for (const key of options.held ?? []) {
+    const gate: { enter: () => void; release: () => void } = { enter: () => undefined, release: () => undefined }
+    const reached = new Promise<void>(resolve => (gate.enter = resolve))
+    const opens = new Promise<void>(resolve => (gate.release = resolve))
+    gates.set(key, { enter: () => gate.enter(), opens })
+    holds[key] = { reached, release: () => gate.release() }
+  }
+  on('state.set', async (_$, e, next) => {
+    const gate = gates.get(e.key)
+    if (gate !== undefined) {
+      gates.delete(e.key)
+      gate.enter()
+      await gate.opens
+    }
+    if ((options.refused ?? []).includes(e.key)) return { value: { isSet: false, version: 999 } }
+    const answer = await next(e)
+    if (e.key === 'todoStamp' && (answer as { value: { isSet: boolean } }).value.isSet) landed.push(e.value)
+    return answer
+  })
+  return { landed, holds }
+}
+const LIVE_LIST = 'Agent TODO: 1 in flight, 0 queued\n- in_flight: Live (ETA: no ETA)'
+
+test('a resume stamps the Claude list with the row time of the transcript\'s last live write, and never with the rebuild\'s own clock', async ($, on) => {
+  mock.clock(on, { now: NEXT_DAY })
+  const { landed } = watchStamp(on)
+  host(on, { [MAIN]: TODO_SESSION })
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  expect(await todoList($)).toBe(LAST_LIST)
+  // TODO_SESSION's last live write is the third, answered at 10:00:06; the read at :08, the errored write at :10 and the write on the rewound branch at :13 do not move it.
+  expect(landed).toEqual([Date.parse(at(6))])
+})
+
+test('a transcript with no Claude list write leaves the Claude list unstamped', async ($, on) => {
+  mock.clock(on, { now: NEXT_DAY })
+  const { landed } = watchStamp(on)
+  host(on, { [MAIN]: SESSION })
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  expect(await todoList($)).toBe('Agent TODO: 0 in flight, 0 queued')
+  expect(landed).toEqual([])
+})
+
+test('a list written live before the rebuild keeps its live stamp, an emptied one included, and the rebuild writes no stamp of its own', async ($, on) => {
+  const clock = mock.clock(on, { now: THEN })
+  const { landed } = watchStamp(on)
+  host(on, { [MAIN]: TODO_SESSION })
+  await $.tool.call({ tool: TODO_TOOL, entries: entries(['Live', 'in_flight']) })
+  await clock.advance(60_000)
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  expect(await todoList($)).toBe(LIVE_LIST)
+  expect(landed).toEqual([THEN])
+  await clock.advance(60_000)
+  await $.tool.call({ tool: TODO_TOOL, entries: [] })
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  expect(await todoList($)).toBe('Agent TODO: 0 in flight, 0 queued')
+  expect(landed).toEqual([THEN, THEN + 120_000])
+})
+
+test('a live write whose list write is held while the rebuild fills the list ends on the live stamp: the fill\'s stamp landed first and the live write\'s replaced it', async ($, on) => {
+  const clock = mock.clock(on, { now: THEN })
+  const { landed, holds } = watchStamp(on, { held: ['todo'] })
+  host(on, { [MAIN]: TODO_SESSION })
+  const writing = $.tool.call({ tool: TODO_TOOL, entries: entries(['Live', 'in_flight']) })
+  await holds.todo?.reached
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  await clock.settle()
+  // The rebuild found the list unwritten, filled it and stamped it with the row time of the transcript's last write.
+  expect(landed).toEqual([Date.parse(at(6))])
+  holds.todo?.release()
+  await writing
+  expect(landed).toEqual([Date.parse(at(6)), THEN])
+  expect(await todoList($)).toBe(LIVE_LIST)
+})
+
+test('a live write that lands between the rebuild\'s list fill and its stamp write ends on the live stamp: the fill\'s stamp write, held until after it, gives way', async ($, on) => {
+  const clock = mock.clock(on, { now: THEN })
+  const { landed, holds } = watchStamp(on, { held: ['todo', 'todoStamp'] })
+  host(on, { [MAIN]: TODO_SESSION })
+  const writing = $.tool.call({ tool: TODO_TOOL, entries: entries(['Live', 'in_flight']) })
+  await holds.todo?.reached
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  // The rebuild filled the list nothing had written and is about to stamp it, its write held; the live write now lands whole, its list over the filled one and then its stamp.
+  await holds.todoStamp?.reached
+  holds.todo?.release()
+  await writing
+  expect(landed).toEqual([THEN])
+  holds.todoStamp?.release()
+  await clock.settle()
+  expect(landed.at(-1)).toBe(THEN)
+  expect(landed).not.toContain(Date.parse(at(6)))
+  expect(await todoList($)).toBe(LIVE_LIST)
+})
+
+test('a rebuild whose Claude list write fails writes no stamp either, and the list stays unstamped', async ($, on) => {
+  mock.clock(on, { now: NEXT_DAY })
+  const shown = shownLogs(on)
+  const { landed } = watchStamp(on, { refused: ['todo'] })
+  host(on, { [MAIN]: BOTH })
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  expect(await todoList($)).toBe('Agent TODO: 0 in flight, 0 queued')
+  expect(shown.filter(line => line.includes('the Claude TODO list was not rebuilt')).length).toBeGreaterThan(0)
+  expect(landed).toEqual([])
+})
+
+test('a rebuild whose stamp write fails logs it, leaves the filled list unstamped and still sets the name', async ($, on) => {
+  mock.clock(on, { now: NEXT_DAY })
+  const shown = shownLogs(on)
+  const { landed } = watchStamp(on, { refused: ['todoStamp'] })
+  host(on, { [MAIN]: NAMED_SESSION })
+  await $.classic.SessionStart({ source: 'resume', transcript_path: MAIN })
+  expect(await todoList($)).toBe(NAMED_LAST)
+  expect(shown.filter(line => line.includes('the Claude TODO list was not rebuilt')).length).toBeGreaterThan(0)
+  expect(landed).toEqual([])
+})
+
+test('a /clear leaves the Claude list unstamped, and a session end that is not a /clear leaves the stamp', async ($, on) => {
+  mock.clock(on, { now: THEN })
+  mock.store(on)
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  const { landed } = watchStamp(on)
+  await $.tool.call({ tool: TODO_TOOL, entries: entries(['Plan one', 'in_flight']) })
+  await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
+  expect(landed).toEqual([THEN])
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  expect(landed).toEqual([THEN, null])
+  expect(await todoList($)).toBe('Agent TODO: 0 in flight, 0 queued')
+})
