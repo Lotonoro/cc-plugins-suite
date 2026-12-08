@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { StandingQuote } from '../types/index'
+import { markedWindow } from './record'
 import { keep, printStanding, renderStanding } from './standing'
 
 const role = (text: string): StandingQuote => ({ role: true, text })
@@ -211,6 +212,21 @@ describe('the slots for the quotes', () => {
     const lead = `${'x'.repeat(150)} from now on ${'a'.repeat(188)}`
     const longer = `${'y'.repeat(50)}${lead}${'b'.repeat(500)}`
     expect(after(`${lead}${'b'.repeat(100)}`, longer)).toEqual([quoteOf(longer)])
+  })
+
+  test('a prompt whose own words read as a cut mark is no repeat of the prompt whose words they quote', () => {
+    const rule = 'From now on, use tabs.'
+    const quoted = `…+5 characters before ${rule}`
+    expect(after(rule, quoted)).toEqual([instruction(rule), instruction(markedWindow(0, quoted, 0))])
+  })
+
+  test('a window that starts with words that read as a mark is one quote, whether its prompt was cut before them or began with them', () => {
+    const lead = `…+3 characters before ${'w'.repeat(77)} `
+    const words = `${lead}from now on ${'a'.repeat(188)}`
+    expect(Array.from(lead).length).toBe(100)
+    const cut = `${'x'.repeat(50)}${words}${'b'.repeat(40)}`
+    expect(quoteOf(cut).text).toBe(`…+50 characters before ${words} …+40 characters after`)
+    expect(after(cut, words)).toEqual([instruction(markedWindow(0, words, 0))])
   })
 
   test('the quotes given are not changed: keep answers a new list', () => {

@@ -31,11 +31,34 @@ describe('markedWindow', () => {
     expect(markedWindow(1100, 'abc', 600)).toBe('…+1100 characters before abc …+600 characters after')
     expect(markedWindow(12_345, 'abc', 1_000_000)).toBe('…+12345 characters before abc …+1000000 characters after')
   })
+
+  test('a window whose own words start or end as a mark does carries both marks, a count of 0 for a side that cut nothing, so that they are not taken for a mark', () => {
+    expect(markedWindow(0, '…+3 characters before abc', 0)).toBe('…+0 characters before …+3 characters before abc …+0 characters after')
+    expect(markedWindow(5, 'abc …+3 characters after', 0)).toBe('…+5 characters before abc …+3 characters after …+0 characters after')
+  })
+
+  test('a window whose own words read as a mark but whose cut sides carry theirs is marked as any other is', () => {
+    expect(markedWindow(1100, '…+3 characters before abc', 600)).toBe('…+1100 characters before …+3 characters before abc …+600 characters after')
+  })
 })
 
 describe('windowOf', () => {
   test('a marked window gives back the window alone, whichever sides were cut', () => {
     for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, 'abc', after))).toBe('abc')
+  })
+
+  test('a window whose own words start or end as a mark does is given back whole, whichever sides were cut', () => {
+    for (const window of ['…+3 characters before abc', 'abc …+3 characters after', '…+3 characters before abc …+4 characters after', '…+3 characters before']) {
+      for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, window, after))).toBe(window)
+    }
+  })
+
+  test('a window is given back as it was marked, whatever pieces of marks its words are made of', () => {
+    const pieces = ['…+3 characters before ', ' …+4 characters after', 'abc', ' ', '…+', '5', ' characters', ' before', ' after']
+    const windows = ['', ...pieces, ...pieces.flatMap(a => pieces.map(b => a + b)), ...pieces.flatMap(a => pieces.flatMap(b => pieces.map(c => a + b + c)))]
+    for (const window of windows) {
+      for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, window, after))).toBe(window)
+    }
   })
 })
 

@@ -27,11 +27,19 @@ const EDIT_PATH_KEYS: ReadonlyMap<string, string> = new Map([
 // The marker that states how many characters a clip cut, after the kept text.
 export const cutMark = (cut: number): string => ` …+${cut} characters`
 
-// A window of a longer text with the characters cut on each side counted, a side named by its word so that a count before the window and one after it are not read for each other. A side that cut nothing carries no mark.
-export const markedWindow = (before: number, window: string, after: number): string => `${before > 0 ? `…+${before} characters before ` : ''}${window}${after > 0 ? ` …+${after} characters after` : ''}`
+// The marks `markedWindow` puts on a side that cut something, as `windowOf` takes them off.
+const BEFORE_MARK = /^…\+\d+ characters before /
+const AFTER_MARK = / …\+\d+ characters after$/
+
+// A window of a longer text with the characters cut on each side counted, a side named by its word so that a count before the window and one after it are not read for each other. A side that cut nothing carries no mark, unless the text would then read back as another window, because the window's own words start or end as a mark does: both sides then carry theirs, a count of 0 for a side that cut nothing, so that the window's own words are never taken for a mark.
+export const markedWindow = (before: number, window: string, after: number): string => {
+  const marked = (both: boolean): string => `${both || before > 0 ? `…+${before} characters before ` : ''}${window}${both || after > 0 ? ` …+${after} characters after` : ''}`
+  const plain = marked(false)
+  return windowOf(plain) === window ? plain : marked(true)
+}
 
 // The window a `markedWindow` text holds, its side marks taken off, so one window cut at different counts reads as one.
-export const windowOf = (text: string): string => text.replace(/^…\+\d+ characters before /, '').replace(/ …\+\d+ characters after$/, '')
+export const windowOf = (text: string): string => text.replace(BEFORE_MARK, '').replace(AFTER_MARK, '')
 
 // The mod's one clipping rule: the first `max` characters, then the count cut; an uncut text carries no marker. Code points, so a cut never splits a surrogate pair.
 export const clip = (text: string, max: number): string => {
