@@ -34,7 +34,7 @@ export type Inputs = {
   current: Setup
   pinned: number | null
   // The new session a switch of TTL starts: whether it starts keepalive on (keepalive_default), and the lead and pin its run, or its
-  // first click on the pie, runs at: the options' defaults. Under the start mode auto (`auto` set) it starts off and auto then switches it, so `on` is the state auto reaches at that TTL.
+  // first click on the pie, runs at: the options' defaults. Under the start mode auto (`auto` set) it starts off and auto then switches it, so `on` is the state auto reaches at that TTL, though not at a first prompt in an hour that learns no refresh, which the advice does not see.
   fresh: { on: boolean; leadMs: number; pinned: number | null; auto?: boolean }
   // Whether auto is in charge of this session's keepalive state.
   governed?: boolean
