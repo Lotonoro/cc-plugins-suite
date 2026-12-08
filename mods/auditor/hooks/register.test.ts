@@ -3519,6 +3519,8 @@ describe('the ping at a stop', () => {
       passes: false,
       verdict: 'beneath rejected',
     },
+    // The guards before the lists judge what the Stop's start showed, since the engine answers every `get` of one dispatch from one moment: a prompt a hook beneath lets in is not seen there, and the lists are read as at any Stop that may ping. The ping's write lands on the state as it stands and refuses it with a verdict no log carries, and that prompt keeps the Stop from being the worker's latest event, so its record is not stored either.
+    { why: 'the user\'s own prompt arriving while the hooks beneath run', opts: $ => ({ beneath: typing($) }), act: afterPrompt(), result: {}, passes: true },
     {
       why: 'a prompt count that cannot be read',
       act: async ($, seen) => {
