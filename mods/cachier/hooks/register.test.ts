@@ -6941,6 +6941,84 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
     expect(text).toMatch(/Keepalive {2}off/)
     expect(await drawnPane($)).toContain(row)
   })
+
+  // Auto switches keepalive on only where the run would send a refresh for the pause. The comparison prices each recorded pause at the count learned for its own hour, so the pauses can favour on while the
+  // prompt's hour learns none. The ten ten-minute pauses of TEN, moved to another hour, are held only by refreshes: on saves $0.44 of each. Five pauses of 295 s at the prompt's hour are outlasted by the 5 m
+  // cache with no refresh, so a refresh would be paid for nothing: the hour's own pauses beat break-even, and the hour learns 0 where the other keeps break-even. Five of 580 s learn 1, the one refresh that
+  // holds them to 585 s. The prompt that follows each history ends a sixth pause of the same length.
+  describe('auto switches on only where the run would send a refresh', () => {
+    const HOUR = new Date(T0).getHours()
+    const ELSEWHERE = (HOUR + 12) % 24
+    const habit = (pausedMs: number) => ({
+      'pauses/old': [...TEN.map((r) => ({ ...r, hour: ELSEWHERE })), ...Array.from({ length: 5 }, (_, i) => record(2000 + i, pausedMs, 100000))],
+    })
+
+    test('a prompt in an hour that learns no refresh leaves keepalive off though the pauses favour on: nothing is switched, said or logged, and the learned row says why', { ...AUTO, timeoutMs: 60000 }, async ($, on) => {
+      const { rec, clock } = await resumed($, on, { ...opusCached(), store: habit(295000) })
+      const before = await keepaliveRows($)
+      expect(before).toContain('learned (this hour): 0 refreshes · 5/5 pauses within 5:00 TTL')
+      expect(before).toContain('auto: off · on saves $4.40 vs off (15 recent pauses) · next prompt decides')
+      await clock.advance(295000 - 1000)
+      await userPrompt($)
+      expect(noticesOf(rec)).toEqual([])
+      expect(debugOf(rec, 'cachier auto')).toEqual([])
+      expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+      const after = await keepaliveRows($)
+      expect(after).toContain('learned (this hour): 0 refreshes · 6/6 pauses within 5:00 TTL')
+      expect(after).toContain('auto: off · on saves $4.40 vs off (16 recent pauses) · next prompt decides')
+    })
+
+    test('a prompt in an hour that learns one refresh switches keepalive on with its notice, and the run sends that one refresh', { ...AUTO, timeoutMs: 60000 }, async ($, on) => {
+      const { rec, clock } = await resumed($, on, { ...opusCached(), store: habit(580000) })
+      expect(await keepaliveRows($)).toContain('learned (this hour): 1 refresh/pause · covers 9:45 · 5/5 pauses within')
+      await clock.advance(580000 - 1000)
+      await userPrompt($)
+      expect(noticesOf(rec)).toEqual(['cachier: auto turned keepalive on: on would have saved $6.79 over off in 16 recent pauses.'])
+      expect(debugOf(rec, 'cachier auto')).toHaveLength(1)
+      await mainStep($)
+      await turnEnd($)
+      expect(await toggle($, 'status')).toMatch(/Keepalive {2}on, refreshing/)
+      // The refresh falls due 285 s after the turn's request, and it uses the run's count: no second one is sent.
+      await clock.advance(286000)
+      expect(rec.forks.length).toBe(1)
+      await clock.advance(300000)
+      expect(rec.forks.length).toBe(1)
+    })
+
+    test('a prompt in an hour that learns no refresh still turns keepalive off where the pauses favour off, the run it leaves having been switched on in an hour that learned some', { ...AUTO, timeoutMs: 60000 }, async ($, on) => {
+      // The first prompt is two minutes before the hour, which has no pause of its own, so break-even stands and keepalive is switched on. The second is in the next hour, where five pauses of 295 s learn none.
+      // The session's own pauses are those of `ageing`, the long ones that the two refreshes learned for their hour never hold: the five of them favour off.
+      const start = new Date(T0).setMinutes(58, 0, 0)
+      const aged = new Date(start - AGE).getHours()
+      const next = new Date(start + 3 * MIN).getHours()
+      const rec = kaWorld(on, {
+        text: lines([
+          user({ uuid: 'u1', parent: null, ts: iso(start - AGE) }),
+          assistant({ uuid: 'a1', parent: 'u1', ts: iso(start - AGE), write: 18551, tags: FIVE, model: 'claude-opus-5-5', speed: 'standard' }),
+        ]),
+        store: {
+          'pauses/old': [
+            ...Array.from({ length: 10 }, (_, i) => record(1000 + i, 10 * MIN, 100000, 0, aged)),
+            ...Array.from({ length: 5 }, (_, i) => record(2000 + i, 295000, 100000, 0, next)),
+          ],
+          'pauses/s1': Array.from({ length: 3 }, (_, i) => record(500 + i, AGE, 18559, 0, aged)),
+        },
+      })
+      const clock = mock.clock(on, { now: start })
+      await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+      await clock.advance(1000)
+      await userPrompt($)
+      const switchedOn = 'cachier: auto turned keepalive on: on would have saved $4.37 over off in 19 recent pauses.'
+      expect(noticesOf(rec)).toEqual([switchedOn])
+      await mainStep($)
+      await turnEnd($)
+      await clock.advance(3 * MIN)
+      expect(await keepaliveRows($)).toContain('learned (this hour): 0 refreshes · 5/5 pauses within 5:00 TTL')
+      await userPrompt($)
+      expect(noticesOf(rec)).toEqual([switchedOn, 'cachier: auto turned keepalive off: off would have saved $0.037 over on in 5 pauses this session.'])
+      expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    })
+  })
 })
 
 describe('the pause history: each pause a prompt ends, kept in the store under the session', () => {

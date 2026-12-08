@@ -1526,8 +1526,9 @@ const defaultsNow = (defaults: Defaults, view: CacheView, money: Money, nowMs: n
 // Auto's decision at a user prompt, taken once the pause the prompt ends is recorded, and only once this load's first history read has finished: with auto in charge and the comparison clearing the
 // advice's bar for the state keepalive is not in, keepalive is switched to it. The switch is its own edit, made only while auto still governs and keepalive is still in the state the decision read
 // (autoOn, autoOff), so a toggle of the user's that lands first is kept and nothing is stated. A switch on is the run a click would start, armed for the pause the prompt began, and it clears the raised
-// lead as a click does. Every switch whose edit landed is stated: a notice to the user and one `cachier auto` debug line. Never throws: a failure of its reads or its comparison is reported under
-// `auto switch`, and one of the switch's write under `keepalive write` (hookEdit).
+// lead as a click does. It is not made where that run would send no refresh for the pause (its count is 0: learned from the pauses of the hour, which cost least with none): no edit is made and nothing is
+// stated, and the next prompt decides again. Every switch whose edit landed is stated: a notice to the user and one `cachier auto` debug line. Never throws: a failure of its reads or its comparison is
+// reported under `auto switch`, and one of the switch's write under `keepalive write` (hookEdit).
 const autoDecide = async ($: Dollar): Promise<void> => {
   const defaults = defaultRun
   if (!historyLoaded || defaults === undefined) return
@@ -1545,6 +1546,7 @@ const autoDecide = async ($: Dollar): Promise<void> => {
     if (to === 'on') {
       const run = runOf(k, defaults)
       const runCount = countNow(run.count, view, money, run.leadMs, nowMs)
+      if (runCount === 0) return
       landed = await hookEdit($, (cur) => autoOn(cur, run.leadMs, run.count, runCount))
       // The lead a slow refresh raised belonged to the run before, as a click clears it.
       if (landed === true) await tallyWrite($, (t) => ({ ...t, raisedMs: null }))
