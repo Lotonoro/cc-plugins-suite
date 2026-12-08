@@ -3,6 +3,7 @@ import { LOOKUP_TIMEOUT_MS, lineCommand, searchCommand } from './transcript'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, REVIEW_ENDED, printMemory, renderMemory } from './memory'
 import { followUpText } from './notes'
 import { pingText } from './ping'
+import { droppedOf, ENTRY_BYTES, markBlock } from './record'
 import { learn } from './reviewer'
 import type { MemoryEntry } from '../types/index'
 import { REVIEWER_PROMPT } from './prompt'
@@ -611,6 +612,9 @@ const lapseLines = (seen: { logs: { text: string }[] }): string[] => debugLines(
 
 // The lines logged to the transcript so far, as text.
 const transcriptLines = (seen: { logs: { text: string; to: string }[] }): string[] => seen.logs.filter(line => line.to === 'transcript').map(line => line.text)
+
+// The debug lines that say the engine refused a conversation write for its size. The test engine the testing module provides refuses a value over 4,194,304 characters itself, in the live engine's words (`$.state.set: the value is N characters, over the 4194304 limit`); the harness below adds no check of its own, and the plugin logs the refusal where it catches it.
+const refusedForSize = (seen: { logs: { text: string }[] }): string[] => debugLines(seen, 'characters, over the')
 
 // A reviewer's final report as it arrives at prompt.submit in a session without agent teams: the hand-back marker opening the first line, which names the reviewer.
 const HANDBACK = (body: string) => ({
@@ -3745,8 +3749,185 @@ const promptOf = (n: number, size: number): string => 'x'.repeat(size - sliceByt
 const recordPrompts = async ($: any, from: number, count: number, size: number) => {
   for (let n = from; n < from + count; n++) await $.prompt.submit(COMPOSER(promptOf(n, size)))
 }
+// The record a state stored before an entry was cut to a page's room holds, which an entry recorded now cannot: user prompts of these sizes in bytes, entries 1 on, each its block's size, and no review open.
+const storedPrompts = (...sizes: number[]) => ({ record: { blocks: sizes.map((size, i) => `[${i + 1}] USER: ${promptOf(i + 1, size)}\n\n`) } })
 // The first and last entry a brief says its record holds.
 const holds = (brief: string): number[] => (/Its record holds entries (\d+)-(\d+)/.exec(brief)?.slice(1) ?? []).map(Number)
+
+describe('an entry is cut to a page\'s room where it is recorded', () => {
+  const HUGE = 'x'.repeat(1_000_000)
+
+  test('a prompt of 1,000,000 characters is stored as one block ending in the cut mark, which the entries tool serves unchanged in the record list', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER(HUGE))
+    expect(seen.conversation.record.blocks.length).toBe(1)
+    const block: string = seen.conversation.record.blocks[0]
+    expect(sliceBytes(block)).toBeLessThanOrEqual(ENTRY_BYTES)
+    expect(/^\[1\] USER: x+ …\+\d+ characters\n\n$/.test(block)).toBe(true)
+    await $.classic.Stop(stop)
+    expect((await entriesOf($, { which: 'record' })) === `Record of auditor review 1: entries 1-1 of 1\n\n${block}`).toBe(true)
+  })
+
+  test('the same prompt recorded after a dispatch is served unchanged in the live list, marked after dispatch', ON, async ($, on) => {
+    const seen = engine(on)
+    // 48,000 bytes: review 1 takes entries 1-3, and entry 4 is its backlog.
+    await recordPrompts($, 1, 4, 12_000)
+    await $.classic.Stop(stop)
+    await $.prompt.submit(COMPOSER(HUGE))
+    const block: string = seen.conversation.record.blocks.at(-1)
+    expect(sliceBytes(block)).toBeLessThanOrEqual(ENTRY_BYTES)
+    expect(/^\[5\] USER: x+ …\+\d+ characters\n\n$/.test(block)).toBe(true)
+    expect((await entriesOf($, { which: 'live', from: 5 })) === `Backlog and live entries of auditor review 1: entries 5-5 of 5\n\n${block.replace('[5] ', '[5 after dispatch] ')}`).toBe(true)
+  })
+})
+
+describe('the brief of a review whose slice holds a mark', () => {
+  const MARK = markBlock({ first: 3, last: 4757, entries: 4755, users: 12, ships: 3, gaps: 40, subagents: 2100 })
+  const seeded = (blocks: string[]) => ({ dispatches: 56, reviewerIds: [], record: { blocks }, lastMessage: 'Done.' })
+
+  test('has a line of its own that names the range dropped, how many entries it was and the transcript tool, and its record opens at the mark', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: seeded([MARK, '[4758] USER: fix the parser\n\n', '[4759] ASSISTANT: ok\n\n']) })
+    await $.classic.Stop(stop)
+    const brief: string = seen.spawns[0].prompt
+    const lines = brief.split('\n').filter(line => line.includes('3-4757'))
+    expect(brief).toContain('Review 57. Its record holds entries 4757-4759, everything recorded that no earlier review covered.')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('4755')
+    expect(lines[0]).toContain(TRANSCRIPT)
+    expect(await entriesOf($, { which: 'record' })).toBe(`Record of auditor review 57: entries 4757-4759 of 4759\n\n${MARK}[4758] USER: fix the parser\n\n[4759] ASSISTANT: ok\n\n`)
+  })
+
+  test('a brief whose slice holds no mark has no such line', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: seeded(['[1] USER: fix the parser\n\n', '[2] USER: DROPPED entries 1-1, 1 in all\n\n']) })
+    await $.classic.Stop(stop)
+    expect(seen.spawns[0].prompt).not.toContain('dropped from the record')
+  })
+})
+
+describe('the worker\'s last message is kept to its last 20,000 code points where it is stored', () => {
+  // 1,500,000 code points, the last 100 of them the ones to find again.
+  const MESSAGE = `${'h'.repeat(1_499_900)}${'t'.repeat(100)}`
+  // What is kept: its last 19,972 code points behind a 28-code-point mark, whose count, 1,480,028, has seven digits.
+  const KEPT = `…+1480028 characters before ${MESSAGE.slice(-19_972)}`
+
+  test('a Stop stores its last 20,000 code points, the cut mark at their head and counted among them', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.classic.Stop({ ...stop, last_assistant_message: MESSAGE })
+    expect(Array.from(seen.conversation.lastMessage).length).toBe(20_000)
+    expect(seen.conversation.lastMessage === KEPT).toBe(true)
+  })
+
+  test('a turn end that carries the same message stores the same', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.turn.complete({ answer: MESSAGE, durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+    expect(Array.from(seen.conversation.lastMessage).length).toBe(20_000)
+    expect(seen.conversation.lastMessage === KEPT).toBe(true)
+  })
+
+  test('a Stop that carries the stored value stores it unchanged', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.classic.Stop({ ...stop, last_assistant_message: KEPT })
+    expect(seen.conversation.lastMessage === KEPT).toBe(true)
+  })
+
+  test('a message of exactly 20,000 code points is stored as it is, at a Stop and at a turn end', ON, async ($, on) => {
+    const seen = engine(on)
+    const whole = `${'a'.repeat(19_990)}${'z'.repeat(10)}`
+    const other = `b${'a'.repeat(19_989)}${'z'.repeat(10)}`
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.classic.Stop({ ...stop, last_assistant_message: whole })
+    expect(seen.conversation.lastMessage === whole).toBe(true)
+    await $.turn.complete({ answer: other, durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+    expect(seen.conversation.lastMessage === other).toBe(true)
+  })
+
+  test('the review its Stop dispatches is briefed with the kept message: at most 34,000 code points, where its slice ships nothing', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.classic.Stop({ ...stop, last_assistant_message: MESSAGE })
+    expect(seen.spawns.length).toBe(1)
+    const brief: string = seen.spawns[0].prompt
+    expect(brief.endsWith(`Worker last message:\n${KEPT}`)).toBe(true)
+    expect(Array.from(brief).length).toBeLessThanOrEqual(34_000)
+  })
+
+  test('under an engine that refuses a state over 4,194,304 characters, the write that adds the brief to both lists lands, and the plugin\'s own spawn call stays out of the record', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.prompt.submit(COMPOSER('fix'))
+    await $.classic.Stop({ ...stop, last_assistant_message: MESSAGE })
+    expect(refusedForSize(seen)).toEqual([])
+    expect(seen.spawns.length).toBe(1)
+    const spawn = seen.spawns[0]
+    expect(seen.conversation.briefsInFlight.length === 1 && seen.conversation.briefsInFlight[0] === spawn.prompt).toBe(true)
+    await $.tool.call({ tool: 'Agent', prompt: spawn.prompt, description: spawn.description, subagent_type: spawn.subagentType, name: spawn.name } as any)
+    expect(await entriesOf($, { which: 'live' })).toBe(NONE_SINCE(1))
+  })
+})
+
+describe('a conversation the code before the record was budgeted stored up to the engine\'s limit', () => {
+  const STORED = 4_190_000
+  const call = (n: number, text: string): string => `[${n}] TOOL Bash({"command":"npm test"}) -> ${text}\n\n`
+  // The state as it stood after review A ended on a reviewer error and review B lapsed, both slices back in the record: every entry from the first in one record, `STORED` characters of state in all, the last block absorbing what the others leave.
+  const stored = () => {
+    const rest = { dispatches: 54, reviewerIds: [], failing: 'no finish', failures: 2, failingSince: 800, failedAt: 900, lastMessage: 'Done.' }
+    const text = 'o'.repeat(1000)
+    const sized = (blocks: string[]) => JSON.stringify({ ...rest, record: { blocks } }).length
+    const perBlock = JSON.stringify(call(1234, text)).length + 1
+    const entries = Math.floor((STORED - sized([])) / perBlock) - 1
+    const blocks = Array.from({ length: entries }, (_, i) => call(i + 1, text))
+    blocks[entries - 1] = call(entries, text + 'o'.repeat(STORED - sized(blocks)))
+    return { state: { ...rest, record: { blocks } }, entries }
+  }
+  const recordCalls = async ($: any, count: number) => {
+    for (let i = 0; i < count; i++) await $.tool.call(WORKER_CALL('Bash', { command: `ls ${i}` }))
+  }
+
+  test('a write that takes the conversation over 4,194,304 characters is refused by the test engine in the engine\'s words, and the plugin logs the refusal where `refusedForSize` reads it', ON, async ($, on) => {
+    // A field no budget of the record covers fills the state to just under the limit, so that the first entry recorded takes it over.
+    const seen = engine(on, { stateSeed: { dispatches: 54, reviewerIds: [], lastMessage: 'Done.', padding: 'p'.repeat(4_194_200) } })
+    await $.tool.call(WORKER_CALL('Bash', { command: 'ls' }))
+    const lines = refusedForSize(seen)
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.every(line => /\$\.state\.set: the value is \d+ characters, over the 4194304 limit/.test(line))).toBe(true)
+  })
+
+  test('the seeded state is 4,190,000 characters, and a worker call recorded into it leaves the record within the budget, that call\'s entry last, and nothing refused', ON, async ($, on) => {
+    const { state, entries } = stored()
+    expect(JSON.stringify(state).length).toBe(STORED)
+    const seen = engine(on, { stateSeed: state })
+    await $.tool.call(WORKER_CALL('Bash', { command: 'ls' }))
+    const { blocks } = seen.conversation.record
+    expect(refusedForSize(seen)).toEqual([])
+    expect(JSON.stringify(seen.conversation.record).length).toBeLessThanOrEqual(1_000_000)
+    expect(droppedOf(blocks[0])).toMatchObject({ first: 1 })
+    expect(blocks.at(-1)).toBe(`[${entries + 1}] TOOL Bash({"command":"ls"}) -> ran Bash\n\n`)
+  })
+
+  test('with 200 more calls recorded and the next turn the user starts ended, the review it dispatches is briefed over a slice that opens with the mark, no write is refused, and the next review that completes clears the failure', ON, async ($, on) => {
+    const { state, entries } = stored()
+    const seen = engine(on, { stateSeed: state })
+    seen.clock = 900 + TEN_MINUTES
+    await recordCalls($, 200)
+    await $.prompt.submit(COMPOSER('go on'))
+    await $.classic.Stop(stop)
+    expect(refusedForSize(seen)).toEqual([])
+    expect(seen.spawns.length).toBe(1)
+    const brief: string = seen.spawns[0].prompt
+    const dropped = droppedOf(seen.conversation.review.record[0])
+    expect(dropped).toMatchObject({ first: 1, entries: dropped?.last })
+    expect(brief).toContain('Review 55.')
+    expect(brief.split('\n').filter(line => line.includes(`1-${dropped?.last}`) && line.includes('dropped from the record'))).toHaveLength(1)
+    expect(seen.conversation.record.blocks.at(-1)).toBe(`[${entries + 201}] USER: go on\n\n`)
+    await mainTurnEnd($)
+    await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+    expect(refusedForSize(seen)).toEqual([])
+    expect(seen.conversation.failing).toBeUndefined()
+    expect(logOf(seen, `${DIR}/0055.json`)).toMatchObject({ status: 'complete' })
+  })
+})
 
 describe('a record is reviewed in slices of at most 40,000 bytes', () => {
   const STOPPED_TEAMMATE = 'Teammate "auditor-reviewer" was not messaged: the session was stopped and nobody has sent input since.'
@@ -3796,10 +3977,7 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
   })
 
   test('an entry over 40,000 bytes is a review of its own, between the entries around it', ON, async ($, on) => {
-    const seen = engine(on)
-    await $.prompt.submit(COMPOSER(promptOf(1, 100)))
-    await $.prompt.submit(COMPOSER(promptOf(2, 45_000)))
-    await $.prompt.submit(COMPOSER(promptOf(3, 100)))
+    const seen = engine(on, { stateSeed: storedPrompts(100, 45_000, 100) })
     await $.classic.Stop(stop)
     await mainTurnEnd($)
     expect(holds(seen.spawns[0].prompt)).toEqual([1, 1])
@@ -3859,8 +4037,7 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
   })
 
   test('with entries 2-4 waiting behind the slice of entry 1, live lists the backlog and the entries since, each marked, under the numbers they were recorded with', ON, async ($, on) => {
-    const seen = engine(on)
-    await $.prompt.submit(COMPOSER(promptOf(1, 39_950)))
+    const seen = engine(on, { stateSeed: storedPrompts(39_950) })
     for (const n of [2, 3, 4]) await $.prompt.submit(COMPOSER(promptOf(n, 100)))
     await $.classic.Stop(stop)
     expect(holds(seen.spawns[0].prompt)).toEqual([1, 1])
@@ -8959,12 +9136,11 @@ describe('the brief of a shipping review', () => {
 
   describe('across the slices of one record', () => {
     const GAP = 'smoke run skipped: microphone permission denied'
-    // Entry 1 a run with a gap line, entry 2 a prompt that fills the first slice, entry 3 a prompt that does not fit beside it, entry 4 a push: the first slice is entries 1-2, and entries 3-4 wait behind it.
+    // Entry 1 a run with a gap line, entry 2 a prompt that fills the first slice, entry 3 a prompt that does not fit beside it, entry 4 a push: the first slice is entries 1-2, and entries 3-4 wait behind it. Entries 1 and 2 are those of a state stored before an entry was cut to a page's room, since one recorded now cannot fill a slice alone.
     const shipsInSecondSlice = async ($: any, on: any, reviewerIds?: string[]) => {
       const tools = answers(GAP)
-      const seen = engine(on, { tools, ...(reviewerIds === undefined ? {} : { reviewerIds }) })
-      await $.tool.call(WORKER_CALL('Bash', { command: './smoke' }))
-      await $.prompt.submit(COMPOSER(promptOf(2, 39_000)))
+      const stateSeed = { record: { blocks: [`[1] TOOL Bash({"command":"./smoke"}) -> ${GAP}\n\n`, `[2] USER: ${promptOf(2, 39_000)}\n\n`] } }
+      const seen = engine(on, { tools, stateSeed, ...(reviewerIds === undefined ? {} : { reviewerIds }) })
       await $.prompt.submit(COMPOSER(promptOf(3, 2_000)))
       tools['Bash'] = { text: 'ok' }
       await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
@@ -12452,8 +12628,7 @@ describe('a failed slice is retried at half its size', () => {
   })
 
   test('an entry over the whole budget that fails is retried as that entry alone, never as nothing', ON, async ($, on) => {
-    const seen = engine(on, { reviewerIds: IDS })
-    await $.prompt.submit(COMPOSER(promptOf(1, 45_000)))
+    const seen = engine(on, { reviewerIds: IDS, stateSeed: storedPrompts(45_000) })
     await $.prompt.submit(COMPOSER(promptOf(2, 100)))
     await $.classic.Stop(stop)
     await mainTurnEnd($)
