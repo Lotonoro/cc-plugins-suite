@@ -10,6 +10,7 @@ import { restatedIds } from './restatement'
 import { TOOL, act, parseInput } from './items'
 import { replay, rowsOf, type Source } from './replay'
 import { GLYPH, NO_ETA, etaTail } from './todo'
+import { printedStamp } from './stamp'
 import type { Item, Store, TodoItem, Turn } from '../types'
 
 // The `/todo` answers, parsed and worded. The expectations spell out each layout, so a change to a line shows here.
@@ -774,7 +775,52 @@ test('a stored title with line breaks prints on one line, and a cut never splits
 test('every printed line starts with the two-space indent, whatever the list holds', () => {
   for (const items of [[], steps(30, 'in_flight'), [...steps(5, 'in_flight'), ...steps(30, 'queued')], [step('a\nb', 'queued', NO_ETA)]]) {
     for (const line of claudeTodoText(items).split('\n')) expect(line.startsWith('  ')).toBe(true)
+    for (const line of claudeTodoText(items, '', { stamp: STAMPED, now: STAMPED + HOURS }).split('\n')) expect(line.startsWith('  ')).toBe(true)
   }
+})
+
+// A stamped Agent TODO: the stamp's printed text (stamp.ts), with the command's indent, on a line right after the line that names the list, as `/todo` follows its own with the stamp's.
+test('a stamped Agent TODO prints its stamp right after its counting line, on a line of its own, and the rest of the print is as it was: `  updated 14:32` for a stamp made today', () => {
+  const items = [step('q1', 'queued'), step('f1', 'in_flight'), step('q2', 'queued')]
+  const plain = claudeTodoText(items).split('\n')
+  const lines = claudeTodoText(items, '', { stamp: STAMPED, now: STAMPED + 3 * HOURS }).split('\n')
+  expect(lines.slice(0, 2)).toEqual(['  Agent TODO: 1 in flight, 2 queued', '  updated 14:32'])
+  expect(lines.slice(2)).toEqual(plain.slice(1))
+  // A list that folds its long tail ends as it did, after the stamp line.
+  const long = [...steps(20, 'queued'), ...steps(5, 'in_flight')]
+  const folded = claudeTodoText(long, '', { stamp: STAMPED, now: STAMPED + HOURS }).split('\n')
+  expect(folded.slice(0, 2)).toEqual(['  Agent TODO: 5 in flight, 20 queued', '  updated 14:32'])
+  expect(folded.slice(2)).toEqual(claudeTodoText(long).split('\n').slice(1))
+})
+
+test('the stamp follows the heading of the name stated, a name with a colon included', () => {
+  const items = [step('q1', 'queued')]
+  expect(claudeTodoText(items, 'Ada', { stamp: STAMPED, now: STAMPED }).split('\n').slice(0, 2)).toEqual(['  Ada TODO: 0 in flight, 1 queued', '  updated 14:32'])
+  expect(claudeTodoText(items, 'Ada: backend', { stamp: STAMPED, now: STAMPED }).split('\n').slice(0, 2)).toEqual(['  Ada: backend TODO: 0 in flight, 1 queued', '  updated 14:32'])
+})
+
+test('an emptied Agent TODO that is stamped prints the stamp after the line that says it is empty; an unstamped one prints as it did', () => {
+  expect(claudeTodoText([], '', { stamp: STAMPED, now: STAMPED + HOURS })).toBe('  The Agent TODO list is empty.\n  updated 14:32')
+  expect(claudeTodoText([], 'Ada', { stamp: STAMPED, now: STAMPED + HOURS })).toBe('  The Ada TODO list is empty.\n  updated 14:32')
+  expect(claudeTodoText([])).toBe('  The Agent TODO list is empty.')
+  expect(claudeTodoText([], '', undefined)).toBe('  The Agent TODO list is empty.')
+})
+
+test('an unstamped Agent TODO prints exactly as it did, and says nothing of an update', () => {
+  const items = [step('q1', 'queued'), step('f1', 'in_flight')]
+  expect(claudeTodoText(items, 'Ada', undefined)).toBe(claudeTodoText(items, 'Ada'))
+  expect(claudeTodoText(items)).not.toContain('updated')
+})
+
+test('a stamp from an earlier day prints with its date, one from an earlier year with the year too, and a stamp of 0 is a stamp', () => {
+  const items = [step('q1', 'queued')]
+  const second = (now: number, stamp: number = STAMPED): string => claudeTodoText(items, '', { stamp, now }).split('\n')[1] ?? ''
+  expect(second(new Date(2026, 11, 8, 9, 0).getTime())).toBe('  updated Dec 7 14:32')
+  expect(second(new Date(2027, 0, 3, 9, 0).getTime())).toBe('  updated Dec 7 2026 14:32')
+  // The line is the printed text and no age: it is as true when it is read as when it was printed.
+  expect(second(STAMPED + 30 * HOURS)).not.toMatch(/ago|just now/)
+  expect(second(0, 0)).toBe(`  ${printedStamp(0, 0)}`)
+  expect(second(0, 0)).toMatch(/^ {2}updated /)
 })
 
 test('the command takes no argument: a blank one is none, anything else is an argument', () => {

@@ -76,6 +76,11 @@ export async function readTodo($: EngineInterface): Promise<TodoItem[]> {
   return normalizeTodo(await read($, todo)) ?? []
 }
 
+// The list's stamp as stored: the time of the call that last wrote it, or undefined while the list is unstamped (the key holds no number, 0 being one).
+export async function readTodoStamp($: EngineInterface): Promise<number | undefined> {
+  return normalizeStamp(await read($, stamped))
+}
+
 // A write stores the list, then its stamp, then starts the reminder's count over. The clock is read first, so a clock that cannot be read fails the call before anything is stored. A stamp that cannot be
 // stored fails the call with the list new under the old stamp, and the agent's retry of the same write stores the list again and stamps it.
 export async function writeTodo($: EngineInterface, items: TodoItem[]): Promise<void> {

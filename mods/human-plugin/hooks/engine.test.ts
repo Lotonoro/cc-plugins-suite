@@ -1441,7 +1441,7 @@ test('beside the docked pane the band drawn through the terminal\'s table in ban
   expect(otherRungs.has(3)).toBe(false)
 })
 
-test('beside the docked pane a band the engine gives 3, 2 or 1 rows draws its header as two lines and the summary row, as the chip alone and the summary row on its warning fill, or as the chip alone', async ($, on) => {
+test('beside the docked pane a band the engine gives 3, 2 or 1 rows draws its header as two lines and the summary row, as the chip alone and the summary row on its warning fill, or as the chip alone, the stamped Claude column folding the list one row earlier than it did', async ($, on) => {
   mock.clock(on)
   mock.store(on)
   paneRecord(on)
@@ -1452,7 +1452,7 @@ test('beside the docked pane a band the engine gives 3, 2 or 1 rows draws its he
   const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props })
   await band.press({ key: 'title-1' })
   await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: PANE_PROPS })
-  for (const [maxRows, lines, hasSummary] of [[3, 2, true], [2, 1, true], [1, 1, false]] as const) {
+  const check = async (maxRows: number, lines: number, hasSummary: boolean): Promise<void> => {
     await band.redraw({ ...props, maxRows })
     const tree = await band.drawn()
     const where = `maxRows ${maxRows}`
@@ -1466,6 +1466,13 @@ test('beside the docked pane a band the engine gives 3, 2 or 1 rows draws its he
     const holder = elementsOf(tree as El, 'Box').find(box => (box.children ?? []).some(child => typeof child !== 'string' && child.props?.key === 'band-more'))
     expect(holder?.props?.backgroundColor, where).toBe(hasSummary ? 'warning' : undefined)
   }
+  // The column is its header, its stamp and one in-flight row, 3 lines: no taller than 3 rows, so the list folds to them, and taller than 2, so it folds one row earlier, to the chip alone with no room for the summary.
+  await check(3, 2, true)
+  await check(2, 1, false)
+  await check(1, 1, false)
+  // A queued step's line makes the column 4 lines, taller than 3 rows: the list folds to 2, the chip alone and the summary row.
+  await $.tool.call({ tool: TODO_TOOL, entries: [{ title: 'Build it', state: 'in_flight' }, { title: 'Test it', state: 'queued' }] })
+  await check(3, 1, true)
 })
 
 // The mod's pane as the engine keeps it, with every open request the mod makes kept whole and every close: the Claude list's view is the one pane id again, with another
@@ -1498,7 +1505,7 @@ const backlogRow = (state: 'in_flight' | 'queued', title: string, tail: string):
   [0, [[tail, undefined, undefined, true]]],
 ]
 
-test('a press on the band\'s Claude counts and on +N queued each opens the pane on the Claude list, titled Agent TODO, with a row for the header and one for each item, and the keyboard; the Pane drawn through the terminal\'s table is a header line and a row for each item, a glyph, a title set to cut at its end and its dim ETA tail, and no control', async ($, on) => {
+test('a press on the band\'s Claude counts and on +N queued each opens the pane on the Claude list, titled Agent TODO, with a row for the header, one for the stamp and one for each item, and the keyboard; the Pane drawn through the terminal\'s table is a header line, the stamp\'s line and a row for each item, a glyph, a title set to cut at its end and its dim ETA tail, and no control', async ($, on) => {
   mock.clock(on)
   mock.store(on)
   const { shown, opens } = backlogRecord(on)
@@ -1508,7 +1515,7 @@ test('a press on the band\'s Claude counts and on +N queued each opens the pane 
   const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
   for (const key of ['claude-header', 'claude-queued']) {
     await band.press({ key })
-    expect(opens, key).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 7, focus: true }])
+    expect(opens, key).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 8, focus: true }])
     // The engine drops the pane with no close the mod hears, and the band is drawn again: the next press opens it afresh.
     shown.clear()
     opens.length = 0
@@ -1517,8 +1524,10 @@ test('a press on the band\'s Claude counts and on +N queued each opens the pane 
   await band.press({ key: 'claude-header' })
   const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: CLAUDE_PANE })
   const tree = (await pane.drawn()) as El
-  const [header, ...rows] = (tree.children ?? []) as El[]
+  const [header, stamp, ...rows] = (tree.children ?? []) as El[]
   expect([shownOf(header), header?.props?.wrap]).toEqual(['Agent TODO 1 in flight, 5 queued', 'truncate-end'])
+  // The write stamped the list, and the Pane draws the stamp on the line under the header, dim and set to cut at its end.
+  expect([shownOf(stamp), stamp?.props?.dimColor, stamp?.props?.wrap]).toEqual(['updated just now', true, 'truncate-end'])
   expect(rows.map(partsOf)).toEqual([backlogRow('in_flight', 'Build it', ' · ~10 min'), ...[1, 2, 3, 4, 5].map(k => backlogRow('queued', `Queued ${k}`, ' · no ETA'))])
   expect(elementsOf(tree, 'Button')).toEqual([])
   expect(elementsOf(tree, 'Input')).toEqual([])
@@ -1533,7 +1542,7 @@ test('the Pane cuts a backlog row\'s ETA tail to the body it is given and leaves
   const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
   await band.press({ key: 'claude-header' })
   const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: CLAUDE_PANE })
-  const rows = async (): Promise<El[]> => (((await pane.drawn()) as El).children as El[]).slice(1)
+  const rows = async (): Promise<El[]> => (((await pane.drawn()) as El).children as El[]).slice(2)
   // A row's parts are the glyph's box, the title's box and the tail's box, which is left out where no ETA character fits: the head is the first two, the tail the third.
   const heads = async (): Promise<string[]> => (await rows()).map(row => `${shownOf(row.children?.[0])}${shownOf(row.children?.[1])}`)
   const tails = async (): Promise<string[][]> => (await rows()).map(row => elementsOf(row.children?.[2], 'Text').map(text => shownOf(text)))
@@ -1591,8 +1600,8 @@ test('the band\'s Claude column draws a step in flight with a coloured glyph and
   mock.clock(on)
   mock.store(on)
   on('ui.panes', () => ({ value: [] }))
-  // Three human items: the column's header and one in-flight row leave it two lines for its queued rows, which are two, so both draw.
-  for (const title of ['Pick a db', 'Pick a cache', 'Pick a queue']) await $.tool.call({ tool: TOOL, action: 'add', title })
+  // Four human items: the column's header, the line of its stamp and one in-flight row leave it two lines for its queued rows, which are two, so both draw.
+  for (const title of ['Pick a db', 'Pick a cache', 'Pick a queue', 'Pick a host']) await $.tool.call({ tool: TOOL, action: 'add', title })
   await $.tool.call({ tool: TODO_TOOL, entries: [{ title: 'Build it', state: 'in_flight' }, { title: 'Test it', state: 'queued' }, { title: 'Ship it', state: 'queued' }] })
   const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
   const glyphs = await band.findAll({ type: 'Text', text: /^[◐○]$/ })
@@ -1640,15 +1649,15 @@ test('with the pane on the Claude list, a write that adds items asks again for t
   const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
   await band.press({ key: 'claude-header' })
   const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: CLAUDE_PANE })
-  // Each line is the text of a child of the pane's root: the header, or an item's head and its tail.
+  // Each line is the text of a child of the pane's root: the header, the stamp's line, or an item's head and its tail.
   const lines = async (): Promise<string[]> => (((await pane.drawn()) as El).children ?? []).map(line => shownOf(line))
-  expect(opens.map(o => o.rows)).toEqual([3])
+  expect(opens.map(o => o.rows)).toEqual([4])
   await $.tool.call({ tool: TODO_TOOL, entries: [{ title: 'Build it', state: 'in_flight', eta: '~10 min' }, { title: 'Test it', state: 'queued' }, { title: 'Ship it', state: 'queued' }, { title: 'Tell them', state: 'queued' }] })
-  expect(opens.map(o => o.rows)).toEqual([3, 5])
-  expect(await lines()).toEqual(['Agent TODO 1 in flight, 3 queued', '◐ Build it · ~10 min', '○ Test it · no ETA', '○ Ship it · no ETA', '○ Tell them · no ETA'])
+  expect(opens.map(o => o.rows)).toEqual([4, 6])
+  expect(await lines()).toEqual(['Agent TODO 1 in flight, 3 queued', 'updated just now', '◐ Build it · ~10 min', '○ Test it · no ETA', '○ Ship it · no ETA', '○ Tell them · no ETA'])
   await $.tool.call({ tool: TODO_TOOL, entries: [{ title: 'Build it', state: 'in_flight', eta: '~10 min' }, { title: 'Test it', state: 'in_flight', eta: 'after tests' }, { title: 'Ship it', state: 'queued' }, { title: 'Tell them', state: 'queued' }] })
   expect(opens).toHaveLength(2)
-  expect(await lines()).toEqual(['Agent TODO 2 in flight, 2 queued', '◐ Build it · ~10 min', '◐ Test it · after tests', '○ Ship it · no ETA', '○ Tell them · no ETA'])
+  expect(await lines()).toEqual(['Agent TODO 2 in flight, 2 queued', 'updated just now', '◐ Build it · ~10 min', '◐ Test it · after tests', '○ Ship it · no ETA', '○ Tell them · no ETA'])
   await $.tool.call({ tool: TODO_TOOL, entries: [] })
   expect(closes).toEqual(['human-items'])
   expect([...shown]).toEqual([])
@@ -1672,7 +1681,7 @@ test('a call that only names the list redraws the band and the pane with no othe
   expect(String(named.result).split('\n')[0]).toBe('Ada TODO: 1 in flight, 1 queued')
   expect(shownOf((await band.drawn()) as El)).toContain('Ada TODO 1 active, 1 queued')
   expect(await header()).toBe('Ada TODO 1 in flight, 1 queued')
-  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 3], ['Ada TODO', 3]])
+  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 4], ['Ada TODO', 4]])
   await $.tool.call({ tool: TODO_TOOL, name: '  ' })
   expect(shownOf((await band.drawn()) as El)).toContain('Agent TODO 1 active, 1 queued')
   expect(await header()).toBe('Agent TODO 1 in flight, 1 queued')
@@ -1690,9 +1699,89 @@ test('a name of 60 columns heads the Claude column cut to the 7 columns its word
   expect(shownOf(head as El)).toBe('xxxxxx… TODO 1 active, 2 queued')
   expect(elementsOf(head as El, 'Button').map(button => [button.props?.key, button.props?.label])).toEqual([['claude-header', '1 active, 2 queued']])
   await band.press({ key: 'claude-header' })
-  expect(opens).toEqual([{ id: 'human-items', title: `${'x'.repeat(60)} TODO`, rows: 4, focus: true }])
+  expect(opens).toEqual([{ id: 'human-items', title: `${'x'.repeat(60)} TODO`, rows: 5, focus: true }])
   const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: { ...CLAUDE_PANE, title: `${'x'.repeat(60)} TODO` } })
   expect(shownOf((((await pane.drawn()) as El).children ?? [])[0] as El)).toBe(`${'x'.repeat(20)}… TODO 1 in flight, 2 queued`)
+})
+
+// The Agent TODO's stamp, through the engine: the time of the agent's last write of the list, on a line under the Claude column's header and under the pane's header, and printed by `/claude-todo`.
+const WRITTEN = [{ title: 'Build it', state: 'in_flight', eta: '~10 min' }, { title: 'Test it', state: 'queued' }]
+
+test('the band\'s Claude column draws the stamp of the agent\'s last write on a line under its header, and draws it again when its text changes with no input; the same list written again reads just now', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  // Five human items, a list of six lines, so the column has the room for its rows beside them.
+  for (const title of ['Pick a db', 'Pick a cache', 'Pick a queue', 'Pick a host', 'Pick a name']) await $.tool.call({ tool: TOOL, action: 'add', title })
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
+  const lines = async (): Promise<string[]> => (boxes(await ui.drawn()).column?.children ?? []).map(line => shownOf(line))
+  expect(await lines()).toEqual(['Agent TODO 1 active, 1 queued', 'updated just now', '◐ Build it · ~10 min', '○ Test it · no ETA'])
+  await clock.advance(59_999)
+  expect((await lines())[1]).toBe('updated just now')
+  await clock.advance(1)
+  expect((await lines())[1]).toBe('updated 1m ago')
+  await clock.advance(59 * 60_000)
+  expect((await lines())[1]).toBe('updated 1h ago')
+  // The agent writes the same list again: its stamp is that call's time, and the column is as it was just after the first write.
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  expect(await lines()).toEqual(['Agent TODO 1 active, 1 queued', 'updated just now', '◐ Build it · ~10 min', '○ Test it · no ETA'])
+  // A call that only reads the list or names it is no write, and leaves the stamp to age.
+  await clock.advance(5 * 60_000)
+  await $.tool.call({ tool: TODO_TOOL })
+  await $.tool.call({ tool: TODO_TOOL, name: 'Ada' })
+  expect((await lines())[1]).toBe('updated 5m ago')
+})
+
+test('the column alone, at 96 and at 140 columns, is one line taller with the stamp: its header, the stamp and its rows, and the band\'s lines are its fold count', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  for (const columns of [96, 140]) {
+    await $.tool.call({ tool: TODO_TOOL, entries: [] })
+    const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: columns } })
+    await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+    const column = ((await ui.drawn()) as Drawn).children?.[0]
+    expect(column?.props?.width, `${columns}`).toBe(32)
+    expect((column?.children ?? []).map(line => shownOf(line)), `${columns}`).toEqual(['Agent TODO 1 active, 1 queued', 'updated just now', '◐ Build it · ~10 min', '○ Test it · no ETA'])
+    await ui.unmount()
+  }
+})
+
+test('the pane on the Claude list draws the stamp under its header and draws it again as its text changes with no band drawn: the Pane\'s own draw asks for the stamp\'s next change', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  backlogRecord(on)
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
+  await band.press({ key: 'claude-header' })
+  await band.unmount()
+  const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: CLAUDE_PANE })
+  const lines = async (): Promise<string[]> => (((await pane.drawn()) as El).children ?? []).map(line => shownOf(line))
+  expect(await lines()).toEqual(['Agent TODO 1 in flight, 1 queued', 'updated just now', '◐ Build it · ~10 min', '○ Test it · no ETA'])
+  await clock.advance(60_000)
+  expect((await lines())[1]).toBe('updated 1m ago')
+  await clock.advance(59 * 60_000)
+  expect((await lines())[1]).toBe('updated 1h ago')
+  // A body narrower than the text, `updated 1h ago` of 14 columns, leaves the row blank, with no character of the stamp.
+  await pane.redraw({ ...CLAUDE_PANE, bodyColumns: 13 })
+  expect((await lines())[1]).toBe('')
+})
+
+test('/claude-todo prints the stamp right after the line that names the list, the clock time of the last write and its date once the day has turned, and after the empty line when the agent emptied the list', async ($, on) => {
+  const clock = mock.clock(on, { now: new Date(2026, 11, 7, 14, 32).getTime() })
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  const run = (args = '') => $.command.run({ command: 'claude-todo', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  // Written by no call yet: no stamp to print.
+  expect((await run()).text).toBe('  The Agent TODO list is empty.')
+  await $.tool.call({ tool: TODO_TOOL, entries: WRITTEN })
+  expect((await run()).text).toBe(['  Agent TODO: 1 in flight, 1 queued', '  updated 14:32', '  in flight:', '    ◐ Build it · ~10 min', '  queued:', '    ○ Test it · no ETA'].join('\n'))
+  await clock.advance(26 * 60 * 60_000)
+  expect(((await run()).text ?? '').split('\n').slice(0, 2)).toEqual(['  Agent TODO: 1 in flight, 1 queued', '  updated Dec 7 14:32'])
+  await $.tool.call({ tool: TODO_TOOL, entries: [] })
+  expect((await run()).text).toBe('  The Agent TODO list is empty.\n  updated 16:32')
 })
 
 // Every line of a human list drawn alone at 1 to 25 columns and at 27, 28 and 40, in the band's tree: each to-do row is one row of cells whose prefix, title and control add up to the width at most, a row

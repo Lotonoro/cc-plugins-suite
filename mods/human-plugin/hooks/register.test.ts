@@ -3729,16 +3729,19 @@ test('two writes whose first one is slower apply in the order the calls arrived:
 // The `/claude-todo` command: the Claude TODO list printed as text, registered to run mid-turn, waiting for a rebuild as `/todo` does.
 const claudeTodo = (hooks: Record<string, Handler>, env: unknown, args = '') => claudeTodoOf(hooks)(env as never, { args } as never, next(false) as never)
 
+// The line the print gives a list written at the memEnv's clock before a test moves it, 0: the stamp 0, printed as of 0, after the line that names the list.
+const WRITTEN_AT_START = `  ${printedStamp(0, 0)}`
+
 test('/claude-todo prints the Claude list the tool keeps: the in-flight items, then the queued ones, each in written order', async () => {
   freshModule()
   const { hooks } = wire()
   const { env } = memEnv([], [], null)
   await runTodo(hooks, env, { entries: [entry('Queued first', 'queued'), entry('Running', 'in_flight'), entry('Queued last', 'queued')] })
   expect(await claudeTodo(hooks, env)).toEqual({
-    text: '  Agent TODO: 1 in flight, 2 queued\n  in flight:\n    ◐ Running · no ETA\n  queued:\n    ○ Queued first · no ETA\n    ○ Queued last · no ETA',
+    text: `  Agent TODO: 1 in flight, 2 queued\n${WRITTEN_AT_START}\n  in flight:\n    ◐ Running · no ETA\n  queued:\n    ○ Queued first · no ETA\n    ○ Queued last · no ETA`,
   })
   await runTodo(hooks, env, { entries: [] })
-  expect(await claudeTodo(hooks, env)).toEqual({ text: '  The Agent TODO list is empty.' })
+  expect(await claudeTodo(hooks, env)).toEqual({ text: `  The Agent TODO list is empty.\n${WRITTEN_AT_START}` })
 })
 
 test('/claude-todo prints the name the agent stated in its counting line and in its empty line, and Agent TODO with none stated or after a blank one', async () => {
@@ -3747,14 +3750,15 @@ test('/claude-todo prints the name the agent stated in its counting line and in 
   const { env } = memEnv([], [], null)
   await runTodo(hooks, env, { name: 'Ada', entries: [entry('Queued first', 'queued'), entry('Running', 'in_flight'), entry('Queued last', 'queued')] })
   expect(await claudeTodo(hooks, env)).toEqual({
-    text: '  Ada TODO: 1 in flight, 2 queued\n  in flight:\n    ◐ Running · no ETA\n  queued:\n    ○ Queued first · no ETA\n    ○ Queued last · no ETA',
+    text: `  Ada TODO: 1 in flight, 2 queued\n${WRITTEN_AT_START}\n  in flight:\n    ◐ Running · no ETA\n  queued:\n    ○ Queued first · no ETA\n    ○ Queued last · no ETA`,
   })
   await runTodo(hooks, env, { entries: [] })
-  expect(await claudeTodo(hooks, env)).toEqual({ text: '  The Ada TODO list is empty.' })
+  expect(await claudeTodo(hooks, env)).toEqual({ text: `  The Ada TODO list is empty.\n${WRITTEN_AT_START}` })
+  // A call that states a name alone is no write: the stamp the emptying left stays.
   await runTodo(hooks, env, { name: 'Ada: backend' })
-  expect(await claudeTodo(hooks, env)).toEqual({ text: '  The Ada: backend TODO list is empty.' })
+  expect(await claudeTodo(hooks, env)).toEqual({ text: `  The Ada: backend TODO list is empty.\n${WRITTEN_AT_START}` })
   await runTodo(hooks, env, { name: ' ' })
-  expect(await claudeTodo(hooks, env)).toEqual({ text: '  The Agent TODO list is empty.' })
+  expect(await claudeTodo(hooks, env)).toEqual({ text: `  The Agent TODO list is empty.\n${WRITTEN_AT_START}` })
 })
 
 test('/claude-todo with an argument prints its usage, reads no list and writes none', async () => {
@@ -3779,7 +3783,8 @@ const REBUILT_STEP = [
     message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w', content: 'Claude TODO: 1 in flight, 0 queued' }] },
   },
 ]
-const REBUILT_TEXT = '  Agent TODO: 1 in flight, 0 queued\n  in flight:\n    ◐ Rebuilt step · no ETA'
+// The rebuilt list is stamped with the time of the row that answered the write (replay.ts), which `/claude-todo` prints after the line that names the list: the clock reads 0 or 5000 here, a year far off it.
+const REBUILT_TEXT = `  Agent TODO: 1 in flight, 0 queued\n  ${printedStamp(Date.parse('2026-10-20T10:00:03.000Z'), 0)}\n  in flight:\n    ◐ Rebuilt step · no ETA`
 
 test('/claude-todo prints the rebuilt list once a rebuild has finished, and its rebuilding line while the rebuild runs past its wait', async () => {
   freshModule()
@@ -4555,7 +4560,7 @@ const FLYING_SHAPE = [[0, 'suggestion', undefined, undefined], [1, undefined, 't
 const QUEUED_SHAPE = [[0, 'planMode', undefined, undefined], [1, undefined, 'truncate-end', true], [0, undefined, undefined, true]]
 const ITEM_ONE = '#1 non-blocking, open: Item 1'
 
-test('a press on the Claude counts and on +N queued each opens the pane on the Claude list within the press: one request, titled Agent TODO, with a row for the header and one for each item of the whole list, and the keyboard', async () => {
+test('a press on the Claude counts and on +N queued each opens the pane on the Claude list within the press: one request, titled Agent TODO, with a row for the header, one for the stamp and one for each item of the whole list, and the keyboard', async () => {
   for (const key of ['claude-header', 'claude-queued']) {
     reset()
     const { hooks } = wire()
@@ -4563,22 +4568,24 @@ test('a press on the Claude counts and on +N queued each opens the pane on the C
     await endSession(hooks, $)
     pressKey(await bandAt(hooks, $, 120), key)
     // Before anything the press awaits: an open made after an await is not counted as asked.
-    expect(opens, key).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 7, focus: true }])
+    expect(opens, key).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 8, focus: true }])
     await settle()
     expect(open, key).toEqual(['human-items'])
     expect(values.selection, key).toBe('claude-todo')
   }
 })
 
-test('the pane on the Claude list draws a header line with the counts in the long form, then every item, in-flight first and each group in written order, each a glyph, a title set to cut at its end and its dim ETA tail; no control, and no state written', async () => {
+test('the pane on the Claude list draws a header line with the counts in the long form, a stamp row, then every item, in-flight first and each group in written order, each a glyph, a title set to cut at its end and its dim ETA tail; no control, and no state written', async () => {
   reset()
   const { hooks } = wire()
   const { $ } = backlogEnv([made(1)], [], 'claude-todo', [entry('Queued first', 'queued', 'after tests'), entry('Build', 'in_flight', '~10 min'), entry('Queued second', 'queued')])
   await endSession(hooks, $)
   const tree = await paneTree(hooks, $)
-  expect(linesOf(tree)).toEqual(['Agent TODO 1 in flight, 2 queued', '◐ Build · ~10 min', '○ Queued first · after tests', '○ Queued second · no ETA'])
-  const [header, ...rows] = (tree as Tree).children ?? []
+  // The list was stored with no stamp, so the row under the header is blank.
+  expect(linesOf(tree)).toEqual(['Agent TODO 1 in flight, 2 queued', '', '◐ Build · ~10 min', '○ Queued first · after tests', '○ Queued second · no ETA'])
+  const [header, stampRow, ...rows] = (tree as Tree).children ?? []
   expect(header?.wrap).toBe('truncate-end')
+  expect(stampRow).toEqual({ type: 'Box', height: 1 })
   expect(rows.map(shapeOf)).toEqual([FLYING_SHAPE, QUEUED_SHAPE, QUEUED_SHAPE])
   expect(flat(tree)).not.toContain('"type":"Button"')
   expect(flat(tree)).not.toContain('"type":"Markdown"')
@@ -4628,7 +4635,7 @@ test('the pane on a Claude list stored with a split ETA draws the ETA repaired',
   const { hooks } = wire()
   const { $ } = backlogEnv([made(1)], [], 'claude-todo', [entry('Build', 'queued', SPLIT_ETA)])
   await endSession(hooks, $)
-  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 0 in flight, 1 queued', `○ Build · ${REPAIRED_ETA}`])
+  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 0 in flight, 1 queued', '', `○ Build · ${REPAIRED_ETA}`])
 })
 
 test('a rebuild over a Claude list stored with a split ETA stores that list with the ETA repaired, whatever the transcript gave', async () => {
@@ -4648,8 +4655,8 @@ test('with no human items the band draws the Claude column\'s header, its in-fli
   expect(flat(tree)).toContain('"label":"+2 queued"')
   pressKey(tree, 'claude-header')
   await settle()
-  expect(opens).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 4, focus: true }])
-  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 1 in flight, 2 queued', '◐ Build the pane · no ETA', '○ Later · no ETA', '○ Latest · no ETA'])
+  expect(opens).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 5, focus: true }])
+  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 1 in flight, 2 queued', '', '◐ Build the pane · no ETA', '○ Later · no ETA', '○ Latest · no ETA'])
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
   expect(closes).toEqual(['human-items'])
@@ -4664,7 +4671,7 @@ test('a press on +N queued in a column drawn alone opens the pane and a second p
     await endSession(hooks, $)
     pressKey(await bandAt(hooks, $, columns), 'claude-queued')
     // Before anything the press awaits: an open made after an await is not counted as asked.
-    expect(opens, `${columns}`).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 4, focus: true }])
+    expect(opens, `${columns}`).toEqual([{ id: 'human-items', title: 'Agent TODO', rows: 5, focus: true }])
     await settle()
     expect(open, `${columns}`).toEqual(['human-items'])
     pressKey(await bandAt(hooks, $, columns), 'claude-queued')
@@ -4749,10 +4756,10 @@ test('a press on the Claude column made after a write changed the number of item
   const tree = await bandAt(hooks, $, 120)
   await runTodo(hooks, $, { entries: SIX })
   pressKey(tree, 'claude-header')
-  expect(opens.map(o => o.rows)).toEqual([4])
+  expect(opens.map(o => o.rows)).toEqual([5])
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([4, 7])
-  expect(linesOf(await paneTree(hooks, $))).toHaveLength(7)
+  expect(opens.map(o => o.rows)).toEqual([5, 8])
+  expect(linesOf(await paneTree(hooks, $))).toHaveLength(8)
 })
 
 test('the same press from a pane on a human item switches it within the press from the list drawn last, and then asks again for the rows of the list now', async () => {
@@ -4766,9 +4773,9 @@ test('the same press from a pane on a human item switches it within the press fr
   await runTodo(hooks, $, { entries: SIX })
   pressKey(tree, 'claude-header')
   expect(opens.map(o => o.title)).toEqual(['Items for you', 'Agent TODO'])
-  expect(opens.map(o => o.rows).slice(1)).toEqual([4])
+  expect(opens.map(o => o.rows).slice(1)).toEqual([5])
   await settle()
-  expect(opens.map(o => o.rows).slice(1)).toEqual([4, 7])
+  expect(opens.map(o => o.rows).slice(1)).toEqual([5, 8])
 })
 
 test('a press on the Claude column made after a write emptied the list and before the band draws again does not leave the pane open on its header line alone, from a closed pane or from a pane on a human item', async () => {
@@ -4799,7 +4806,7 @@ test('a second press on the Claude column before the first has looked at the sto
   pressKey(tree, 'claude-header')
   pressKey(tree, 'claude-header')
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([4])
+  expect(opens.map(o => o.rows)).toEqual([5])
   expect(closes).toEqual(['human-items'])
   expect(open).toEqual([])
 })
@@ -4949,13 +4956,14 @@ test('a write that adds two items to the Claude list redraws the pane on it with
   await endSession(hooks, $)
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([3])
+  expect(opens.map(o => o.rows)).toEqual([4])
   await runTodo(hooks, $, { entries: [RUNNING, entry('Next', 'queued'), entry('Then', 'queued'), entry('Last', 'queued')] })
   expect(opens).toEqual([
-    { id: 'human-items', title: 'Agent TODO', rows: 3, focus: true },
-    { id: 'human-items', title: 'Agent TODO', rows: 5, focus: true },
+    { id: 'human-items', title: 'Agent TODO', rows: 4, focus: true },
+    { id: 'human-items', title: 'Agent TODO', rows: 6, focus: true },
   ])
-  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 1 in flight, 3 queued', '◐ Build the pane · no ETA', '○ Next · no ETA', '○ Then · no ETA', '○ Last · no ETA'])
+  // The write stamped the list at the clock's time, which this fake reads as 0, and the pane drew it at that time.
+  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 1 in flight, 3 queued', 'updated just now', '◐ Build the pane · no ETA', '○ Next · no ETA', '○ Then · no ETA', '○ Last · no ETA'])
 })
 
 test('a write that changes an item\'s state and keeps the number of items makes no new open request, and the pane draws the new state', async () => {
@@ -4970,7 +4978,7 @@ test('a write that changes an item\'s state and keeps the number of items makes 
   await settle()
   expect(opens).toHaveLength(1)
   expect(closes).toEqual([])
-  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 2 in flight, 1 queued', '◐ Build the pane · no ETA', '◐ Renamed · ~5 min', '○ Then · no ETA'])
+  expect(linesOf(await paneTree(hooks, $))).toEqual(['Agent TODO 2 in flight, 1 queued', 'updated just now', '◐ Build the pane · no ETA', '◐ Renamed · ~5 min', '○ Then · no ETA'])
 })
 
 test('after an open the pane refuses, the next write with the count that open asked for asks again, and the failure is logged; once an open is taken, a write that keeps the count asks for nothing', async () => {
@@ -4982,7 +4990,7 @@ test('after an open the pane refuses, the next write with the count that open as
   await endSession(hooks, $)
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([3])
+  expect(opens.map(o => o.rows)).toEqual([4])
   const four = [RUNNING, entry('A', 'queued'), entry('B', 'queued'), entry('C', 'queued')]
   const taken = env.ui.open
   env.ui.open = async () => {
@@ -4990,15 +4998,15 @@ test('after an open the pane refuses, the next write with the count that open as
   }
   await runTodo(hooks, $, { entries: four })
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([3, 5])
+  expect(opens.map(o => o.rows)).toEqual([4, 6])
   expect(logs.some(line => line.includes('open refused'))).toBe(true)
   env.ui.open = taken
   await runTodo(hooks, $, { entries: four })
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([3, 5, 5])
+  expect(opens.map(o => o.rows)).toEqual([4, 6, 6])
   await runTodo(hooks, $, { entries: four })
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([3, 5, 5])
+  expect(opens.map(o => o.rows)).toEqual([4, 6, 6])
 })
 
 test('a write made while the pane\'s last open is still in flight is compared with the rows that open asked for: one that brings the count back to the one before it asks again, so the request ends at the second write\'s rows', async () => {
@@ -5008,7 +5016,7 @@ test('a write made while the pane\'s last open is still in flight is compared wi
   await endSession(hooks, $)
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([3])
+  expect(opens.map(o => o.rows)).toEqual([4])
   const taken = env.ui.open
   let release: () => void = () => {}
   env.ui.open = () => new Promise<{ isPlaced: boolean }>(resolve => (release = () => resolve({ isPlaced: true })))
@@ -5019,7 +5027,7 @@ test('a write made while the pane\'s last open is still in flight is compared wi
   await settle()
   release()
   await settle()
-  expect(opens.map(o => o.rows)).toEqual([3, 5, 3])
+  expect(opens.map(o => o.rows)).toEqual([4, 6, 4])
 })
 
 test('a write that empties the Claude list closes the pane on it', async () => {
@@ -5063,7 +5071,7 @@ test('two writes made back to back, the first held up in its follow-up, leave th
   expect(values.todo).toEqual(four)
   release()
   await Promise.all([first, second])
-  expect(opens.map(o => o.rows)).toEqual([3, 5, 7])
+  expect(opens.map(o => o.rows)).toEqual([4, 6, 8])
   expect(values.todo).toEqual(six)
 })
 
@@ -5114,7 +5122,7 @@ test('a press on the column\'s counts opens the pane titled with the heading the
     values.todoName = stated
     await endSession(hooks, $)
     pressKey(await bandAt(hooks, $, 120), 'claude-header')
-    expect(opens, heading).toEqual([{ id: 'human-items', title: heading, rows: 4, focus: true }])
+    expect(opens, heading).toEqual([{ id: 'human-items', title: heading, rows: 5, focus: true }])
     await settle()
     expect(opens, heading).toHaveLength(1)
   }
@@ -5134,7 +5142,7 @@ test('a press on the Claude column opens the pane from the heading and the list 
     if (drawer === 'pane') await paneTree(hooks, $)
     else await bandAt(hooks, $, 120)
     pressKey(tree, 'claude-header')
-    expect(opens, drawer).toEqual([{ id: 'human-items', title: 'Ada TODO', rows: 7, focus: true }])
+    expect(opens, drawer).toEqual([{ id: 'human-items', title: 'Ada TODO', rows: 8, focus: true }])
     await settle()
     expect(opens, drawer).toHaveLength(1)
   }
@@ -5150,8 +5158,8 @@ test('with the pane on the Claude list, a call that only names the list asks the
   expect(opens.map(o => o.title)).toEqual(['Agent TODO'])
   await runTodo(hooks, $, { name: 'Ada' })
   expect(opens).toEqual([
-    { id: 'human-items', title: 'Agent TODO', rows: 3, focus: true },
-    { id: 'human-items', title: 'Ada TODO', rows: 3, focus: true },
+    { id: 'human-items', title: 'Agent TODO', rows: 4, focus: true },
+    { id: 'human-items', title: 'Ada TODO', rows: 4, focus: true },
   ])
   expect(linesOf(await paneTree(hooks, $))[0]).toBe('Ada TODO 1 in flight, 1 queued')
   // The same name, in another spelling of it, and a write that restates the list under it, ask nothing.
@@ -5175,14 +5183,14 @@ test('with the pane on the Claude list, a call with entries and a new name asks 
   pressKey(await bandAt(hooks, $, 120), 'claude-header')
   await settle()
   await runTodo(hooks, $, { name: 'Ada', entries: [RUNNING, entry('Other', 'queued')] })
-  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 3], ['Ada TODO', 3]])
+  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 4], ['Ada TODO', 4]])
   await runTodo(hooks, $, { name: 'Grace', entries: [RUNNING, entry('Other', 'queued'), entry('More', 'queued')] })
-  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 3], ['Ada TODO', 3], ['Grace TODO', 4]])
+  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 4], ['Ada TODO', 4], ['Grace TODO', 5]])
   await settle()
   expect(opens).toHaveLength(3)
   // A write that keeps the name and changes the count asks once, as it did before names.
   await runTodo(hooks, $, { entries: [RUNNING] })
-  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 3], ['Ada TODO', 3], ['Grace TODO', 4], ['Grace TODO', 2]])
+  expect(opens.map(o => [o.title, o.rows])).toEqual([['Agent TODO', 4], ['Ada TODO', 4], ['Grace TODO', 5], ['Grace TODO', 3]])
 })
 
 test('a call whose name write throws makes its follow with the name as stored: a changed count asks once under the stored name, and a kept count asks nothing', async () => {
@@ -5199,7 +5207,7 @@ test('a call whose name write throws makes its follow with the name as stored: a
   await runTodo(hooks, failing, { name: 'New', entries: [RUNNING, entry('Other', 'queued')] })
   expect(opens).toHaveLength(1)
   await runTodo(hooks, failing, { name: 'New', entries: [RUNNING, entry('A', 'queued'), entry('B', 'queued')] })
-  expect(opens.map(o => [o.title, o.rows])).toEqual([['Old TODO', 3], ['Old TODO', 4]])
+  expect(opens.map(o => [o.title, o.rows])).toEqual([['Old TODO', 4], ['Old TODO', 5]])
   expect(values.todoName).toBe('Old')
   expect(logs).toHaveLength(2)
 })
@@ -7272,4 +7280,209 @@ test('/todo prints a stamped list\'s stamp on its first line, the clock time of 
   expect(await askText(s.hooks, s.env, '1')).not.toContain('updated')
   stampedAt(s.values, undefined)
   expect(await askText(s.hooks, s.env, '')).toBe(lines.join('\n'))
+})
+
+// The Agent TODO's stamp, drawn and printed: the time of the agent's last write of the list, kept under `todoStamp`. The band draws it on a line under the Claude column's header and the pane on the
+// line under its header, each draw that draws it whole asks the refresh for the redraw at its next change, and `/claude-todo` prints it after the line that names the list.
+// A session whose Claude list is one step, stamped at `claudeStamp` (never: null), beside a human list stamped at `humanStamp` (never: null), the clock at `now`.
+const claudeSeat = async (claudeStamp: number | null, now: number, humanStamp: number | null = null, items: unknown[] = [made(1), made(2)]) => {
+  const s = await refreshSeat(humanStamp, now, items)
+  s.values.todo = [entry('Running', 'in_flight')]
+  if (claudeStamp !== null) s.values.todoStamp = claudeStamp
+  return s
+}
+
+test('a draw of the band that draws the Claude column\'s stamp asks for its next change in the same ask as the human list\'s: the earlier of the two arms the one timer, and each fire redraws and asks for the change after it', async () => {
+  // The column's stamp at 5000 changes at 65 000, the human list's at 20 000 changes at 80 000, and the draw read 25 000.
+  const s = await claudeSeat(5000, 25_000, 20_000)
+  const tree = await bandAt(s.hooks, s.$, 120)
+  // The column's header holds its counts in a button, which `textOf` does not read: the stamp's line is the one after it.
+  expect(textOf(tree.children?.[1])).toBe('Agent TODO updated just now◐ Running · no ETA')
+  expect(textOf(tree.children?.[0])).toContain(' 2 open · updated just now ')
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  expect(s.asked).toEqual([])
+  await tickAt(s.timers, s.clock, 65_000)
+  expect(s.asked).toEqual(['ui.render'])
+  // The redraw reads 65 000: the column's `1m ago`, and the next change is the human list's, 15 seconds on.
+  const again = await bandAt(s.hooks, s.$, 120)
+  expect(textOf(again.children?.[1])).toContain('updated 1m ago')
+  expect(oneShotWaits(s.timers)).toEqual([15_000])
+})
+
+test('a Claude column stamped alone arms the timer for its own change, beside an unstamped human list and with no human item; a stamp of 0 is a stamp', async () => {
+  const beside = await claudeSeat(5000, 25_000)
+  expect(textOf((await bandAt(beside.hooks, beside.$, 120)).children?.[1])).toContain('updated just now')
+  expect(oneShotWaits(beside.timers)).toEqual([40_000])
+  const alone = await claudeSeat(5000, 25_000, null, [])
+  expect(textOf((await bandAt(alone.hooks, alone.$, 120)).children?.[0])).toContain('updated just now')
+  expect(oneShotWaits(alone.timers)).toEqual([40_000])
+  const zero = await claudeSeat(0, 30_000)
+  expect(textOf((await bandAt(zero.hooks, zero.$, 120)).children?.[1])).toContain('updated just now')
+  expect(oneShotWaits(zero.timers)).toEqual([30_000])
+})
+
+test('a band that draws no Claude stamp asks for no timer for it: an unstamped Claude list, a column too narrow to draw beside the human list, and a list the agent emptied', async () => {
+  const unstamped = await claudeSeat(null, 25_000)
+  expect(flat(await bandAt(unstamped.hooks, unstamped.$, 120))).not.toContain('updated')
+  expect(oneShotWaits(unstamped.timers)).toEqual([])
+  // Under 96 columns beside the human list the column is not drawn, so its stamp is not.
+  const narrow = await claudeSeat(5000, 25_000)
+  expect(flat(await bandAt(narrow.hooks, narrow.$, 95))).not.toContain('updated')
+  expect(oneShotWaits(narrow.timers)).toEqual([])
+  // The agent emptied the stamped list: the band draws the human list and no column, and with no human item it draws nothing.
+  const emptied = await claudeSeat(5000, 25_000)
+  emptied.values.todo = []
+  const tree = await bandAt(emptied.hooks, emptied.$, 120)
+  expect(flat(tree)).not.toContain('updated')
+  expect(flat(tree)).not.toContain('Agent TODO')
+  expect(oneShotWaits(emptied.timers)).toEqual([])
+  const bare = await claudeSeat(5000, 25_000, null, [])
+  bare.values.todo = []
+  await bandAt(bare.hooks, bare.$, 120)
+  expect(oneShotWaits(bare.timers)).toEqual([])
+})
+
+// A session whose pane shows the Claude list `[RUNNING, Next]`, stamped at `stamp` (never: null), the clock at `now`, and no band drawn.
+const backlogSeat = async (stamp: number | null, now: number) => {
+  freshModule()
+  const { hooks } = wire()
+  const timers: Timer[] = []
+  const seat = backlogEnv([made(1)], [], 'claude-todo', [RUNNING, entry('Next', 'queued')], timers)
+  await endSession(hooks, seat.$)
+  // The session's end asked for the band to be drawn; the redraws counted are the draws' own.
+  seat.asked.length = 0
+  if (stamp !== null) seat.values.todoStamp = stamp
+  seat.clock.now = now
+  return { hooks, ...seat, timers }
+}
+// The pane drawn in a body of `bodyColumns` columns.
+const paneIn = (hooks: Record<string, Handler>, env: unknown, bodyColumns: number) =>
+  drawn(env, () => hooks['ui.render {"component":"Pane","requestId":"human-items"}']?.(env as never, { props: { bodyColumns } } as never, next(false) as never))
+
+test('the pane on the Claude list draws the stamp on its second line and, with no band drawn, asks the refresh for the stamp\'s next change from the time it read: the fire asks for the redraw, which asks for the change after it', async () => {
+  const s = await backlogSeat(5000, 25_000)
+  expect(linesOf(await paneIn(s.hooks, s.$, 80))).toEqual(['Agent TODO 1 in flight, 1 queued', 'updated just now', '◐ Build the pane · no ETA', '○ Next · no ETA'])
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  expect(s.asked).toEqual([])
+  await tickAt(s.timers, s.clock, 65_000)
+  expect(s.asked).toEqual(['ui.render'])
+  expect(linesOf(await paneIn(s.hooks, s.$, 80))[1]).toBe('updated 1m ago')
+  expect(oneShotWaits(s.timers)).toEqual([MINUTE_MS])
+})
+
+test('a pane body narrower than the stamp text leaves its row blank with no character of the stamp, and the pane asks the refresh for nothing; a body that holds the text draws it and asks', async () => {
+  const s = await backlogSeat(5000, 25_000)
+  const narrow = await paneIn(s.hooks, s.$, 15)
+  expect(linesOf(narrow)[1]).toBe('')
+  expect(flat(narrow)).not.toContain('updated')
+  expect(oneShotWaits(s.timers)).toEqual([])
+  expect(linesOf(await paneIn(s.hooks, s.$, 16))[1]).toBe('updated just now')
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+})
+
+test('the pane draws a blank row for a list with no stamp and asks for nothing, and a stamp of 0 draws and asks', async () => {
+  const none = await backlogSeat(null, 25_000)
+  expect(linesOf(await paneIn(none.hooks, none.$, 80))[1]).toBe('')
+  expect(oneShotWaits(none.timers)).toEqual([])
+  const zero = await backlogSeat(0, 30_000)
+  expect(linesOf(await paneIn(zero.hooks, zero.$, 80))[1]).toBe('updated just now')
+  expect(oneShotWaits(zero.timers)).toEqual([30_000])
+})
+
+test('after the pane closes at most one more redraw is asked: the timer it armed fires once, and nothing arms another', async () => {
+  const s = await backlogSeat(5000, 25_000)
+  await paneIn(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  // The person closes the pane, so nothing draws it again. The close asks for the band to be drawn once itself.
+  await personCloses(s.hooks, s.$, s.open)
+  const asked = s.asked.length
+  await tickAt(s.timers, s.clock, 65_000)
+  expect(s.asked.length - asked).toBe(1)
+  expect(oneShotWaits(s.timers)).toEqual([])
+  await tickAt(s.timers, s.clock, 125_000)
+  expect(s.asked.length - asked).toBe(1)
+})
+
+test('the pane\'s draw reads the stamp, so a write of the same list under a new stamp is a change it draws, and the draw writes no state', async () => {
+  const s = await backlogSeat(5000, 25_000)
+  const reads: string[] = []
+  const get = s.env.state.get
+  s.env.state.get = async ref => {
+    reads.push(ref.key)
+    return get(ref)
+  }
+  await paneIn(s.hooks, s.$, 80)
+  expect(reads).toContain('todoStamp')
+  s.clock.now = 125_000
+  await runTodo(s.hooks, s.$, { entries: [RUNNING, entry('Next', 'queued')] })
+  expect(s.values.todoStamp).toBe(125_000)
+  expect(linesOf(await paneIn(s.hooks, s.$, 80))[1]).toBe('updated just now')
+})
+
+test('/claude-todo prints the stamp right after the line that names the list, the clock time of the write or its date once the day has turned, and after the empty line when the agent emptied a stamped list; an unstamped list prints as it did and the clock is not read for it', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const stamp = new Date(2026, 11, 7, 14, 32).getTime()
+  const { env, values, clock } = memEnv([], [], null)
+  const body = ['  in flight:', '    ◐ Build · no ETA', '  queued:', '    ○ Ship · no ETA']
+  values.todo = [entry('Build', 'in_flight'), entry('Ship', 'queued')]
+  // The list was never stamped: the print is as it was, and it reads no clock.
+  const noClock = { ...env, clock: { ...env.clock, now: async () => Promise.reject(new Error('no clock for an unstamped list')) } }
+  expect(await claudeTodo(hooks, noClock)).toEqual({ text: ['  Agent TODO: 1 in flight, 1 queued', ...body].join('\n') })
+  values.todoStamp = stamp
+  clock.now = stamp + 3 * 60 * MINUTE_MS
+  expect(await claudeTodo(hooks, env)).toEqual({ text: ['  Agent TODO: 1 in flight, 1 queued', '  updated 14:32', ...body].join('\n') })
+  clock.now = stamp + 26 * 60 * MINUTE_MS
+  expect(await claudeTodo(hooks, env)).toEqual({ text: ['  Agent TODO: 1 in flight, 1 queued', '  updated Dec 7 14:32', ...body].join('\n') })
+  // The name the agent stated heads the line the stamp follows.
+  values.todoName = 'Ada'
+  expect(((await claudeTodo(hooks, env)) as { text: string }).text.split('\n').slice(0, 2)).toEqual(['  Ada TODO: 1 in flight, 1 queued', '  updated Dec 7 14:32'])
+  values.todoName = null
+  // A stamp of 0 is a stamp.
+  values.todoStamp = 0
+  clock.now = 0
+  expect(((await claudeTodo(hooks, env)) as { text: string }).text.split('\n')[1]).toBe(`  ${printedStamp(0, 0)}`)
+  // A stamped list the agent emptied.
+  values.todo = []
+  values.todoStamp = stamp
+  clock.now = stamp + 60 * MINUTE_MS
+  expect(await claudeTodo(hooks, env)).toEqual({ text: '  The Agent TODO list is empty.\n  updated 14:32' })
+  values.todoStamp = null
+  expect(await claudeTodo(hooks, noClock)).toEqual({ text: '  The Agent TODO list is empty.' })
+})
+
+test('a stored Claude stamp that is no finite number is a list never stamped, in the band, the pane and /claude-todo alike: no line, a blank pane row, no print, and no timer for any', async () => {
+  for (const junk of ['yesterday', '125000', Number.NaN, Number.POSITIVE_INFINITY, {}, true]) {
+    const where = String(junk)
+    const band = await claudeSeat(null, 25_000)
+    band.values.todoStamp = junk
+    expect(flat(await bandAt(band.hooks, band.$, 120)), where).not.toContain('updated')
+    expect(oneShotWaits(band.timers), where).toEqual([])
+    const pane = await backlogSeat(null, 25_000)
+    pane.values.todoStamp = junk
+    expect(linesOf(await paneIn(pane.hooks, pane.$, 80))[1], where).toBe('')
+    expect(oneShotWaits(pane.timers), where).toEqual([])
+    const noClock = { ...band.env, clock: { ...band.env.clock, now: async () => Promise.reject(new Error('no clock for an unstamped list')) } }
+    expect(((await claudeTodo(band.hooks, noClock)) as { text: string }).text, where).not.toContain('updated')
+  }
+})
+
+test('a list the agent emptied is stamped by that write and draws no column and no pane: the pane on it closes, the band draws nothing of the list, and /claude-todo prints the stamp after the empty line', async () => {
+  reset()
+  const { hooks } = wire()
+  const { $, values, closes, open, clock } = backlogEnv([made(1), made(2)], [], null, SIX)
+  await endSession(hooks, $)
+  pressKey(await bandAt(hooks, $, 120), 'claude-header')
+  await settle()
+  expect(open).toEqual(['human-items'])
+  clock.now = 7000
+  await runTodo(hooks, $, { entries: [] })
+  await settle()
+  expect([values.todo, values.todoStamp]).toEqual([[], 7000])
+  expect(closes).toEqual(['human-items'])
+  expect(open).toEqual([])
+  const tree = await bandAt(hooks, $, 120)
+  expect(flat(tree)).not.toContain('Agent TODO')
+  expect(flat(tree)).not.toContain('updated just now')
+  expect(await claudeTodo(hooks, $)).toEqual({ text: `  The Agent TODO list is empty.\n  ${printedStamp(7000, 7000)}` })
 })
