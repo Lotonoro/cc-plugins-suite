@@ -165,7 +165,7 @@ const withheldRows: [string, string, string, ($: Engine, w: World) => Promise<vo
   [
     "a done notice waiting for the turn's end",
     '#3 non-blocking, done-pending',
-    'an answer on its way',
+    "an answer on its way: a notice or the list question waits for a request or the turn's end",
     async ($, { clock }) => {
       await file($, 'Third ask')
       await $.turn.start(startTurn())
@@ -285,7 +285,7 @@ test('a notice appended at a read point that no request has read yet withholds t
   await batch($)
   expect((await $.classic.Stop(STOP)).block).toBe(undefined)
   expect(ruleLines(seen)).toHaveLength(1)
-  expect(ruleLines(seen)[0]).toContain('an answer on its way')
+  expect(ruleLines(seen)[0]).toContain("an answer on its way: a notice or the list question waits for a request or the turn's end")
   expect(asked.count).toBe(0)
 })
 

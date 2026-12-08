@@ -227,3 +227,27 @@ export const todoLine = (call: ToolCall): string => {
 
 // Said to an agent, so it names the list as the steering section does, not by the heading.
 export const SUBAGENT_REFUSAL = 'only the main agent keeps the Claude TODO list'
+
+// The question a press of the list's stamp puts to the agent, whether the list is current (deliver.ts builds the entry the queue carries, turns.ts). The plugin's own message, said to an agent, so it names the
+// list as the steering section does, not by the heading. It asks for a write whichever way the answer goes, since the write is what moves the stamp: the whole list again, changed where a step has moved and
+// unchanged where none has. No entry and no time is pasted in: the agent can read the list, and a time would be stale by the time the question is read. No line of it starts as a done notice or as the human's
+// answer on one, so a transcript that holds it rebuilds nothing from it (replay.ts).
+export const LIST_QUESTION =
+  'human-plugin: the human pressed the update time of your Claude TODO list, asking whether it is up to date. ' +
+  `If any step has been done, started, added or re-estimated since you last wrote it, write the whole list again with ${TODO_NAME}, an ETA on every entry. ` +
+  `If it is current, write it again unchanged. If you are unsure, read it first with a ${TODO_NAME} call that gives no entries.`
+
+// The line a turn's end submits in the question's place once its row is in the conversation and no request has carried it, as `pointerText` stands for a done notice's row (done.ts).
+export const LIST_QUESTION_POINTER = 'human-plugin: the human asked whether your Claude TODO list is up to date while you worked; the question is above.'
+
+// What the question's entry is called in debug lines, and what the queue knows it by (turns.ts, undelivered).
+export const LIST_QUESTION_NAME = 'the list question'
+
+// What a press of the stamp toasts, by what the press did (deliver.ts): the question was asked, asked while a walk holds what goes to the agent, or not asked again since it is held for the human's next prompt or
+// has not been read yet. A press that sends nothing shows the person nothing else, so each toast names the question and says where it stands, and none says the list was updated: the press writes nothing.
+export const LIST_TOASTS = {
+  asked: 'asked Claude whether its list is current',
+  walk: 'asked Claude whether its list is current; it goes when the walk ends',
+  held: 'already asked Claude whether its list is current; it goes with your next message',
+  waiting: 'already asked Claude whether its list is current; it has not read the question yet',
+} as const

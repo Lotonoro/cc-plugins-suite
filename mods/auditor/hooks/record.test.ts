@@ -702,6 +702,20 @@ describe('keptTail', () => {
     expect(before + Array.from(window).length).toBe(Array.from(source).length)
     return kept
   }
+  // `source` held and counted as `heldAndCounted` has it, with the longest tail that fits: the tail one code point longer, behind the mark that counts what it cuts, would be over `max`. No longer tail fits either, for the marked text of a longer tail is never shorter: it gains the code point, loses at most a digit of the count, and has the mark after it wherever a shorter tail has one.
+  const longestHeld = (source: string, max: number): void => {
+    const { before } = readWindow(heldAndCounted(source, max))
+    expect(Array.from(markedWindow(before - 1, Array.from(source).slice(before - 1).join(''), 0)).length).toBeGreaterThan(max)
+  }
+  // `source` with the words of a cut mark written over the start of the tail `keptTail` keeps of it, so that the tail starts as a mark does and the text is as long as it was. A tail too short for the words is left as it was.
+  const startingAsMark = (source: string, max: number): string => {
+    const words = Array.from('…+4 characters before ')
+    const chars = Array.from(source)
+    const { before } = readWindow(keptTail(source, max))
+    return before + words.length > chars.length ? source : [...chars.slice(0, before), ...words, ...chars.slice(before + words.length)].join('')
+  }
+  // The first length whose longest kept tail states a count of `digits + 1` digits, for a tail that ends in `ending`: the longest tail the bound holds behind a count of `digits` digits, and 10^digits cut before it, a count that has one digit more.
+  const gainsDigitAt = (digits: number, ending: string): number => LAST_MESSAGE_CHARS - (markedWindow(10 ** digits - 1, ending, 0).length - ending.length) + 10 ** digits
 
   test('the worker\'s last message is kept to its last 20,000 code points', () => {
     expect(LAST_MESSAGE_CHARS).toBe(20_000)
@@ -711,6 +725,7 @@ describe('keptTail', () => {
     expect(keptTail('abc', 3)).toBe('abc')
     expect(keptTail('', LAST_MESSAGE_CHARS)).toBe('')
     expect(keptTail('x'.repeat(LAST_MESSAGE_CHARS), LAST_MESSAGE_CHARS)).toBe('x'.repeat(LAST_MESSAGE_CHARS))
+    expect(keptTail('x'.repeat(100), Infinity)).toBe('x'.repeat(100))
   })
 
   test('a longer text keeps its last characters behind a mark that counts those cut, and is exactly the bound long', () => {
@@ -718,9 +733,11 @@ describe('keptTail', () => {
   })
 
   test('the bound holds exactly where the count the mark states gains a digit', () => {
-    for (let length = 29_960; length <= 30_000; length++) wholeAndCounted(length)
-    for (let length = 99_960; length <= 100_020; length++) wholeAndCounted(length)
-    for (let length = 1_019_960; length <= 1_020_020; length++) wholeAndCounted(length)
+    // The lengths either side of each boundary: a count of six digits wants a text of a million characters, so two only.
+    for (const [digits, reach] of [[4, 5], [5, 5], [6, 2]] as const) {
+      const at = gainsDigitAt(digits, '')
+      for (let length = at - reach; length <= at + reach; length++) wholeAndCounted(length)
+    }
   })
 
   test('a text already cut to the bound is kept as it is, so a second cut changes nothing', () => {
@@ -756,16 +773,63 @@ describe('keptTail', () => {
   })
 
   test('the bound holds exactly where the count the mark states gains a digit for a tail that ends as a cut mark does, too', () => {
-    const exactlyHeld = (length: number): void => {
-      expect(Array.from(heldAndCounted(`${'h'.repeat(length - 21)} …+4 characters after`, LAST_MESSAGE_CHARS)).length).toBe(LAST_MESSAGE_CHARS)
+    const ending = ' …+4 characters after'
+    // The three lengths either side of each boundary; the count of six digits is the test above's.
+    for (const digits of [4, 5]) {
+      const at = gainsDigitAt(digits, ending)
+      for (let length = at - 3; length <= at + 3; length++) {
+        expect(Array.from(heldAndCounted(`${'h'.repeat(length - ending.length)}${ending}`, LAST_MESSAGE_CHARS)).length).toBe(LAST_MESSAGE_CHARS)
+      }
     }
-    for (let length = 29_930; length <= 30_000; length++) exactlyHeld(length)
-    for (let length = 119_930; length <= 120_000; length++) exactlyHeld(length)
-    for (let length = 1_019_930; length <= 1_020_020; length++) exactlyHeld(length)
   })
 
   test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
     for (const source of [`${'x'.repeat(100)} …+4 characters after`, `${'x'.repeat(50)}…+4 characters before ${'y'.repeat(15)}`, 'x'.repeat(200)]) heldAndCounted(source, 60)
+  })
+
+  test('a bound that leaves room for the mark keeps the longest tail that fits, however the tail starts and ends', () => {
+    const sources = (length: number): string[] => [
+      'x'.repeat(length),
+      `${'x'.repeat(length - 21)} …+4 characters after`,
+      `${'x'.repeat(length - 23)} …+123 characters after`,
+    ]
+    for (let max = 24; max <= 80; max++) for (const length of [99, 100, 101, 120, 150, 999]) for (const source of sources(length)) longestHeld(source, max)
+    // A tail holds the words of a mark from a bound of 46, and ends in a mark as well from one of about 90.
+    for (let max = 46; max <= 119; max++) for (const length of [120, 150, 999]) for (const source of sources(length)) longestHeld(startingAsMark(source, max), max)
+  })
+
+  test('a tail cut to just short of the space that opens the mark it ends as reads as no mark, so no mark follows it', () => {
+    expect(keptTail(`${'h'.repeat(99)} …+4 characters after`, 44)).toBe('…+100 characters before …+4 characters after')
+  })
+
+  test('a bound with no room for even the mark that counts every character as cut keeps nothing, so nothing is claimed and the bound holds', () => {
+    expect(keptTail('x'.repeat(100), 10)).toBe('')
+    expect(keptTail(`${'x'.repeat(100)} …+4 characters after`, 20)).toBe('')
+  })
+
+  test('the smallest bound that holds a mark that counts the cut keeps a mark and the count it states is true, and one less keeps nothing', () => {
+    const sources = (length: number): string[] => ['x'.repeat(length), `${'x'.repeat(length - 21)} …+4 characters after`]
+    for (const length of [24, 99, 100, 101, 999, 1000, 1001, 12_345]) {
+      const smallest = markedWindow(length, '', 0).length
+      for (const source of sources(length)) {
+        expect(heldAndCounted(source, smallest)).not.toBe('')
+        expect(keptTail(source, smallest - 1)).toBe('')
+      }
+    }
+  })
+
+  test('a bound of nothing or less, or that is no number, keeps nothing, and does not throw', () => {
+    // No text is within `NaN`, and no tail fits it.
+    for (const max of [0, -1, -100, -Infinity, NaN]) {
+      expect(keptTail('x'.repeat(100), max)).toBe('')
+      expect(keptTail('', max)).toBe('')
+    }
+  })
+
+  test('a bound that is not a whole number has the room its whole part has, and the count the mark states is whole', () => {
+    for (const source of ['x'.repeat(100), `${'x'.repeat(100)} …+4 characters after`]) {
+      for (const max of [24.5, 24.9, 25.5, 60.5, 60.99]) expect(heldAndCounted(source, max)).toBe(keptTail(source, Math.floor(max)))
+    }
   })
 })
 
