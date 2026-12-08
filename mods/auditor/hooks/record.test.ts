@@ -811,6 +811,12 @@ describe('keptTail', () => {
       expect(keptTail('', max)).toBe('')
     }
   })
+
+  test('a bound that is not a whole number has the room its whole part has, and the count the mark states is whole', () => {
+    for (const source of ['x'.repeat(100), `${'x'.repeat(100)} …+4 characters after`]) {
+      for (const max of [24.5, 24.9, 25.5, 60.5, 60.99]) expect(heldAndCounted(source, max)).toBe(keptTail(source, Math.floor(max)))
+    }
+  })
 })
 
 describe('sliceOf', () => {
