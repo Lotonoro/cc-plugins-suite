@@ -46,14 +46,15 @@ only its brief, and is replaced often, so Auditor keeps what you told the agent
 about its role or for the rest of the session and opens every brief with it,
 quoted from your own prompts. It picks those prompts by phrases such as “you
 are the”, “your role”, “from now on” and “going forward”, and quotes the part
-around the first match. It keeps at most four quotes, the first prompt that
-states a role among them, in at most 1,600 bytes. The match is a heuristic: a
-role given in other words, or through a slash command, is missed without a
-sign, and text you paste that holds one of the phrases can stand in for your
-own statement. The quotes last for the conversation: `/clear` empties them, a
-restart of Claude Code loses them until a prompt that matches arrives again,
-and `/auditor state` lists them. Before the reviewer raises a finding about
-who may decide something, or about the agent’s role, it checks them.
+around the first match, or around the first phrase that states a role when the
+prompt holds one. It keeps at most four quotes, the first prompt that states a
+role among them, in at most 1,600 bytes. The match is a heuristic: a role given
+in other words, or through a slash command, is missed without a sign, and text
+you paste that holds one of the phrases can stand in for your own statement.
+The quotes last for the conversation: `/clear` empties them, a restart of
+Claude Code loses them until a prompt that matches arrives again, and
+`/auditor state` lists them. Before the reviewer raises a finding about who may
+decide something, or about the agent’s role, it checks them.
 
 **A nudge when the TODO list is left open.** If the main agent stops with
 entries still open on its TODO list and nothing in flight to wake it, Auditor

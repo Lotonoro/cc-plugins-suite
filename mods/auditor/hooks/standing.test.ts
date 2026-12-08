@@ -77,7 +77,7 @@ describe('a user prompt is kept by the phrase it holds', () => {
   })
 })
 
-describe('a quote is a window around the first trigger phrase of the prompt', () => {
+describe('a quote is a window around the first role phrase of a role prompt, and around the first standing phrase of any other', () => {
   test('a 2,000-character prompt whose phrase starts at character 1,201 keeps the 100 characters before it and the 200 from it, each cut named by its side', () => {
     const prompt = `${'x'.repeat(1199)} you are the ${'y'.repeat(788)}`
     expect(Array.from(prompt).length).toBe(2000)
@@ -93,12 +93,27 @@ describe('a quote is a window around the first trigger phrase of the prompt', ()
     expect(after('You are the manager. Be brief.')).toEqual([role('You are the manager. Be brief.')])
   })
 
-  test('the window follows the first phrase, of either class, so a role statement after it is not in the window', () => {
-    const prompt = `Notes: from now on, print the diff. ${'p'.repeat(300)} You are the manager of acme.`
-    const quote = quoteOf(prompt)
-    expect(quote.role).toBe(true)
-    expect(quote.text.startsWith('Notes: from now on, print the diff. ')).toBe(true)
-    expect(quote.text).not.toContain('manager')
+  test('a role prompt that opens with a standing phrase is cut around its first role phrase, so its quote shows the role it is classed by', () => {
+    const prompt = `Going forward, keep it short. ${'x'.repeat(300)} you are the release manager of acme. ${'y'.repeat(300)}`
+    const window = `${'x'.repeat(99)} you are the release manager of acme. ${'y'.repeat(163)}`
+    expect(quoteOf(prompt)).toEqual(role(`…+231 characters before ${window} …+137 characters after`))
+  })
+
+  test('a role prompt is cut around its first role phrase, whatever follows it: a standing phrase or a second role phrase after it is left outside the window', () => {
+    const gap = 'g'.repeat(300)
+    for (const later of ['going forward', 'you are the one who broke it']) {
+      const quote = quoteOf(`Your role is the manager of acme. ${gap} ${later} ${gap}`)
+      expect(quote.role).toBe(true)
+      expect(quote.text.startsWith('Your role is the manager of acme. ')).toBe(true)
+      expect(quote.text).not.toContain(later)
+    }
+  })
+
+  test('a prompt with no role phrase is cut around its first standing phrase, a second one after it left outside the window', () => {
+    const quote = quoteOf(`${'x'.repeat(150)} from now on, use tabs. ${'g'.repeat(300)} going forward, no semicolons.`)
+    expect(quote.role).toBe(false)
+    expect(quote.text).toContain('from now on, use tabs.')
+    expect(quote.text).not.toContain('going forward')
   })
 
   test('white space the window starts or ends on at a cut side is counted in that side\'s mark, not dropped from it', () => {
@@ -165,6 +180,13 @@ describe('the slots for the quotes', () => {
   test('two prompts that differ only outside the window are one quote', () => {
     const lead = `${'x'.repeat(150)} from now on ${'a'.repeat(188)}`
     expect(after(`${lead}${'b'.repeat(100)}`, `${lead}${'c'.repeat(100)}`)).toHaveLength(1)
+  })
+
+  test('two role prompts that open with the same standing sentence but state different roles are two quotes', () => {
+    const opening = `Going forward, keep it short. ${'x'.repeat(300)}`
+    const manager = `${opening} you are the manager of acme.`
+    const reviewer = `${opening} you are the reviewer of acme.`
+    expect(after(manager, reviewer)).toEqual([quoteOf(manager), quoteOf(reviewer)])
   })
 
   test('two prompts whose windows match but whose lengths differ outside them are one quote, the newer with its own counts', () => {
