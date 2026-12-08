@@ -19,6 +19,7 @@ import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offe
 import type { Choices, ModelIds } from './models'
 import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
 import type { Counted, Identity, IdleTimer, LapseListFacts, Limits, Release, ReviewModels, UnmatchedReason } from './reviewer'
+import { keep, printStanding, renderStanding } from './standing'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
 import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
@@ -90,9 +91,9 @@ type Finished = { answer: string; reason: string; isAborted: boolean; durationMs
 // `epoch`: the epoch at the plan; `at`: the clock's time at the plan.
 type Plan = { number: number; brief: string; send: string | undefined; epoch: number; at: number }
 
-const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, stopped: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, heldTurnEnds: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0, gapLines: [] })
+const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, stopped: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, heldTurnEnds: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], standing: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0, gapLines: [] })
 
-// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark, the time of the latest dispatch, the count of held turn ends and the mark that the held gate's silence was told (`heldTold`; on also clears a failing run's, `withoutFailure`), so a silence after a switch is told again. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
+// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark, the time of the latest dispatch, the count of held turn ends and the mark that the held gate's silence was told (`heldTold`; on also clears a failing run's, `withoutFailure`), so a silence after a switch is told again. The user's standing instructions (`standing`) stay through either switch: what the user told the worker does not depend on what the reviewer saw. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
 const switched = (c: Conversation, off: boolean): Release => {
   if (c.off === off) return { next: c, released: undefined }
   const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [], lastDispatchAt: undefined, heldTurnEnds: 0, heldTold: undefined }
@@ -901,11 +902,12 @@ const sentTo = (messaged: readonly string[], tool: string, input: Record<string,
 // What a brief says of the worker's latest stop: its last message, and what will wake it.
 type LatestStop = { lastMessage: string; wake: Wake | null }
 
-// What the review is told: the reviewer's memory first when it holds any (`renderMemory`), the same for every reviewer, then that the worker finished a turn where the brief reaches that stop (`stop`), else that a slice of its record waits, since a settle may dispatch one that stops short of the record's newest entry, or while the worker runs a turn that has not stopped, then its number, the entries its slice of the record covers under the numbers they were recorded with, whether `backlog` entries wait behind them, how to fetch them and the entries recorded since, the paths the slice edits when it edits any, the section on its ship entries and gap lines (`shipLines`, with the lines `gaps` keeps from earlier records) when it ships, and, where the brief reaches the worker's latest stop (`stop`), the wake-up line and the worker's last message.
-const briefOf = (number: number, slice: readonly string[], backlog: number, stop: LatestStop | undefined, memory: string, gaps: readonly GapLine[]): string => {
+// What the review is told: the user's standing instructions first when any are kept (`renderStanding`), then the reviewer's memory when it holds any (`renderMemory`), each the same for every reviewer, then that the worker finished a turn where the brief reaches that stop (`stop`), else that a slice of its record waits, since a settle may dispatch one that stops short of the record's newest entry, or while the worker runs a turn that has not stopped, then its number, the entries its slice of the record covers under the numbers they were recorded with, whether `backlog` entries wait behind them, how to fetch them and the entries recorded since, the paths the slice edits when it edits any, the section on its ship entries and gap lines (`shipLines`, with the lines `gaps` keeps from earlier records) when it ships, and, where the brief reaches the worker's latest stop (`stop`), the wake-up line and the worker's last message.
+const briefOf = (number: number, slice: readonly string[], backlog: number, stop: LatestStop | undefined, standing: string, memory: string, gaps: readonly GapLine[]): string => {
   const behind = backlog === 1 ? 'the entry after them is' : `the ${backlog} entries after them are`
   const covers = backlog === 0 ? 'everything recorded that no earlier review covered' : `the oldest of what was recorded that no earlier review covered; ${behind} the backlog, reviewed next`
   return [
+    ...(standing === '' ? [] : [standing, '']),
     ...(memory === '' ? [] : [memory, '']),
     stop === undefined ? "A slice of the worker's record waits for review." : 'The worker finished a turn.',
     `Review ${number}. Its record holds entries ${rangeOf(slice)}, ${covers}. Fetch it with the ${ENTRIES} tool, which: 'record', page by page as each page's header says.`,
@@ -1022,7 +1024,7 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     // The memory is bounded in the dispatch's own change, before the brief is built, so the brief carries it as it stands after the bound.
     const { memory, aged, evicted } = bounded(d.memory, number)
     planned.bound = { aged, evicted }
-    planned.plan = { number, brief: briefOf(number, slice, rest.length, stop, renderMemory(memory), d.gapLines), send: d.reviewer?.id, epoch: d.epoch, at: now }
+    planned.plan = { number, brief: briefOf(number, slice, rest.length, stop, renderStanding(d.standing), renderMemory(memory), d.gapLines), send: d.reviewer?.id, epoch: d.epoch, at: now }
     return { ...withDispatched(d, now), ...attempt?.kept, memory, dispatches: number, review: blankReview(number, now, slice, stop !== undefined && wakesNothing(stop.wake), rest.length), record: { blocks: rest } }
   })
   const { plan, lapsed, bound, told } = planned
@@ -1376,10 +1378,10 @@ const modelCommand = async ($: Scope, name: string): Promise<string> => {
   return modelAnswerOf(modelFiguresOf(wanted, choices, ids), `Set: the next review runs on ${wanted}.`)
 }
 
-// `/auditor state`: the gate's verdict and the fields it reads, as the conversation holds them now (`printGate`), on or off. It reads the conversation, the clock for the open review's age and the session id, and changes nothing. A read of the clock or the session that fails or answers late is recorded (`within`), and its line reads unread.
+// `/auditor state`: the gate's verdict and the fields it reads, as the conversation holds them now (`printGate`), then a line for each of the user's standing instructions the reviewer is told (`printStanding`), on or off. It reads the conversation, the clock for the open review's age and the session id, and changes nothing. A read of the clock or the session that fails or answers late is recorded (`within`), and its line reads unread.
 const stateCommand = async ($: Pick<Scope, 'state' | 'clock' | 'session' | 'ui'>): Promise<string> => {
   const [c, now, sessionId] = await Promise.all([readConversation($), within($, 'state clock read', () => $.clock.now()), within($, 'state session read', () => $.session.id())])
-  return printGate(c, now?.value, sessionId?.value)
+  return [printGate(c, now?.value, sessionId?.value), ...printStanding(c.standing)].join('\n')
 }
 
 // Switches the auditor (`switched`) and returns the state after. A switch to off releases the reviewer it lets go, so a review under way ends now, and logs that review as incomplete.
@@ -1528,9 +1530,9 @@ export const register: Register = (on, options) => {
       inputSchema: {
         type: 'object',
         properties: {
-          [MEMORY_FIELD.action]: { type: 'string', enum: [MEMORY_ACTION.settle, MEMORY_ACTION.remove], description: `'${MEMORY_ACTION.settle}': the worker countered the entry's finding and there is no new evidence; '${MEMORY_ACTION.remove}': its findings are fixed or moot, or new evidence means a settled finding must be raised again` },
+          [MEMORY_FIELD.action]: { type: 'string', enum: [MEMORY_ACTION.settle, MEMORY_ACTION.remove], description: `'${MEMORY_ACTION.settle}': the worker countered the entry's finding and there is no new evidence; '${MEMORY_ACTION.remove}': its findings are fixed or moot, or new evidence means a settled finding must be raised again, or new evidence shows its finding was wrong` },
           [MEMORY_FIELD.review]: { type: 'integer', minimum: 1, description: 'the review number the entry is kept under, as the memory states it' },
-          [MEMORY_FIELD.why]: { type: 'string', description: `at most ${WHY_CHARS} characters: for ${MEMORY_ACTION.settle}, the worker's counter and where it is, a transcript line or a record entry; for ${MEMORY_ACTION.remove}, which cause and how, or the new evidence` },
+          [MEMORY_FIELD.why]: { type: 'string', description: `at most ${WHY_CHARS} characters: for ${MEMORY_ACTION.settle}, the worker's counter and where it is, a transcript line or a record entry; for ${MEMORY_ACTION.remove}, how its findings are fixed or moot, or the new evidence that a settled finding must be raised again or that its finding was wrong` },
         },
         required: [MEMORY_FIELD.action, MEMORY_FIELD.review, MEMORY_FIELD.why],
       },
@@ -1749,8 +1751,8 @@ export const register: Register = (on, options) => {
       return result
     }
     try {
-      // The prompt entered, so the worker is mid-turn until its turn ends, and has not stopped in it; a note's peer prompt too. A plugin's own submission reaches this hook too. The user's own prompt ends the stall guard and is counted (`prompts`), which a Stop whose hooks beneath were still running reads; one that took the held notes, whether or not any were waiting, clears the interrupt mark.
-      await change($, c => ({ ...c, midTurn: true, stopped: false, turnStart: turnStartOf(c, e), ...(isUserKind(e.origin.kind) ? { nudged: false, dispatchesAtPrompt: c.dispatches, prompts: c.prompts + 1 } : {}), ...(took ? { interrupted: false } : {}) }))
+      // The prompt entered, so the worker is mid-turn until its turn ends, and has not stopped in it; a note's peer prompt too. A plugin's own submission reaches this hook too. The user's own prompt ends the stall guard and is counted (`prompts`), which a Stop whose hooks beneath were still running reads; one that took the held notes, whether or not any were waiting, clears the interrupt mark. The user's own prompt that is no slash command is kept by what it says of the worker's role or what stands for the session (`standing`), whether or not the auditor is on.
+      await change($, c => ({ ...c, midTurn: true, stopped: false, turnStart: turnStartOf(c, e), ...(isUserKind(e.origin.kind) ? { nudged: false, dispatchesAtPrompt: c.dispatches, prompts: c.prompts + 1 } : {}), ...(carries ? { standing: keep(c.standing, result.text) } : {}), ...(took ? { interrupted: false } : {}) }))
       await appendEntry($, promptEntry(e.origin.kind, result.text))
       // The notes enter the record as the plugin's own prompt, so the reviewer sees what it already said.
       if (held.length > 0) await appendEntry($, promptEntry('plugin', notesText))

@@ -41,6 +41,20 @@ turn. The reviewer reads that reply in the transcript and can drop a mistaken
 finding after a single exchange. It can also nudge a stalled agent or escalate
 a disagreement that persists.
 
+**Your standing instructions reach the reviewer.** A reviewer starts knowing
+only its brief, and is replaced often, so Auditor keeps what you told the agent
+about its role or for the rest of the session and opens every brief with it,
+quoted from your own prompts. It picks those prompts by phrases such as “you
+are the”, “your role”, “from now on” and “going forward”, and quotes the part
+around the first match. It keeps at most four quotes, the first prompt that
+states a role among them, in at most 1,600 bytes. The match is a heuristic: a
+role given in other words, or through a slash command, is missed without a
+sign, and text you paste that holds one of the phrases can stand in for your
+own statement. The quotes last for the conversation: `/clear` empties them, a
+restart of Claude Code loses them until a prompt that matches arrives again,
+and `/auditor state` lists them. Before the reviewer raises a finding about
+who may decide something, or about the agent’s role, it checks them.
+
 **A nudge when the TODO list is left open.** If the main agent stops with
 entries still open on its TODO list and nothing in flight to wake it, Auditor
 asks it to carry on, to mark the entries done, or to say in one line what it
@@ -83,6 +97,11 @@ at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
   context. The room shrinks as the reviewer’s instructions grow. A
   replacement gets a compact record of earlier findings so it can pick up
   where the previous reviewer left off.
+- **Carry your standing instructions.** Every brief opens with the quotes of
+  your standing instructions, described under “How it works”: at most 1,600
+  bytes, about 400 tokens, which a reviewer that is kept carries in its context
+  once for each brief. The reviewer’s own instructions grew with them, so the
+  room before it compacts is smaller.
 
 The footer and `/auditor` show estimated review spend and its share of
 the session total. The estimate prices each review at its own model’s API
@@ -156,7 +175,8 @@ from the repository root.
   review’s number and age, the record’s entry count, the interrupt mark, the
   held notes’ count, the failure and its cause, what started the turn, and
   whether the agent is mid-turn), then the dispatch count, the epoch, the date
-  and time of the last completed review, and the session id. It works with
+  and time of the last completed review, and the session id, then a line for
+  each quote of your standing instructions, cut at 120 characters. It works with
   Auditor on or off and changes nothing. Enable the plugin’s `log` option
   to write per-review JSON under `~/.claude/auditor/`, including timing, token
   use, the reviewer’s model, notes, and the reviewer the brief reached
@@ -264,4 +284,5 @@ from the repository root.
 
 For implementation details, see the [reviewer’s instructions](hooks/prompt.ts),
 [review dispatch](hooks/register.ts), [finding memory](hooks/memory.ts),
-and [usage accounting](hooks/pricing.ts).
+[standing instructions](hooks/standing.ts), and
+[usage accounting](hooks/pricing.ts).

@@ -1,0 +1,256 @@
+import { describe, expect, test } from 'claude-code/testing'
+import type { StandingQuote } from '../types/index'
+import { keep, printStanding, renderStanding } from './standing'
+
+const role = (text: string): StandingQuote => ({ role: true, text })
+const instruction = (text: string): StandingQuote => ({ role: false, text })
+const texts = (quotes: readonly StandingQuote[]): string[] => quotes.map(q => q.text)
+const bytes = (text: string): number => new TextEncoder().encode(text).length
+
+// The quotes the user's prompts leave, the first prompt first.
+const after = (...prompts: string[]): StandingQuote[] => prompts.reduce<StandingQuote[]>((quotes, prompt) => keep(quotes, prompt), [])
+
+// The one quote a prompt leaves where none was kept.
+const quoteOf = (prompt: string): StandingQuote => keep([], prompt)[0] as StandingQuote
+
+// A prompt that holds `trigger` once, far enough into a long text that its quote is a full window: 100 characters before the phrase and 200 from it, both sides cut.
+const long = (trigger: string, filler: string): string => `${filler.repeat(150)} ${trigger} ${filler.repeat(400)}`
+
+const MANAGER = 'You are the manager of acme.'
+const ASIDE = 'you are the one who broke it'
+const REVIEWER = 'Your role is now the reviewer of acme.'
+const ROLE_PHRASES = ['you are the', "you're the", 'you are now', 'your role', 'your job is', 'act as']
+const STANDING_PHRASES = ['from now on', 'going forward', 'for the rest of this session', 'until I say otherwise', 'standing instruction']
+const SECTION_BYTES = 1_600
+
+const headingOf = (quotes: readonly StandingQuote[]): string => renderStanding(quotes).split('\n')[0] ?? ''
+
+describe('a user prompt is kept by the phrase it holds', () => {
+  test('a prompt that states the worker\'s role is kept as a role quote, in the user\'s own words', () => {
+    expect(after('You are the manager of acme')).toEqual([role('You are the manager of acme')])
+  })
+
+  test('a prompt that holds no trigger phrase leaves the quotes as they were, and so does an empty one', () => {
+    const held = after(MANAGER, 'From now on, answer in French.')
+    expect(keep(held, 'fix the parser')).toEqual(held)
+    expect(keep(held, '')).toEqual(held)
+    expect(keep([], 'fix the parser')).toEqual([])
+  })
+
+  test('every role phrase of the list marks a role quote and every standing phrase a standing one, in any letter case', () => {
+    const variants = (phrase: string): string[] => [phrase, phrase.toUpperCase(), `${phrase.charAt(0).toUpperCase()}${phrase.slice(1)}`, phrase.toLowerCase()]
+    for (const [phrases, isRole] of [[ROLE_PHRASES, true], [STANDING_PHRASES, false]] as const) {
+      for (const phrase of phrases) {
+        for (const variant of variants(phrase)) {
+          const prompt = `Please note: ${variant} acme.`
+          expect(after(prompt)).toEqual([{ role: isRole, text: prompt }])
+        }
+      }
+    }
+  })
+
+  test('a curly apostrophe reads as a straight one', () => {
+    expect(after('Remember: you’re the manager of acme.')).toEqual([role('Remember: you’re the manager of acme.')])
+    expect(after('REMEMBER: YOU’RE THE MANAGER.')).toEqual([role('REMEMBER: YOU’RE THE MANAGER.')])
+  })
+
+  test('a standing instruction is kept in the plural too', () => {
+    expect(after('Standing instructions: run the tests first.')).toEqual([instruction('Standing instructions: run the tests first.')])
+  })
+
+  test('"always" and "never" alone are no trigger', () => {
+    expect(after('Always run the tests.', 'Never push to main.', 'ALWAYS ask first, NEVER guess.')).toEqual([])
+  })
+
+  test('a phrase is matched at word boundaries: inside a longer word it is no trigger', () => {
+    const inside = ['you are theory of everything', 'we react as one', 'an outstanding instruction', 'from now onward', 'cutting your roles', 'this sets back your job isolation']
+    for (const prompt of inside) expect(after(prompt)).toEqual([])
+  })
+
+  test('a prompt that holds both classes is a role prompt, whichever phrase comes first', () => {
+    expect(after('From now on you are the reviewer.')).toEqual([role('From now on you are the reviewer.')])
+    expect(after('You are the reviewer, from now on.')).toEqual([role('You are the reviewer, from now on.')])
+  })
+
+  test('a quote is on one line: every run of white space, a blank line included, is one space', () => {
+    expect(after('You are the\n\nmanager   of\tacme.\n')).toEqual([role('You are the manager of acme.')])
+  })
+})
+
+describe('a quote is a window around the first trigger phrase of the prompt', () => {
+  test('a 2,000-character prompt whose phrase starts at character 1,201 keeps the 100 characters before it and the 200 from it, each cut named by its side', () => {
+    const prompt = `${'x'.repeat(1199)} you are the ${'y'.repeat(788)}`
+    expect(Array.from(prompt).length).toBe(2000)
+    expect(Array.from(prompt).slice(1200, 1211).join('')).toBe('you are the')
+    const window = `${'x'.repeat(99)} you are the ${'y'.repeat(188)}`
+    expect(Array.from(window).length).toBe(300)
+    expect(after(prompt)).toEqual([role(`…+1100 characters before ${window} …+600 characters after`)])
+  })
+
+  test('a phrase near the start cuts nothing before it, and a short prompt is kept whole with no mark', () => {
+    const near = `You are the manager. ${'z'.repeat(500)}`
+    expect(after(near)).toEqual([role(`${near.slice(0, 200)} …+${near.length - 200} characters after`)])
+    expect(after('You are the manager. Be brief.')).toEqual([role('You are the manager. Be brief.')])
+  })
+
+  test('the window follows the first phrase, of either class, so a role statement after it is not in the window', () => {
+    const prompt = `Notes: from now on, print the diff. ${'p'.repeat(300)} You are the manager of acme.`
+    const quote = quoteOf(prompt)
+    expect(quote.role).toBe(true)
+    expect(quote.text.startsWith('Notes: from now on, print the diff. ')).toBe(true)
+    expect(quote.text).not.toContain('manager')
+  })
+
+  test('characters are code points: a surrogate pair is one character before the phrase and after it', () => {
+    const prompt = `${'😀'.repeat(150)} you are the ${'😀'.repeat(300)}`
+    expect(quoteOf(prompt)).toEqual(role(`…+51 characters before ${'😀'.repeat(99)} you are the ${'😀'.repeat(188)} …+112 characters after`))
+  })
+
+  test('a prompt given clipped with its original length is kept as the whole prompt is, the cut counted from the original', () => {
+    const whole = `${'x'.repeat(1199)} you are the ${'y'.repeat(10_000 - 1212)}`
+    expect(Array.from(whole).length).toBe(10_000)
+    const clipped = Array.from(whole).slice(0, 8000).join('')
+    expect(keep([], clipped, 10_000)).toEqual(keep([], whole))
+    expect(keep([], clipped, 10_000)[0]?.text.endsWith(' …+8600 characters after')).toBe(true)
+  })
+})
+
+describe('the slots for the quotes', () => {
+  test('a role prompt followed by an aside that holds a role phrase keeps both, the role prompt first', () => {
+    expect(after(MANAGER, ASIDE)).toEqual([role(MANAGER), role(ASIDE)])
+  })
+
+  test('a third role prompt replaces the second, and the first stays', () => {
+    expect(after(MANAGER, ASIDE, REVIEWER)).toEqual([role(MANAGER), role(REVIEWER)])
+  })
+
+  test('a role prompt that repeats the first word for word leaves it the only role quote, however many asides came between', () => {
+    expect(after(MANAGER, ASIDE, MANAGER)).toEqual([role(MANAGER)])
+    expect(after(MANAGER, MANAGER)).toEqual([role(MANAGER)])
+    expect(after(MANAGER, ASIDE, MANAGER, REVIEWER)).toEqual([role(MANAGER), role(REVIEWER)])
+  })
+
+  test('a single role prompt followed by five "from now on" prompts keeps the role prompt and the three newest', () => {
+    const prompts = [1, 2, 3, 4, 5].map(n => `From now on, rule ${n}.`)
+    expect(after(MANAGER, ...prompts)).toEqual([role(MANAGER), instruction('From now on, rule 3.'), instruction('From now on, rule 4.'), instruction('From now on, rule 5.')])
+  })
+
+  test('with no role prompt the standing prompts take every slot: the four newest of six', () => {
+    const prompts = [1, 2, 3, 4, 5, 6].map(n => `From now on, rule ${n}.`)
+    expect(texts(after(...prompts))).toEqual(['From now on, rule 3.', 'From now on, rule 4.', 'From now on, rule 5.', 'From now on, rule 6.'])
+  })
+
+  test('four quotes in all: a second role quote takes a slot from the standing ones, the oldest of them leaving', () => {
+    const rules = [1, 2, 3].map(n => `From now on, rule ${n}.`)
+    expect(texts(after(...rules, MANAGER))).toEqual([...rules, MANAGER])
+    expect(texts(after(...rules, MANAGER, ASIDE))).toEqual(['From now on, rule 2.', 'From now on, rule 3.', MANAGER, ASIDE])
+    expect(texts(after(...rules, MANAGER, ASIDE, 'From now on, rule 4.'))).toEqual(['From now on, rule 3.', MANAGER, ASIDE, 'From now on, rule 4.'])
+  })
+
+  test('the quotes stay in the order the prompts came, a role quote among the standing ones', () => {
+    expect(after('From now on, rule 1.', MANAGER, 'From now on, rule 2.')).toEqual([instruction('From now on, rule 1.'), role(MANAGER), instruction('From now on, rule 2.')])
+  })
+
+  test('a prompt that repeats a standing quote word for word replaces it, as the newest, and takes no second slot', () => {
+    expect(after('From now on, use tabs.', 'From now on, use spaces.', 'From now on, use tabs.')).toEqual([instruction('From now on, use spaces.'), instruction('From now on, use tabs.')])
+    expect(texts(after(...Array.from({ length: 6 }, () => 'From now on, use tabs.')))).toEqual(['From now on, use tabs.'])
+  })
+
+  test('two prompts that differ only outside the window are one quote', () => {
+    const lead = `${'x'.repeat(150)} from now on ${'a'.repeat(188)}`
+    expect(after(`${lead}${'b'.repeat(100)}`, `${lead}${'c'.repeat(100)}`)).toHaveLength(1)
+  })
+
+  test('the quotes given are not changed: keep answers a new list', () => {
+    const held = after(MANAGER)
+    const next = keep(held, 'From now on, rule 1.')
+    expect(held).toEqual([role(MANAGER)])
+    expect(next).toEqual([role(MANAGER), instruction('From now on, rule 1.')])
+  })
+})
+
+describe('the section is at most 1,600 bytes, heading included', () => {
+  const size = (quotes: readonly StandingQuote[]): number => bytes(renderStanding(quotes))
+  type Four = [StandingQuote, StandingQuote, StandingQuote, StandingQuote]
+
+  test('four full-length quotes in plain text are over it, and the oldest standing one is what leaves', () => {
+    const prompts = [long('you are the', 'a'), long('from now on', 'b'), long('from now on', 'c'), long('from now on', 'd')]
+    const [first, second, third, fourth] = prompts.map(quoteOf) as Four
+    expect(size([first, second, third, fourth])).toBeGreaterThan(SECTION_BYTES)
+    expect(size([first, third, fourth])).toBeLessThanOrEqual(SECTION_BYTES)
+    expect(after(...prompts)).toEqual([first, third, fourth])
+  })
+
+  test('three full-length quotes in plain text fit', () => {
+    const kept = after(long('you are the', 'a'), long('from now on', 'b'), long('from now on', 'c'))
+    expect(kept).toHaveLength(3)
+    expect(size(kept)).toBeLessThanOrEqual(SECTION_BYTES)
+  })
+
+  test('the first role quote fits beside the heading even in characters of four bytes, and nothing of that size fits beside it', () => {
+    const prompts = [long('you are the', '😀'), long('your role', '😁'), long('from now on', '😂')]
+    const [first, second, standing] = prompts.map(quoteOf) as Four
+    expect(first.role).toBe(true)
+    expect(size([first])).toBeLessThanOrEqual(SECTION_BYTES)
+    expect(size([first, second])).toBeGreaterThan(SECTION_BYTES)
+    expect(size([first, standing])).toBeGreaterThan(SECTION_BYTES)
+    expect(after(...prompts.slice(0, 2))).toEqual([first])
+    expect(after(prompts[0] ?? '', prompts[2] ?? '')).toEqual([first])
+    expect(after(...prompts)).toEqual([first])
+  })
+
+  test('standing quotes go before the newest role quote, which stays while it fits without them', () => {
+    const middle = (filler: string): string => `${filler.repeat(60)} from now on ${filler.repeat(60)}`
+    const prompts = [MANAGER, middle('😀'), middle('😁'), `${'😂'.repeat(40)} your role ${'😂'.repeat(400)}`]
+    const [first, one, two, newest] = prompts.map(quoteOf) as Four
+    expect(size([first, one, two])).toBeLessThanOrEqual(SECTION_BYTES)
+    expect(size([first, two, newest])).toBeGreaterThan(SECTION_BYTES)
+    expect(size([first, newest])).toBeLessThanOrEqual(SECTION_BYTES)
+    expect(after(...prompts)).toEqual([first, newest])
+  })
+})
+
+describe('renderStanding', () => {
+  test('no quotes render nothing', () => {
+    expect(renderStanding([])).toBe('')
+  })
+
+  test('the heading says whose words the quotes are, that they stand until the user changes them, and that the later of two role quotes governs', () => {
+    const heading = headingOf([role(MANAGER)])
+    expect(heading).toContain("The user's standing instructions to the worker")
+    expect(heading).toContain('quoted from the prompts the user submitted to it')
+    expect(heading).toContain('oldest first')
+    expect(heading).toContain('They stand until the user changes them')
+    expect(heading).toContain("where two quotes that state the worker's role conflict, the later one governs")
+  })
+
+  test('the heading is followed by each quote on a line of its own, in order', () => {
+    const quotes = [role(MANAGER), instruction('From now on, use tabs.')]
+    expect(renderStanding(quotes)).toBe(`${headingOf(quotes)}\n- ${MANAGER}\n- From now on, use tabs.`)
+  })
+
+  test('a prompt with a blank line in it renders as a quote on one line', () => {
+    const rendered = renderStanding(after('You are the\n\nmanager of acme.\n\nBe brief.'))
+    expect(rendered.split('\n')).toEqual([headingOf([role(MANAGER)]), '- You are the manager of acme. Be brief.'])
+    expect(rendered).not.toContain('\n\n')
+  })
+
+  test('the heading is short enough that one full-length quote of four-byte characters still fits under the cap', () => {
+    expect(bytes(headingOf([role(MANAGER)]))).toBeLessThanOrEqual(300)
+  })
+})
+
+describe('printStanding', () => {
+  test('no quotes print no line', () => {
+    expect(printStanding([])).toEqual([])
+  })
+
+  test('each quote is one line, labelled by its kind, in the order they are kept', () => {
+    expect(printStanding([role(MANAGER), instruction('From now on, use tabs.')])).toEqual([`role quote: ${MANAGER}`, 'standing quote: From now on, use tabs.'])
+  })
+
+  test('a line is clipped to 120 characters, with the count cut', () => {
+    expect(printStanding([instruction('a'.repeat(150))])).toEqual([`standing quote: ${'a'.repeat(120)} …+30 characters`])
+    expect(printStanding([instruction('a'.repeat(120))])).toEqual([`standing quote: ${'a'.repeat(120)}`])
+  })
+})
