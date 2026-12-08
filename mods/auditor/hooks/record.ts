@@ -238,18 +238,25 @@ const GAP_PHRASE = /permission denied|was denied|has been denied|not granted|by 
 // The tools whose result is source text, where these words are the code's own: the edit tools, and the reads and searches of files. Their results hold no gap lines.
 const SOURCE_TOOLS: ReadonlySet<string> = new Set([...EDIT_PATH_KEYS.keys(), 'Read', 'Grep', 'Glob'])
 
-// The gap lines of a result that its clip cuts away: those the shown part, its first RESULT_CHARS characters, does not hold as gap lines, a phrase the clip cuts through included.
-const cutGapLines = (text: string): string[] => {
-  const chars = Array.from(text)
-  if (chars.length <= RESULT_CHARS) return []
-  const shown = chars.slice(0, RESULT_CHARS).join('').split('\n')
-  return text.split('\n').filter((line, i) => GAP_PHRASE.test(line) && !GAP_PHRASE.test(shown[i] ?? ''))
+// The gap lines of `text` that a clip cuts away, `shown` being the head of the text that it keeps: those the shown part does not hold as gap lines, a phrase the clip cuts through included.
+const cutGapLines = (text: string, shown: string): string[] => {
+  const shownLines = shown.split('\n')
+  return text.split('\n').filter((line, i) => GAP_PHRASE.test(line) && !GAP_PHRASE.test(shownLines[i] ?? ''))
 }
 
-// The note an entry ends in when its result clip cut gap lines away, which no reader of the entry could otherwise see: the first, trimmed and cut to GAP_LINE_CHARS, and the count of those cut beside it. `CUT_NOTE` reads it back, so the two are one format.
+// The note that names `line`, a gap line cut away, and the `more` others cut beside it.
+const noteText = (line: string, more: number): string => `\n[gap line held in the cut text: ${line}${more > 0 ? ` (+${more} more there)` : ''}]`
+
+// The note an entry ends in when its clip cut the gap lines `cut` away, which no reader of the entry could otherwise see: the first, trimmed and cut to GAP_LINE_CHARS, and the count of those cut beside it. `CUT_NOTE` reads it back, so the two are one format.
+const noteOf = (cut: readonly string[]): string => {
+  const [first, ...more] = cut
+  return first === undefined ? '' : noteText(fitted(first.trim(), GAP_LINE_CHARS), more.length)
+}
+
+// The note a tool entry ends in when its result clip, to RESULT_CHARS characters, cut gap lines away. A tool whose result is source text has none.
 const cutNote = (tool: string, text: string): string => {
-  const [first, ...more] = SOURCE_TOOLS.has(tool) ? [] : cutGapLines(text)
-  return first === undefined ? '' : `\n[gap line held in the cut text: ${fitted(first.trim(), GAP_LINE_CHARS)}${more.length > 0 ? ` (+${more.length} more there)` : ''}]`
+  const chars = Array.from(text)
+  return SOURCE_TOOLS.has(tool) || chars.length <= RESULT_CHARS ? '' : noteOf(cutGapLines(text, chars.slice(0, RESULT_CHARS).join('')))
 }
 
 // A successful edit shows its path ahead of the clipped rest of its input, so no clip cuts the path off, and `editedLines` reads the path from that layout alone. A failed edit, or one with no usable path, shows its whole input like any other call. A Bash call that ships carries `SHIP` ahead of its input, found on the whole command before the input is clipped, so the mark travels with the entry wherever the entry goes. A result whose clip cuts gap lines away ends in a note that names the first (`cutNote`).
@@ -310,23 +317,31 @@ const fittedGap = (line: string): string => {
 
 const gapLinesOf = (text: string): string[] => text.split('\n').filter(line => GAP_PHRASE.test(line)).map(line => fittedGap(line.trim()))
 
+// The text of a peer's hand-back, whoever's: what follows the label of a peer's prompt where it has a hand-back's frame. Undefined for the body of any other entry.
+const handBackOf = (body: string): string | undefined => {
+  const label = promptLabel('peer')
+  return body.startsWith(label) && hasHandBackFrame(body.slice(label.length)) ? body.slice(label.length) : undefined
+}
+
+// The gap lines of the text of a result or a hand-back: its lines that hold one of the phrases, and the one its note names as held in the cut text, which stands for those a clip cut away.
+const gapsInText = (entry: number, text: string): Gap[] => {
+  const note = CUT_NOTE.exec(text)
+  const seen = gapLinesOf(note === null ? text : text.slice(0, note.index)).map(line => ({ entry, line }))
+  return note === null ? seen : [...seen, { entry, line: note[1] ?? '', more: note[2] === undefined ? 0 : Number(note[2]) }]
+}
+
 // The gap lines of one entry's body: the result of a call that does not read or edit source, and a peer's hand-back, whoever's. A result is read from the first arrow on, so an input that holds an arrow puts its rest in what is scanned; the result is never missed. The input, the agent's label, and every other entry, the worker's own words among them, are not scanned.
 const gapsIn = (entry: number, body: string): Gap[] => {
   const tool = TOOL_ENTRY.exec(body)?.[1]
   if (tool !== undefined) {
     const arrow = body.indexOf(ARROW)
-    if (SOURCE_TOOLS.has(tool) || arrow < 0) return []
-    const result = body.slice(arrow + ARROW.length)
-    const note = CUT_NOTE.exec(result)
-    const seen = gapLinesOf(note === null ? result : result.slice(0, note.index)).map(line => ({ entry, line }))
-    return note === null ? seen : [...seen, { entry, line: note[1] ?? '', more: note[2] === undefined ? 0 : Number(note[2]) }]
+    return SOURCE_TOOLS.has(tool) || arrow < 0 ? [] : gapsInText(entry, body.slice(arrow + ARROW.length))
   }
-  const label = promptLabel('peer')
-  const hand = body.startsWith(label) ? body.slice(label.length) : undefined
-  return hand !== undefined && hasHandBackFrame(hand) ? gapLinesOf(hand).map(line => ({ entry, line })) : []
+  const hand = handBackOf(body)
+  return hand === undefined ? [] : gapsInText(entry, hand)
 }
 
-// The gap lines of a record, in entry order, each with the number its own block carries: the lines that hold one of the phrases, in a tool result or a peer's hand-back. A gap line the result clip cut away is read from the note its entry ends in.
+// The gap lines of a record, in entry order, each with the number its own block carries: the lines that hold one of the phrases, in a tool result or a peer's hand-back. A gap line the clip of a result, or of a hand-back, cut away is read from the note its entry ends in.
 export const gapsOf = (blocks: readonly string[]): Gap[] =>
   blocks.flatMap(block => {
     const start = ENTRY_START.exec(block)
@@ -424,13 +439,17 @@ export const PAGE_BYTES = 16_000
 const encoder = new TextEncoder()
 const bytesOf = (text: string): number => encoder.encode(text).length
 
-// The block cut to `room` bytes: its text kept, the characters cut counted, then its blank line. A multi-byte character the cut splits is dropped whole.
+// The head of `text` that fits `room` bytes with the cut mark and the blank line after it. The mark is sized for the longest count the text could state, so the block fits whatever the count's digits. A multi-byte character the cut splits is dropped whole.
+const headOf = (text: string, room: number): string => {
+  const reserve = bytesOf(cutMark(Array.from(text).length)) + bytesOf('\n\n')
+  return new TextDecoder().decode(encoder.encode(text).slice(0, Math.max(0, room - reserve))).replace(/\uFFFD+$/, '')
+}
+
+// The block cut to `room` bytes: its text kept, the characters cut counted, then its blank line.
 const clipBlock = (block: string, room: number): string => {
-  const body = block.replace(/\n\n$/, '')
-  // The mark is sized for the longest count the body could state, so the block fits whatever the count's digits.
-  const reserve = bytesOf(cutMark(Array.from(body).length)) + bytesOf('\n\n')
-  const head = new TextDecoder().decode(encoder.encode(body).slice(0, Math.max(0, room - reserve))).replace(/\uFFFD+$/, '')
-  return `${head}${cutMark(Array.from(body).length - Array.from(head).length)}\n\n`
+  const text = block.replace(/\n\n$/, '')
+  const head = headOf(text, room)
+  return `${head}${cutMark(Array.from(text).length - Array.from(head).length)}\n\n`
 }
 
 // The most UTF-8 bytes of record one review covers, which is what a reviewer kept between reviews has room for (`ROTATE_AT` in register.ts): at most about 20,500 tokens, since the record's text runs 1.95 bytes per token or more.
@@ -480,10 +499,17 @@ export const ENTRY_BYTES: number =
   Math.max(...[recordTitle(LONGEST_NUMBER), liveTitle(LONGEST_NUMBER, 0), liveTitle(LONGEST_NUMBER, 1)].map(title => bytesOf(pageHeader(title, LONGEST_NUMBER - 1, LONGEST_NUMBER - 1, LONGEST_NUMBER)))) -
   Math.max(bytesOf(` ${BACKLOG_MARK}`), bytesOf(` ${SINCE_MARK}`))
 
-// The block of entry `n` as the record stores it: cut to ENTRY_BYTES by the clip the entries tool serves a long block with, so the characters cut are counted and the block ends in the cut mark.
+// The most UTF-8 bytes the note of a gap line cut away takes: a line of GAP_LINE_CHARS four-byte characters, and a count of fifteen digits.
+const NOTE_BYTES = bytesOf(noteText('😀'.repeat(GAP_LINE_CHARS), LONGEST_NUMBER))
+
+// The block of entry `n` as the record stores it: cut to ENTRY_BYTES by the clip the entries tool serves a long block with, so the characters cut are counted and the block ends in the cut mark. A peer's hand-back, whose gap lines the brief lists (`gapsOf`), is cut to leave the room of the widest note, and ends in the note of the gap lines the cut takes away, as a cut result does (`cutNote`), so a gap line past the cut is still listed.
 const storedEntry = (n: number, body: string): string => {
   const block = entryBlock(n, body)
-  return bytesOf(block) > ENTRY_BYTES ? clipBlock(block, ENTRY_BYTES) : block
+  if (bytesOf(block) <= ENTRY_BYTES) return block
+  if (handBackOf(body) === undefined) return clipBlock(block, ENTRY_BYTES)
+  const text = block.replace(/\n\n$/, '')
+  const head = headOf(text, ENTRY_BYTES - NOTE_BYTES)
+  return `${head}${cutMark(Array.from(text).length - Array.from(head).length)}${noteOf(cutGapLines(text, head))}\n\n`
 }
 
 // The most characters of JSON text the record holds where it grows. The engine refuses a conversation of over 4,194,304 characters, and the record is the one field that grows without bound, so it is held to under a quarter of that: the rest of a conversation, estimated at about 250,000 characters in a heavy one, has the room it needs. Escapes count as they are stored: a newline or a quote is two characters, a control character six.

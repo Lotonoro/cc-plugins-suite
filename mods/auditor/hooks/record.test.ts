@@ -216,6 +216,58 @@ describe('the cap on an entry', () => {
     expect(block).toMatch(/^\[2\] ASSISTANT: (?:😀)+ …\+\d+ characters\n\n$/u)
   })
 
+  const NOTE = '[gap line held in the cut text: '
+  // A peer's hand-back of 20,000 characters that hold no gap line, then the lines `tail`, as the record stores it: entry 2.
+  const handBack = (tail: string): string => stored(promptEntry('peer', `[Subagent hand-back] scratch-tester done\n${'y'.repeat(20_000)}\n${tail}`))
+
+  test('a hand-back the cut takes gap lines from ends in the note a cut result ends in: the first of them, and the count of the rest', () => {
+    const block = handBack('smoke run skipped: microphone permission denied\nby design: no device\ncaveat: unit only')
+    expect(bytes(block)).toBeLessThanOrEqual(ENTRY_BYTES)
+    expect(block).toMatch(/^\[2\] PROMPT \(peer\): \[Subagent hand-back\] scratch-tester done\ny+ …\+\d+ characters\n/)
+    expect(block.endsWith(`\n${NOTE}smoke run skipped: microphone permission denied (+2 more there)]\n\n`)).toBe(true)
+  })
+
+  test('the gap lines of a cut hand-back are the lines its shown part holds, then the one its note names with the count of those left', () => {
+    const block = stored(promptEntry('peer', `[Subagent hand-back] scratch-tester done\nskipped: seen\n${'y'.repeat(20_000)}\nby design: gone\ncaveat: gone too`))
+    expect(gapsOf([block])).toEqual([
+      { entry: 2, line: 'skipped: seen' },
+      { entry: 2, line: 'by design: gone', more: 1 },
+    ])
+  })
+
+  test('a hand-back whose cut takes no gap line away ends in the cut mark alone, and the gap line its shown part holds is read as it was', () => {
+    const block = stored(promptEntry('peer', `[Subagent hand-back] scratch-tester done\nskipped: seen\n${'y'.repeat(20_000)}`))
+    expect(block).toMatch(/ …\+\d+ characters\n\n$/)
+    expect(block).not.toContain(NOTE)
+    expect(gapsOf([block])).toEqual([{ entry: 2, line: 'skipped: seen' }])
+  })
+
+  test('the note of the widest gap line, in four-byte characters, and the block it ends still fit the cap', () => {
+    const wide = `skipped ${'😀'.repeat(300)}`
+    const block = handBack(`${wide}\n${wide}`)
+    expect(bytes(block)).toBeLessThanOrEqual(ENTRY_BYTES)
+    const [gap, ...rest] = gapsOf([block])
+    expect(rest).toEqual([])
+    expect(Array.from(gap?.line ?? '').length).toBeLessThanOrEqual(GAP_LINE_CHARS)
+    expect(gap?.line.startsWith('skipped 😀')).toBe(true)
+    expect(gap?.more).toBe(1)
+  })
+
+  test('an entry that is no hand-back ends in the cut mark alone, whatever its cut text holds, and nothing reads a gap line from it', () => {
+    const tail = `${'y'.repeat(20_000)}\nskipped: gone`
+    for (const body of [`USER: ${tail}`, `ASSISTANT: ${tail}`, promptEntry('peer', `a helper said ${tail}`), promptEntry('plugin', `[Subagent hand-back] ${tail}`)]) {
+      const block = stored(body)
+      expect(block).toMatch(/ …\+\d+ characters\n\n$/)
+      expect(block).not.toContain(NOTE)
+      expect(gapsOf([block])).toEqual([])
+    }
+  })
+
+  test('a record that ships lists the gap lines a cut hand-back holds in its cut text, as held in the cut text', () => {
+    const ship = entryBlock(3, toolLine({ tool: 'Bash', input: { command: 'git push' }, text: 'ok', isError: false }))
+    expect(shipLines([handBack('smoke run skipped: microphone permission denied\nby design: no device'), ship], [])).toContain('- entry 2, held in the cut text: smoke run skipped: microphone permission denied (+1 more there)')
+  })
+
   test('a cut entry is served whole by every list, whatever the list\'s title and the numbers in its header: it is never cut a second time', () => {
     const filler = entryBlock(WIDEST - 2, 'USER: filler')
     const big = withEntry(recording([filler]), `USER: ${'é'.repeat(100_000)}`).record.blocks[1] ?? ''
