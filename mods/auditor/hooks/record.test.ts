@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, droppedLines, droppedOf, EDITED_PATHS_CAP, editedLines, ENTRY_BYTES, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markBlock, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, RECORD_CHARS, rangeOf, recordTitle, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, droppedLines, droppedOf, EDITED_PATHS_CAP, editedLines, ENTRY_BYTES, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markBlock, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, RECORD_CHARS, rangeOf, readWindow, recordTitle, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -31,11 +31,51 @@ describe('markedWindow', () => {
     expect(markedWindow(1100, 'abc', 600)).toBe('…+1100 characters before abc …+600 characters after')
     expect(markedWindow(12_345, 'abc', 1_000_000)).toBe('…+12345 characters before abc …+1000000 characters after')
   })
+
+  test('a window that starts or ends with words that read as a mark carries both marks, a count of 0 for a side that cut nothing, so that its own words are not taken for a mark', () => {
+    expect(markedWindow(0, '…+3 characters before abc', 0)).toBe('…+0 characters before …+3 characters before abc …+0 characters after')
+    expect(markedWindow(5, 'abc …+3 characters after', 0)).toBe('…+5 characters before abc …+3 characters after …+0 characters after')
+  })
+
+  test('a window that starts with words that read as a mark, and cut on both sides, is marked as any other window is', () => {
+    expect(markedWindow(1100, '…+3 characters before abc', 600)).toBe('…+1100 characters before …+3 characters before abc …+600 characters after')
+  })
+})
+
+describe('readWindow', () => {
+  test('a text with no mark is its window, with nothing cut on either side', () => {
+    expect(readWindow('abc')).toEqual({ before: 0, window: 'abc', after: 0 })
+  })
+
+  test('each side that carries a mark gives its count, and the window is what lies between them', () => {
+    expect(readWindow(markedWindow(1100, 'abc def', 600))).toEqual({ before: 1100, window: 'abc def', after: 600 })
+    expect(readWindow(markedWindow(5, 'abc', 0))).toEqual({ before: 5, window: 'abc', after: 0 })
+    expect(readWindow(markedWindow(0, 'abc', 7))).toEqual({ before: 0, window: 'abc', after: 7 })
+  })
+
+  test('a window whose own words read as a mark is read whole, between marks of a count of 0', () => {
+    const window = '…+3 characters before abc …+4 characters after'
+    expect(readWindow(markedWindow(0, window, 0))).toEqual({ before: 0, window, after: 0 })
+  })
 })
 
 describe('windowOf', () => {
   test('a marked window gives back the window alone, whichever sides were cut', () => {
     for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, 'abc', after))).toBe('abc')
+  })
+
+  test('a window that starts or ends with words that read as a mark is given back whole, whichever sides were cut', () => {
+    for (const window of ['…+3 characters before abc', 'abc …+3 characters after', '…+3 characters before abc …+4 characters after', '…+3 characters before']) {
+      for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, window, after))).toBe(window)
+    }
+  })
+
+  test('a window is given back as it was marked, whatever pieces of marks its words are made of', () => {
+    const pieces = ['…+3 characters before ', ' …+4 characters after', 'abc', ' ', '…+', '5', ' characters', ' before', ' after']
+    const windows = ['', ...pieces, ...pieces.flatMap(a => pieces.map(b => a + b)), ...pieces.flatMap(a => pieces.flatMap(b => pieces.map(c => a + b + c)))]
+    for (const window of windows) {
+      for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, window, after))).toBe(window)
+    }
   })
 })
 
@@ -652,6 +692,16 @@ describe('keptTail', () => {
     expect(kept.endsWith('t'.repeat(100))).toBe(true)
     expect(Number(mark?.[1]) + Array.from(kept.slice(mark?.[0].length)).length).toBe(length)
   }
+  // `source` kept to `max` code points or fewer: the mark before the window counts what the cut took, no mark after it counts anything, and the window is the end of `source`.
+  const heldAndCounted = (source: string, max: number): string => {
+    const kept = keptTail(source, max)
+    const { before, window, after } = readWindow(kept)
+    expect(Array.from(kept).length).toBeLessThanOrEqual(max)
+    expect(after).toBe(0)
+    expect(source.endsWith(window)).toBe(true)
+    expect(before + Array.from(window).length).toBe(Array.from(source).length)
+    return kept
+  }
 
   test('the worker\'s last message is kept to its last 20,000 code points', () => {
     expect(LAST_MESSAGE_CHARS).toBe(20_000)
@@ -683,6 +733,39 @@ describe('keptTail', () => {
     const tail = kept.replace(/^…\+\d+ characters before /, '')
     expect(Array.from(kept).length).toBe(LAST_MESSAGE_CHARS)
     expect(tail).toBe('😀'.repeat(Array.from(tail).length))
+  })
+
+  test('a tail that ends as a cut mark does is held to the bound too, the mark it carries after counted in it', () => {
+    const kept = heldAndCounted(`${'a'.repeat(LAST_MESSAGE_CHARS)} …+3 characters after`, LAST_MESSAGE_CHARS)
+    expect(kept).toBe(`…+65 characters before ${'a'.repeat(19_935)} …+3 characters after …+0 characters after`)
+    expect(Array.from(kept).length).toBe(LAST_MESSAGE_CHARS)
+  })
+
+  test('a tail that starts as a cut mark does is held to the bound, its words no mark before it', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(19_955)}`, LAST_MESSAGE_CHARS)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(19_955)}`)
+  })
+
+  test('a tail that starts and ends as cut marks do is held to the bound, both its marks words only', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(19_913)} …+3 characters after`, LAST_MESSAGE_CHARS)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(19_913)} …+3 characters after …+0 characters after`)
+  })
+
+  test('a tail whose words read as no mark is cut as it always was', () => {
+    expect(keptTail('0123456789'.repeat(10), 40)).toBe('…+83 characters before 34567890123456789')
+  })
+
+  test('the bound holds exactly where the count the mark states gains a digit for a tail that ends as a cut mark does, too', () => {
+    const exactlyHeld = (length: number): void => {
+      expect(Array.from(heldAndCounted(`${'h'.repeat(length - 21)} …+4 characters after`, LAST_MESSAGE_CHARS)).length).toBe(LAST_MESSAGE_CHARS)
+    }
+    for (let length = 29_930; length <= 30_000; length++) exactlyHeld(length)
+    for (let length = 119_930; length <= 120_000; length++) exactlyHeld(length)
+    for (let length = 1_019_930; length <= 1_020_020; length++) exactlyHeld(length)
+  })
+
+  test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
+    for (const source of [`${'x'.repeat(100)} …+4 characters after`, `${'x'.repeat(50)}…+4 characters before ${'y'.repeat(15)}`, 'x'.repeat(200)]) heldAndCounted(source, 60)
   })
 })
 

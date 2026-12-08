@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { StandingQuote } from '../types/index'
+import { markedWindow, windowOf } from './record'
 import { keep, printStanding, renderStanding } from './standing'
 
 const role = (text: string): StandingQuote => ({ role: true, text })
@@ -65,6 +66,30 @@ describe('a user prompt is kept by the phrase it holds', () => {
   test('a phrase is matched at word boundaries: inside a longer word it is no trigger', () => {
     const inside = ['you are theory of everything', 'we react as one', 'an outstanding instruction', 'from now onward', 'cutting your roles', 'this sets back your job isolation']
     for (const prompt of inside) expect(after(prompt)).toEqual([])
+  })
+
+  test('a phrase touching a digit or an underscore is no trigger, with a combining mark on it or without', () => {
+    const touching = ['2act as', 'act as2', '_act as', 'act as_', 'you are the_', 'from now on2', '2\u{301}act as', '_\u{301}act as', '2\u{328}\u{301}act as', 'act as2\u{301}']
+    for (const prompt of touching) expect(after(prompt)).toEqual([])
+  })
+
+  test('a combining mark on something that is no part of a word does not keep a phrase from standing alone', () => {
+    const beside = ['请\u{301}act as', 'x \u{301}act as', '.\u{301}act as', '\u{301}act as', '2\u{301} act as']
+    for (const prompt of beside) expect(after(prompt)).toEqual([role(prompt)])
+  })
+
+  test('a phrase touching an accented letter of Latin script is no trigger, on either side and however the accent is written', () => {
+    const touching = ['éact as', 'Éact as', 'ñact as', 'łact as', 'your roleé', 'you are theé', 'act asü', 'from now onñ', 'going forwardé', 'standing instructioné', 'standing instructionsé', 'éyou’re the', 'you’re theé', 'e\u{301}act as', 'act ase\u{301}', 'act as\u{301}']
+    for (const prompt of touching) expect(after(prompt)).toEqual([])
+  })
+
+  test('a phrase beside a letter or a digit of another script is a trigger', () => {
+    const beside = ['请act as一个翻译', 'あact asい', 'Приветact asжжж', 'αact asα', 'act asΙωάννης', 'שלוםact asשלום', '😀act as😀', '٣act as', 'act as３']
+    for (const prompt of beside) expect(after(prompt)).toEqual([role(prompt)])
+  })
+
+  test('a phrase is read letter by letter, not by case folding: the long s is no s', () => {
+    expect(after('act aſ', 'your job iſ')).toEqual([])
   })
 
   test('a prompt that holds both classes is a role prompt, whichever phrase comes first', () => {
@@ -195,6 +220,21 @@ describe('the slots for the quotes', () => {
     expect(after(`${lead}${'b'.repeat(100)}`, longer)).toEqual([quoteOf(longer)])
   })
 
+  test('a prompt that begins with words that read as a cut mark is no repeat of the prompt that holds the words after them', () => {
+    const rule = 'From now on, use tabs.'
+    const quoted = `…+5 characters before ${rule}`
+    expect(after(rule, quoted)).toEqual([instruction(rule), instruction(markedWindow(0, quoted, 0))])
+  })
+
+  test('a window that starts with words that read as a mark is one quote, whether its prompt was cut before them or began with them', () => {
+    const lead = `…+3 characters before ${'w'.repeat(77)} `
+    const words = `${lead}from now on ${'a'.repeat(188)}`
+    expect(Array.from(lead).length).toBe(100)
+    const cut = `${'x'.repeat(50)}${words}${'b'.repeat(40)}`
+    expect(quoteOf(cut).text).toBe(`…+50 characters before ${words} …+40 characters after`)
+    expect(after(cut, words)).toEqual([instruction(markedWindow(0, words, 0))])
+  })
+
   test('the quotes given are not changed: keep answers a new list', () => {
     const held = after(MANAGER)
     const next = keep(held, 'From now on, rule 1.')
@@ -241,6 +281,36 @@ describe('the section is at most 1,600 bytes, heading included', () => {
     expect(size([first, two, newest])).toBeGreaterThan(SECTION_BYTES)
     expect(size([first, newest])).toBeLessThanOrEqual(SECTION_BYTES)
     expect(after(...prompts)).toEqual([first, newest])
+  })
+
+  test('a first role quote that alone is over it, as no prompt gives, is cut to fit: its window loses its end, and the mark after it counts what was cut', () => {
+    const huge = role(markedWindow(40, 'x'.repeat(5000), 60))
+    expect(size([huge])).toBeGreaterThan(SECTION_BYTES)
+    for (const prompt of ['From now on, use tabs.', REVIEWER]) {
+      const kept = keep([huge], prompt)
+      const window = windowOf(kept[0]?.text ?? '')
+      expect(kept).toEqual([role(markedWindow(40, window, 60 + 5000 - window.length))])
+      expect('x'.repeat(5000).startsWith(window)).toBe(true)
+      expect(size(kept)).toBe(SECTION_BYTES)
+    }
+  })
+
+  test('the cut keeps whole characters of four bytes, and white space it leaves ending the window joins the count after it', () => {
+    const emoji = keep([role(markedWindow(7, '😀'.repeat(2000), 0))], 'From now on, use tabs.')
+    const window = windowOf(emoji[0]?.text ?? '')
+    expect(window).toBe('😀'.repeat(Array.from(window).length))
+    expect(emoji).toEqual([role(markedWindow(7, window, 2000 - Array.from(window).length))])
+    expect(size(emoji)).toBeLessThanOrEqual(SECTION_BYTES)
+    expect(size(emoji)).toBeGreaterThan(SECTION_BYTES - 4)
+
+    const spaced = keep([role(`${'x'.repeat(1000)}${' '.repeat(2000)}${'y'.repeat(2000)}`)], 'From now on, use tabs.')
+    expect(spaced).toEqual([role(markedWindow(0, 'x'.repeat(1000), 4000))])
+  })
+
+  test('the cut comes last: a standing quote or a newer role quote that is over it goes whole, and the first role quote stays whole while it fits', () => {
+    const huge = 'x'.repeat(5000)
+    expect(keep([instruction(huge)], 'From now on, use tabs.')).toEqual([instruction('From now on, use tabs.')])
+    expect(keep([role(MANAGER), role(huge)], 'From now on, use tabs.')).toEqual([role(MANAGER)])
   })
 })
 

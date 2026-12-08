@@ -27,11 +27,27 @@ const EDIT_PATH_KEYS: ReadonlyMap<string, string> = new Map([
 // The marker that states how many characters a clip cut, after the kept text.
 export const cutMark = (cut: number): string => ` …+${cut} characters`
 
-// A window of a longer text with the characters cut on each side counted, a side named by its word so that a count before the window and one after it are not read for each other. A side that cut nothing carries no mark.
-export const markedWindow = (before: number, window: string, after: number): string => `${before > 0 ? `…+${before} characters before ` : ''}${window}${after > 0 ? ` …+${after} characters after` : ''}`
+// The marks `markedWindow` puts on a side that cut something, as `readWindow` takes them off; the group is the count.
+const BEFORE_MARK = /^…\+(\d+) characters before /
+const AFTER_MARK = / …\+(\d+) characters after$/
+
+// A window of a longer text with the characters cut on each side counted, a side named by its word so that a count before the window and one after it are not read for each other. A side that cut nothing carries no mark, unless the text would then read back as another window, because the window's own words start or end as a mark does: both sides then carry theirs, a count of 0 for a side that cut nothing, so that the window's own words are never taken for a mark.
+export const markedWindow = (before: number, window: string, after: number): string => {
+  const marked = (both: boolean): string => `${both || before > 0 ? `…+${before} characters before ` : ''}${window}${both || after > 0 ? ` …+${after} characters after` : ''}`
+  const plain = marked(false)
+  return windowOf(plain) === window ? plain : marked(true)
+}
+
+// The window a `markedWindow` text holds, its side marks taken off, with the counts of the characters cut before and after it that they state; a side with no mark cut nothing.
+export const readWindow = (text: string): { before: number; window: string; after: number } => {
+  const lead = BEFORE_MARK.exec(text)
+  const rest = lead === null ? text : text.slice(lead[0].length)
+  const tail = AFTER_MARK.exec(rest)
+  return { before: Number(lead?.[1] ?? 0), window: tail === null ? rest : rest.slice(0, tail.index), after: Number(tail?.[1] ?? 0) }
+}
 
 // The window a `markedWindow` text holds, its side marks taken off, so one window cut at different counts reads as one.
-export const windowOf = (text: string): string => text.replace(/^…\+\d+ characters before /, '').replace(/ …\+\d+ characters after$/, '')
+export const windowOf = (text: string): string => readWindow(text).window
 
 // The mod's one clipping rule: the first `max` characters, then the count cut; an uncut text carries no marker. Code points, so a cut never splits a surrogate pair.
 export const clip = (text: string, max: number): string => {
@@ -607,15 +623,20 @@ export const droppedLines = (blocks: readonly string[], transcript: string): str
 // The most code points the worker's last message is kept to.
 export const LAST_MESSAGE_CHARS = 20_000
 
-// The last `max` code points of `text` behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The count the mark states is the count of what the tail it leaves cuts, and the tail is what the mark leaves of `max`, so the number of digits the mark has is found by trying one, two, three and so on until the count has that many.
+// The last code points of `text` that `max` has room for behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The count the mark states is the count of what the tail it leaves cuts, and the tail is what the mark leaves of the room, so the number of digits the mark has is found by trying one, two, three and so on until the count has that many. A tail that ends as a mark does carries a mark after it as well (`markedWindow`), which the first cut leaves no room for: the cut is made again with the room that mark took.
 export const keptTail = (text: string, max: number): string => {
   if (text.length <= max) return text
   const chars = Array.from(text)
   if (chars.length <= max) return text
-  for (let digits = 1; ; digits++) {
-    const cut = chars.length - (max - markedWindow(10 ** (digits - 1), '', 0).length)
-    if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
+  const cutTo = (room: number): string => {
+    for (let digits = 1; ; digits++) {
+      const cut = chars.length - (room - markedWindow(10 ** (digits - 1), '', 0).length)
+      if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
+    }
   }
+  const first = cutTo(max)
+  const over = Array.from(first).length - max
+  return over > 0 ? cutTo(max - over) : first
 }
 
 // One page: the numbers of its first and last entries, and its text, header first.
