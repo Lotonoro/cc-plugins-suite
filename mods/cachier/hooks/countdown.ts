@@ -72,8 +72,12 @@ export const labelled = (label: string, rest: string | Run[]): Run[] => [
   { text: label, tone: LABEL_TONE },
   ...(typeof rest === 'string' ? [{ text: rest, tone: 'quiet' as const }] : rest),
 ]
-// The word for a reset cache: the footer's cold word and the Cache line's `reset` read this one constant.
+// The word for a reset cache: the footer's cold word and the Cache line's `reset` read this one constant. The footer names no cause.
 const RESET = 'reset'
+// What each reset cause is called, worded once: the Cache line takes it from here, and so does every surface that names a reset.
+export const CAUSE_WORDS: Record<ColdMark['reason'], string> = { 'model switch': 'model switch', compaction: 'compaction', cleared: '/clear' }
+// The reset, and by what: `reset by model switch`, `reset by compaction`, `reset by /clear`. With no cause named, the reset alone.
+const resetBy = (cause: ColdMark['reason'] | null): string => (cause === null ? RESET : `${RESET} by ${CAUSE_WORDS[cause]}`)
 // The footer's word with keepalive on and no reading: nothing is counted, which is true of every no-reading state.
 const NO_COUNT = 'no count'
 // What the footer draws: the pie's quarter step, the words beside it (the time, the rebuild figure, or one of the two words), and the pie's tone.
@@ -143,21 +147,25 @@ export const pieOf = (reading: Reading | null, on: boolean, refresh: string | nu
 // reason only where this holds, so the two cannot disagree.
 export const rebuildDrawnOf = (reading: Reading | null, rebuild: string): boolean => reading !== null && reading.state !== 'warm' && rebuild !== ''
 
-// The cache's warmth, which the Cache section's line states after the pie: its time left and its TTL label `ttl`, or cold or expired with the figure to
-// rebuild it (`rebuild`, empty for none). Empty when there is no reading to count from.
-export const warmthOf = (reading: Reading | null, ttl: '1h' | '5m', rebuild: string): string => {
-  if (reading === null) return ''
+// The cache's warmth, which the Cache section's line states after the pie: its time left and its TTL label `ttl`, or expired, or reset by `cause`, the standing mark's cause
+// (null with no mark), with the figure to rebuild it (`rebuild`, empty for none). With no reading, a standing mark leaves its reset and cause alone; with neither, empty.
+export const warmthOf = (reading: Reading | null, ttl: '1h' | '5m', rebuild: string, cause: ColdMark['reason'] | null): string => {
+  if (reading === null) return cause === null ? '' : resetBy(cause)
   if (reading.state === 'warm') return `warm · ${reading.words} left · ${ttl} TTL`
-  const state = reading.state === 'expired' ? 'expired' : RESET
+  const state = reading.state === 'expired' ? 'expired' : resetBy(cause)
   return rebuildDrawnOf(reading, rebuild) ? `${state} · rebuild ${rebuild}` : state
 }
 
 // The Cache section's line as its pieces: the pie's glyph in the pie's tone, then a space and the warmth untoned. `pie` is the judgement of the same
-// reading that gives the colour sentence's pieces (`pieOf`), so the glyph is amber or red only where the sentence naming those colours is shown. Null when there
-// is no reading to count from, so the glyph never stands alone; where there is a reading the pie has a footer to give the glyph and the tone.
-export const cacheLineOf = (reading: Reading | null, ttl: '1h' | '5m', rebuild: string, pie: Pie): Run[] | null => {
-  if (reading === null || pie.footer === null) return null
-  return [{ text: glyphOf(pie.footer.quarter), tone: pie.footer.tone }, { text: ` ${warmthOf(reading, ttl, rebuild)}`, tone: 'quiet' }]
+// reading that gives the colour sentence's pieces (`pieOf`), so the glyph is amber or red only where the sentence naming those colours is shown. With no reading
+// there is nothing for the pie to count, whatever it draws in the footer, so a mark's reset and cause stand alone, with no glyph; null with no mark either.
+// Where there is a reading the pie has a footer to give the glyph and the tone.
+export const cacheLineOf = (reading: Reading | null, ttl: '1h' | '5m', rebuild: string, pie: Pie, cause: ColdMark['reason'] | null): Run[] | null => {
+  const warmth = warmthOf(reading, ttl, rebuild, cause)
+  if (warmth === '') return null
+  if (reading === null) return [{ text: warmth, tone: 'quiet' }]
+  if (pie.footer === null) return null
+  return [{ text: glyphOf(pie.footer.quarter), tone: pie.footer.tone }, { text: ` ${warmth}`, tone: 'quiet' }]
 }
 
 // A cold mark lifts when a touch after it is known: the reading's, or a live request start.

@@ -5344,7 +5344,7 @@ describe('the words the user reads: no /cachier answer, status line or pane says
     expect(said[2]).toContain('count used · resumes on next prompt')
     expect(said[3]).toContain('keepalive stopped: API error 529 (overloaded)')
     expect(said[4]).toContain('Keepalive  stopped API error 529 (overloaded) · restarts on next prompt')
-    expect(said[8]).toContain('"children":[" reset · rebuild ~19k tokens"]')
+    expect(said[8]).toContain('"children":[" reset by model switch · rebuild ~19k tokens"]')
     // The pair says cold only inside the two phrases that name it.
     for (const s of said) expect(s.replace(/if cold|if it goes cold/gi, '')).not.toMatch(/ping|armed|cold|\bpar\b/i)
     expect(said[0]).toMatch(/if cold: rebuild|if it goes cold/)
@@ -5775,7 +5775,7 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
     expect(JSON.stringify(await m.drawn())).not.toMatch(/keep warm|if cold/)
     const text = (await toggle($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).not.toMatch(/ refresh [$~]| if cold:| every \d/)
-    expect(text).toContain('Cache ○ reset · rebuild')
+    expect(text).toContain('Cache ○ reset by model switch · rebuild')
     await m.unmount()
   })
 
@@ -5787,7 +5787,7 @@ describe('the pair: keeping the cache warm against rebuilding it if it goes cold
     const text = (await toggle($, 'status')).replace(/\n\s*/g, ' ')
     expect(text).toContain('Keepalive  on, no count')
     expect(text).not.toMatch(/ refresh [$~]| if cold:| every \d/)
-    expect(text).toMatch(/Cache ○ reset · rebuild ~\$[\d.]+/)
+    expect(text).toMatch(/Cache ○ reset by model switch · rebuild ~\$[\d.]+/)
   })
 })
 
@@ -8789,7 +8789,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
     ['the session start first', startFirst],
     ['the compaction hook first', hookFirst],
   ] as const) {
-    test(`a compaction that stands is marked cold once, by the existing compaction handler and not by the step, with ${order}: the Cache line and the footer read reset, the pie green while the stop holds`, { options: OVERNIGHT_ON }, async ($, on) => {
+    test(`a compaction that stands is marked cold once, by the existing compaction handler and not by the step, with ${order}: the Cache line reads reset by compaction and the footer reset, the pie green while the stop holds`, { options: OVERNIGHT_ON }, async ($, on) => {
       const running = gateOf()
       const { rec, clk, colds, journal } = await compactNight($, on, COMPACT_FLOOR_TOKENS, async () => {
         await running.hold
@@ -8809,7 +8809,7 @@ describe('the night compaction: a step on a conversation at the floor also compa
         running.release()
       }
       const text = await toggle($, 'status')
-      expect(text).toContain('Cache ○ reset')
+      expect(text).toContain('Cache ○ reset by compaction')
       expect(text).toContain(STOPPED)
       const pie = await pieDrawn($)
       expect(pie.words).toBe('reset')
@@ -10058,7 +10058,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
     )
   })
 
-  test('a cold mark cleared by /clear: the whole answer has no Cache section', async ($, on) => {
+  test('a cold mark cleared by /clear: the whole answer has a Cache section naming /clear, with no pie glyph', async ($, on) => {
     kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
@@ -10067,6 +10067,9 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
     await clock.advance(1000)
     expect(await commandText($, 'status')).toBe(
       [
+        'Cache',
+        '  reset by /clear',
+        '',
         'Keepalive  off',
         '  pie: amber ≤¼ TTL left, red ≤⅒',
         '  rest: 0 of 7 seen',
@@ -10108,7 +10111,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
     expect(await commandText($, 'status')).toBe(
       [
         'Cache',
-        '  ○ reset · rebuild ~$0.13',
+        '  ○ reset by model switch · rebuild ~$0.13',
         '',
         'Keepalive  off',
         '  pie: amber ≤¼ TTL left, red ≤⅒',
@@ -10140,7 +10143,7 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
     expect(await commandText($, 'status')).toBe(
       [
         'Cache',
-        '  ○ reset · rebuild ~26k tokens',
+        '  ○ reset by model switch · rebuild ~26k tokens',
         '',
         'Keepalive  off',
         '  pie: amber ≤¼ TTL left, red ≤⅒',
@@ -11413,10 +11416,10 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     await clock.advance(1000)
     return clock
   }
-  const surfaces = async ($: any, figure: string) => {
+  const surfaces = async ($: any, figure: string, cause = 'model switch') => {
     expect(await hint($)).toBe('reset')
-    expect(await drawnPane($)).toContain(`reset · rebuild ${figure}`)
-    expect(await toggle($, 'status')).toContain(`reset · rebuild ${figure}`)
+    expect(await drawnPane($)).toContain(`reset by ${cause} · rebuild ${figure}`)
+    expect(await toggle($, 'status')).toContain(`reset by ${cause} · rebuild ${figure}`)
   }
 
   test('a model switch held over a priced model: the pane and the status answer give the figure in dollars', async ($, on) => {
@@ -11428,18 +11431,19 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
 
   test('a compaction held over a priced model: the same figure in dollars', async ($, on) => {
     await held($, on, stored(), 'compaction')
-    await surfaces($, '~$0.13')
+    await surfaces($, '~$0.13', 'compaction')
   })
 
-  test('a cold mark over an unread view has a reset Cache line with no figure, on the pane and the status answer', async ($, on) => {
+  test('a cold mark over an unread view has a reset Cache line naming the switch, with no figure and nothing of warmth, on the pane and the status answer', async ($, on) => {
     kaWorld(on, { text: '', broken: true })
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
     await clock.advance(1000)
     await $.classic.PostModelSwitch(SWITCH)
     await clock.advance(1000)
-    expect((await commandText($, 'status')).split('\n')).toContain('  ○ reset')
-    expect(await paneRows($)).toContain('○ reset')
+    expect(await hint($)).toBe('reset')
+    expect(sectionLines(await commandText($, 'status'), 'Cache')).toEqual(['○ reset by model switch'])
+    expect((await paneRows($)).slice(0, 3)).toEqual(['Cache', '○ reset by model switch', ''])
   })
 
   test("the figure is the stored cache's TTL's write rate", async ($, on) => {
@@ -11457,7 +11461,7 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     expect(await toggle($, 'status')).toContain('expired · rebuild ~$0.13')
     await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
     await clock.advance(1000)
-    await surfaces($, '~$0.13')
+    await surfaces($, '~$0.13', 'compaction')
   })
 
   test('after a switch between differently priced models the figure is at the model switched from', async ($, on) => {
@@ -11499,7 +11503,7 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     expect(sectionLines(await commandText($, 'status'), 'Advice')?.filter((row) => row === 'in tokens: no price for claude-nonesuch-1')).toHaveLength(1)
   })
 
-  test('after /clear over a known stored view with no price: no Cache section, no pane warmth line and no reason line', async ($, on) => {
+  test('after /clear over a known stored view with no price: the Cache line names /clear with no pie glyph and no figure, and there is no reason line', async ($, on) => {
     kaWorld(on, stored({ model: 'claude-nonesuch-1' }))
     const clock = mock.clock(on, { now: T0 + 1000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
@@ -11507,10 +11511,10 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.advance(1000)
     const answer = await commandText($, 'status')
-    expect(answer.startsWith('Keepalive')).toBe(true)
+    expect(answer.startsWith('Cache\n  reset by /clear\n\nKeepalive')).toBe(true)
     expect(answer).not.toContain('in tokens:')
     const rows = await paneRows($)
-    expect(rows.filter((row: string) => row === 'Cache' || /^\s*([○◔◑◕●] )?(warm|expired|reset)\b/.test(row))).toEqual([])
+    expect(rows.slice(0, 3)).toEqual(['Cache', 'reset by /clear', ''])
     expect(rows.join('\n')).not.toMatch(/[○◔◑◕●]/)
     expect(answer).not.toMatch(/[○◔◑◕●]/)
   })
@@ -11726,11 +11730,13 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
     return clock
   }
 
-  test('a switch on a cache that had already expired writes no mark: the footer and the warmth line read the expiry', async ($, on) => {
+  test('a switch on a cache that had already expired writes no mark: the footer and the warmth line read the expiry, and name no reset', async ($, on) => {
     await expiredSwitch($, on)
     expect(await hint($)).toBe('~$0.09 to rebuild')
     expect(await drawnPane($)).toContain('expired · rebuild ~$0.09')
     expect(await toggle($, 'status')).toContain('Cache ○ expired · rebuild ~$0.09')
+    expect(sectionLines(await commandText($, 'status'), 'Cache')).toEqual(['○ expired · rebuild ~$0.09'])
+    expect((await paneRows($)).slice(0, 3)).toEqual(['Cache', '○ expired · rebuild ~$0.09', ''])
   })
 
   test('keepalive turned on after a switch on a cache that had already expired is paused on its expiry', async ($, on) => {
@@ -12064,10 +12070,10 @@ const SCENARIOS: Scenario[] = [
   } },
   { name: 'a cold mark from a model switch whose write is begun and the mark not yet set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, SWITCH, false) },
   { name: 'a cold mark from a model switch whose write failed before the mark was set', old: { warmth: 'warm · 3:19 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: coldWrite(isColdWrite, SWITCH, true) },
-  { name: 'a cold mark from a model switch set and its write not yet recorded', heading: 'paused', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, SWITCH, false) },
-  { name: 'a cold mark from a model switch set and its write failed', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, heading: 'on, no count', run: coldWrite(isMarkedStats, SWITCH, true) },
-  { name: 'a cold mark from a compaction set and its write not yet recorded', heading: 'paused', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, COMPACT, false) },
-  { name: 'a cold mark from a compaction set and its write failed', old: { warmth: 'reset · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, heading: 'on, no count', run: coldWrite(isMarkedStats, COMPACT, true) },
+  { name: 'a cold mark from a model switch set and its write not yet recorded', heading: 'paused', old: { warmth: 'reset by model switch · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, SWITCH, false) },
+  { name: 'a cold mark from a model switch set and its write failed', old: { warmth: 'reset by model switch · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, heading: 'on, no count', run: coldWrite(isMarkedStats, SWITCH, true) },
+  { name: 'a cold mark from a compaction set and its write not yet recorded', heading: 'paused', old: { warmth: 'reset by compaction · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, run: coldWrite(isMarkedStats, COMPACT, false) },
+  { name: 'a cold mark from a compaction set and its write failed', old: { warmth: 'reset by compaction · rebuild ~$0.09', status: 'Keepalive is paused: cache from next reply.' }, heading: 'on, no count', run: coldWrite(isMarkedStats, COMPACT, true) },
   { name: 'a /clear cold mark begun and the mark not yet set', old: { warmth: 'warm · 4:59 left · 5m TTL', status: 'Keepalive is on and refreshing the cache.', explain: '$0.004 (~19k cached)', figures: 'every 4 min', breakEven: 'pays off if back in 5:00–13:00' }, figure: 'running', heading: 'paused', run: clearWrite(isColdWrite, false) },
   { name: 'a /clear cold mark set and its write not yet recorded', heading: 'paused', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: clearWrite(isMarkedStats, false) },
   { name: 'a /clear cold mark set and its write failed', heading: 'on, no count', old: { status: 'Keepalive is on, with no cache to count from yet.' }, run: clearWrite(isMarkedStats, true) },
@@ -12569,7 +12575,7 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the status a
     })
   }
 
-  // The footer draws the empty pie beside `no count` here with keepalive on, and nothing with it off; the Cache section is absent either way.
+  // The footer draws the empty pie beside `no count` here with keepalive on, and nothing with it off; the Cache section is absent either way, since no mark stands.
   const NONE: { name: string; footer: string | null; reach: ($: any, on: any) => Promise<unknown> }[] = [
     { name: 'no transcript, keepalive off', footer: null, reach: ($, on) => startedWorld($, on, { text: '', exists: false }) },
     {
@@ -12578,15 +12584,6 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the status a
       reach: async ($, on) => {
         const clock = await startedWorld($, on, { text: '', exists: false })
         await toggle($, 'keepalive on 15')
-        await clock.advance(1000)
-      },
-    },
-    {
-      name: 'after a /clear',
-      footer: null,
-      reach: async ($, on) => {
-        const clock = await startedWorld($, on)
-        await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
         await clock.advance(1000)
       },
     },
@@ -12603,6 +12600,162 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the status a
       await pane.unmount()
       expect(cacheRow(tree)).toBeUndefined()
       expect(JSON.stringify(tree)).not.toMatch(/[○◔◑◕●]/)
+    })
+  }
+})
+
+// Each reset cause has one wording, which the Cache line takes: `reset by model switch`, `reset by compaction` and `reset by /clear`. With a reading the line opens with the pie's glyph and
+// carries the rebuild figure; with a mark and no reading (after /clear, or a compaction over no known cache) it is those words alone. The footer's word stays its own: `reset`, `no count`, or nothing.
+describe('each reset cause is worded once: the Cache line names it alike in the status answer and the pane', () => {
+  const CAUSES = ['model switch', 'compaction', '/clear']
+  // The causes a text names.
+  const namedIn = (text: string | null): string[] => CAUSES.filter((cause) => (text ?? '').includes(cause))
+  // Every surface that words the cache's state: the footer's word, the Cache line the status answer states and the row under the Cache heading in the pane, each null or empty where it draws none.
+  const surfaces = async ($: any) => {
+    const rows = await paneRows($)
+    const at = rows.indexOf('Cache')
+    return { footer: await hint($), answer: sectionLines(await commandText($, 'status'), 'Cache')?.[0] ?? null, pane: at < 0 ? null : (rows[at + 1] ?? null) }
+  }
+  // Keepalive turned on at a 60 s lead with two refreshes, where a case runs with it on.
+  const keepaliveOn = async ($: any, clock: any, keepalive: boolean) => {
+    if (!keepalive) return
+    await toggle($, 'keepalive on 60 2')
+    await clock.advance(1000)
+  }
+  // A warm cache of Opus 5.5 reset in each way. `/clear` starts a session with keepalive off, so a case with it on turns it on after.
+  const RESETS: { name: string; cause: string; footer: [off: string, on: string]; line: string; reach: ($: any, on: any, keepalive: boolean) => Promise<any> }[] = [
+    {
+      name: 'a warm model switch',
+      cause: 'model switch',
+      footer: ['reset', 'reset'],
+      line: '○ reset by model switch · rebuild ~$0.09',
+      reach: async ($, on, keepalive) => {
+        const clock = await startedWorld($, on)
+        await keepaliveOn($, clock, keepalive)
+        await SWITCH($)
+        await clock.advance(1000)
+        return clock
+      },
+    },
+    {
+      name: 'a compaction',
+      cause: 'compaction',
+      footer: ['reset', 'reset'],
+      line: '○ reset by compaction · rebuild ~$0.09',
+      reach: async ($, on, keepalive) => {
+        const clock = await startedWorld($, on)
+        await keepaliveOn($, clock, keepalive)
+        await COMPACT($)
+        await clock.advance(1000)
+        return clock
+      },
+    },
+    {
+      name: '/clear',
+      cause: '/clear',
+      footer: ['', 'no count'],
+      line: 'reset by /clear',
+      reach: async ($, on, keepalive) => {
+        const clock = await startedWorld($, on)
+        await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
+        await clock.advance(1000)
+        await keepaliveOn($, clock, keepalive)
+        return clock
+      },
+    },
+  ]
+  // A cache no mark stands over.
+  const PLAIN: { name: string; footer: string; line: string; reach: ($: any, on: any) => Promise<unknown> }[] = [
+    { name: 'a warm cache', footer: '4:59', line: '● warm · 4:59 left · 5m TTL', reach: ($, on) => startedWorld($, on) },
+    { name: 'an expired cache', footer: '~$0.09 to rebuild', line: '○ expired · rebuild ~$0.09', reach: async ($, on) => (await startedWorld($, on)).advance(310000) },
+  ]
+
+  for (const s of RESETS) {
+    for (const keepalive of [false, true]) {
+      test(`${s.name}, keepalive ${keepalive ? 'on' : 'off'}: the status answer and the pane name ${s.cause}, and the footer names none`, async ($, on) => {
+        await s.reach($, on, keepalive)
+        const seen = await surfaces($)
+        expect(seen).toEqual({ footer: s.footer[keepalive ? 1 : 0], answer: s.line, pane: s.line })
+        expect([seen.footer, seen.answer, seen.pane].map(namedIn)).toEqual([[], [s.cause], [s.cause]])
+      })
+    }
+
+    test(`${s.name}: once the next request starts, no surface names a reset`, async ($, on) => {
+      const clock = await s.reach($, on, false)
+      await mainStep($)
+      await clock.advance(1000)
+      const seen = await surfaces($)
+      expect(seen.footer).toMatch(/^\d+:\d\d$/)
+      for (const line of [seen.answer, seen.pane]) {
+        expect(line).toMatch(/^● warm · \d+:\d\d left · 5m TTL$/)
+        expect(namedIn(line)).toEqual([])
+      }
+    })
+  }
+
+  for (const s of PLAIN) {
+    test(`${s.name} and no reset: no surface names a reset or a cause`, async ($, on) => {
+      await s.reach($, on)
+      const seen = await surfaces($)
+      expect(seen).toEqual({ footer: s.footer, answer: s.line, pane: s.line })
+      expect([seen.footer, seen.answer, seen.pane].map(namedIn)).toEqual([[], [], []])
+      expect(`${seen.footer} ${seen.answer} ${seen.pane}`).not.toContain('reset')
+    })
+  }
+
+  test('with keepalive on and paused by a recorded stop, the Cache line names the cause and the Keepalive reason is the stop\'s own', async ($, on) => {
+    const clock = await startedWorld($, on)
+    await countUsed($, clock)
+    await SWITCH($)
+    await clock.advance(1000)
+    const answer = await commandText($, 'status')
+    expect(answer).toContain('Keepalive  paused')
+    const keepalive = (sectionLines(answer, 'Keepalive') ?? []).join(' ')
+    expect(keepalive).toContain('count used · resumes on next prompt')
+    expect(namedIn(keepalive)).toEqual([])
+    expect(await surfaces($)).toMatchObject({ footer: 'reset', answer: '○ reset by model switch · rebuild ~$0.09', pane: '○ reset by model switch · rebuild ~$0.09' })
+  })
+
+  test('with keepalive on and no count after a reset, the heading says so and the Cache line names the cause', async ($, on) => {
+    await RESETS[0]!.reach($, on, true)
+    const answer = await commandText($, 'status')
+    expect(answer).toContain('Keepalive  on, no count')
+    expect(sectionLines(answer, 'Cache')).toEqual(['○ reset by model switch · rebuild ~$0.09'])
+  })
+
+  test('after /clear the Cache line is its words alone: one untoned piece, with no pie glyph before it, in the pane', async ($, on) => {
+    await RESETS[2]!.reach($, on, false)
+    const pane = await mountPane($)
+    const row = cacheRow((await pane.drawn()) as any)
+    await pane.unmount()
+    expect(row.children[0].children).toHaveLength(1)
+    expect(textOf(row)).toBe('reset by /clear')
+    expect(propsOf(row.children[0].children[0])).toEqual({})
+  })
+
+  // A compaction replaces the clear's mark, over a new session whose transcript holds no cache: the mark names compaction and there is no reading to count.
+  for (const keepalive of [false, true]) {
+    test(`a compaction with no known cache, straight after /clear, keepalive ${keepalive ? 'on' : 'off'}: the Cache line names compaction with no pie glyph, and the footer reads ${keepalive ? '`no count`' : 'nothing'}`, async ($, on) => {
+      const doc: any = opusCached()
+      const clock = await startedWorld($, on, doc)
+      doc.text = ''
+      doc.exists = false
+      await $.classic.SessionStart({ source: 'clear', transcript_path: `${PATH}.next` } as any)
+      await clock.advance(1000)
+      await keepaliveOn($, clock, keepalive)
+      await COMPACT($)
+      await clock.advance(1000)
+      expect(await surfaces($)).toEqual({ footer: keepalive ? 'no count' : '', answer: 'reset by compaction', pane: 'reset by compaction' })
+    })
+  }
+
+  for (const keepalive of [false, true]) {
+    test(`a model switch in a fresh session before the first reply, keepalive ${keepalive ? 'on' : 'off'}: no surface names a reset, and the footer reads ${keepalive ? '`no count`' : 'nothing'}`, async ($, on) => {
+      const clock = await startedWorld($, on, { text: '', exists: false })
+      await keepaliveOn($, clock, keepalive)
+      await SWITCH($)
+      await clock.advance(1000)
+      expect(await surfaces($)).toEqual({ footer: keepalive ? 'no count' : '', answer: null, pane: null })
     })
   }
 })
