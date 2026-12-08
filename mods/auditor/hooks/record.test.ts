@@ -702,10 +702,17 @@ describe('keptTail', () => {
     expect(before + Array.from(window).length).toBe(Array.from(source).length)
     return kept
   }
-  // `source` held and counted as `heldAndCounted` has it, with the longest tail that fits: the tail one code point longer, behind the mark that counts what it cuts, would be over `max`.
+  // `source` held and counted as `heldAndCounted` has it, with the longest tail that fits: the tail one code point longer, behind the mark that counts what it cuts, would be over `max`. No longer tail fits either, for the marked text of a longer tail is never shorter: it gains the code point, loses at most a digit of the count, and has the mark after it wherever a shorter tail has one.
   const longestHeld = (source: string, max: number): void => {
     const { before } = readWindow(heldAndCounted(source, max))
     expect(Array.from(markedWindow(before - 1, Array.from(source).slice(before - 1).join(''), 0)).length).toBeGreaterThan(max)
+  }
+  // `source` with the words of a cut mark written over the start of the tail `keptTail` keeps of it, so that the tail starts as a mark does and the text is as long as it was. A tail too short for the words is left as it was.
+  const startingAsMark = (source: string, max: number): string => {
+    const words = Array.from('…+4 characters before ')
+    const chars = Array.from(source)
+    const { before } = readWindow(keptTail(source, max))
+    return before + words.length > chars.length ? source : [...chars.slice(0, before), ...words, ...chars.slice(before + words.length)].join('')
   }
   // The first length whose longest kept tail states a count of `digits + 1` digits, for a tail that ends in `ending`: the longest tail the bound holds behind a count of `digits` digits, and 10^digits cut before it, a count that has one digit more.
   const gainsDigitAt = (digits: number, ending: string): number => LAST_MESSAGE_CHARS - (markedWindow(10 ** digits - 1, ending, 0).length - ending.length) + 10 ** digits
@@ -784,10 +791,10 @@ describe('keptTail', () => {
       'x'.repeat(length),
       `${'x'.repeat(length - 21)} …+4 characters after`,
       `${'x'.repeat(length - 23)} …+123 characters after`,
-      `…+4 characters before ${'x'.repeat(length - 22)}`,
-      `…+4 characters before ${'x'.repeat(length - 43)} …+4 characters after`,
     ]
     for (let max = 24; max <= 80; max++) for (const length of [99, 100, 101, 120, 150, 999]) for (const source of sources(length)) longestHeld(source, max)
+    // A tail holds the words of a mark from a bound of 46, and ends in a mark as well from one of about 90.
+    for (let max = 46; max <= 119; max++) for (const length of [120, 150, 999]) for (const source of sources(length)) longestHeld(startingAsMark(source, max), max)
   })
 
   test('a tail cut to just short of the space that opens the mark it ends as reads as no mark, so no mark follows it', () => {
