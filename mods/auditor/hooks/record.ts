@@ -27,6 +27,12 @@ const EDIT_PATH_KEYS: ReadonlyMap<string, string> = new Map([
 // The marker that states how many characters a clip cut, after the kept text.
 export const cutMark = (cut: number): string => ` …+${cut} characters`
 
+// A window of a longer text with the characters cut on each side counted, a side named by its word so that a count before the window and one after it are not read for each other. A side that cut nothing carries no mark.
+export const markedWindow = (before: number, window: string, after: number): string => `${before > 0 ? `…+${before} characters before ` : ''}${window}${after > 0 ? ` …+${after} characters after` : ''}`
+
+// The window a `markedWindow` text holds, its side marks taken off, so one window cut at different counts reads as one.
+export const windowOf = (text: string): string => text.replace(/^…\+\d+ characters before /, '').replace(/ …\+\d+ characters after$/, '')
+
 // The mod's one clipping rule: the first `max` characters, then the count cut; an uncut text carries no marker. Code points, so a cut never splits a surrogate pair.
 export const clip = (text: string, max: number): string => {
   const chars = Array.from(text)

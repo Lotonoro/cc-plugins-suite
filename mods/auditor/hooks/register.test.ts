@@ -748,6 +748,28 @@ const turnFailed = async ($: any, agentId: string) => {
   await $.turn.complete({ ...TURN_END(agentId, ''), reason: 'error' })
 }
 
+// A reviewer's usage whose context is `tokens` of input, with no cache reads or writes.
+const contextOf = (tokens: number) => ({ ...USAGE, input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+
+// The reviewer's request, answered with `usage`. STEP_USAGE is module-level, so it is reset after the request.
+const requestWith = async ($: any, usage: unknown, agentId = 'ag1'): Promise<void> => {
+  STEP_USAGE = usage
+  try {
+    await step($, '', agentId)
+  } finally {
+    STEP_USAGE = null
+  }
+}
+
+// A worker turn the user starts, which dispatches a review at its Stop. The reviewer then makes a request, with `usage` when given, and its turn ends with `answer`, settling the review while the worker is idle.
+const reviewCycle = async ($: any, prompt: string, answer: string, usage?: unknown): Promise<void> => {
+  await $.prompt.submit(COMPOSER(prompt))
+  await $.classic.Stop(stop)
+  await mainTurnEnd($)
+  if (usage !== undefined) await requestWith($, usage)
+  await turnEnded($, 'ag1', answer)
+}
+
 // The footer's SessionMode, beside Claude Code's own mode label.
 const MODE_PROPS = { modes: ['auto mode on'] }
 const mountMode = ($: any, surface = 'terminal') => $.ui.mount({ plugin: 'auditor', surface, component: 'SessionMode', props: MODE_PROPS })
@@ -5751,25 +5773,6 @@ describe('reviewer rotation', () => {
   const FINISHED = 'The worker finished a turn.'
   // A brief that carries these entries: the memory's rendering, a blank line, then the brief's own first line.
   const REMEMBERING = (...entries: MemoryEntry[]): string => `${renderMemory(entries)}\n\n${FINISHED}`
-  // A reviewer's usage whose context is `tokens` of input, with no cache reads or writes.
-  const contextOf = (tokens: number) => ({ ...USAGE, input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
-  // The reviewer's request, answered with `usage`. STEP_USAGE is module-level, so it is reset after the request.
-  const requestWith = async ($: any, usage: unknown, agentId = 'ag1'): Promise<void> => {
-    STEP_USAGE = usage
-    try {
-      await step($, '', agentId)
-    } finally {
-      STEP_USAGE = null
-    }
-  }
-  // A worker turn the user starts, which dispatches a review at its Stop. The reviewer then makes a request, with `usage` when given, and its turn ends with `answer`, settling the review while the worker is idle.
-  const reviewCycle = async ($: any, prompt: string, answer: string, usage?: unknown): Promise<void> => {
-    await $.prompt.submit(COMPOSER(prompt))
-    await $.classic.Stop(stop)
-    await mainTurnEnd($)
-    if (usage !== undefined) await requestWith($, usage)
-    await turnEnded($, 'ag1', answer)
-  }
 
   test('a reviewer whose last request held over 45,000 tokens of context is retired when its review settles, and the next dispatch spawns a new reviewer rather than sending to it', ON, async ($, on) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
@@ -6867,6 +6870,15 @@ describe('/auditor state', () => {
     const printed = await lines($)
     expect(printed).toContain('last completed review: 2026-11-09 14:32')
     expect(printed).toContain('session: ae9e0eed')
+  })
+
+  test('it prints one line per kept standing quote after the gate\'s lines, each clipped to 120 characters, and none while no quote is kept', ON, async ($, on) => {
+    engine(on)
+    expect((await lines($)).filter(line => line.includes(' quote: '))).toEqual([])
+    await $.prompt.submit(COMPOSER('You are the manager of acme.'))
+    await $.prompt.submit(COMPOSER(`From now on, ${'x'.repeat(150)}`))
+    const printed = await lines($)
+    expect(printed.slice(-3)).toEqual(['session: s1', 'role quote: You are the manager of acme.', `standing quote: From now on, ${'x'.repeat(107)} …+43 characters`])
   })
 
   test('it changes nothing: the conversation is as it was, and no conversation, store or file write is made', ON, async ($, on) => {
@@ -8450,13 +8462,39 @@ describe('the prompt on the memory', () => {
     expect(memory).toContain(`the \`${WHY}\` of the settle that comes names what was answered`)
   })
 
-  test('an entry is removed when met, for one of two causes, never as a sweep, and the reviewer is not asked to check every entry', () => {
+  test('an entry is removed when met, for one of three causes, never as a sweep, and the reviewer is not asked to check every entry', () => {
     const memory = section()
-    expect(memory).toContain('Remove an entry when you meet its finding, for one of two causes.')
+    expect(memory).toContain('Remove an entry when you meet its finding, for one of three causes.')
+    expect(memory).not.toContain('two causes')
     expect(memory).toContain('Your own review work shows its findings fixed or moot')
     expect(memory).toContain('Or you have new evidence that a settled finding must be raised again')
+    expect(memory).toContain('Or new evidence shows its finding was wrong')
     expect(memory).toContain('Never remove entries as a sweep, and do not check every entry each review')
     expect(REVIEWER_PROMPT).not.toMatch(/check (each|every) entry (of|in) (the|your) memory/)
+  })
+
+  test('an entry whose finding new evidence shows wrong is removed at once, in flight or settled, with a why naming that evidence, and nothing about it is sent', () => {
+    expect(section()).toContain(`Or new evidence shows its finding was wrong, in flight or settled: remove it at once, with a \`${WHY}\` naming that evidence, and send nothing about it.`)
+  })
+
+  test('the third cause sits in the remove bullet, ahead of the sweep sentence it is still bound by', () => {
+    const bullet = section().split('\n').find(line => line.startsWith('- **Remove an entry')) ?? ''
+    expect(bullet.indexOf('Or new evidence shows its finding was wrong')).toBeGreaterThan(bullet.indexOf('A settled finding is not raised again otherwise.'))
+    expect(bullet.indexOf('Or new evidence shows its finding was wrong')).toBeLessThan(bullet.indexOf('Never remove entries as a sweep'))
+  })
+
+  test('the memory follows the standing instructions in a brief that has any', () => {
+    expect(section()).toContain('A brief may carry your memory after any standing instructions:')
+    expect(REVIEWER_PROMPT).not.toContain('A brief may open with your memory')
+  })
+
+  test('the memory tool\'s action and why descriptions name the three causes of a remove', ON, async ($, on) => {
+    const seen = engine(on)
+    await $.session.start({ cwd: '/', surface: null, isInteractive: true })
+    const { properties } = seen.registeredTools.find(t => `mcp__auditor__${t.name}` === MEMORY).inputSchema
+    for (const field of [ACTION, WHY]) {
+      for (const cause of ['fixed or moot', 'must be raised again', 'was wrong']) expect(properties[field].description).toContain(cause)
+    }
   })
 
   test('a settled finding is raised again only after removing its entry with a why naming new evidence, and the note then cites it', () => {
@@ -8466,6 +8504,238 @@ describe('the prompt on the memory', () => {
 
   test('a countered finding with no entry is judged as it would be with no memory', () => {
     expect(section()).toContain('A finding the worker countered that has no entry, because its entry aged out or was evicted, is judged as it would be with no memory: you may raise it once more if the worker\'s counter does not hold.')
+  })
+})
+
+describe('the prompt on the standing instructions', () => {
+  const RULE_START = '**Before you raise a finding on who may make a decision, or on the worker\'s role, check the standing instructions.**'
+  // The rule's paragraph: from its bold lead to the paragraph's end.
+  const rule = (): string => REVIEWER_PROMPT.split('\n').find(line => line.startsWith(RULE_START)) ?? ''
+  const utf8 = (text: string): number => new TextEncoder().encode(text).length
+
+  test('a finding on who may make a decision, or on the worker\'s role, is checked against the standing instructions, then the transcript, and withheld when found neither way', () => {
+    expect(rule()).toContain('A brief may open with them, quoted from the user\'s prompts to the worker.')
+    expect(rule()).toContain('Where they are silent, search the transcript for the assignment (a distinctive word, not a broad one); found neither way, withhold the finding.')
+  })
+
+  test('the standing instructions outrank a project rule written for every session, whatever role that rule names', () => {
+    expect(rule()).toContain('The standing instructions outrank a project rule written for every session: a rule for "the other sessions" or "the manager" binds the worker only as its role makes it.')
+  })
+
+  test('the rule is in The record, directly after the check of the user\'s prompts and before the disk is ahead of the record', () => {
+    const lines = REVIEWER_PROMPT.split('\n')
+    const at = lines.findIndex(line => line.startsWith(RULE_START))
+    expect(at).toBeGreaterThan(0)
+    expect(lines[at - 2]).toMatch(/^\*\*Before alleging the worker misrepresented what the \*user\* said or approved/)
+    expect(lines[at + 2]).toMatch(/^\*\*The disk is ahead of the record\.\*\*/)
+    expect(REVIEWER_PROMPT.split(RULE_START).length).toBe(2)
+  })
+
+  test('the reviewer\'s instructions stay within 30,987 UTF-8 bytes, since every fresh reviewer reads them whole', () => {
+    expect(utf8(REVIEWER_PROMPT)).toBeLessThanOrEqual(30_987)
+  })
+})
+
+describe('the user\'s standing instructions', () => {
+  const MANAGER = 'You are the manager of acme.'
+  const RULE = 'From now on, run the tests before every commit.'
+  const FINISHED = 'The worker finished a turn.'
+  const HEADING = "The user's standing instructions to the worker, quoted from the prompts the user submitted to it, oldest first."
+  const STOPPED_MAIN = 'The main conversation was not messaged: the session was stopped and nobody has sent input since.'
+  const role = (text: string) => ({ role: true, text })
+  const instruction = (text: string) => ({ role: false, text })
+  const entry = (number: number, text = `a.ts:${number} note.`): MemoryEntry => ({ number, text })
+  const off = ($: any) => $.command.run({ command: 'auditor', args: 'off' } as any)
+  const on_ = ($: any) => $.command.run({ command: 'auditor', args: 'on' } as any)
+  // A conversation as an earlier build stored it, before the standing quotes: no open review, no reviewer, a record to dispatch, after six reviews, with `more` stored beside.
+  const stored = (more: object = {}) => ({ dispatches: 6, reviewerIds: [], record: { blocks: ['[1] USER: x\n\n'] }, lastMessage: 'Done.', ...more })
+  // A prompt whose first trigger phrase sits far enough in that its quote is a full window of `filler`.
+  const long = (trigger: string, filler: string): string => `${filler.repeat(150)} ${trigger} ${filler.repeat(400)}`
+  const bytes = (text: string): number => new TextEncoder().encode(text).length
+
+  describe('what is kept', () => {
+    test('a prompt that states the worker\'s role is kept as it was said, and one with no trigger phrase leaves the quotes as they were', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      expect(seen.conversation.standing).toEqual([])
+      await $.prompt.submit(COMPOSER(MANAGER))
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+      await $.prompt.submit(COMPOSER('now the tests'))
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+    })
+
+    test('a prompt of each user kind, from the composer, a bridge and an sdk run, is kept', ON, async ($, on) => {
+      const seen = engine(on)
+      for (const kind of ['composer', 'bridge', 'sdk'] as const) await $.prompt.submit({ text: `From now on, rule ${kind}.`, wait: false, origin: { kind } })
+      expect(seen.conversation.standing).toEqual([instruction('From now on, rule composer.'), instruction('From now on, rule bridge.'), instruction('From now on, rule sdk.')])
+    })
+
+    test('a peer prompt, a plugin prompt, a task notification and a slash command, each holding "your role", leave the quotes as they were', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER(MANAGER))
+      const others = [
+        { text: 'Another Claude session sent a message: your role is the reviewer of acme.', wait: false, origin: { kind: 'peer' as const } },
+        { text: 'Your role is the reviewer of acme.', wait: false, origin: { kind: 'plugin' as const, name: 'other' } },
+        { text: '<task-notification><task-id>bg1</task-id><summary>Background command "echo your role" completed</summary></task-notification>', wait: false, origin: { kind: 'task-notification' as const } },
+        { text: '/role your role is the reviewer of acme.', wait: false, origin: { kind: 'composer' as const }, command: { name: 'role', args: 'your role is the reviewer of acme.' } },
+      ]
+      for (const prompt of others) {
+        await $.prompt.submit(prompt)
+        expect(seen.conversation.standing).toEqual([role(MANAGER)])
+      }
+    })
+
+    test('the held notes that ride beside the user\'s next prompt are no part of it, whatever they say of the worker\'s role', ON, async ($, on) => {
+      const seen = engine(on, { noteFailsAt: [1], refusal: STOPPED_MAIN })
+      await workerTurn($)
+      await noteSent($, 'a.ts:4 your role is to build, not to review.')
+      expect(seen.conversation.pendingNotes).toHaveLength(1)
+      await $.prompt.submit(COMPOSER('carry on'))
+      expect(seen.contexts.at(-1)).toEqual([expect.stringContaining('your role is to build')])
+      expect(seen.conversation.standing).toEqual([])
+    })
+
+    for (const how of ['drop', 'throw'] as const) {
+      test(`a prompt that a later hook ${how === 'drop' ? 'drops' : 'throws on'} is not kept, and the same words typed again are`, ON, async ($, on) => {
+        const seen = engine(on, { contextPrompt: how })
+        let thrown = false
+        try {
+          await $.prompt.submit({ ...COMPOSER(MANAGER), context: ['a note'] })
+        } catch {
+          thrown = true
+        }
+        expect(thrown).toBe(how === 'throw')
+        expect(seen.conversation?.standing ?? []).toEqual([])
+        await $.prompt.submit(COMPOSER(MANAGER))
+        expect(seen.conversation.standing).toEqual([role(MANAGER)])
+      })
+    }
+
+    test('quotes over 1,600 bytes rendered lose the oldest standing ones first, and the first role quote stays, even in characters of four bytes', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER(long('you are the', '😀')))
+      for (const filler of ['😁', '😂', '😃']) await $.prompt.submit(COMPOSER(long('from now on', filler)))
+      expect(seen.conversation.standing.map((q: { role: boolean }) => q.role)).toEqual([true])
+      await $.classic.Stop(stop)
+      const section = seen.spawns[0].prompt.split('\n\n')[0]
+      expect(section.startsWith(HEADING)).toBe(true)
+      expect(bytes(section)).toBeLessThanOrEqual(1_600)
+      expect(section).toContain('you are the')
+    })
+  })
+
+  describe('its lifetime', () => {
+    test('a review taken and a reviewer retired at a rotation leave it as it was', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+      await $.prompt.submit(COMPOSER(MANAGER))
+      await reviewCycle($, 'first', 'a.ts:1 idle.', contextOf(45_001))
+      expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
+      expect(seen.conversation.reviewer).toBeUndefined()
+      expect(seen.conversation.reviews).toBe(1)
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+    })
+
+    test('a switch off leaves it as it was, a prompt submitted while off is kept, and a switch on leaves both', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER(MANAGER))
+      await off($)
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+      await $.prompt.submit(COMPOSER(RULE))
+      expect(seen.conversation.off).toBe(true)
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(RULE)])
+      await on_($)
+      expect(seen.conversation.off).toBe(false)
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(RULE)])
+    })
+
+    test('a /compact of the worker leaves it as it was', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER(MANAGER))
+      await $.session.compact({ trigger: 'plugin' as const, messages: [{ role: 'user' as const, text: 'fix the parser', toolUses: [] }] } as any)
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+    })
+
+    test('a /clear empties it, and a prompt after it starts it again', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER(MANAGER))
+      await cleared($, seen)
+      expect(seen.conversation.standing).toEqual([])
+      await $.prompt.submit(COMPOSER(RULE))
+      expect(seen.conversation.standing).toEqual([instruction(RULE)])
+    })
+
+    test('a state stored before the quotes existed reads as holding none: the dispatch goes out with no section, and the first quote lands', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: stored() })
+      await $.classic.Stop(stop)
+      expect(seen.spawns).toHaveLength(1)
+      expect(seen.spawns[0].prompt.split('\n')[0]).toBe(FINISHED)
+      expect(seen.conversation.standing).toEqual([])
+      await $.prompt.submit(COMPOSER(MANAGER))
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+    })
+  })
+
+  describe('in every brief', () => {
+    test('a brief opens with the heading, then each quote on a line of its own, then the memory under its own heading', ON, async ($, on) => {
+      const memory = [entry(4, 'a.ts:4 first.')]
+      const seen = engine(on, { stateSeed: stored({ memory, standing: [role(MANAGER), instruction(RULE)] }) })
+      await $.classic.Stop(stop)
+      expect(seen.spawns[0].prompt.startsWith(`${HEADING} They stand until the user changes them; where two quotes that state the worker's role conflict, the later one governs. A cut is marked with the count of characters it left out:\n- ${MANAGER}\n- ${RULE}\n\n${renderMemory(memory)}\n\n${FINISHED}\n`)).toBe(true)
+    })
+
+    test('with no quote kept the brief is what it has always been, byte for byte', ON, async ($, on) => {
+      const memory = [entry(4, 'a.ts:4 first.')]
+      const seen = engine(on, { stateSeed: stored({ memory }) })
+      await $.classic.Stop(stop)
+      expect(seen.spawns[0].prompt).toBe([
+        renderMemory(memory),
+        '',
+        FINISHED,
+        `Review 7. Its record holds entries 1-1, everything recorded that no earlier review covered. Fetch it with the ${ENTRIES} tool, which: 'record', page by page as each page's header says.`,
+        "The worker may have kept working since this dispatch. Its later entries come from the same tool, which: 'live', read as they are at each call.",
+        'Worker last message:',
+        'Done.',
+      ].join('\n'))
+    })
+
+    test('after the role prompt and 200 prompts with no trigger phrase, every review\'s brief opens with that quote, a kept reviewer\'s and a fresh one\'s alike', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+      await $.prompt.submit(COMPOSER(MANAGER))
+      for (let n = 1; n <= 200; n++) await $.prompt.submit(COMPOSER(`fix item ${n}`))
+      await reviewCycle($, 'first', 'a.ts:1 idle.')
+      await reviewCycle($, 'second', 'a.ts:2 idle.', contextOf(45_001))
+      await $.prompt.submit(COMPOSER('third'))
+      await $.classic.Stop(stop)
+      expect(seen.spawns).toHaveLength(2)
+      expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
+      for (const brief of [seen.spawns[0].prompt, seen.sends[0].text, seen.spawns[1].prompt]) {
+        const lines = brief.split('\n')
+        expect(lines[0].startsWith(HEADING)).toBe(true)
+        expect(lines[1]).toBe(`- ${MANAGER}`)
+        expect(lines[2]).toBe('')
+      }
+    })
+
+    test('a quote with a blank line in the prompt is one line of the brief', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('You are the\n\nmanager of acme.\n\nBe brief.'))
+      await $.classic.Stop(stop)
+      const lines = seen.spawns[0].prompt.split('\n')
+      expect(lines.slice(1, 4)).toEqual(['- You are the manager of acme. Be brief.', '', FINISHED])
+    })
+
+    test('after a /clear the next brief carries no section', ON, async ($, on) => {
+      const seen = engine(on, { reviewerIds: ['ag1', 'ag2'] })
+      await $.prompt.submit(COMPOSER(MANAGER))
+      await $.classic.Stop(stop)
+      expect(seen.spawns[0].prompt).toContain(`- ${MANAGER}`)
+      await cleared($, seen)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await $.classic.Stop(stop)
+      expect(seen.spawns).toHaveLength(2)
+      expect(seen.spawns[1].prompt.split('\n')[0]).toBe(FINISHED)
+      expect(seen.spawns[1].prompt).not.toContain(MANAGER)
+    })
   })
 })
 
@@ -10768,17 +11038,6 @@ describe('the silence the footer names', () => {
 
 // Every let-go of the stored reviewer notes its reason in `lastLetGo` beside its stop.
 describe('the reason the last reviewer was let go', () => {
-  const contextOf = (tokens: number) => ({ ...USAGE, input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
-  // The reviewer's request, answered with `usage`. STEP_USAGE is module-level, so it is reset after the request.
-  const requestWith = async ($: any, usage: unknown): Promise<void> => {
-    STEP_USAGE = usage
-    try {
-      await step($, '', 'ag1')
-    } finally {
-      STEP_USAGE = null
-    }
-  }
-
   test('a conversation no reviewer was let go in has no reason', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
@@ -13398,15 +13657,6 @@ describe('an idle reviewer', () => {
   // The reap timers the plugin has set: those counting the cache's life (the ledger's own one-second bound and the 90-second bound on a stop or a sweep are other waits).
   const reaps = (seen: any) => seen.timers.filter((t: any) => t.ms > 1000 && t.ms !== 90_000)
   const stopped = (seen: any): string[] => seen.stops.map((s: any) => s.task_id)
-  // The reviewer's request, answered with `usage`.
-  const requestWith = async ($: any, usage: unknown, agentId = 'ag1'): Promise<void> => {
-    STEP_USAGE = usage
-    try {
-      await step($, '', agentId)
-    } finally {
-      STEP_USAGE = null
-    }
-  }
   // Review 1 is dispatched at the worker's Stop and settles with a note, which the memory then holds.
   const noted = async ($: any, on: any, opts: Opts = {}) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], ...opts })
@@ -15490,7 +15740,7 @@ describe('a /clear carries the session end\'s reset', () => {
     expect(seen.conversation).toMatchObject({ epoch: 1, dispatches: 1 })
   })
 
-  test('the new conversation holds nothing the reset drops: no open review, held note, record entry, memory entry, brief in flight, tally or mark of the worker\'s turn', ON, async ($, on) => {
+  test('the new conversation holds nothing the reset drops: no open review, held note, record entry, memory entry, standing quote, brief in flight, tally or mark of the worker\'s turn', ON, async ($, on) => {
     const seen = engine(on, {
       stateSeed: {
         dispatches: 3,
@@ -15499,6 +15749,7 @@ describe('a /clear carries the session end\'s reset', () => {
         pendingNotes: [{ number: 2, text: 'a.ts:4 held.' }],
         record: { blocks: ['[1] USER: more\n\n'] },
         memory: [{ number: 1, text: 'a.ts:4 note.' }],
+        standing: [{ role: true, text: 'You are the manager of acme.' }],
         briefsInFlight: ['a brief'],
         spent: 0.5,
         reviews: 2,
@@ -15515,7 +15766,7 @@ describe('a /clear carries the session end\'s reset', () => {
     await cleared($, seen)
     expect(seen.conversation.review).toBeUndefined()
     expect(seen.conversation.last).toBeUndefined()
-    expect(seen.conversation).toMatchObject({ pendingNotes: [], record: { blocks: [] }, memory: [], briefsInFlight: [], spent: 0, reviews: 0, notes: 0, midTurn: false, interrupted: false, turnStart: null, lastMessage: '', transcript: '/tmp/w.jsonl' })
+    expect(seen.conversation).toMatchObject({ pendingNotes: [], record: { blocks: [] }, memory: [], standing: [], briefsInFlight: [], spent: 0, reviews: 0, notes: 0, midTurn: false, interrupted: false, turnStart: null, lastMessage: '', transcript: '/tmp/w.jsonl' })
     expect(seen.conversation.unpriced).toEqual([])
     expect(seen.conversation).toMatchObject({ epoch: 6, dispatches: 3, dispatchesAtPrompt: 3 })
   })

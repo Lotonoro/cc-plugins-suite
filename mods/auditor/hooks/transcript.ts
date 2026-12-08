@@ -2,7 +2,7 @@
 import type { CoreEngineInterface } from 'claude-code'
 import type { Fault } from '../types/index'
 import { recordFailed, within } from './boundary'
-import { PAGE_BYTES, clip, entryBlock } from './record'
+import { PAGE_BYTES, clip, entryBlock, markedWindow } from './record'
 
 // The longest search term, in characters: it is one argument of a host command, and a longer one is not a detail to look up.
 export const SEARCH_TERM_CHARS = 200
@@ -144,8 +144,8 @@ export const parseSearch = (stdout: string): Found | null => {
   return { total, hits }
 }
 
-// Each cut is named by its side, so a count before the snippet and one after it cannot be misread.
-const hitLine = (h: Hit): string => `line ${h.line}: ${h.before > 0 ? `…+${h.before} characters before ` : ''}${h.snippet}${h.after > 0 ? ` …+${h.after} characters after` : ''}`
+// A hit is its line number and its snippet, each cut named by its side (`markedWindow`).
+const hitLine = (h: Hit): string => `line ${h.line}: ${markedWindow(h.before, h.snippet, h.after)}`
 
 // The answer to a search: the count of matching lines, a note of the rest when more match than are shown, then each shown match.
 export const renderSearch = (term: string, found: Found): string => {

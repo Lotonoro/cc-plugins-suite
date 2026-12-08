@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -14,6 +14,28 @@ describe('clip', () => {
 
   test('a surrogate pair is one character for the bound and for the count', () => {
     expect(clip('😀😀😀', 2)).toBe('😀😀 …+1 characters')
+  })
+})
+
+describe('markedWindow', () => {
+  test('a window cut on neither side is the window alone', () => {
+    expect(markedWindow(0, 'abc', 0)).toBe('abc')
+  })
+
+  test('a side that was cut states its count, named by that side, and the other side states nothing', () => {
+    expect(markedWindow(5, 'abc', 0)).toBe('…+5 characters before abc')
+    expect(markedWindow(0, 'abc', 7)).toBe('abc …+7 characters after')
+  })
+
+  test('both sides state theirs, the count before ahead of the window and the count after behind it, with no thousands separator', () => {
+    expect(markedWindow(1100, 'abc', 600)).toBe('…+1100 characters before abc …+600 characters after')
+    expect(markedWindow(12_345, 'abc', 1_000_000)).toBe('…+12345 characters before abc …+1000000 characters after')
+  })
+})
+
+describe('windowOf', () => {
+  test('a marked window gives back the window alone, whichever sides were cut', () => {
+    for (const [before, after] of [[0, 0], [5, 0], [0, 7], [1100, 600]] as const) expect(windowOf(markedWindow(before, 'abc', after))).toBe('abc')
   })
 })
 
