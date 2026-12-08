@@ -38,6 +38,8 @@ export type OpenReview = {
   stop?: StopRecord
   // Why the brief covers no stop, where it covers none and the `log` option is on. Absent where `stop` is set, and in a review stored before the field existed.
   noStop?: NoStop
+  // A copy of the brief the review was sent, which the review's log writes: less its standing-instructions and memory blocks, and cut to its last `BRIEF_COPY_BYTES` UTF-8 bytes behind the mark that counts the characters cut (`keptTailBytes` in record.ts). It holds the worker's last message, so it is worker text. Kept only for a review whose brief says nothing will wake the worker (`nothingWakes`) and only while the `log` option is on; absent for any other review, and in a review stored before the field existed.
+  brief?: string
 }
 
 // The `from` of the page after the last one the entries tool served the review, by list, as a number the entries were recorded under: `record`, the review's slice, and `live`, the backlog and the entries recorded since. A list the tool has served no page of is absent. It is the last page served that counts, not the furthest: a page read again moves it back.
@@ -224,6 +226,8 @@ export type Conversation = {
   turnStart: TurnStart | null
   // The stall fact the worker's latest Stop gave, which the brief states. Null when the guards withheld it, a Stop omitted a list, the agent list was unread, the user's own prompt arrived while the Stop's hooks beneath ran, a ping went out at the Stop, or an aborted turn cleared it: a turn whose main loop sent a broadcast gets no stall verdict.
   wake: Wake | null
+  // The record of the worker's latest Stop (`StopRecord`), kept while the `log` option and the auditor are on, so that the review whose brief covers that Stop copies it (`reviewStop` in stop.ts). It is written in the Stop's own state change and only where that Stop is still the worker's latest event, as the stall fact is: not when the user's own prompt arrived while the hooks beneath ran, nor when the prompt count could not be read. The next Stop overwrites it, and the next prompt the worker takes in, an aborted turn's end, a switch of the toggle and a /clear drop it. Absent otherwise, and in a state stored before the field existed.
+  lastStop?: StopRecord
   // Whether the worker's latest main-loop tool call asked the user: AskUserQuestion, or a human_items add. A subagent's call leaves it as it was. Reset at each worker turn end.
   lastAsked: boolean
   // The addresses the worker's main-loop SendMessage calls named in this turn: a message wakes its recipient whatever its status. A broadcast (`"*"`) names no agent, so a turn that sent one gets no stall verdict. Reset at each worker turn end.
