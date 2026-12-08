@@ -239,8 +239,8 @@ export const HEADING_TONE: Record<Heading, Tone> = {
 }
 
 // What the status answer says about the state, and what the tick does with it. The heading word, the reason line (why keepalive is
-// paused or stopped, when it is, or what reset the cache where it has no count) and the lines beneath it are what the command shows; the kind and a stop's reason are what the tick
-// reads. A `ping` is the only way a fork starts, and only while the idle gap is open, a count is left and nothing has stopped it.
+// paused or stopped, when it is, or what reset the cache where it has no count) and the lines beneath it are what the command shows;
+// the kind and a stop's reason are what the tick reads. A `ping` is the only way a fork starts, and only while the idle gap is open, a count is left and nothing has stopped it.
 type Shown = { heading: Heading; why: string | null; lines: Line[] }
 export type Step =
   | ({ kind: 'ping' } & Shown)

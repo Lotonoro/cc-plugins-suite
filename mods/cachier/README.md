@@ -112,10 +112,10 @@ from the repository root.
   `/cachier keepalive default on|off|auto` to set the default for future sessions.
   When a pause uses up its refresh budget, keepalive waits for your next prompt.
   If a refresh fails, keepalive stops, the status line says why, and your next
-  prompt restarts it. After a model switch, a compaction or `/clear`, keepalive
-  stays on with nothing to count: the Keepalive section and
-  `/cachier keepalive on` say which one it was, and refreshes resume once your
-  next reply writes a new cache.
+  prompt restarts it. After a model switch on a warm cache, a compaction or
+  `/clear`, keepalive stays on with nothing to count: the Keepalive section and
+  `/cachier keepalive on` say which one it was, unless a stop of its own stands,
+  and refreshes resume once your next reply writes a new cache.
 - **List the commands.** Run `/cachier` with nothing after it to see what is
   available and what each command does.
 
