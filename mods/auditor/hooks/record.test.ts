@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, droppedLines, droppedOf, EDITED_PATHS_CAP, editedLines, ENTRY_BYTES, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markBlock, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, RECORD_CHARS, rangeOf, readWindow, recordTitle, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, BRIEF_COPY_BYTES, budgetOf, bytesOfEntries, clip, droppedLines, droppedOf, EDITED_PATHS_CAP, editedLines, ENTRY_BYTES, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, keptTail, keptTailBytes, LAST_MESSAGE_CHARS, liveTitle, markBlock, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, RECORD_CHARS, rangeOf, readWindow, recordTitle, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -766,6 +766,94 @@ describe('keptTail', () => {
 
   test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
     for (const source of [`${'x'.repeat(100)} …+4 characters after`, `${'x'.repeat(50)}…+4 characters before ${'y'.repeat(15)}`, 'x'.repeat(200)]) heldAndCounted(source, 60)
+  })
+})
+
+describe('keptTailBytes', () => {
+  const bytes = (text: string): number => new TextEncoder().encode(text).length
+  const MAX = BRIEF_COPY_BYTES
+  const text = (length: number): string => 'h'.repeat(length - 100) + 't'.repeat(100)
+  // `source` of plain characters kept to the bound: exactly `max` bytes, the end of `source`, and a mark that counts the characters it cut.
+  const filledAndCounted = (length: number): void => {
+    const kept = keptTailBytes(text(length), MAX)
+    const mark = /^…\+(\d+) characters before /.exec(kept)
+    expect(bytes(kept)).toBe(MAX)
+    expect(kept.endsWith('t'.repeat(100))).toBe(true)
+    expect(Number(mark?.[1]) + Array.from(kept.slice(mark?.[0].length)).length).toBe(length)
+  }
+  // `source` kept to `max` bytes or fewer: the mark before the window counts the characters the cut took, no mark after it counts anything, and the window is the end of `source`.
+  const heldAndCounted = (source: string, max: number): string => {
+    const kept = keptTailBytes(source, max)
+    const { before, window, after } = readWindow(kept)
+    expect(bytes(kept)).toBeLessThanOrEqual(max)
+    expect(after).toBe(0)
+    expect(source.endsWith(window)).toBe(true)
+    expect(before + Array.from(window).length).toBe(Array.from(source).length)
+    return kept
+  }
+
+  test('the brief copy a review keeps is held to 8,192 bytes', () => {
+    expect(BRIEF_COPY_BYTES).toBe(8_192)
+  })
+
+  test('a text within the bound is returned as it is, whatever it ends in, one of exactly the bound included', () => {
+    expect(keptTailBytes('abc', 3)).toBe('abc')
+    expect(keptTailBytes('', MAX)).toBe('')
+    expect(keptTailBytes('x'.repeat(MAX), MAX)).toBe('x'.repeat(MAX))
+    expect(keptTailBytes('😀'.repeat(MAX / 4), MAX)).toBe('😀'.repeat(MAX / 4))
+  })
+
+  test('a text one byte over the bound is cut', () => {
+    const kept = keptTailBytes('x'.repeat(MAX + 1), MAX)
+    expect(kept.startsWith('…+')).toBe(true)
+    expect(bytes(kept)).toBe(MAX)
+  })
+
+  test('a longer text keeps its last characters behind a mark that counts those cut, and is exactly the bound long', () => {
+    for (const length of [MAX + 1, 8_300, 50_000, 1_500_000]) filledAndCounted(length)
+  })
+
+  test('the bound holds exactly where the count the mark states gains a digit', () => {
+    for (const first of [MAX + 1, 8_250, 9_140, 18_140, 108_140, 1_008_140]) {
+      for (let length = first; length <= first + 50; length++) filledAndCounted(length)
+    }
+  })
+
+  test('a text already cut to the bound is kept as it is, so a second cut changes nothing', () => {
+    const kept = keptTailBytes(text(1_500_000), MAX)
+    expect(keptTailBytes(kept, MAX)).toBe(kept)
+  })
+
+  test('a character of two, three or four bytes is kept whole or not at all, the count is of characters, and the bound leaves less than a character unused', () => {
+    for (const unit of ['é', '€', '😀', 'aé€😀']) {
+      const kept = heldAndCounted(unit.repeat(10_000), MAX)
+      expect(kept.includes('�')).toBe(false)
+      expect(bytes(kept)).toBeGreaterThan(MAX - 4)
+    }
+  })
+
+  test('a tail that ends as a cut mark does is held to the bound too, the mark it carries after counted in it', () => {
+    heldAndCounted(`${'a'.repeat(MAX)} …+3 characters after`, MAX)
+  })
+
+  test('a tail that starts as a cut mark does is held to the bound, its words no mark before it', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(8_143)}`, MAX)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(8_143)}`)
+    expect(bytes(kept)).toBe(MAX)
+  })
+
+  test('a tail that starts and ends as cut marks do is held to the bound, both its marks words only', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(8_097)} …+3 characters after`, MAX)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(8_097)} …+3 characters after …+0 characters after`)
+    expect(bytes(kept)).toBe(MAX)
+  })
+
+  test('a tail whose words read as no mark is cut as it always was', () => {
+    expect(keptTailBytes('0123456789'.repeat(10), 40)).toBe('…+85 characters before 567890123456789')
+  })
+
+  test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
+    for (const source of [`${'x'.repeat(100)} …+4 characters after`, `${'x'.repeat(50)}…+4 characters before ${'y'.repeat(15)}`, 'x'.repeat(200), '😀'.repeat(100)]) heldAndCounted(source, 60)
   })
 })
 

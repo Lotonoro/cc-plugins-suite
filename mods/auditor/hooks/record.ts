@@ -639,6 +639,42 @@ export const keptTail = (text: string, max: number): string => {
   return over > 0 ? cutTo(max - over) : first
 }
 
+// The most UTF-8 bytes the copy of a brief that an open review keeps (`OpenReview.brief`) holds.
+export const BRIEF_COPY_BYTES = 8_192
+
+// `keptTail` for a bound in UTF-8 bytes: the last code points of `text` that `max` bytes have room for behind a mark that counts the code points cut before them (`markedWindow`), the mark counted in the `max`, and a text within `max` returned as it is. A code point is kept whole or not at all, so the room may be left short by up to three bytes. The mark's digits are found as `keptTail` finds them, and a tail that ends as a mark does is cut again with the room that mark took, until the copy is within `max`.
+export const keptTailBytes = (text: string, max: number): string => {
+  if (bytesOf(text) <= max) return text
+  const chars = Array.from(text)
+  // The bytes of the last code points, as many as could ever fit: each takes at least one.
+  const sizes = chars.slice(Math.max(0, chars.length - max)).map(bytesOf)
+  // How many of the last code points fit in `space` bytes.
+  const fitting = (space: number): number => {
+    let left = space
+    let count = 0
+    for (let i = sizes.length - 1; i >= 0; i--) {
+      const size = sizes[i] ?? Infinity
+      if (size > left) break
+      left -= size
+      count++
+    }
+    return count
+  }
+  const cutTo = (room: number): string => {
+    for (let digits = 1; ; digits++) {
+      const cut = chars.length - fitting(room - bytesOf(markedWindow(10 ** (digits - 1), '', 0)))
+      if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
+    }
+  }
+  let room = max
+  for (;;) {
+    const kept = cutTo(room)
+    const over = bytesOf(kept) - max
+    if (over <= 0 || room <= over) return kept
+    room -= over
+  }
+}
+
 // One page: the numbers of its first and last entries, and its text, header first.
 export type Page = { first: number; last: number; text: string }
 
