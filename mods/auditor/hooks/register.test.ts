@@ -3745,6 +3745,8 @@ const promptOf = (n: number, size: number): string => 'x'.repeat(size - sliceByt
 const recordPrompts = async ($: any, from: number, count: number, size: number) => {
   for (let n = from; n < from + count; n++) await $.prompt.submit(COMPOSER(promptOf(n, size)))
 }
+// The record a state stored before an entry was cut to a page's room holds, which an entry recorded now cannot: user prompts of these sizes in bytes, entries 1 on, each its block's size, and no review open.
+const storedPrompts = (...sizes: number[]) => ({ record: { blocks: sizes.map((size, i) => `[${i + 1}] USER: ${promptOf(i + 1, size)}\n\n`) } })
 // The first and last entry a brief says its record holds.
 const holds = (brief: string): number[] => (/Its record holds entries (\d+)-(\d+)/.exec(brief)?.slice(1) ?? []).map(Number)
 
@@ -3796,10 +3798,7 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
   })
 
   test('an entry over 40,000 bytes is a review of its own, between the entries around it', ON, async ($, on) => {
-    const seen = engine(on)
-    await $.prompt.submit(COMPOSER(promptOf(1, 100)))
-    await $.prompt.submit(COMPOSER(promptOf(2, 45_000)))
-    await $.prompt.submit(COMPOSER(promptOf(3, 100)))
+    const seen = engine(on, { stateSeed: storedPrompts(100, 45_000, 100) })
     await $.classic.Stop(stop)
     await mainTurnEnd($)
     expect(holds(seen.spawns[0].prompt)).toEqual([1, 1])
@@ -3859,8 +3858,7 @@ describe('a record is reviewed in slices of at most 40,000 bytes', () => {
   })
 
   test('with entries 2-4 waiting behind the slice of entry 1, live lists the backlog and the entries since, each marked, under the numbers they were recorded with', ON, async ($, on) => {
-    const seen = engine(on)
-    await $.prompt.submit(COMPOSER(promptOf(1, 39_950)))
+    const seen = engine(on, { stateSeed: storedPrompts(39_950) })
     for (const n of [2, 3, 4]) await $.prompt.submit(COMPOSER(promptOf(n, 100)))
     await $.classic.Stop(stop)
     expect(holds(seen.spawns[0].prompt)).toEqual([1, 1])
@@ -8959,12 +8957,11 @@ describe('the brief of a shipping review', () => {
 
   describe('across the slices of one record', () => {
     const GAP = 'smoke run skipped: microphone permission denied'
-    // Entry 1 a run with a gap line, entry 2 a prompt that fills the first slice, entry 3 a prompt that does not fit beside it, entry 4 a push: the first slice is entries 1-2, and entries 3-4 wait behind it.
+    // Entry 1 a run with a gap line, entry 2 a prompt that fills the first slice, entry 3 a prompt that does not fit beside it, entry 4 a push: the first slice is entries 1-2, and entries 3-4 wait behind it. Entries 1 and 2 are those of a state stored before an entry was cut to a page's room, since one recorded now cannot fill a slice alone.
     const shipsInSecondSlice = async ($: any, on: any, reviewerIds?: string[]) => {
       const tools = answers(GAP)
-      const seen = engine(on, { tools, ...(reviewerIds === undefined ? {} : { reviewerIds }) })
-      await $.tool.call(WORKER_CALL('Bash', { command: './smoke' }))
-      await $.prompt.submit(COMPOSER(promptOf(2, 39_000)))
+      const stateSeed = { record: { blocks: [`[1] TOOL Bash({"command":"./smoke"}) -> ${GAP}\n\n`, `[2] USER: ${promptOf(2, 39_000)}\n\n`] } }
+      const seen = engine(on, { tools, stateSeed, ...(reviewerIds === undefined ? {} : { reviewerIds }) })
       await $.prompt.submit(COMPOSER(promptOf(3, 2_000)))
       tools['Bash'] = { text: 'ok' }
       await $.tool.call(WORKER_CALL('Bash', { command: 'git push' }))
@@ -12452,8 +12449,7 @@ describe('a failed slice is retried at half its size', () => {
   })
 
   test('an entry over the whole budget that fails is retried as that entry alone, never as nothing', ON, async ($, on) => {
-    const seen = engine(on, { reviewerIds: IDS })
-    await $.prompt.submit(COMPOSER(promptOf(1, 45_000)))
+    const seen = engine(on, { reviewerIds: IDS, stateSeed: storedPrompts(45_000) })
     await $.prompt.submit(COMPOSER(promptOf(2, 100)))
     await $.classic.Stop(stop)
     await mainTurnEnd($)
