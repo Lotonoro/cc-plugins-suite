@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, droppedLines, droppedOf, EDITED_PATHS_CAP, editedLines, ENTRY_BYTES, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markBlock, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, RECORD_CHARS, rangeOf, recordTitle, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -176,6 +176,71 @@ describe('withEntry', () => {
   })
 })
 
+describe('the titles of the lists', () => {
+  test('a review\'s own record is titled by its number, and the live list by its number and by whether a backlog waits', () => {
+    expect(recordTitle(7)).toBe('Record of auditor review 7')
+    expect(liveTitle(7, 0)).toBe('Live entries recorded after auditor review 7 was dispatched')
+    expect(liveTitle(7, 3)).toBe('Backlog and live entries of auditor review 7')
+  })
+})
+
+describe('the cap on an entry', () => {
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+  const recording = (blocks: string[]): Conversation => ({ off: false, turnStart: 'user', record: { blocks } }) as unknown as Conversation
+  // The entry `body` as the record stores it: the block after the one earlier entry the record holds, which is entry 1.
+  const stored = (body: string): string => withEntry(recording([entryBlock(1, 'USER: first')]), body).record.blocks[1] ?? ''
+  // The body that makes entry 2's block exactly `size` bytes.
+  const bodyOf = (size: number): string => 'x'.repeat(size - bytes(entryBlock(2, '')))
+  // The most digits a number in a page's header has, and the entry number the next entry takes after the record's one.
+  const WIDEST = 999_999_999_999_999
+
+  test('an entry whose block is exactly the cap is stored whole, and one byte more is cut to fit it', () => {
+    expect(stored(bodyOf(ENTRY_BYTES))).toBe(entryBlock(2, bodyOf(ENTRY_BYTES)))
+    const over = stored(bodyOf(ENTRY_BYTES + 1))
+    expect(bytes(over)).toBeLessThanOrEqual(ENTRY_BYTES)
+    expect(over).toMatch(/^\[2\] x+ …\+\d+ characters\n\n$/)
+  })
+
+  test('an entry of 1,000,000 characters is stored as one block ending in the cut mark, and the mark counts the characters cut', () => {
+    const body = `USER: ${'p'.repeat(1_000_000)}`
+    const block = stored(body)
+    const [, kept, cut] = /^(\[2\] USER: p+) …\+(\d+) characters\n\n$/.exec(block) ?? []
+    expect(bytes(block)).toBeLessThanOrEqual(ENTRY_BYTES)
+    expect(Array.from(kept ?? '').length + Number(cut)).toBe(Array.from(`[2] ${body}`).length)
+  })
+
+  test('a multi-byte character the cut falls inside is dropped whole, never kept as half of one', () => {
+    const block = stored(`ASSISTANT: ${'😀'.repeat(10_000)}`)
+    expect(bytes(block)).toBeLessThanOrEqual(ENTRY_BYTES)
+    expect(block.includes(String.fromCharCode(0xfffd))).toBe(false)
+    expect(block).toMatch(/^\[2\] ASSISTANT: (?:😀)+ …\+\d+ characters\n\n$/u)
+  })
+
+  test('a cut entry is served whole by every list, whatever the list\'s title and the numbers in its header: it is never cut a second time', () => {
+    const filler = entryBlock(WIDEST - 2, 'USER: filler')
+    const big = withEntry(recording([filler]), `USER: ${'é'.repeat(100_000)}`).record.blocks[1] ?? ''
+    // Entries behind the big one, so that its page names a next page: the widest header a page has.
+    const after = entryBlock(WIDEST, `ASSISTANT: ${'a'.repeat(1000)}`)
+    expect(big.startsWith(`[${WIDEST - 1}] USER: `)).toBe(true)
+    expect(bytes(big)).toBeGreaterThan(ENTRY_BYTES - 4)
+    // The live list marks the entries after the backlog `after dispatch`, the longest word it adds.
+    const marked = markedLive([filler, big, after], 1)
+    const lists = [
+      { title: recordTitle(WIDEST), blocks: [filler, big, after], shown: big },
+      { title: liveTitle(WIDEST, 0), blocks: [filler, big, after], shown: big },
+      { title: liveTitle(WIDEST, 1), blocks: marked, shown: marked[1] ?? '' },
+    ]
+    for (const { title, blocks, shown } of lists) {
+      const page = pageFrom(title, blocks, WIDEST - 1)
+      expect(page?.first).toBe(WIDEST - 1)
+      expect(page?.last).toBe(WIDEST - 1)
+      expect(page?.text.endsWith(shown)).toBe(true)
+      expect(page?.text).toContain(`next page: from=${WIDEST}\n`)
+      expect(bytes(page?.text ?? '')).toBeLessThanOrEqual(PAGE_BYTES)
+    }
+  })
+})
+
 describe('withEntriesFirst', () => {
   const numbered = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => entryBlock(from + i, `entry ${from + i}`))
 
@@ -186,6 +251,364 @@ describe('withEntriesFirst', () => {
 
   test('entries a state stored before entries kept their numbers counted from 1 while review entries 1-12 were open are numbered on as 13 and 14, no number twice', () => {
     expect(withEntriesFirst(numbered(1, 12), { blocks: ['[1] TOOL Edit({}) -> ok\n\n', '[2] ASSISTANT: later\n\n'] })).toEqual({ blocks: [...numbered(1, 12), '[13] TOOL Edit({}) -> ok\n\n', '[14] ASSISTANT: later\n\n'] })
+  })
+})
+
+// The helpers of the tests of the record's budget.
+type Call = Parameters<typeof toolLine>[0]
+const jsonOf = (blocks: readonly string[]): number => JSON.stringify({ blocks }).length
+const numbersOf = (blocks: readonly string[]): number[] => blocks.map(block => Number(/^\[(\d+)[ \]]/.exec(block)?.[1]))
+const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+// Where two lists of blocks first differ: the index of the first block that is not the same, the length of the shorter where one is a head of the other, and -1 where they are the same. A failure names a place, where a million characters would be printed whole.
+const firstDifference = (actual: readonly string[], expected: readonly string[]): number => {
+  const at = actual.findIndex((block, i) => block !== expected[i])
+  return at >= 0 ? at : actual.length === expected.length ? -1 : Math.min(actual.length, expected.length)
+}
+// The body of entry n, an assistant entry, that makes its block's JSON text exactly `size` characters, and that block.
+const bodyOf = (n: number, size: number): string => `ASSISTANT: ${'x'.repeat(size - JSON.stringify(entryBlock(n, 'ASSISTANT: ')).length)}`
+const sizedBlock = (n: number, size: number): string => entryBlock(n, bodyOf(n, size))
+// `head`, then blocks numbered from `from` of 10,000 characters, the last of the size that brings the record's JSON text to exactly `total` characters.
+const filled = (head: readonly string[], from: number, total: number): string[] => {
+  const blocks = [...head]
+  let used = jsonOf(blocks)
+  const add = (size: number) => {
+    used += size + (blocks.length === 0 ? 0 : 1)
+    blocks.push(sizedBlock(from + blocks.length - head.length, size))
+  }
+  while (total - used - 1 >= 20_000) add(10_000)
+  add(total - used - 1)
+  if (jsonOf(blocks) !== total) throw new Error(`the record's JSON text is ${jsonOf(blocks)} characters, not ${total}`)
+  return blocks
+}
+// The conversation an entry is added to: only the fields `withEntry` reads, and, with `review`, an open review.
+const holding = (blocks: string[], review?: { record?: string[]; backlog?: number }): Conversation =>
+  ({ off: false, turnStart: 'user', record: { blocks }, ...(review === undefined ? {} : { review: { number: 1, record: [], dispatchedAt: 0, nothingWakes: false, ...review } }) }) as unknown as Conversation
+// The dropped entries a record's first block, a mark, stands for.
+const markOf = (blocks: readonly string[]) => droppedOf(blocks[0] ?? '')
+const marksIn = (blocks: readonly string[]) => blocks.filter(block => droppedOf(block) !== undefined)
+
+describe('the record held to its budget where an entry is recorded', () => {
+  // The largest block a tool call records: its input and its result at their clips, and the note of the gap lines the result clip cut away.
+  const LARGEST = toolLine({ tool: 'Bash', input: { command: 'c'.repeat(2000) }, text: `${'skipped '.repeat(100)}\n`.repeat(3), isError: false })
+  const call: Call = { tool: 'Bash', input: { command: 'run' }, text: 'ok', isError: false }
+  const NEXT = 'ASSISTANT: done'
+
+  test('the budget is a million characters of JSON text, and a tool entry of the largest size is a thousand or so of them', () => {
+    expect(RECORD_CHARS).toBe(1_000_000)
+    expect(LARGEST.length).toBeGreaterThan(1000)
+    expect(LARGEST.length).toBeLessThan(1500)
+  })
+
+  test('a record of 4,756 entries of the largest tool-entry size is cut to the budget by the next entry: the oldest are one mark, the newest are kept as they were, and the entry is numbered one past the newest', () => {
+    const blocks = range(1, 4756).map(n => entryBlock(n, LARGEST))
+    const { record } = withEntry(holding(blocks), NEXT)
+    const dropped = markOf(record.blocks)
+    const last = dropped?.last ?? 0
+    expect(jsonOf(record.blocks)).toBeLessThanOrEqual(RECORD_CHARS)
+    expect(jsonOf(record.blocks)).toBeGreaterThan(RECORD_CHARS - 5000)
+    expect(marksIn(record.blocks)).toHaveLength(1)
+    expect(dropped).toMatchObject({ first: 1, entries: last })
+    expect(record.blocks[0]).toMatch(new RegExp(`^\\[${last}\\] DROPPED entries 1-${last}, ${last} in all, `))
+    expect(firstDifference(record.blocks.slice(1), [...blocks.slice(last), '[4757] ASSISTANT: done\n\n'])).toBe(-1)
+    expect(numbersOf(record.blocks)).toEqual(range(last, 4757))
+  })
+
+  test('a record whose text, with the new entry, is exactly the budget is kept as it is, and one character more drops its oldest entries into a mark', () => {
+    // 100 entries numbered from 101, so the entry that follows is 3 digits too: 200.
+    const entry = bodyOf(200, 5000)
+    const fit = filled([], 101, RECORD_CHARS - JSON.stringify(entryBlock(200, entry)).length - 1)
+    expect(numbersOf(fit)).toEqual(range(101, 199))
+    const kept = withEntry(holding(fit), entry).record.blocks
+    expect(firstDifference(kept, [...fit, entryBlock(200, entry)])).toBe(-1)
+    expect(jsonOf(kept)).toBe(RECORD_CHARS)
+    const over = withEntry(holding(filled([], 101, RECORD_CHARS - JSON.stringify(entryBlock(200, entry)).length)), entry).record.blocks
+    expect(jsonOf(over)).toBeLessThanOrEqual(RECORD_CHARS)
+    expect(markOf(over)).toMatchObject({ first: 101 })
+    expect(over.at(-1) === entryBlock(200, entry)).toBe(true)
+  })
+
+  test('a record within the budget takes an entry as it always did: no mark, every block as it was', () => {
+    const blocks = range(1, 50).map(n => entryBlock(n, LARGEST))
+    const { record } = withEntry(holding(blocks), NEXT)
+    expect(firstDifference(record.blocks, [...blocks, '[51] ASSISTANT: done\n\n'])).toBe(-1)
+    expect(marksIn(record.blocks)).toEqual([])
+  })
+
+  // Entry i of a mixed record, and what it counts as: the user's prompt, a shipping call, a call with a gap line, a worker subagent's call, or a plain entry.
+  const kindOf = (i: number): 'user' | 'ship' | 'gap' | 'subagent' | 'plain' => (i % 50 === 1 ? 'user' : i % 40 === 0 ? 'ship' : i % 7 === 0 ? 'gap' : i % 9 === 4 ? 'subagent' : 'plain')
+  const mixed = (i: number): string => {
+    switch (kindOf(i)) {
+      case 'user': return entryBlock(i, `USER: do ${i}`)
+      case 'ship': return entryBlock(i, toolLine({ ...call, input: { command: 'git push origin main' } }))
+      case 'gap': return entryBlock(i, toolLine({ ...call, text: `${i} skipped` }))
+      case 'subagent': return entryBlock(i, toolLine({ ...call, agent: 'sub1 (Explore, scan)' }))
+      default: return entryBlock(i, `ASSISTANT: ${'a'.repeat(1000)}`)
+    }
+  }
+  const counted = (to: number) => {
+    const kinds = range(1, to).map(kindOf)
+    return { users: kinds.filter(k => k === 'user').length, ships: kinds.filter(k => k === 'ship').length, gaps: kinds.filter(k => k === 'gap').length, subagents: kinds.filter(k => k === 'subagent').length }
+  }
+  const push = (c: Conversation): Conversation => withEntry(c, `ASSISTANT: ${'y'.repeat(15_000)}`)
+
+  test('entries past the budget again leave one mark, from the first mark\'s first entry to the newest dropped, its counts the sums', () => {
+    const once = push(holding(range(1, 2500).map(mixed)))
+    let again = once
+    for (let i = 0; i < 8; i++) again = push(again)
+    const first = markOf(once.record.blocks)
+    const dropped = markOf(again.record.blocks)
+    expect(marksIn(again.record.blocks)).toHaveLength(1)
+    expect(first?.last).toBeGreaterThan(500)
+    expect(dropped?.last).toBeGreaterThan(first?.last ?? 0)
+    expect(dropped?.last).toBeLessThan(2000)
+    expect(dropped).toEqual({ first: 1, last: dropped?.last, entries: dropped?.last, ...counted(dropped?.last ?? 0) })
+    expect(dropped?.users).toBeGreaterThan(first?.users ?? 0)
+    expect(jsonOf(again.record.blocks)).toBeLessThanOrEqual(RECORD_CHARS)
+  })
+
+  test('a dropped range of one user prompt, two shipping calls, three calls with gap lines and four worker subagent calls is counted as 1, 2, 3 and 4, and the mark says the subagent calls cannot be searched and the rest can', () => {
+    const special = [
+      entryBlock(1, 'USER: fix the parser'),
+      entryBlock(2, toolLine({ ...call, input: { command: 'git push origin main' } })),
+      entryBlock(3, toolLine({ ...call, input: { command: 'gh pr merge 7' } })),
+      entryBlock(4, toolLine({ ...call, text: '3 skipped' })),
+      entryBlock(5, toolLine({ ...call, text: 'permission denied' })),
+      entryBlock(6, toolLine({ ...call, text: 'not measured' })),
+      ...range(7, 10).map(n => entryBlock(n, toolLine({ tool: 'Read', input: { file_path: 'a.ts' }, text: 'ok', isError: false, agent: 'sub1 (Explore, scan)' }))),
+      entryBlock(11, 'ASSISTANT: fine'),
+    ]
+    const { record } = withEntry(holding(filled(special, 12, RECORD_CHARS - 50)), `ASSISTANT: ${'y'.repeat(10_000)}`)
+    const dropped = markOf(record.blocks)
+    expect(dropped).toMatchObject({ first: 1, entries: dropped?.last, users: 1, ships: 2, gaps: 3, subagents: 4 })
+    expect(dropped?.last).toBeGreaterThanOrEqual(11)
+    expect(record.blocks[0]).toBe(`[${dropped?.last}] DROPPED entries 1-${dropped?.last}, ${dropped?.last} in all, cut from the record to hold it to its budget. Of them, user prompts: 1; entries that shipped: 2; entries with gap lines: 3; worker subagent calls: 4. The worker subagent calls are not covered by the session transcript, so the transcript tool cannot search them; the rest can be searched in the session transcript with the transcript tool.\n\n`)
+  })
+
+  test('a mark is read back as the counts it was written from, and a block that is no mark is read as none', () => {
+    const counts = { first: 12, last: 4755, entries: 4744, users: 5, ships: 6, gaps: 7, subagents: 8 }
+    expect(droppedOf(markBlock(counts))).toEqual(counts)
+    expect(numbersOf([markBlock(counts)])).toEqual([4755])
+    for (const body of ['USER: DROPPED entries 1-5, 5 in all', 'TOOL Bash({}) -> DROPPED entries 1-5, 5 in all', 'ASSISTANT: ok', 'DROPPED entries 1-5, 5 in all']) expect(droppedOf(entryBlock(7, body))).toBeUndefined()
+  })
+
+  test('a user prompt that carries the words of a mark is no mark: the mark is told from an entry by the word its body opens with', () => {
+    const body = markBlock({ first: 1, last: 5, entries: 5, users: 0, ships: 0, gaps: 0, subagents: 0 }).replace(/^\[5\] /, '').replace(/\n\n$/, '')
+    const { record } = withEntry(holding([entryBlock(1, 'USER: a')]), `USER: ${body}`)
+    expect(marksIn(record.blocks)).toEqual([])
+  })
+})
+
+describe('the backlog of an open review follows the entries dropped from the record', () => {
+  // The body of the entry that follows `blocks`, whose block is `size` JSON characters.
+  const next = (blocks: readonly string[], size: number): string => bodyOf((numbersOf(blocks).at(-1) ?? 0) + 1, size)
+  const live = (c: Conversation): string[] => markedLive(c.record.blocks, c.review?.backlog ?? 0)
+  const NO_COUNTS = { users: 0, ships: 0, gaps: 0, subagents: 0 }
+
+  test('with 10 blocks of backlog and no mark, a drop of 4 blocks leaves 7: the mark and the 6 backlog blocks after it', () => {
+    const blocks = filled(range(1, 10).map(n => sizedBlock(n, 5000)), 11, RECORD_CHARS - 50)
+    const c = withEntry(holding(blocks, { backlog: 10 }), next(blocks, 15_000))
+    expect(markOf(c.record.blocks)).toMatchObject({ first: 1, last: 4, entries: 4 })
+    expect(numbersOf(c.record.blocks).slice(0, 8)).toEqual([4, 5, 6, 7, 8, 9, 10, 11])
+    expect(c.review?.backlog).toBe(7)
+    const marked = live(c)
+    expect(marked.slice(0, 7).every(block => block.includes(` ${BACKLOG_MARK}] `))).toBe(true)
+    expect(marked[7]).toMatch(new RegExp(`^\\[11 ${SINCE_MARK}\\] `))
+  })
+
+  test('with 10 blocks of backlog, a drop of 12 blocks leaves 1: the mark, which stands for the whole backlog and the entries since that went with it', () => {
+    const blocks = filled(range(1, 12).map(n => sizedBlock(n, 1340)), 13, RECORD_CHARS - 50)
+    const c = withEntry(holding(blocks, { backlog: 10 }), next(blocks, 15_000))
+    expect(markOf(c.record.blocks)).toMatchObject({ first: 1, last: 12, entries: 12 })
+    expect(c.review?.backlog).toBe(1)
+    const marked = live(c)
+    expect(marked[0]).toMatch(new RegExp(`^\\[12 ${BACKLOG_MARK}\\] DROPPED `))
+    expect(marked[1]).toMatch(new RegExp(`^\\[13 ${SINCE_MARK}\\] `))
+  })
+
+  test('with 10 blocks of backlog, the first of them a mark, a drop of 3 blocks, the mark counted, leaves 8', () => {
+    const old = { first: 1, last: 4, entries: 4, ...NO_COUNTS }
+    const head = [markBlock(old), ...range(5, 13).map(n => sizedBlock(n, n < 7 ? 7000 : 5000))]
+    const blocks = filled(head, 14, RECORD_CHARS - 50)
+    const c = withEntry(holding(blocks, { backlog: 10 }), next(blocks, 9_000))
+    expect(markOf(c.record.blocks)).toEqual({ first: 1, last: 6, entries: 6, ...NO_COUNTS })
+    expect(marksIn(c.record.blocks)).toHaveLength(1)
+    expect(c.review?.backlog).toBe(8)
+    const marked = live(c)
+    expect(marked.filter(block => block.includes(` ${BACKLOG_MARK}] `))).toHaveLength(8)
+    expect(marked[8]).toMatch(new RegExp(`^\\[14 ${SINCE_MARK}\\] `))
+  })
+
+  test('with no backlog the backlog stays none, absent from the review as before, and the mark stands among the entries since the dispatch', () => {
+    const blocks = filled([], 1, RECORD_CHARS - 50)
+    const c = withEntry(holding(blocks, {}), next(blocks, 15_000))
+    expect(markOf(c.record.blocks)).toBeDefined()
+    expect(Object.keys(c.review ?? {})).not.toContain('backlog')
+    expect(firstDifference(live(c), c.record.blocks)).toBe(-1)
+  })
+
+  test('the slice of an open review is left as it is, and a record with no review open gains none', () => {
+    const blocks = filled([], 21, RECORD_CHARS - 50)
+    const slice = range(1, 20).map(n => sizedBlock(n, 1000))
+    const open = withEntry(holding(blocks, { record: slice, backlog: 0 }), next(blocks, 15_000))
+    expect(markOf(open.record.blocks)).toBeDefined()
+    expect(open.review?.record).toBe(slice)
+    expect(Object.keys(withEntry(holding(blocks), next(blocks, 15_000)))).not.toContain('review')
+  })
+})
+
+describe('a failed review\'s slice put back into a record held to its budget', () => {
+  // A record that was cut once: a mark for entries 7-3000, then entries 3001 on, 5,000 characters under the budget.
+  const old = { first: 7, last: 3000, entries: 2994, users: 40, ships: 3, gaps: 20, subagents: 2 }
+  const record = { blocks: filled([markBlock(old)], 3001, RECORD_CHARS - 5000) }
+  const slice = [entryBlock(5, 'USER: a'), entryBlock(6, 'ASSISTANT: b')]
+
+  test('goes back ahead of the mark, in number order, with nothing dropped while the record stays within the budget', () => {
+    const back = withEntriesFirst(slice, record)
+    expect(firstDifference(back.blocks, [...slice, ...record.blocks])).toBe(-1)
+    expect(droppedOf(back.blocks[2] ?? '')).toEqual(old)
+    expect(numbersOf(back.blocks).every((n, i, all) => i === 0 || n > (all[i - 1] ?? 0))).toBe(true)
+  })
+
+  test('is dropped whole into one merged mark by the next entry that passes the budget, the entries behind the mark unchanged', () => {
+    const back = withEntriesFirst(slice, record)
+    const later = withEntry(holding(back.blocks), `ASSISTANT: ${'z'.repeat(15_000)}`).record.blocks
+    const dropped = markOf(later)
+    const kept = later.slice(1, -1)
+    expect(marksIn(later)).toHaveLength(1)
+    expect(dropped).toEqual({ first: 5, last: dropped?.last, entries: (dropped?.last ?? 0) - 4, users: old.users + 1, ships: old.ships, gaps: old.gaps, subagents: old.subagents })
+    expect(dropped?.last).toBeGreaterThan(old.last)
+    expect(kept.length).toBeGreaterThan(0)
+    expect(firstDifference(kept, record.blocks.slice(record.blocks.length - kept.length))).toBe(-1)
+    expect(jsonOf(later)).toBeLessThanOrEqual(RECORD_CHARS)
+  })
+
+  test('with no mark in the record, and the slice and the record together over the budget, drops the oldest entries into one mark at the head, the rest in number order', () => {
+    const behind = filled([], 21, RECORD_CHARS - 5000)
+    const ahead = range(1, 20).map(n => sizedBlock(n, 10_000))
+    const back = withEntriesFirst(ahead, { blocks: behind }).blocks
+    const dropped = markOf(back)
+    const kept = back.slice(1)
+    expect(jsonOf(back)).toBeLessThanOrEqual(RECORD_CHARS)
+    expect(marksIn(back)).toHaveLength(1)
+    expect(dropped).toMatchObject({ first: 1, entries: dropped?.last })
+    expect(firstDifference(kept, [...ahead, ...behind].slice(dropped?.last))).toBe(-1)
+    expect(numbersOf(back)).toEqual([dropped?.last ?? 0, ...range((dropped?.last ?? 0) + 1, numbersOf(behind).at(-1) ?? 0)])
+  })
+
+  test('that opens with a mark, put back ahead of a record that holds one, leaves one mark that stands for both and for the entries between', () => {
+    const older = { first: 1, last: 4, entries: 4, users: 1, ships: 0, gaps: 2, subagents: 0 }
+    const newer = { first: 7, last: 99, entries: 93, users: 3, ships: 1, gaps: 0, subagents: 5 }
+    const slice = [markBlock(older), entryBlock(5, 'USER: a'), entryBlock(6, 'TOOL Bash({}) -> ok')]
+    const back = withEntriesFirst(slice, { blocks: [markBlock(newer), entryBlock(100, 'ASSISTANT: later')] }).blocks
+    expect(back).toHaveLength(2)
+    expect(markOf(back)).toEqual({ first: 1, last: 99, entries: 99, users: 5, ships: 1, gaps: 2, subagents: 5 })
+    expect(back[1]).toBe(entryBlock(100, 'ASSISTANT: later'))
+  })
+
+  test('within the budget, with no mark in either, is put back as it always was', () => {
+    const record = { blocks: range(7, 10).map(n => entryBlock(n, `entry ${n}`)) }
+    expect(withEntriesFirst(range(4, 6).map(n => entryBlock(n, `entry ${n}`)), record).blocks).toEqual(range(4, 10).map(n => entryBlock(n, `entry ${n}`)))
+  })
+})
+
+describe('a mark is no entry to the scans of the record', () => {
+  const mark = markBlock({ first: 1, last: 40, entries: 40, users: 2, ships: 3, gaps: 4, subagents: 5 })
+  const call: Call = { tool: 'Bash', input: { command: 'run' }, text: 'ok', isError: false }
+
+  test('its text holds a phrase the gap-line scan looks for, and still adds no gap line to a brief, names no edited path and no ship entry', () => {
+    expect(mark).toContain('not covered')
+    expect(gapsOf([mark])).toEqual([])
+    expect(editedLines([mark])).toEqual([])
+    expect(shipLines([mark], [])).toEqual([])
+    const conversation = { off: false, gapLines: [] } as unknown as Conversation
+    expect(withGapLines(conversation, 3, [mark])).toBe(conversation)
+  })
+
+  test('beside entries that ship, edit and hold gap lines, a slice\'s mark adds nothing to what the scans find in them', () => {
+    const slice = [mark, entryBlock(41, toolLine({ ...call, input: { command: 'git push origin main' } })), entryBlock(42, toolLine({ tool: 'Edit', input: { file_path: 'a.ts', old_string: 'a' }, text: 'ok', isError: false })), entryBlock(43, toolLine({ ...call, text: '7 skipped' }))]
+    const only = slice.slice(1)
+    expect(gapsOf(slice)).toEqual(gapsOf(only))
+    expect(editedLines(slice)).toEqual(editedLines(only))
+    expect(shipLines(slice, [])).toEqual(shipLines(only, []))
+    expect(gapsOf(slice)).toEqual([{ entry: 43, line: '7 skipped' }])
+    expect(shipLines(slice, [])[0]).toContain(': 41.')
+  })
+
+  test('merged into a later mark it is not counted as an entry: its counts are added as they stand, and the entries it stood for are counted once', () => {
+    const blocks = filled([mark, ...range(41, 60).map(n => sizedBlock(n, 1000))], 61, RECORD_CHARS - 50)
+    const { record } = withEntry(holding(blocks), `ASSISTANT: ${'y'.repeat(15_000)}`)
+    const dropped = markOf(record.blocks)
+    expect(marksIn(record.blocks)).toHaveLength(1)
+    expect(dropped).toEqual({ first: 1, last: dropped?.last, entries: dropped?.last, users: 2, ships: 3, gaps: 4, subagents: 5 })
+    expect(dropped?.last).toBeGreaterThan(40)
+  })
+})
+
+describe('droppedLines', () => {
+  const TOOL = 'mcp__auditor__transcript'
+  const mark = markBlock({ first: 3, last: 4757, entries: 4755, users: 12, ships: 3, gaps: 40, subagents: 2100 })
+
+  test('a slice that holds a mark has one line naming the range dropped, how many entries, and the tool that searches them', () => {
+    for (const slice of [[mark, entryBlock(4758, 'USER: a')], [entryBlock(5, 'USER: a'), mark, entryBlock(4758, 'USER: b')]]) {
+      const lines = droppedLines(slice, TOOL)
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('3-4757')
+      expect(lines[0]).toContain('4755')
+      expect(lines[0]).toContain(TOOL)
+      expect(lines[0]).toContain('2100')
+    }
+  })
+
+  test('a slice that holds none has no such line', () => {
+    expect(droppedLines([entryBlock(1, 'USER: a'), entryBlock(2, 'USER: DROPPED entries 1-2')], TOOL)).toEqual([])
+    expect(droppedLines([], TOOL)).toEqual([])
+  })
+
+  test('a slice that opens with a mark names the mark\'s number as its first entry, and the line gives the full range', () => {
+    expect(rangeOf([mark, entryBlock(4758, 'USER: a'), entryBlock(4800, 'USER: b')])).toBe('4757-4800')
+  })
+})
+
+describe('keptTail', () => {
+  const text = (length: number): string => 'h'.repeat(length - 100) + 't'.repeat(100)
+  const wholeAndCounted = (length: number): void => {
+    const kept = keptTail(text(length), LAST_MESSAGE_CHARS)
+    const mark = /^…\+(\d+) characters before /.exec(kept)
+    expect(Array.from(kept).length).toBe(LAST_MESSAGE_CHARS)
+    expect(kept.endsWith('t'.repeat(100))).toBe(true)
+    expect(Number(mark?.[1]) + Array.from(kept.slice(mark?.[0].length)).length).toBe(length)
+  }
+
+  test('the worker\'s last message is kept to its last 20,000 code points', () => {
+    expect(LAST_MESSAGE_CHARS).toBe(20_000)
+  })
+
+  test('a text within the bound is returned as it is, whatever it ends in', () => {
+    expect(keptTail('abc', 3)).toBe('abc')
+    expect(keptTail('', LAST_MESSAGE_CHARS)).toBe('')
+    expect(keptTail('x'.repeat(LAST_MESSAGE_CHARS), LAST_MESSAGE_CHARS)).toBe('x'.repeat(LAST_MESSAGE_CHARS))
+  })
+
+  test('a longer text keeps its last characters behind a mark that counts those cut, and is exactly the bound long', () => {
+    for (const length of [20_001, 20_050, 29_990, 100_000, 1_500_000]) wholeAndCounted(length)
+  })
+
+  test('the bound holds exactly where the count the mark states gains a digit', () => {
+    for (let length = 29_960; length <= 30_000; length++) wholeAndCounted(length)
+    for (let length = 99_960; length <= 100_020; length++) wholeAndCounted(length)
+    for (let length = 1_019_960; length <= 1_020_020; length++) wholeAndCounted(length)
+  })
+
+  test('a text already cut to the bound is kept as it is, so a second cut changes nothing', () => {
+    const kept = keptTail(text(1_500_000), LAST_MESSAGE_CHARS)
+    expect(keptTail(kept, LAST_MESSAGE_CHARS)).toBe(kept)
+  })
+
+  test('the bound counts code points, so a pair of surrogates is one character and is never split', () => {
+    const kept = keptTail('😀'.repeat(30_000), LAST_MESSAGE_CHARS)
+    const tail = kept.replace(/^…\+\d+ characters before /, '')
+    expect(Array.from(kept).length).toBe(LAST_MESSAGE_CHARS)
+    expect(tail).toBe('😀'.repeat(Array.from(tail).length))
   })
 })
 
@@ -703,8 +1126,7 @@ describe('toolLine, a gap line in the cut text', () => {
 })
 
 describe('gapsOf', () => {
-  type Call = Parameters<typeof toolLine>[0]
-  const result = (n: number, text: string, over: Partial<Call> = {}) => entryBlock(n, toolLine({ tool: 'Bash', input: { command: 'run' }, text, isError: false, ...over }))
+  const result =(n: number, text: string, over: Partial<Call> = {}) => entryBlock(n, toolLine({ tool: 'Bash', input: { command: 'run' }, text, isError: false, ...over }))
   const PHRASES = ['permission denied', 'was denied', 'has been denied', 'not granted', 'by design', 'caveat', 'skipped', 'did not cover', "didn't cover", 'not covered', 'not measured']
 
   test('a line of a tool result that holds one of the phrases is a gap line, whatever its case or place in the line', () => {

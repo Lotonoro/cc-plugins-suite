@@ -288,6 +288,9 @@ export type Gap = { entry: number; line: string; more?: number }
 const ENTRY_START = /^\[(\d+)\] /
 const TOOL_ENTRY = /^TOOL (?:\[agent [^\n]*?\] )?([^\s(]+)\(/
 const SHIP_ENTRY = new RegExp(`^\\[(\\d+)\\] TOOL (?:\\[agent [^\\n]*?\\] )?Bash\\(${SHIP_MARK} `)
+// The entries a mark of dropped entries counts apart from the rest: a user's prompt, which `promptEntry` opens with `USER:`, and a worker subagent's call, which `toolLine` gives the subagent's label.
+const USER_ENTRY = /^\[\d+\] USER: /
+const SUBAGENT_ENTRY = /^\[\d+\] TOOL \[agent /
 // Where a result starts in a tool entry, and the note `cutNote` writes in its last line.
 const ARROW = ') -> '
 const CUT_NOTE = /\n\[gap line held in the cut text: ([^\n]*?)(?: \(\+(\d+) more there\))?\]$/
@@ -388,15 +391,22 @@ const nextNumber = (c: Conversation): number => {
   return last === undefined ? 1 : numberOf(last) + 1
 }
 
-// Appends one entry to the record, in the order the entries happen, under the next number (`nextNumber`); a switched-off reviewer records nothing, and neither does a turn a reviewer's task notification started.
-export const withEntry = (c: Conversation, body: string): Conversation =>
-  c.off || c.turnStart === 'notice' ? c : { ...c, record: { blocks: [...c.record.blocks, entryBlock(nextNumber(c), body)] } }
+// The backlog of an open review after a drop took `taken` blocks from the head of the record, a mark counting as one block: the blocks of it that remain, and the mark that took the others' place; where the drop took all of it, the mark alone.
+const followed = (backlog: number, taken: number): number => (taken < backlog ? backlog - taken + 1 : 1)
 
-// The entries of a review that ended without an answer, put back at the front of the record, ahead of its backlog and the entries recorded since. Entries keep their numbers, which are all below those of the entries behind them, so the record is in order with no number twice. A state stored while a review was open, before entries kept their numbers, counted the entries recorded since from 1: those are numbered on after the review's, in order.
+// Appends one entry to the record, in the order the entries happen, under the next number (`nextNumber`), cut to what a page holds (`storedEntry`) and with the record held to its budget (`heldToBudget`); a switched-off reviewer records nothing, and neither does a turn a reviewer's task notification started. An open review's backlog follows the blocks the budget takes from the head.
+export const withEntry = (c: Conversation, body: string): Conversation => {
+  if (c.off || c.turnStart === 'notice') return c
+  const { blocks, taken } = heldToBudget([...c.record.blocks, storedEntry(nextNumber(c), body)])
+  const backlog = c.review?.backlog ?? 0
+  return { ...c, record: { blocks }, ...(c.review === undefined || taken === 0 || backlog === 0 ? {} : { review: { ...c.review, backlog: followed(backlog, taken) } }) }
+}
+
+// The entries of a review that ended without an answer, put back at the front of the record, ahead of its backlog and the entries recorded since, and the record held to its budget (`heldToBudget`). Entries keep their numbers, which are all below those of the entries behind them, so the record is in order with no number twice, and a mark of dropped entries stays behind the entries put back, whose numbers are lower than its own. A state stored while a review was open, before entries kept their numbers, counted the entries recorded since from 1: those are numbered on after the review's, in order.
 export const withEntriesFirst = (entries: readonly string[], record: TurnRecord): TurnRecord => {
   const last = numberOf(entries.at(-1))
   const behind = record.blocks.length === 0 || numberOf(record.blocks[0]) > last ? record.blocks : record.blocks.map((block, i) => block.replace(ENTRY_START, `[${last + i + 1}] `))
-  return { blocks: [...entries, ...behind] }
+  return { blocks: heldToBudget([...entries, ...behind]).blocks }
 }
 
 // Whether a prompt is the user's own: typed at the terminal, sent from a Remote Control client, or a headless run's.
@@ -452,6 +462,121 @@ export const SINCE_MARK = 'after dispatch'
 export const markedLive = (blocks: readonly string[], backlog: number): string[] =>
   backlog === 0 ? [...blocks] : blocks.map((block, i) => block.replace(ENTRY_START, (_start, n: string) => `[${n} ${i < backlog ? BACKLOG_MARK : SINCE_MARK}] `))
 
+// The title of the list a review's own record is served as.
+export const recordTitle = (review: number): string => `Record of auditor review ${review}`
+
+// The title of the live list: with no backlog its entries are those recorded since the dispatch, otherwise the backlog comes first.
+export const liveTitle = (review: number, backlog: number): string => (backlog === 0 ? `Live entries recorded after auditor review ${review} was dispatched` : `Backlog and live entries of auditor review ${review}`)
+
+// A page's header: the list's title, the numbers of the page's first and last entries and of the list's last, then a line for the next page's `from` while entries remain.
+const pageHeader = (title: string, first: number, last: number, total: number): string => `${title}: entries ${first}-${last} of ${total}\n${last < total ? `next page: from=${last + 1}\n` : ''}\n`
+
+// The widest entry number a list's header is sized for: fifteen digits.
+const LONGEST_NUMBER = 999_999_999_999_999
+
+// The most UTF-8 bytes the block of one entry takes as the record stores it: what a page holds, less the widest header a page has (the longest title of any list, entry numbers of fifteen digits, the line that names the next page) and less the longest word `markedLive` adds to a number. A stored entry then fits the room of a page in either list, and the entries tool never cuts it a second time.
+export const ENTRY_BYTES: number =
+  PAGE_BYTES -
+  Math.max(...[recordTitle(LONGEST_NUMBER), liveTitle(LONGEST_NUMBER, 0), liveTitle(LONGEST_NUMBER, 1)].map(title => bytesOf(pageHeader(title, LONGEST_NUMBER - 1, LONGEST_NUMBER - 1, LONGEST_NUMBER)))) -
+  Math.max(bytesOf(` ${BACKLOG_MARK}`), bytesOf(` ${SINCE_MARK}`))
+
+// The block of entry `n` as the record stores it: cut to ENTRY_BYTES by the clip the entries tool serves a long block with, so the characters cut are counted and the block ends in the cut mark.
+const storedEntry = (n: number, body: string): string => {
+  const block = entryBlock(n, body)
+  return bytesOf(block) > ENTRY_BYTES ? clipBlock(block, ENTRY_BYTES) : block
+}
+
+// The most characters of JSON text the record holds where it grows. The engine refuses a conversation of over 4,194,304 characters, and the record is the one field that grows without bound, so it is held to under a quarter of that: the rest of a conversation, estimated at about 250,000 characters in a heavy one, has the room it needs. Escapes count as they are stored: a newline or a quote is two characters, a control character six.
+export const RECORD_CHARS = 1_000_000
+
+// The characters of JSON text in a record `{"blocks":[...]}` besides its blocks, less the first block's comma, which it has none of: the text of a record is this, and for each block its own text and a comma.
+const RECORD_FRAME = 12
+
+// What a mark of dropped entries stands for: the numbers of the first and the last of its entries, how many entries there were, and how many of them were a user's prompt, shipped, held a gap line, or were a worker subagent's call. A mark among the entries it stands for is no entry of its own: it counts the entries it stood for.
+export type Dropped = { first: number; last: number; entries: number; users: number; ships: number; gaps: number; subagents: number }
+
+// The word a mark's body opens with. No entry's body opens with it (`TOOL `, `USER:`, `PROMPT (`, `ASSISTANT:`, `INTERRUPTED:`), so no scan of the record reads a mark as an entry, though its words hold a gap phrase.
+const MARK_WORD = 'DROPPED'
+
+// The mark that stands for dropped entries, as one block of the record. It is numbered with the last of them, so everything that reads a block's number reads it as the newest entry it stands for, and its body says which entries, how many, what was counted apart, and which can be searched in the session transcript.
+export const markBlock = (d: Dropped): string =>
+  entryBlock(
+    d.last,
+    `${MARK_WORD} entries ${d.first}-${d.last}, ${d.entries} in all, cut from the record to hold it to its budget. Of them, user prompts: ${d.users}; entries that shipped: ${d.ships}; entries with gap lines: ${d.gaps}; worker subagent calls: ${d.subagents}. The worker subagent calls are not covered by the session transcript, so the transcript tool cannot search them; the rest can be searched in the session transcript with the transcript tool.`,
+  )
+
+// What `markBlock` writes up to its closing sentence, the counts it states as groups.
+const MARK_COUNTS = new RegExp(`^\\[\\d+\\] ${MARK_WORD} entries (\\d+)-(\\d+), (\\d+) in all, cut from the record to hold it to its budget\\. Of them, user prompts: (\\d+); entries that shipped: (\\d+); entries with gap lines: (\\d+); worker subagent calls: (\\d+)\\. `)
+
+// What a mark stands for, read back from the block `markBlock` wrote, or undefined for a block that is no mark: one that `markBlock` would not write from the counts it states, as a user's prompt that quotes a mark is not.
+export const droppedOf = (block: string): Dropped | undefined => {
+  const counts = MARK_COUNTS.exec(block)
+  if (counts === null) return undefined
+  const read: Dropped = { first: Number(counts[1]), last: Number(counts[2]), entries: Number(counts[3]), users: Number(counts[4]), ships: Number(counts[5]), gaps: Number(counts[6]), subagents: Number(counts[7]) }
+  return markBlock(read) === block ? read : undefined
+}
+
+// The most characters of JSON text a mark takes: one whose numbers have fifteen digits, as many as an entry's number has. A drop leaves room for it, so whatever mark it writes fits the budget.
+const MARK_CHARS = JSON.stringify(markBlock({ first: LONGEST_NUMBER, last: LONGEST_NUMBER, entries: LONGEST_NUMBER, users: LONGEST_NUMBER, ships: LONGEST_NUMBER, gaps: LONGEST_NUMBER, subagents: LONGEST_NUMBER })).length
+
+// What one entry adds to a mark's counts.
+const countsOf = (block: string): Dropped => {
+  const n = numberOf(block)
+  return { first: n, last: n, entries: 1, users: USER_ENTRY.test(block) ? 1 : 0, ships: SHIP_ENTRY.test(block) ? 1 : 0, gaps: gapsOf([block]).length > 0 ? 1 : 0, subagents: SUBAGENT_ENTRY.test(block) ? 1 : 0 }
+}
+
+// The counts of the blocks a drop takes, in number order: a mark among them adds the counts it stands for, and the entries it stood for are counted once.
+const droppedBy = (blocks: readonly string[]): Dropped =>
+  blocks.reduce<Dropped>(
+    (sum, block) => {
+      const part = droppedOf(block) ?? countsOf(block)
+      return { first: Math.min(sum.first, part.first), last: Math.max(sum.last, part.last), entries: sum.entries + part.entries, users: sum.users + part.users, ships: sum.ships + part.ships, gaps: sum.gaps + part.gaps, subagents: sum.subagents + part.subagents }
+    },
+    { first: Infinity, last: 0, entries: 0, users: 0, ships: 0, gaps: 0, subagents: 0 },
+  )
+
+const sumOf = (numbers: readonly number[]): number => numbers.reduce((sum, n) => sum + n, 0)
+
+// The blocks of a record held to RECORD_CHARS, and how many blocks were taken from its head, a mark counted as one. A record within the budget keeps its blocks. One over it has its oldest blocks, as few as bring it within, taken into one mark at its head (`markBlock`), and its last block is always kept: it is the entry that made the record grow. A mark among the blocks taken is merged into the new one, and a drop that would leave blocks ahead of a mark goes through to it, so the record holds at most one mark and its blocks stay in number order: the entries of a failed review put back ahead of the mark join it whole at the next drop, and two marks that a put-back brings together are merged at once.
+const heldToBudget = (blocks: readonly string[]): { blocks: string[]; taken: number } => {
+  const sizes = blocks.map(block => JSON.stringify(block).length + 1)
+  const marks = blocks.flatMap((block, i) => (droppedOf(block) === undefined ? [] : [i]))
+  const over = RECORD_FRAME + sumOf(sizes) > RECORD_CHARS
+  if (!over && marks.length < 2) return { blocks: [...blocks], taken: 0 }
+  // The blocks every drop takes: those up to the last mark, where one stands past the head.
+  const lastMark = marks.at(-1) ?? 0
+  let taken = lastMark > 0 ? lastMark + 1 : 0
+  let rest = sumOf(sizes.slice(taken))
+  while (over && taken < blocks.length - 1 && (taken === 0 || RECORD_FRAME + MARK_CHARS + 1 + rest > RECORD_CHARS)) {
+    rest -= sizes[taken] ?? 0
+    taken++
+  }
+  return taken === 0 ? { blocks: [...blocks], taken } : { blocks: [markBlock(droppedBy(blocks.slice(0, taken))), ...blocks.slice(taken)], taken }
+}
+
+// The brief's line for a slice that holds a mark: the range of entries dropped, how many there were, what was counted apart, and the tool that searches the session transcript for them. None for a slice with no mark.
+export const droppedLines = (blocks: readonly string[], transcript: string): string[] => {
+  const mark = blocks.map(block => droppedOf(block)).find(d => d !== undefined)
+  if (mark === undefined) return []
+  return [
+    `Entries ${mark.first}-${mark.last}, ${mark.entries} in all, were dropped from the record to hold it to its budget, and the block numbered ${mark.last} stands for them (user prompts: ${mark.users}; entries that shipped: ${mark.ships}; entries with gap lines: ${mark.gaps}; worker subagent calls: ${mark.subagents}). The ${transcript} tool searches the session transcript for the ones the worker's own loop made; it cannot search the worker subagent calls.`,
+  ]
+}
+
+// The most code points the worker's last message is kept to.
+export const LAST_MESSAGE_CHARS = 20_000
+
+// The last `max` code points of `text` behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The count the mark states is the count of what the tail it leaves cuts, and the tail is what the mark leaves of `max`, so the number of digits the mark has is found by trying one, two, three and so on until the count has that many.
+export const keptTail = (text: string, max: number): string => {
+  if (text.length <= max) return text
+  const chars = Array.from(text)
+  if (chars.length <= max) return text
+  for (let digits = 1; ; digits++) {
+    const cut = chars.length - (max - markedWindow(10 ** (digits - 1), '', 0).length)
+    if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
+  }
+}
+
 // One page: the numbers of its first and last entries, and its text, header first.
 export type Page = { first: number; last: number; text: string }
 
@@ -486,7 +611,7 @@ export const pageFrom = (title: string, blocks: readonly string[], from: number)
   const total = numberOf(blocks.at(-1))
   // The number the entry at `position` of `held` carries.
   const nth = (position: number): number => numberOf(held[position - 1])
-  const header = (first: number, last: number): string => `${title}: entries ${nth(first)}-${nth(last)} of ${total}\n${nth(last) < total ? `next page: from=${nth(last) + 1}\n` : ''}\n`
+  const header = (first: number, last: number): string => pageHeader(title, nth(first), nth(last), total)
   const [page] = splitPages(held, header, PAGE_BYTES)
   return page === undefined ? undefined : { first: nth(page.first), last: nth(page.last), text: page.text }
 }

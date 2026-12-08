@@ -15,7 +15,7 @@ export type OpenReview = {
   number: number
   // The slice of the worker's record the review covers: the oldest entries the record held at the dispatch, up to `SLICE_BYTES` and at least one (`sliceOf` in record.ts), one block per entry, each under the number it was recorded with.
   record: string[]
-  // How many entries at the head of `Conversation.record` were recorded before the dispatch and wait behind the slice: the backlog, which the next review covers. The entries after them were recorded since the dispatch. Absent means no backlog, as for a review dispatched with the whole record and in a state stored before the field existed.
+  // How many blocks at the head of `Conversation.record` were recorded before the dispatch and wait behind the slice: the backlog, which the next review covers, a mark counting as one block. The blocks after them were recorded since the dispatch. When entries are dropped from the head of the record, the backlog follows: it keeps the blocks that remain of it and the mark that took the others' place (`withEntry` in record.ts). Absent means no backlog, as for a review dispatched with the whole record and in a state stored before the field existed.
   backlog?: number
   dispatchedAt: number
   // Whether the brief said nothing will wake the worker. Only such a review's reviewer may send a stall note; the gate refuses one from any other.
@@ -63,7 +63,7 @@ export type LastReview = { at: number; note: boolean }
 // A note held for the worker's next prompt: the engine refused its send in its stopped-session state, by the refusal's wording or because the interrupt mark was set. It rides beside the user's next own prompt (a slash command never carries it), framed as its review line then its body, and carries no stall mark: the stall guard is armed when the note is held. A stored state may still give a note a `stall` mark; nothing reads it.
 export type PendingNote = { number: number; text: string }
 
-// The worker's record not yet dispatched: one numbered block per entry, in order. An entry keeps the number it was recorded under until its review ends (`nextNumber` in record.ts): an entry recorded while a review is open, or a backlog waits, is numbered after those the review and the backlog hold, and the record starts again at 1 only when it is empty and no review is open.
+// The worker's record not yet dispatched: one numbered block per entry, in order, held to 1,000,000 characters of JSON text (`RECORD_CHARS` in record.ts) and each entry cut to what a page of the entries tool holds (`ENTRY_BYTES`). Past the budget the oldest blocks are replaced by one mark: a block numbered with the last entry it stands for, whose body opens `DROPPED` and counts what it stands for (`markBlock`); the record holds at most one, and a failed review's slice goes back ahead of it. An entry keeps the number it was recorded under until its review ends (`nextNumber` in record.ts): an entry recorded while a review is open, or a backlog waits, is numbered after those the review and the backlog hold, and the record starts again at 1 only when it is empty and no review is open.
 export type TurnRecord = { blocks: string[] }
 
 // A gap line kept from a completed review's record: a line of a tool result or of a subagent's hand-back that says a check was denied, skipped or not covered, with the number of the review whose record held it, and, where its entry's note named it as held in the cut text, the count of the gap lines cut away beside it (`more`), set only when there are any.
@@ -119,7 +119,7 @@ export type Conversation = {
   off: boolean
   // The count of resets (each switch of the toggle, and each session end): a write carrying content taken under an older epoch is dropped, even when a switch was undone since.
   epoch: number
-  // The worker's last message, which each brief names.
+  // The worker's last message, which each brief names: at most its last 20,000 code points, behind the mark that counts the characters cut, which is counted in them (`keptTail` in record.ts).
   lastMessage: string
   // The session transcript's path from the engine's events; a session end clears it, so a /clear keeps it only if the engine reports it again.
   transcript: string | null
