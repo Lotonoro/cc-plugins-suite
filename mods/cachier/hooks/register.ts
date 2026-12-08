@@ -1433,7 +1433,7 @@ const countLines = (k: KeepaliveState, view: CacheView, money: Money, nowMs: num
 }
 
 // Whether a new session at `ttl` ends up with keepalive on under auto, which starts it off and switches it on where keepalive on clears the advice's bar over off at that TTL (compareOnOff), at the
-// run the new session starts with, over the 50 newest pauses across sessions: the pauses its first decision reads, it having none of its own. Memoised on the history and the inputs it reads.
+// run the new session starts with, over the 50 newest pauses across sessions: the pauses its first decision reads, it having none of its own. It does not see the hour's learned count, so a first prompt in an hour that learns no refresh is not switched on, though this says on. Memoised on the history and the inputs it reads.
 const autoStartsOn = (rates: TtlRates, cap: number | null, ttl: TtlLabel, run: { leadMs: number; pinned: number | null }): boolean => {
   const key = [JSON.stringify(rates), cap, ttl, run.leadMs, run.pinned].join('|')
   autoStartMemo = memoised(autoStartMemo, [history], key, () => {
@@ -1444,7 +1444,7 @@ const autoStartsOn = (rates: TtlRates, cap: number | null, ttl: TtlLabel, run: {
 }
 
 // How a new session runs keepalive, as a switch of TTL needs one, at the options' lead and pin, since it has no lastUsed: on or off as keepalive_default says (defaultMode). Under auto it starts off and auto
-// switches it, so it is on where auto reaches on at the other TTL to the current one (autoStartsOn), and `auto` says so.
+// switches it, so it is on where auto reaches on at the other TTL to the current one (autoStartsOn, which ignores the hour's learned count), and `auto` says so.
 const newSessionRun = (d: Defaults, rates: TtlRates, current: TtlLabel): Inputs['fresh'] => {
   const run = { leadMs: d.leadMs, pinned: d.count }
   return defaultMode === 'auto' ? { on: autoStartsOn(rates, d.cap, otherTtl(current), run), auto: true, ...run } : { on: defaultMode === 'on', ...run }
