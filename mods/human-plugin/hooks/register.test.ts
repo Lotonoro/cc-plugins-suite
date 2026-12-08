@@ -12,8 +12,11 @@ import {
   DO_REBUILDING, DO_USAGE, FAILED, NOTHING_OPEN, PHONE_REBUILDING, REBUILDING, USAGE,
 } from './commands'
 import { resetRebuild, setForkedTranscript, startRestore } from './rebuild'
+import { cancelRefresh } from './refresh'
+import { rewriteList, updateList } from './shared'
+import { printedStamp } from './stamp'
 import { pressAnswer, pressDone, stopTicker } from './windows'
-import type { Item } from '../types'
+import type { Item, Store } from '../types'
 
 // The hook wiring, read off `register` with a recording `on`: each event's hook, and the `.catch` it was given. The kit can't
 // make a plugin's own read throw (a hook beneath a failing call is skipped, not raised), so these tests drive the hook bodies
@@ -2150,7 +2153,8 @@ test('the tool lists and removes a 0.1-shaped item, and drops a garbage item fro
   expect(await (hooks['tool.call'] as Handler)(env as never, { tool: TOOL, action: 'remove', id: 1 } as never, next(false) as never)).toEqual({
     result: 'removed #1',
   })
-  expect(values.list).toEqual({ items: [], next: 3, term: null })
+  // The remove is an update, stamped at the clock's time, which this fake reads as 0: a stamp of 0 is a stamp.
+  expect(values.list).toEqual({ items: [], next: 3, term: null, stamp: 0 })
 })
 
 test('the band shows no garbage item, and draws the one beside it', async () => {
@@ -2349,11 +2353,12 @@ test('a subagent\'s turn start leaves the main loop idle: a done notice after it
   expect(submitted).toEqual([{ text: '#1 is done: Item 1\nThe human marked it done. If the item proposed something or carried a recommendation, that is a go-ahead for it. Check that it is finished, then remove it. Keep it only if the human still has a step of their own to take, updated to name that step; your own follow-up work does not stay on the list.' }])
 })
 
-// A reload: the module's variables start over (reset stands in for the new module), while the state keeps what it held. The callback
+// A reload: the module's variables start over (reset stands in for the new module, and so does a cancelled refresh), while the state keeps what it held. The callback
 // that writes the state is cut first, so reset's own write does not clear the state the reload keeps.
 const freshModule = (): void => {
   setOnChange(() => {})
   reset()
+  cancelRefresh()
 }
 
 // The session starts, as a reload starts it again: the mod registers its tool, then re-offers what its state kept.
@@ -2758,7 +2763,9 @@ test('/todo answers that the list is being rebuilt while the rebuild runs past i
     await tickAt(timers, clock, 5000)
     expect(await waiting).toEqual({ text: REBUILDING })
     finish()
-    expect(await ask(host as never, { args: '' } as never, next(false) as never)).toEqual({ text: '  #1 non-blocking: Rebuilt ask' })
+    // The rebuilt list is stamped with the time of the transcript's row that added the item, which `/todo` prints first.
+    const stamp = printedStamp(Date.parse('2026-10-20T10:00:00.000Z'), 0)
+    expect(await ask(host as never, { args: '' } as never, next(false) as never)).toEqual({ text: `  ${stamp}\n  #1 non-blocking: Rebuilt ask` })
   } finally {
     resetRebuild()
   }
@@ -6647,4 +6654,444 @@ test('a walk that shows the item the open pane draws by default moves the pane t
   expect(JSON.stringify(await paneTree(hooks, env))).toContain('#3 non-blocking, open: Item 3')
   await askText(hooks, askingHost(hooks, env, ['Stop']), 'answer')
   expect(JSON.stringify(await paneTree(hooks, env))).toContain('#3 non-blocking, open: Item 3')
+})
+
+// The list's stamp: the time of its last update, which the list's one door (shared.ts) writes in the same update as the content it stamps. A write is an update when it changes an item's
+// content (items.ts: the unread and posed marks are not content, and neither are the term and the id counter). These tests move the fake clock between writes and read the stamp the
+// state holds, as it was stored.
+const stampOf = (values: Record<string, unknown>): number | undefined => (values.list as { stamp?: number }).stamp
+const stampedAt = (values: Record<string, unknown>, stamp: unknown): void => {
+  values.list = { ...(values.list as object), stamp }
+}
+type Seat = { hooks: Record<string, Handler>; env: ReturnType<typeof replyEnv>['env']; values: Record<string, unknown>; clock: { now: number }; timers: Timer[]; submitted: unknown[] }
+// A session on a list of one `item`, the pane showing it, the list stamped at `stamp` or never stamped (null), and its clock at 0.
+const seatedOn = async (item: Record<string, unknown>, stamp: number | null): Promise<Seat> => {
+  freshModule()
+  const { hooks } = wire()
+  const timers: Timer[] = []
+  const submitted: unknown[] = []
+  const { env, values, clock } = replyEnv([item], [], 1, submitted, timers)
+  await endSession(hooks, env)
+  if (stamp !== null) stampedAt(values, stamp)
+  return { hooks, env, values, clock, timers, submitted }
+}
+const DECISION = made(1, { detail: '', options: [{ label: 'Use sqlite', description: '', recommended: false }, { label: 'Use postgres', description: '', recommended: true }] })
+const itemOne = (seat: Seat): Item => (seat.values.list as { items: Item[] }).items[0] as Item
+
+// Every writer that changes an item, each driven as the agent or the person drives it, from the item it starts on.
+const WRITERS: [string, Record<string, unknown>, (seat: Seat) => unknown][] = [
+  ['an add', made(1), seat => runTool(seat.hooks, seat.env, { action: 'add', title: 'New' })],
+  ['an update that changes the title', made(1), seat => runTool(seat.hooks, seat.env, { action: 'update', id: 1, title: 'Renamed' })],
+  ['an append', made(1), seat => runTool(seat.hooks, seat.env, { action: 'append', id: 1, text: 'More.' })],
+  ['a remove', made(1), seat => runTool(seat.hooks, seat.env, { action: 'remove', id: 1 })],
+  ['a done press', made(1, { detail: '' }), async seat => findButton(await band(seat.hooks, seat.env), 'done-1')?.onPress()],
+  ['an answer pressed in the pane', DECISION, async seat => findButton(await paneTree(seat.hooks, seat.env), 'answer-1-1')?.onPress()],
+  ['a reply typed in the pane', made(1, { detail: '' }), async seat => findInput(await paneTree(seat.hooks, seat.env), 'reply-1')?.onSubmit('Use sqlite', {})],
+  ['/todo <n> <form>', made(1, { detail: '' }), seat => askText(seat.hooks, seat.env, '1 done')],
+]
+
+for (const prior of [null, 3000]) {
+  for (const [name, item, drive] of WRITERS) {
+    test(`${name} stamps the ${prior === null ? 'unstamped' : 'stamped'} list at the clock time of its write`, async () => {
+      const seat = await seatedOn(item, prior)
+      seat.clock.now = 7000
+      await drive(seat)
+      await settle()
+      expect(stampOf(seat.values)).toBe(7000)
+    })
+  }
+}
+
+test('an undo press stamps the list at the time of the undo, and the end of an undo window at the time its tick ran', async () => {
+  const seat = await seatedOn(made(1, { detail: '' }), null)
+  seat.clock.now = 7000
+  findButton(await band(seat.hooks, seat.env), 'done-1')?.onPress()
+  await settle()
+  expect([itemOne(seat).state, stampOf(seat.values)]).toEqual(['done-waiting', 7000])
+  seat.clock.now = 8000
+  findButton(await paneTree(seat.hooks, seat.env), 'done-1')?.onPress()
+  await settle()
+  expect([itemOne(seat).state, stampOf(seat.values)]).toEqual(['open', 8000])
+  seat.clock.now = 9000
+  findButton(await band(seat.hooks, seat.env), 'done-1')?.onPress()
+  await settle()
+  expect([itemOne(seat).state, stampOf(seat.values)]).toEqual(['done-waiting', 9000])
+  await tickAt(seat.timers, seat.clock, 12000)
+  expect([itemOne(seat).state, stampOf(seat.values)]).toEqual(['done-pending', 12000])
+  expect(seat.submitted).toHaveLength(1)
+})
+
+test('a walk\'s answer stamps the list at the clock time of the answer; the mark that showed the item just before it stamps nothing', async () => {
+  for (const prior of [null, 3000]) {
+    const seat = await seatedOn(made(1, { detail: '' }), prior)
+    seat.clock.now = 1000
+    // Each write of the list as it lands. The clock moves on once the posed mark is written, so the answer after it is timed apart from it.
+    const written: { posed: boolean; state: string; stamp: number | undefined }[] = []
+    const set = seat.env.state.set
+    seat.env.state.set = (async (ref: { key: string }, value: unknown) => {
+      const result = await set(ref, value)
+      if (ref.key === 'list') {
+        const item = (value as Store).items[0] as Item
+        written.push({ posed: item.posed, state: item.state, stamp: (value as Store).stamp })
+        if (item.posed) seat.clock.now = 4000
+      }
+      return result
+    }) as typeof seat.env.state.set
+    await askText(seat.hooks, askingHost(seat.hooks, seat.env, ['Done']), 'answer')
+    const marked = written.findIndex(write => write.posed)
+    expect(marked).toBeGreaterThanOrEqual(0)
+    expect(written.slice(0, marked + 1).map(write => write.stamp)).toEqual(Array(marked + 1).fill(prior ?? undefined))
+    expect(written.at(-1)).toMatchObject({ state: 'done-waiting', stamp: 4000 })
+    expect(stampOf(seat.values)).toBe(4000)
+  }
+})
+
+// Writes that are no update, each with what shows it ran (`ran` read from the seat and the drive's outcome, and the value it must have): the stamp is as it was, on a list stamped at 3000
+// and on one never stamped, whatever the clock reads.
+type Quiet = { name: string; item: Record<string, unknown>; drive: (seat: Seat) => unknown; ran: (seat: Seat, outcome: unknown) => unknown; shows: unknown }
+const QUIET: Quiet[] = [
+  { name: '/todo <n> clearing the unread mark', item: made(1, { unread: true }), drive: seat => askText(seat.hooks, seat.env, '1'), ran: seat => itemOne(seat).unread, shows: false },
+  {
+    name: 'a press that opens the pane on the item and clears its unread mark',
+    item: made(1, { unread: true }),
+    drive: async seat => findButton(await band(seat.hooks, seat.env), 'title-1')?.onPress(),
+    ran: seat => itemOne(seat).unread,
+    shows: false,
+  },
+  { name: 'a walk showing an item (the posed mark)', item: made(1), drive: seat => askText(seat.hooks, askingHost(seat.hooks, seat.env, ['Skip']), 'answer'), ran: seat => itemOne(seat).posed, shows: true },
+  { name: 'an update answered no change', item: made(1), drive: seat => runTool(seat.hooks, seat.env, { action: 'update', id: 1, title: 'Item 1' }), ran: (_seat, outcome) => outcome, shows: { result: 'no change to #1' } },
+  { name: 'a term-only update', item: made(1), drive: seat => runTool(seat.hooks, seat.env, { action: 'update', id: 1, term: 'Boss' }), ran: seat => (seat.values.list as Store).term, shows: 'Boss' },
+  { name: 'an update of an item that is not there', item: made(1), drive: seat => runTool(seat.hooks, seat.env, { action: 'update', id: 9, title: 'Gone' }), ran: (_seat, outcome) => outcome, shows: { deny: 'no item #9' } },
+  { name: 'a call the tool refuses', item: made(1), drive: seat => runTool(seat.hooks, seat.env, { action: 'add' }), ran: (_seat, outcome) => outcome, shows: { deny: 'human_items: add needs a title' } },
+  {
+    name: 'the carry of the id counter into a cleared session',
+    item: made(1),
+    drive: async seat => {
+      const counter = seat.env.store as { get: () => Promise<unknown> }
+      counter.get = async () => 12
+      await (seat.hooks['classic.SessionStart'] as Handler)(seat.env as never, { source: 'clear' } as never, next(false) as never)
+    },
+    ran: seat => (seat.values.list as Store).next,
+    shows: 12,
+  },
+]
+
+for (const prior of [null, 3000]) {
+  for (const { name, item, drive, ran, shows } of QUIET) {
+    test(`${name} leaves the ${prior === null ? 'unstamped' : 'stamped'} list's stamp as it was`, async () => {
+      const seat = await seatedOn(item, prior)
+      seat.clock.now = 7000
+      const outcome = await drive(seat)
+      await settle()
+      // The write ran, so a stamp left alone is the door's doing and not a write that never happened.
+      expect(ran(seat, outcome)).toEqual(shows)
+      expect(stampOf(seat.values)).toBe(prior ?? undefined)
+      expect('stamp' in (seat.values.list as object)).toBe(prior !== null)
+    })
+  }
+}
+
+// The door itself, called with changes of every shape a writer can make. The list is stamped at 3000, and the clock reads 7000.
+const doorSeat = (stamp: number | null = 3000) => {
+  const { env, values, clock } = memEnv([made(1), made(2)], [], null)
+  if (stamp !== null) stampedAt(values, stamp)
+  clock.now = 7000
+  return { env, values, clock, door: (change: (store: Store) => Store) => updateList(env as never, change) }
+}
+const withItems = (store: Store, items: Item[]): Store => ({ ...store, items })
+
+test('the door stamps from the list before the change, whatever stamp the change returns: a store built fresh with no stamp, and one that carries a stamp of its own', async () => {
+  const { values, door } = doorSeat()
+  // The shape the tool's add builds: a fresh literal with no stamp field. Its content is the list's own, so the stamp is the list's own.
+  await door(store => ({ items: store.items.map(it => ({ ...it })), next: store.next, term: store.term }))
+  expect(stampOf(values)).toBe(3000)
+  // A stamp the change returns on unchanged content is not kept...
+  await door(store => ({ ...store, stamp: 99_999 }))
+  expect(stampOf(values)).toBe(3000)
+  await door(store => ({ ...store, stamp: 1 }))
+  expect(stampOf(values)).toBe(3000)
+  // ...nor on changed content: the later of the list's own stamp and the clock.
+  await door(store => ({ ...withItems(store, store.items.slice(1)), stamp: 99_999 }))
+  expect(stampOf(values)).toBe(7000)
+})
+
+test('the door stamps a write that changed content with the later of the list\'s stamp and the clock, so a clock set back never moves the stamp earlier', async () => {
+  const { values, clock, door } = doorSeat(null)
+  const drop = (store: Store): Store => withItems(store, store.items.slice(1))
+  clock.now = 9000
+  await door(drop)
+  expect(stampOf(values)).toBe(9000)
+  clock.now = 4000
+  await door(store => withItems(store, store.items.map(it => ({ ...it, title: 'Back in time' }))))
+  expect(stampOf(values)).toBe(9000)
+  clock.now = 12_000
+  await door(store => withItems(store, store.items.map(it => ({ ...it, title: 'Forward again' }))))
+  expect(stampOf(values)).toBe(12_000)
+})
+
+test('an item rebuilt with its keys in another order, or with its marks changed, is no update; any other field changed is', async () => {
+  const { values, door } = doorSeat()
+  const reordered = (it: Item): Item => {
+    const { id, title, ...rest } = it
+    return { ...rest, title, id }
+  }
+  await door(store => withItems(store, store.items.map(reordered)))
+  expect(stampOf(values)).toBe(3000)
+  await door(store => withItems(store, store.items.map(it => ({ ...it, unread: !it.unread, posed: !it.posed }))))
+  expect(stampOf(values)).toBe(3000)
+  await door(store => ({ ...store, next: store.next + 5, term: 'Boss' }))
+  expect(stampOf(values)).toBe(3000)
+  await door(store => withItems(store, store.items.map((it, k) => (k === 1 ? { ...it, note: 'a note' } : it))))
+  expect(stampOf(values)).toBe(7000)
+})
+
+test('a write that rewrites the list whole states its own stamp and reads no clock: the stamp the change returns is kept, and none is none', async () => {
+  const { env, values } = doorSeat()
+  env.clock.now = async () => {
+    throw new Error('the clock was read')
+  }
+  await rewriteList(env as never, store => ({ ...store, stamp: 5 }))
+  expect(stampOf(values)).toBe(5)
+  await rewriteList(env as never, store => ({ items: store.items, next: store.next, term: store.term }))
+  expect('stamp' in (values.list as object)).toBe(false)
+})
+
+test('a stored stamp that is no finite number reads as a list never stamped, and a stored 0 reads as stamped: a write that is no update drops the first and keeps the second', async () => {
+  for (const [stored, kept] of [['soon', false], [null, false], [{ at: 1 }, false], [0, true]] as const) {
+    const seat = await seatedOn(made(1, { unread: true }), null)
+    stampedAt(seat.values, stored)
+    seat.clock.now = 7000
+    await askText(seat.hooks, seat.env, '1')
+    expect(itemOne(seat).unread).toBe(false)
+    expect([JSON.stringify(stored), 'stamp' in (seat.values.list as object)]).toEqual([JSON.stringify(stored), kept])
+    if (kept) expect(stampOf(seat.values)).toBe(0)
+  }
+})
+
+test('a stamped list survives a hot reload, and a write that is no update after it leaves the stamp; an update after it stamps afresh', async () => {
+  freshModule()
+  const before = wire()
+  const { env, values, clock } = memEnv([made(1, { unread: true })], [], null)
+  stampedAt(values, 4000)
+  await started(before, env)
+  freshModule()
+  const after = wire()
+  await started(after, env)
+  await settle()
+  expect(stampOf(values)).toBe(4000)
+  clock.now = 7000
+  await askText(after.hooks, env, '1')
+  expect(stampOf(values)).toBe(4000)
+  expect(await runTool(after.hooks, env, { action: 'append', id: 1, text: 'More.' })).toEqual({ result: 'appended to #1' })
+  expect(stampOf(values)).toBe(7000)
+})
+
+test('a /clear leaves the list unstamped, and so does the one that cannot carry the counter', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const { env, values, clock } = memEnv([made(1), made(2)], [], null)
+  stampedAt(values, 4000)
+  clock.now = 7000
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'clear' } as never, next(false) as never)
+  expect(values.list).toStrictEqual({ items: [], next: 3, term: null })
+  // The failed carry: the hook beneath threw, and the catch handler writes the emptied list whole, with the counter the store holds.
+  freshModule()
+  const failing = wire()
+  const second = memEnv([made(1), made(2)], [], null)
+  stampedAt(second.values, 4000)
+  const counter = second.env.store as { get: () => Promise<unknown> }
+  counter.get = async () => 7
+  await (failing.catches['session.end'] as Handler)(second.env as never, { reason: 'clear' } as never, next(false) as never)
+  expect(second.values.list).toStrictEqual({ items: [], next: 7, term: null })
+})
+
+test('a walk that showed an item, then a rewrite of the list that changes only its stamp, then the walk\'s answer: the answer is applied', async () => {
+  const seat = await seatedOn(made(1, { detail: '' }), 3000)
+  seat.clock.now = 1000
+  await askText(seat.hooks, askingHost(seat.hooks, seat.env, ['Done'], {
+    during: async () => {
+      // A rebuild's write while the dialog is open: the same list with another stamp.
+      stampedAt(seat.values, 123)
+    },
+  }), 'answer')
+  expect(itemOne(seat)).toMatchObject({ id: 1, state: 'done-waiting' })
+})
+
+test('/todo <n> then a rewrite of the list that changes only its stamp: the unread mark still clears, and the stamp stays', async () => {
+  freshModule()
+  const { hooks } = wire()
+  const { env, values } = memEnv([made(1, { unread: true })], [], null)
+  await endSession(hooks, env)
+  stampedAt(values, 3000)
+  const getState = env.state.get
+  let rewritten = false
+  env.state.get = async ref => {
+    const got = await getState(ref)
+    if (ref.key === 'list' && !rewritten) {
+      rewritten = true
+      stampedAt(values, 123)
+    }
+    return got
+  }
+  expect(await askText(hooks, env, '1')).toBe('  #1 non-blocking: Item 1\n  brief:\n  Brief 1.\n  /todo 1 done\n  /todo 1 reply <text>')
+  expect(values.list).toMatchObject({ items: [{ id: 1, unread: false }], stamp: 123 })
+})
+
+// The stamp's refresh. A draw of the band that drew a stamp asks for a redraw at the stamp's next change (refresh.ts), passing the time it read; one timer serves the mod, and it writes
+// nothing. `timers` is the fake clock's: the refresh's wait is the one-shot one (`oneShotWaits`), and a fire runs it at the time the test sets.
+const MINUTE_MS = 60_000
+// A session whose band is drawn with its `$` counting the redraws the mod asks for: the list of two items stamped at `stamp` (never stamped: null), the clock at `now`.
+const refreshSeat = async (stamp: number | null, now: number, items: unknown[] = [made(1), made(2)]) => {
+  freshModule()
+  const { hooks } = wire()
+  const timers: Timer[] = []
+  const open: string[] = []
+  const mem = memEnv(items, open, null, [], timers)
+  await endSession(hooks, mem.env)
+  if (stamp !== null) stampedAt(mem.values, stamp)
+  mem.clock.now = now
+  return { hooks, ...mem, timers, open, ...asking(mem.env) }
+}
+
+test('a draw of the band that draws a stamp arms one timer for the stamp\'s next change, counted from the time the draw read, and its fire at that time asks for the band to be drawn again', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  expect(textOf(await bandAt(s.hooks, s.$, 80))).toContain(' 2 open · updated just now ')
+  // The stamp's minute is due at 65 000, and the draw read 25 000.
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  expect(s.asked).toEqual([])
+  // A timer the host fires early draws nothing and waits for the rest.
+  await tickAt(s.timers, s.clock, 64_999)
+  expect(s.asked).toEqual([])
+  expect(oneShotWaits(s.timers)).toEqual([1])
+  await tickAt(s.timers, s.clock, 65_000)
+  expect(s.asked).toEqual(['ui.render'])
+  expect(oneShotWaits(s.timers)).toEqual([])
+  // The redraw it asked for reads 65 000, draws `1m ago` and asks for the next change, a minute on.
+  expect(textOf(await bandAt(s.hooks, s.$, 80))).toContain(' 2 open · updated 1m ago ')
+  expect(oneShotWaits(s.timers)).toEqual([MINUTE_MS])
+})
+
+test('a band that draws no stamp asks for no timer: an unstamped list, a list with no band to draw, and a squeezed list too narrow for the whole stamp', async () => {
+  const unstamped = await refreshSeat(null, 25_000)
+  expect(textOf(await bandAt(unstamped.hooks, unstamped.$, 80))).not.toContain('updated')
+  expect(oneShotWaits(unstamped.timers)).toEqual([])
+  // No human item and no step: the hook draws nothing, whatever the list's stamp.
+  const empty = await refreshSeat(5000, 25_000, [])
+  await bandAt(empty.hooks, empty.$, 80)
+  expect(oneShotWaits(empty.timers)).toEqual([])
+  // Beside the docked pane the human list of two is squeezed to 26 columns at a band of 59, which the stamp's 27 do not fit, and to 27 at 60, which they do.
+  const s = await refreshSeat(null, 0)
+  s.values.todo = [entry('Running', 'in_flight')]
+  await dockedPane(s.hooks, s.$, s.open, s.asked)
+  stampedAt(s.values, 5000)
+  s.clock.now = 25_000
+  expect(textOf(await bandAt(s.hooks, s.$, 59))).not.toContain('updated')
+  expect(oneShotWaits(s.timers)).toEqual([])
+  expect(textOf(await bandAt(s.hooks, s.$, 60))).toContain(' 2 open · updated just now ')
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+})
+
+test('one timer is pending at a time: a draw that asks for the same or a later change arms nothing, and one for an earlier change replaces it', async () => {
+  const s = await refreshSeat(20_000, 25_000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([55_000])
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([55_000])
+  // A stamp whose change is earlier replaces the timer: the one for 65 000 is the only one pending.
+  stampedAt(s.values, 5000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  // A later stamp asks for a later change than the pending one, and nothing is armed; the pending fire redraws, and that draw asks for the change after it.
+  stampedAt(s.values, 20_000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  await tickAt(s.timers, s.clock, 65_000)
+  expect(s.asked).toEqual(['ui.render'])
+  expect(oneShotWaits(s.timers)).toEqual([])
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([15_000])
+})
+
+test('a clock whose after throws leaves the band drawn with its stamp, and the failure is logged', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  const logs: string[] = []
+  const failing = {
+    ...s.$,
+    clock: {
+      ...s.$.clock,
+      after: () => {
+        throw new Error('no timers here')
+      },
+    },
+    ui: { ...s.$.ui, log: (text: string) => void logs.push(text) },
+  }
+  const tree = await bandAt(s.hooks, failing, 80)
+  expect(textOf(tree)).toContain(' 2 open · updated just now ')
+  expect(logs.filter(line => line.includes('no timers here'))).toHaveLength(1)
+  // The next draw on a clock that works arms the timer.
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+})
+
+test('a session\'s end cancels the pending timer, and a fire that raced the end asks for nothing', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  await bandAt(s.hooks, s.$, 80)
+  const [timer] = s.timers as [Timer]
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  await endSession(s.hooks, s.env)
+  expect(oneShotWaits(s.timers)).toEqual([])
+  s.clock.now = 65_000
+  await timer.fn()
+  await settle()
+  expect(s.asked).toEqual([])
+  expect(oneShotWaits(s.timers)).toEqual([])
+  // A session after it draws, and asks afresh.
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([MINUTE_MS])
+})
+
+test('a reload asks afresh: the load arms nothing, and the new module\'s first draw arms its timer', async () => {
+  const s = await refreshSeat(5000, 25_000)
+  await bandAt(s.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+  // The new module's variables start over, and its session starts on the state the old one kept.
+  freshModule()
+  const again = wire()
+  await started(again, s.env)
+  await settle()
+  expect(oneShotWaits(s.timers)).toEqual([])
+  await bandAt(again.hooks, s.$, 80)
+  expect(oneShotWaits(s.timers)).toEqual([40_000])
+})
+
+test('the refresh writes no state: an hour of fires, each at its change time and followed by the redraw it asked for, leaves the stored list, its stamp and every other value as they were', async () => {
+  const s = await refreshSeat(5000, 5000)
+  const writes: string[] = []
+  const set = s.env.state.set
+  s.env.state.set = async (ref, value) => {
+    writes.push(ref.key)
+    return set(ref, value)
+  }
+  const before = JSON.stringify(s.values)
+  await bandAt(s.hooks, s.$, 80)
+  for (let minute = 1; minute <= 60; minute++) {
+    await tickAt(s.timers, s.clock, 5000 + minute * MINUTE_MS, 'one-shots')
+    expect(s.asked, `minute ${minute}`).toHaveLength(minute)
+    await bandAt(s.hooks, s.$, 80)
+  }
+  expect(textOf(await bandAt(s.hooks, s.$, 80))).toContain(' 2 open · updated 1h ago ')
+  expect(writes).toEqual([])
+  expect(JSON.stringify(s.values)).toBe(before)
+})
+
+test('/todo prints a stamped list\'s stamp on its first line, the clock time of the update or its date, and /todo <n> and an unstamped list print none', async () => {
+  const stamp = new Date(2026, 11, 7, 14, 32).getTime()
+  const s = await refreshSeat(stamp, stamp + 3 * 60 * MINUTE_MS, [made(1), made(2, { blocking: true })])
+  const lines = ['  #2 blocking: Item 2', '  #1 non-blocking: Item 1']
+  expect(await askText(s.hooks, s.env, '')).toBe(['  updated 14:32', ...lines].join('\n'))
+  s.clock.now = stamp + 26 * 60 * MINUTE_MS
+  expect(await askText(s.hooks, s.env, '')).toBe(['  updated Dec 7 14:32', ...lines].join('\n'))
+  expect(await askText(s.hooks, s.env, '1')).not.toContain('updated')
+  stampedAt(s.values, undefined)
+  expect(await askText(s.hooks, s.env, '')).toBe(lines.join('\n'))
 })

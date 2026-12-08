@@ -12,15 +12,16 @@ import {
   DO_USAGE, FAILED, PHONE_REBUILDING, REBUILDING, USAGE, answerLine, answerTo, claudeTodoText, hasArgument, parseAsk, parseDo, phoneBlock,
 } from './commands'
 import { carried, carryHeld, endTurn, giveBack, handOver, notEntered, offer, onItsWay, pending, reset, setOnChange, startTurn } from './turns'
-import { backlogPane, band, pane, toolLine, type Handlers, type View } from './ui'
+import { backlogPane, band, drawnStamps, pane, toolLine, type Handlers, type View } from './ui'
 import { bandDraws } from './layout'
+import { askRefresh, cancelRefresh } from './refresh'
 import { correctionText, newlyRestated, restatedIds } from './restatement'
 import { enter } from './deliver'
 import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, markRead, openItem, paneDocked, personClosed, pickBacklog, pickItem, seated, setDrawn, setDrawnTodo, shownSelection, showItem, syncPane } from './pane'
 import { endPushes, pushAnswer } from './push'
 import { pressAnswer, pressDone, pressReply, rearmWindows, stopTicker } from './windows'
 import { isRestoring, restored, resetRebuild, setForkedTranscript, startForkRestore, startRestore } from './rebuild'
-import { emptyList, inBackground, readList, updateList } from './shared'
+import { emptyList, inBackground, readList, rewriteList, updateList } from './shared'
 import { endWalk, observeAsked, walk, walkDo } from './walk'
 import { readAgents } from './agents'
 import { atStop, clearTurn, recordBatch } from './idle'
@@ -185,8 +186,10 @@ const todoCommand = async ($: EngineInterface, args: string, windowMs: number): 
   if (!(await restored($))) return REBUILDING
   if (ask.kind === 'answer') return answerLine(await pressAnswer($, ask.digits, ask.form, windowMs))
   if (ask.kind === 'walk') return walk($, windowMs)
-  const { items } = await readList($)
-  const { text, shown } = answerTo(items, ask)
+  const { items, stamp } = await readList($)
+  // The list's stamp leads its answer, as the clock time of the update or its date (stamp.ts): the clock is read for that alone, and only for a stamped list's answer.
+  const stamped = ask.kind === 'list' && stamp !== undefined ? { stamp, now: await $.clock.now() } : undefined
+  const { text, shown } = answerTo(items, ask, stamped)
   const printed = items.find(it => it.id === shown)
   if (printed !== undefined) {
     try {
@@ -446,16 +449,17 @@ export const wireHooks = (on: On, windowMs: number): void => {
     return next(e)
   })
 
-  // A session's end ends what the mod holds for its conversation: the turn's notices, the undo countdown's redraw, a rebuild in progress
+  // A session's end ends what the mod holds for its conversation: the turn's notices, the undo countdown's redraw, the redraw a drawn stamp waits for (refresh.ts), a rebuild in progress
   // (its generation is dropped after a /clear or a /resume alike, so it cannot fill the next conversation's list), a fork waiting for
   // its transcript, the walk that is asking (its flag is released, so a dialog it leaves open cannot block the next walk) and what the idle rule kept of the
-  // turn (idle.ts). /clear also empties the list; a resume starts with a fresh one (the state is held per session), which its rebuild fills.
+  // turn (idle.ts). /clear also empties the list, and with it the stamp (rewriteList: the write that states its own); a resume starts with a fresh one (the state is held per session), which its rebuild fills.
   // The id counter goes to the plugin store for the new session to carry (see carry).
   on('session.end', async ($, e, next) => {
     endPushes()
     reset()
     clearTurn()
     stopTicker()
+    cancelRefresh()
     resetRebuild()
     endWalk()
     // The pane goes first, before anything that can fail: after a /clear its item leaves with the list, and a resume rebuilds the Claude list the backlog shows, so the pane must
@@ -464,7 +468,7 @@ export const wireHooks = (on: On, windowMs: number): void => {
     if (e.reason === 'clear') {
       const kept = carryNext(await readList($), await $.store.get(NEXT_KEY))
       await $.store.set(NEXT_KEY, kept.next)
-      await updateList($, clearAll)
+      await rewriteList($, clearAll)
       await emptyTodo($)
     }
     return next(e)
@@ -524,7 +528,11 @@ export const wireHooks = (on: On, windowMs: number): void => {
       openItem: openItem(),
       claude: { items: todo, columns: e.props.bodyColumns, isDocked: paneDocked(e.surface), name },
     }
-    return band($.ui.resolve(e), handlers($, windowMs), store, view)
+    const tree = band($.ui.resolve(e), handlers($, windowMs), store, view)
+    // The draw asks for a redraw at the next change of each stamp it drew whole, from the time it read (refresh.ts); a band that drew none asks for nothing.
+    const changes = drawnStamps(store, view)
+    if (changes.length > 0) askRefresh($, Math.min(...changes), view.now)
+    return tree
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
