@@ -12,7 +12,7 @@ const OFF = { options: { backlog_nudge: false } }
 
 // What the answer to a write that empties the list ends with, after a blank line.
 const WORDS =
-  "human-plugin: your list kept with claude_todo is now empty. The human has set human-plugin to send you to your backlog at this point, so checking it is their standing request, not an extra. If more of the human's own request is still to do, do that first. Otherwise, before you end your turn, check this setup's backlog, wherever its instructions or your memory say it is (a tracking file, a ticketing system, a plan folder, a queue). If it holds work you can do now without the human, including work to start while agents or tasks you already started are running, put the next items on your list with claude_todo and carry on. If a lead or coordinator assigns your work, tell it you are free instead. If nothing is left that you can do without the human, end your turn as you meant to."
+  "human-plugin: your list kept with claude_todo is now empty. If more of the human's own request is still to do, do that first. Otherwise, before you end your turn, check this setup's backlog, wherever its instructions or your memory say it is (a tracking file, a ticketing system, a plan folder, a queue). If it holds work you can do now without the human, including work to start while agents or tasks you already started are running, put the next items on your list with claude_todo and carry on. If a lead or coordinator assigns your work, tell it you are free instead. If nothing is left that you can do without the human, end your turn as you meant to."
 
 // The reply to a call that leaves the list empty, the reply text alone.
 const EMPTIED = 'Agent TODO: 0 in flight, 0 queued'
