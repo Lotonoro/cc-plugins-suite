@@ -3881,8 +3881,11 @@ describe('a conversation the code before the record was budgeted stored up to th
     blocks[entries - 1] = call(entries, text + 'o'.repeat(STORED - sized(blocks)))
     return { state: { ...rest, record: { blocks } }, entries }
   }
+  // Each call records a command and a result as long as an entry keeps them (300 and 500 characters), about 850 characters in all. The seeded state is 4,304 characters under the engine's limit, so eight calls take it over unless the record is held to its budget. The test engine copies the whole conversation, about a megabyte once the record is held, for every read and write of a call, so a call more than that only slows the test.
+  const CALLS = 8
+  const LONG_RESULT = 'r'.repeat(500)
   const recordCalls = async ($: any, count: number) => {
-    for (let i = 0; i < count; i++) await $.tool.call(WORKER_CALL('Bash', { command: `ls ${i}` }))
+    for (let i = 0; i < count; i++) await $.tool.call(WORKER_CALL('Bash', { command: `ls ${i} ${'x'.repeat(400)}` }))
   }
 
   test('a write that takes the conversation over 4,194,304 characters is refused by the test engine in the engine\'s words, and the plugin logs the refusal where `refusedForSize` reads it', ON, async ($, on) => {
@@ -3906,11 +3909,11 @@ describe('a conversation the code before the record was budgeted stored up to th
     expect(blocks.at(-1)).toBe(`[${entries + 1}] TOOL Bash({"command":"ls"}) -> ran Bash\n\n`)
   })
 
-  test('with 200 more calls recorded and the next turn the user starts ended, the review it dispatches is briefed over a slice that opens with the mark, no write is refused, and the next review that completes clears the failure', ON, async ($, on) => {
+  test(`with ${CALLS} more calls recorded, each as long as an entry keeps it, and the next turn the user starts ended, the review it dispatches is briefed over a slice that opens with the mark, no write is refused, and the next review that completes clears the failure`, ON, async ($, on) => {
     const { state, entries } = stored()
-    const seen = engine(on, { stateSeed: state })
+    const seen = engine(on, { stateSeed: state, tools: { Bash: { text: LONG_RESULT } } })
     seen.clock = 900 + TEN_MINUTES
-    await recordCalls($, 200)
+    await recordCalls($, CALLS)
     await $.prompt.submit(COMPOSER('go on'))
     await $.classic.Stop(stop)
     expect(refusedForSize(seen)).toEqual([])
@@ -3920,7 +3923,7 @@ describe('a conversation the code before the record was budgeted stored up to th
     expect(dropped).toMatchObject({ first: 1, entries: dropped?.last })
     expect(brief).toContain('Review 55.')
     expect(brief.split('\n').filter(line => line.includes(`1-${dropped?.last}`) && line.includes('dropped from the record'))).toHaveLength(1)
-    expect(seen.conversation.record.blocks.at(-1)).toBe(`[${entries + 201}] USER: go on\n\n`)
+    expect(seen.conversation.record.blocks.at(-1)).toBe(`[${entries + CALLS + 1}] USER: go on\n\n`)
     await mainTurnEnd($)
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     expect(refusedForSize(seen)).toEqual([])
@@ -10179,22 +10182,22 @@ describe('the silence the footer names', () => {
   })
 
   describe('the label and the state row', () => {
-    test('a conversation failing for two days, with a failed retry each hour in between, labels failing 2d, and its state row names the first failure', { ...ON, timeoutMs: 30_000 }, async ($, on) => {
+    test('a conversation failing for two days, with a failed retry every twelve hours in between, labels failing 2d, and its state row names the first failure', ON, async ($, on) => {
       const seen = engine(on, { reviewerIds: IDS })
       otherMods(on)
       seen.clock = new Date(2026, 10, 7, 9, 30).getTime()
       await workerTurn($)
       await turnFailed($, 'ag1')
       const first = seen.conversation.failingSince
-      // Each retry fails an hour after the one before, 48 times over: the run's first failure is two days behind the last retry's.
-      for (let hour = 0; hour < 48; hour++) {
+      // The first failure's retry is dispatched at once and each later one twelve hours after the failure before it, which is past every wait: the fifth failure after the first is two days behind it.
+      for (let retry = 0; retry < 5; retry++) {
         await turnFailed($, seen.conversation.reviewer.id)
-        seen.clock = seen.conversation.failedAt + 60 * MINUTE
+        seen.clock = seen.conversation.failedAt + 12 * HOUR
         await peerTurn($)
       }
-      expect(seen.conversation.failures).toBe(49)
+      expect(seen.conversation.failures).toBe(6)
       expect(seen.conversation.failingSince).toBe(first)
-      expect(seen.conversation.failedAt - first).toBeGreaterThanOrEqual(47 * HOUR)
+      expect(seen.conversation.failedAt - first).toBeGreaterThanOrEqual(48 * HOUR)
       const ui = await mountMode($)
       await buttonReads(ui, 'failing 2d')
       expect(await stateRowOf(ui)).toBe('failing: the review stopped on an engine error, no code · since Nov 7 09:30')
@@ -12325,21 +12328,22 @@ describe('a failed review is retried once at once, then backed off by its class'
       expect(seen.conversation).toMatchObject(kept)
     })
 
-    test('each failure of a run counts one more, and the first failure\'s time stays the run\'s first through two days of failures with a retry each hour', ON, async ($, on) => {
+    test('each failure of a run counts one more, and the first failure\'s time stays the run\'s first through two days of failures with a retry every twelve hours', ON, async ($, on) => {
       const seen = engine(on, { reviewerIds: IDS })
       await workerTurn($)
       await turnFailed($, 'ag1')
       const first = seen.conversation.failingSince
       expect(first).toBe(seen.conversation.failedAt)
-      for (let hour = 0; hour < 48; hour++) {
+      // The first failure's retry is dispatched at once and each later one twelve hours after the failure before it, which is past every wait, so the fifth failure after the first is two days behind it.
+      for (let retry = 0; retry < 5; retry++) {
         await failOpen($, seen)
-        expect(seen.conversation).toMatchObject({ failures: hour + 2, failingSince: first })
+        expect(seen.conversation).toMatchObject({ failures: retry + 2, failingSince: first })
         expect(seen.conversation.failedAt).toBeGreaterThan(first)
-        seen.clock = seen.conversation.failedAt + 60 * MINUTE
+        seen.clock = seen.conversation.failedAt + DAY / 2
         await peerTurn($)
-        expect(seen.conversation.review).toMatchObject({ number: hour + 3 })
+        expect(seen.conversation.review).toMatchObject({ number: retry + 3 })
       }
-      expect(seen.conversation.failedAt - first).toBeGreaterThanOrEqual(47 * 60 * MINUTE)
+      expect(seen.conversation.failedAt - first).toBeGreaterThanOrEqual(2 * DAY)
       await turnEnded($, seen.conversation.reviewer.id, 'Nothing to note.')
       for (const key of ['failing', 'failures', 'failingSince', 'failedAt', 'failedBytes']) expect(seen.conversation[key]).toBeUndefined()
       await peerTurn($)
