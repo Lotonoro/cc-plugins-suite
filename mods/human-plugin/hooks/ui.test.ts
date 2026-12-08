@@ -2838,8 +2838,8 @@ test('the column\'s lines are its fold count: alone, a stamped column is its fol
     for (const columns of [96, 140]) {
       const alone = columnAt(0, columns, todo, STAMP_NOW)
       expect(alone.children, `${name}, ${columns}, alone`).toHaveLength(foldCount(todo, true))
-      expect(foldCount(todo, true), name).toBe(foldCount(todo) + 1)
-      expect(columnAt(0, columns, todo, undefined).children, `${name}, ${columns}, alone, unstamped`).toHaveLength(foldCount(todo))
+      expect(foldCount(todo, true), name).toBe(foldCount(todo, false) + 1)
+      expect(columnAt(0, columns, todo, undefined).children, `${name}, ${columns}, alone, unstamped`).toHaveLength(foldCount(todo, false))
       for (const humanCount of [1, 2, 3, 5, 9]) {
         const where = `${name}, ${columns}, ${humanCount} human`
         const view = viewAt(STAMP_NOW, columns, { todo, stamp: STAMP_NOW })

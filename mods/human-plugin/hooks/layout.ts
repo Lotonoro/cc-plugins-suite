@@ -40,7 +40,7 @@ export const columnTop = (isStamped: boolean): number => (isStamped ? 2 : 1)
 
 // The Claude column's lines that never fold: its top lines (columnTop), every in-flight row and, while a step is queued, the one line it keeps for the queued steps whatever height it is given
 // (claudeRows). The band's fold and scroll count them, the queued line as they count the in-flight rows (humanFoldRows).
-export const foldCount = (todo: readonly TodoItem[], isStamped = false): number => columnTop(isStamped) + todo.filter(isInFlight).length + (todo.some(item => !isInFlight(item)) ? 1 : 0)
+export const foldCount = (todo: readonly TodoItem[], isStamped: boolean): number => columnTop(isStamped) + todo.filter(isInFlight).length + (todo.some(item => !isInFlight(item)) ? 1 : 0)
 
 // The lines the human list folds to, header and summary row included, beside a Claude column of `columnLines` lines (its fold count). A band taller than `maxRows` is scrolled by
 // the engine's window, which shows `maxRows` less one row (the `n more` row) at its top at first draw, so the list folds to that and its summary row is in view; a band that fits
@@ -103,7 +103,7 @@ export type ClaudeRow = { kind: 'item'; item: TodoItem } | { kind: 'queued'; cou
 // counting toward it. When the queued items do not all fit the room the last row is `+N queued`, held back from the items, and with one row left for several queued items it is
 // the summary alone. `hasPress`: whether the column's header has a press (columnHeader). Without one the queued steps are the column's only way to the pane, so the last queued
 // row is always `+N queued`, `+1 queued` included, after the queued items that the room holds. `isStamped`: whether the column draws the stamp's line under its header (columnTop).
-export const claudeRows = (todo: readonly TodoItem[], height: number, hasPress = true, isStamped = false): ClaudeRow[] => {
+export const claudeRows = (todo: readonly TodoItem[], height: number, hasPress = true, isStamped: boolean): ClaudeRow[] => {
   const ordered = inDisplayOrder(todo)
   const flying = ordered.filter(isInFlight)
   const queued = ordered.filter(item => !isInFlight(item))

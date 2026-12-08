@@ -318,76 +318,76 @@ test('the band draws when a human item exists or the Claude list has a step, que
 test('the column fills the human list\'s height after its header and every in-flight row: queued rows, the last a summary when they do not all fit', () => {
   const todo = [...waiting(3), ...flying(2)]
   // Height 7: header, 2 in flight, then 4 rows left for 3 queued items, which all fit.
-  expect(titles(claudeRows(todo, 7))).toEqual(['f1', 'f2', 'q1', 'q2', 'q3'])
+  expect(titles(claudeRows(todo, 7, true, false))).toEqual(['f1', 'f2', 'q1', 'q2', 'q3'])
   // Height 5: 2 rows left for 3 queued, so one item and the summary of the other two.
-  expect(titles(claudeRows(todo, 5))).toEqual(['f1', 'f2', 'q1', '+2 queued'])
+  expect(titles(claudeRows(todo, 5, true, false))).toEqual(['f1', 'f2', 'q1', '+2 queued'])
   // Height 4: one row left for several queued items, which is the summary alone.
-  expect(titles(claudeRows(todo, 4))).toEqual(['f1', 'f2', '+3 queued'])
+  expect(titles(claudeRows(todo, 4, true, false))).toEqual(['f1', 'f2', '+3 queued'])
   // One row left for one queued item: the item itself.
-  expect(titles(claudeRows([...waiting(1), ...flying(2)], 4))).toEqual(['f1', 'f2', 'q1'])
+  expect(titles(claudeRows([...waiting(1), ...flying(2)], 4, true, false))).toEqual(['f1', 'f2', 'q1'])
 })
 
 test('with the header and the in-flight rows filling the height, or over it, the rows end with the queued line, after every in-flight row: the summary for several queued items and the item for one', () => {
-  expect(titles(claudeRows([...waiting(2), ...flying(2)], 3))).toEqual(['f1', 'f2', '+2 queued'])
-  expect(titles(claudeRows([...waiting(2), ...flying(12)], 5))).toEqual([...flying(12).map(it => it.title), '+2 queued'])
-  expect(titles(claudeRows([...waiting(2), ...flying(2)], 0))).toEqual(['f1', 'f2', '+2 queued'])
-  expect(titles(claudeRows([...waiting(1), ...flying(2)], 3))).toEqual(['f1', 'f2', 'q1'])
-  expect(titles(claudeRows([...waiting(1), ...flying(2)], 0))).toEqual(['f1', 'f2', 'q1'])
+  expect(titles(claudeRows([...waiting(2), ...flying(2)], 3, true, false))).toEqual(['f1', 'f2', '+2 queued'])
+  expect(titles(claudeRows([...waiting(2), ...flying(12)], 5, true, false))).toEqual([...flying(12).map(it => it.title), '+2 queued'])
+  expect(titles(claudeRows([...waiting(2), ...flying(2)], 0, true, false))).toEqual(['f1', 'f2', '+2 queued'])
+  expect(titles(claudeRows([...waiting(1), ...flying(2)], 3, true, false))).toEqual(['f1', 'f2', 'q1'])
+  expect(titles(claudeRows([...waiting(1), ...flying(2)], 0, true, false))).toEqual(['f1', 'f2', 'q1'])
 })
 
 test('a column with no queued item draws no queued line, at any height', () => {
-  for (const height of [0, 1, 3, 9]) expect(titles(claudeRows(flying(2), height)), `${height}`).toEqual(['f1', 'f2'])
+  for (const height of [0, 1, 3, 9]) expect(titles(claudeRows(flying(2), height, true, false)), `${height}`).toEqual(['f1', 'f2'])
 })
 
 test('beside one human item the column is its header and one summary row for three queued items', () => {
   // The human list's height is its header and one row.
-  expect(titles(claudeRows(waiting(3), 2))).toEqual(['+3 queued'])
+  expect(titles(claudeRows(waiting(3), 2, true, false))).toEqual(['+3 queued'])
 })
 
 test('queued only: the column fills the human list\'s height with queued rows, in written order', () => {
-  expect(titles(claudeRows(waiting(2), 6))).toEqual(['q1', 'q2'])
-  expect(titles(claudeRows(waiting(5), 4))).toEqual(['q1', 'q2', '+3 queued'])
+  expect(titles(claudeRows(waiting(2), 6, true, false))).toEqual(['q1', 'q2'])
+  expect(titles(claudeRows(waiting(5), 4, true, false))).toEqual(['q1', 'q2', '+3 queued'])
 })
 
 test('queued only, drawn alone at height 0: the one line the queued steps keep is the item for one queued step and the summary for several', () => {
-  expect(titles(claudeRows(waiting(1), 0))).toEqual(['q1'])
-  expect(titles(claudeRows(waiting(3), 0))).toEqual(['+3 queued'])
+  expect(titles(claudeRows(waiting(1), 0, true, false))).toEqual(['q1'])
+  expect(titles(claudeRows(waiting(3), 0, true, false))).toEqual(['+3 queued'])
 })
 
 test('with no press in the header the last queued row is always +N queued, a lone queued step included, after the queued rows that the room holds; with a press the lone step is its row', () => {
-  expect(titles(claudeRows(waiting(1), 0, false))).toEqual(['+1 queued'])
-  expect(titles(claudeRows(waiting(1), 0, true))).toEqual(['q1'])
-  // The press is there unless said otherwise.
-  expect(titles(claudeRows(waiting(1), 0))).toEqual(['q1'])
+  expect(titles(claudeRows(waiting(1), 0, false, false))).toEqual(['+1 queued'])
+  expect(titles(claudeRows(waiting(1), 0, true, false))).toEqual(['q1'])
+  // The press is there unless said otherwise: an `undefined` takes the default.
+  expect(titles(claudeRows(waiting(1), 0, undefined, false))).toEqual(['q1'])
   // A room of 2 for two queued steps: both rows with a press; without one, the first and the summary of the other.
-  expect(titles(claudeRows(waiting(2), 3, true))).toEqual(['q1', 'q2'])
-  expect(titles(claudeRows(waiting(2), 3, false))).toEqual(['q1', '+1 queued'])
+  expect(titles(claudeRows(waiting(2), 3, true, false))).toEqual(['q1', 'q2'])
+  expect(titles(claudeRows(waiting(2), 3, false, false))).toEqual(['q1', '+1 queued'])
   // When they do not all fit, the press changes nothing.
-  expect(titles(claudeRows(waiting(5), 4, true))).toEqual(['q1', 'q2', '+3 queued'])
-  expect(titles(claudeRows(waiting(5), 4, false))).toEqual(['q1', 'q2', '+3 queued'])
+  expect(titles(claudeRows(waiting(5), 4, true, false))).toEqual(['q1', 'q2', '+3 queued'])
+  expect(titles(claudeRows(waiting(5), 4, false, false))).toEqual(['q1', 'q2', '+3 queued'])
   // The in-flight rows stay, and the press changes the queued line alone.
-  expect(titles(claudeRows([...flying(2), ...waiting(1)], 6, false))).toEqual(['f1', 'f2', '+1 queued'])
+  expect(titles(claudeRows([...flying(2), ...waiting(1)], 6, false, false))).toEqual(['f1', 'f2', '+1 queued'])
 })
 
 test('the in-flight rows come first and each group keeps its written order', () => {
   const mixed = [todoItem('q1', 'queued'), todoItem('f1', 'in_flight'), todoItem('q2', 'queued'), todoItem('f2', 'in_flight')]
-  expect(titles(claudeRows(mixed, 10))).toEqual(['f1', 'f2', 'q1', 'q2'])
+  expect(titles(claudeRows(mixed, 10, true, false))).toEqual(['f1', 'f2', 'q1', 'q2'])
 })
 
 test('an empty Claude list has no rows', () => {
-  expect(claudeRows([], 10)).toEqual([])
+  expect(claudeRows([], 10, true, false)).toEqual([])
 })
 
 test('the fold count is the column\'s header, every in-flight row and, while a step is queued, the one line it keeps for the queued steps; the queued rows still start after the in-flight rows', () => {
-  expect(foldCount([])).toBe(1)
-  expect(foldCount(flying(3))).toBe(4)
-  expect(foldCount(waiting(1))).toBe(2)
-  expect(foldCount(waiting(4))).toBe(2)
-  expect(foldCount([...flying(3), ...waiting(4)])).toBe(5)
+  expect(foldCount([], false)).toBe(1)
+  expect(foldCount(flying(3), false)).toBe(4)
+  expect(foldCount(waiting(1), false)).toBe(2)
+  expect(foldCount(waiting(4), false)).toBe(2)
+  expect(foldCount([...flying(3), ...waiting(4)], false)).toBe(5)
   // The queued rows start after the in-flight rows: the fold count is the height that leaves them one line, and a height one over it leaves two.
   const todo = [...flying(3), ...waiting(4)]
-  expect(titles(claudeRows(todo, foldCount(todo)))).toEqual(['f1', 'f2', 'f3', '+4 queued'])
-  expect(titles(claudeRows(todo, foldCount(todo) + 1))).toEqual(['f1', 'f2', 'f3', 'q1', '+3 queued'])
+  expect(titles(claudeRows(todo, foldCount(todo, false), true, false))).toEqual(['f1', 'f2', 'f3', '+4 queued'])
+  expect(titles(claudeRows(todo, foldCount(todo, false) + 1, true, false))).toEqual(['f1', 'f2', 'f3', 'q1', '+3 queued'])
 })
 
 test('for every list and height, stamped or not, with a press in the header or without one, the column\'s drawn lines are its fold count at least and the larger of its fold count and the height at most, and the rows stand for every item', () => {
@@ -419,10 +419,9 @@ test('the column\'s top is its header alone while the list is unstamped, and its
   expect(columnTop(true)).toBe(2)
 })
 
-test('a stamped list\'s fold count is one more than the same list unstamped, and an unstamped list\'s is as it was; the default is unstamped', () => {
+test('a stamped list\'s fold count is one more than the same list unstamped', () => {
   for (const todo of [[], flying(3), waiting(1), waiting(4), [...flying(3), ...waiting(4)]]) {
     expect(foldCount(todo, true), `${todo.length} steps`).toBe(foldCount(todo, false) + 1)
-    expect(foldCount(todo, false), `${todo.length} steps`).toBe(foldCount(todo))
   }
   expect(foldCount([], true)).toBe(2)
   expect(foldCount(flying(3), true)).toBe(5)
