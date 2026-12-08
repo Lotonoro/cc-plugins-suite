@@ -2,9 +2,9 @@
 // and the reader's TTL and touch, the status line's and the footer line's words, how a ping's outcome is
 // judged, and the debug line of a ping. register.ts holds the state, writes it, and makes the fork; nothing here reads the engine.
 import type { ModelApiError, ModelForkResult, ModelUsage, PluginOptions } from 'claude-code'
-import type { CacheView, Governor, HintCost, KeepaliveState, RestFact, Spend, Tally, TallyState } from '../types'
+import type { CacheView, ColdMark, Governor, HintCost, KeepaliveState, RestFact, Spend, Tally, TallyState } from '../types'
 import { EPSILON_USD, PRICED_MIN, pausesOf, type Comparison, type OnOff, type Source } from './advice'
-import { expiredAt, expiryOf, labelled, type Tone } from './countdown'
+import { CAUSE_WORDS, expiredAt, expiryOf, labelled, type Tone } from './countdown'
 import { addSpend, cachedOf, dollars, figureOf, NO_KINDS, NO_SPEND, readOf, spendOf, uponOf, writtenOf, type Money } from './prices'
 import type { Line } from './sections'
 import { notBelowTtl, refreshIntervalMs, SECONDS_SUFFIX, secs, secsTerse } from './setup'
@@ -239,8 +239,8 @@ export const HEADING_TONE: Record<Heading, Tone> = {
 }
 
 // What the status answer says about the state, and what the tick does with it. The heading word, the reason line (why keepalive is
-// paused or stopped, when it is) and the lines beneath it are what the command shows; the kind and a stop's reason are what the tick
-// reads. A `ping` is the only way a fork starts, and only while the idle gap is open, a count is left and nothing has stopped it.
+// paused or stopped, when it is, or what reset the cache where it has no count) and the lines beneath it are what the command shows;
+// the kind and a stop's reason are what the tick reads. A `ping` is the only way a fork starts, and only while the idle gap is open, a count is left and nothing has stopped it.
 type Shown = { heading: Heading; why: string | null; lines: Line[] }
 export type Step =
   | ({ kind: 'ping' } & Shown)
@@ -299,6 +299,13 @@ const failureSentence = (stop: string): string => `${stop}; your next prompt res
 const byDesignTerse = (reason: string): string => `${reason} · resumes on next prompt`
 const failureTerse = (stop: string): string => `${stop} · restarts on next prompt`
 
+// What reset the cache, as a standing mark names it: the cause's word is the Cache line's (`CAUSE_WORDS`), and a clear is said as cleared where the others are reset.
+const resetOf = (cause: ColdMark['reason']): string => `${cause === 'cleared' ? 'cleared' : 'reset'} by ${CAUSE_WORDS[cause]}`
+
+// The reset's own pair of wordings: the section's reason line, and the sentence `/cachier keepalive on` gives where it has no cache to count from.
+const resetTerse = (cause: ColdMark['reason']): string => `${resetOf(cause)} · resumes on next reply`
+const resetSentence = (cause: ColdMark['reason']): string => `The cache was ${resetOf(cause)}, so nothing is scheduled until the next reply writes a new one.`
+
 // The figure of one refresh of a warm cache, which `/cachier keepalive on` and the section each wrap: dollars first where it has them, and the cached tokens.
 const cachedParts = (view: KnownView, money: Money): { usd: string | null; cached: string } => {
   const usd = pingUsd(view, money)
@@ -336,8 +343,19 @@ const pausedBy = (view: CacheView, leadMs: number, money: Money, reason: string,
 
 // The settled verdict: the one a state with no cold event pending gives, `gap` being whether the main thread is idle (no turn running).
 // `rest` is what the user's daily rest says: a held one stops keepalive whatever the cache, and a due one stops a run that would
-// otherwise go on. It reads no pending flag, so `step` lays the pending-write overlay over it.
-const settledOf = (k: KeepaliveState, leadMs: number, view: CacheView, liveMs: number | null, gap: boolean, nowMs: number, money: Money, rebuild: Spend | null, rest: RestFact): Settled => {
+// otherwise go on. `cause` is the standing reset mark's, which the no-count verdict names. It reads no pending flag, so `step` lays the pending-write overlay over it.
+const settledOf = (
+  k: KeepaliveState,
+  leadMs: number,
+  view: CacheView,
+  liveMs: number | null,
+  gap: boolean,
+  nowMs: number,
+  money: Money,
+  rebuild: Spend | null,
+  rest: RestFact,
+  cause: ColdMark['reason'] | null,
+): Settled => {
   // Whether the cache is warm is asked of the expiry owner once, whatever the lead, for every line that states a price.
   const pair = { warm: !expiredAt(view, liveMs, nowMs), rebuild }
   const figures = figuresOf(view, leadMs, money, pair)
@@ -352,8 +370,9 @@ const settledOf = (k: KeepaliveState, leadMs: number, view: CacheView, liveMs: n
       return { kind: 'wait', heading: 'paused', why: `${notBelowTtl(leadMs, view.ttlMs)} · sends nothing`, figure: rebuildRows(pairing(view, money, pair)?.rebuilt ?? null) }
     }
     // A no-cache view's next reply is what writes a cache, so its line says so; a TTL-unknown or unread view may hold one unseen, so it says nothing of replies.
+    // A reset mark standing over the view is the reason there is none, and the reason line names what set it.
     const reply = view.kind === 'no-cache' ? ' · cache from next reply' : ''
-    return { kind: 'wait', heading: 'on, no count', why: null, figure: [`no live cache · nothing scheduled${reply}`] }
+    return { kind: 'wait', heading: 'on, no count', why: cause === null ? null : resetTerse(cause), figure: [`no live cache · nothing scheduled${reply}`] }
   }
   if (r.expired) return { kind: 'stop', reason: 'cache expired', ...pausedBy(view, leadMs, money, 'cache expired', pair) }
   // A learned count of no pings: nothing is sent, and the run stays on, so a prompt that learns otherwise can still ping.
@@ -374,9 +393,20 @@ const settledOf = (k: KeepaliveState, leadMs: number, view: CacheView, liveMs: n
 // While a cold event is pending and no stop is held, the verdict is paused until the event is recorded: the settled reason and
 // figure stay, and the schedule line goes, since a refresh is held while the event is pending. `rebuild` is what the next prompt pays to
 // rebuild the cache if it goes cold; handed null, the lines state no rebuild price, as at the tick, which reads only the kind and the stop.
-export const step = (k: KeepaliveState, view: CacheView, liveMs: number | null, gap: boolean, nowMs: number, money: Money, rebuild: Spend | null, rest: RestFact): Step => {
+// `cause` is the standing reset mark's, null with none and at the tick: the no-count verdict names it, and a stop's reason comes before it.
+export const step = (
+  k: KeepaliveState,
+  view: CacheView,
+  liveMs: number | null,
+  gap: boolean,
+  nowMs: number,
+  money: Money,
+  rebuild: Spend | null,
+  rest: RestFact,
+  cause: ColdMark['reason'] | null,
+): Step => {
   if (k.config === null) return { kind: 'wait', heading: 'off', why: null, lines: [] }
-  const settled = settledOf(k, k.config.leadMs, view, liveMs, gap, nowMs, money, rebuild, rest)
+  const settled = settledOf(k, k.config.leadMs, view, liveMs, gap, nowMs, money, rebuild, rest, cause)
   const last = lastOf(k)
   if (k.stop === null && k.coldPending) {
     return { kind: 'wait', heading: 'paused', why: 'recording cache reset', lines: [...(settled.why === null ? [] : [settled.why]), ...settled.figure, ...last] }
@@ -625,12 +655,12 @@ export const costText = (view: KnownView, leadMs: number, intervalMs: number, co
 
 // What the toggle says when it turns keepalive on: the cost with its figures when the view allows it, else what it is waiting for, and
 // any stop it has already reached. The pair's warm answer is the toggle's, from the expiry owner. At a lead at or above the TTL a warm
-// cache states the rebuild price alone, before the stop tail.
-export const enableText = (view: CacheView, leadMs: number, count: number, stop: string | null, money: Money, pair: Pair): string => {
+// cache states the rebuild price alone, before the stop tail. `cause` is the standing reset mark's, null with none: with no cache to count from, the answer names what reset it.
+export const enableText = (view: CacheView, leadMs: number, count: number, stop: string | null, money: Money, pair: Pair, cause: ColdMark['reason'] | null): string => {
   const head = `keepalive on: lead ${secs(leadMs)}, ${refreshesOf(count)}.`
   const armed = stop !== null && ENDED_BY_DESIGN.includes(stop)
   const tail = stop === null ? '' : armed ? ` Paused: ${byDesignSentence(stop)}.` : ` Stopped: ${failureSentence(stop)}.`
-  if (view.kind !== 'known') return `${head} No live cache to count from yet, so nothing is scheduled until there is one.${tail}`
+  if (view.kind !== 'known') return `${head} ${cause === null ? 'No live cache to count from yet, so nothing is scheduled until there is one.' : resetSentence(cause)}${tail}`
   const interval = refreshIntervalMs(leadMs, view.ttlMs)
   if (interval === null) {
     const rebuilt = pairing(view, money, pair)?.rebuilt
