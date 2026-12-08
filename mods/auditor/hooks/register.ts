@@ -14,7 +14,7 @@ import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
 import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
 import type { Beneath } from './ping'
 import { REVIEWER_PROMPT } from './prompt'
-import { budgetOf, clip, editedLines, isUserKind, markedLive, pageFrom, pageOf, promptEntry, rangeOf, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
+import { budgetOf, clip, droppedLines, editedLines, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markedLive, pageFrom, pageOf, promptEntry, rangeOf, recordTitle, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
 import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
@@ -912,6 +912,7 @@ const briefOf = (number: number, slice: readonly string[], backlog: number, stop
     stop === undefined ? "A slice of the worker's record waits for review." : 'The worker finished a turn.',
     `Review ${number}. Its record holds entries ${rangeOf(slice)}, ${covers}. Fetch it with the ${ENTRIES} tool, which: 'record', page by page as each page's header says.`,
     `The worker may have kept working since this dispatch. Its later entries come from the same tool, which: 'live', read as they are at each call${backlog === 0 ? '' : ', after the backlog, which that list holds first'}.`,
+    ...droppedLines(slice, TRANSCRIPT),
     ...editedLines(slice),
     ...shipLines(slice, gaps),
     ...(stop === undefined ? [] : [...wakeLines(stop.wake), 'Worker last message:', stop.lastMessage === '' ? '(none)' : stop.lastMessage]),
@@ -1097,11 +1098,13 @@ const atStop = async ($: Scope, log: boolean, e: StopInput, beneath: Beneath | u
     for (const line of reading?.lines ?? []) $.ui.log(line, { to: 'debug' })
     const ping = reading === undefined || reading.entries.length === 0 ? undefined : { text: pingText(reading.entries), epoch: prior.epoch, count: reading.entries.length }
     const got = { pinged: false }
+    // The change may run again, so the cut of a long message is made once, before it.
+    const lastMessage = keptTail(e.last_assistant_message ?? '', LAST_MESSAGE_CHARS)
     const before = await change($, c => {
       got.pinged = false
       const latest = started !== undefined && c.prompts === started
       const wake = latest ? stallFact(c, e, listed) : null
-      const stored = withTranscript({ ...c, lastMessage: e.last_assistant_message ?? '', wake, stopped: latest }, e.transcript_path)
+      const stored = withTranscript({ ...c, lastMessage, wake, stopped: latest }, e.transcript_path)
       if (ping === undefined) return stored
       const written = withPing(stored, { text: ping.text, epoch: ping.epoch, stopped: { ...stopped, nothingWakes: wakesNothing(wake) } })
       got.pinged = written.pinged
@@ -1812,8 +1815,7 @@ export const register: Register = (on, options) => {
     if (review === undefined) return { result: 'auditor has no review in progress for this reviewer, so there is no record to return' }
     const backlog = review.backlog ?? 0
     const blocks = which === 'record' ? review.record : markedLive(c.record.blocks, backlog)
-    const liveTitle = backlog === 0 ? `Live entries recorded after auditor review ${review.number} was dispatched` : `Backlog and live entries of auditor review ${review.number}`
-    const title = which === 'record' ? `Record of auditor review ${review.number}` : liveTitle
+    const title = which === 'record' ? recordTitle(review.number) : liveTitle(review.number, backlog)
     if (which === 'live' && blocks.length === 0) return { result: `No entries have been recorded since auditor review ${review.number} was dispatched.` }
     const page = pageFrom(title, blocks, from)
     if (page === undefined) return { result: `${title} holds entries ${rangeOf(blocks)}; there are none from entry ${from} on.` }
@@ -1917,7 +1919,7 @@ export const register: Register = (on, options) => {
     try {
       if (e.agentId === undefined) {
         // Stop does not fire when the user aborts a turn, and its answer comes back empty (observed live), so an aborted turn's last message is its answer or the interruption.
-        const last = e.answer !== '' ? e.answer : e.isAborted ? NONE_INTERRUPTED : null
+        const last = e.answer !== '' ? keptTail(e.answer, LAST_MESSAGE_CHARS) : e.isAborted ? NONE_INTERRUPTED : null
         // The Esc's time, read before the change, whose callback is synchronous: the held gate counts its silence from it where it came after the latest dispatch (`silenceSince`). A read that fails leaves the Esc untimed, and never the mark unset.
         const escAt = e.isAborted ? await readNow($, 'Esc clock read') : undefined
         // An aborted turn has no Stop, so its end clears the stall fact the last Stop left and sets the interrupt mark with the Esc's time; where the mark already holds the gate, the time stays the first Esc's, since the gate has been held from it (a turn that no prompt of the user's started, such as a background task's notice, can end aborted with the mark set). Every turn end resets the last-tool-call guard and the addresses messaged in the turn.

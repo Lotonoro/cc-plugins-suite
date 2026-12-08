@@ -3,7 +3,8 @@ import { displayColumns } from './columns'
 import { act, listText, normalizeItem, parseInput } from './items'
 import { answerOf, doneNotice, expire, press, reply, type Form } from './done'
 import { backlogTail, bandDraws, cutToColumns, headerLines, rowLayout, wrapText } from './layout'
-import { backlogPane, backlogRows, band, claudeColumn, pane, paneRows, rowTexts, toolLine, type Handlers, type Table, type View } from './ui'
+import { liveStamp, stampChange } from './stamp'
+import { backlogPane, backlogRows, band, claudeColumn, drawnStamps, pane, paneRows, rowTexts, toolLine, type Handlers, type Table, type View } from './ui'
 import { GLYPH, etaTail } from './todo'
 import type { Item, Store, TodoItem, Turn } from '../types'
 
@@ -2537,4 +2538,225 @@ test('the item pane given the Claude list\'s selection draws no human item', () 
   const tree = pane(table, handlers, three, { ...view(), selected: 'claude-todo' })
   expect(nodes(tree, 'Markdown')).toEqual([])
   expect(nodes(tree, 'Button')).toEqual([])
+})
+
+// The stamp in the human list's header. The count text is the counts and, after them, the stamp's live text (stamp.ts): ` 3 open, 1 sent · updated 3m ago `. A stamp is drawn whole or
+// not at all, and `drawnStamps` is what the band's hook asks the refresh with: the next time the text of each stamp the band drew whole changes.
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+// A time on the local calendar, as the stamp module's own tests build theirs, so the dated texts hold in any time zone.
+const STAMP_NOW = new Date(2026, 11, 7, 12, 0).getTime()
+
+// The view the band is drawn with at `now`: `todo` is the Claude list beside it (none: the human list alone).
+const viewAt = (now: number, columns: number, over: { todo?: TodoItem[]; maxRows?: number; isDocked?: boolean } = {}): View => ({
+  ...view(),
+  now,
+  maxRows: over.maxRows ?? 50,
+  claude: { items: over.todo ?? [], columns, isDocked: over.isDocked ?? false },
+})
+const stampedList = (n: number, stamp: number | undefined, over: Partial<Store> = {}): Store => ({ ...humans(n), ...(stamp === undefined ? {} : { stamp }), ...over })
+const drawnAt = (store: Store, v: View): Node => band(table, handlers, store, v) as Node
+
+// The header's cells as the text each draws: the chip, and the count where the header draws one. The header is the box whose child box holds the chip, a bold text on a fill.
+const isChip = (n: Node): boolean => n.type === 'Text' && n.bold === true && n.backgroundColor !== undefined
+const headerOf = (tree: Node): Node => {
+  const found = nodes(tree, 'Box').find(box => ((box.children ?? []) as Node[]).some(child => child.type === 'Box' && ((child.children ?? []) as Node[]).some(isChip)))
+  if (found === undefined) throw new Error('the tree draws no header')
+  return found
+}
+const headerCells = (tree: Node): string[] => ((headerOf(tree).children ?? []) as Node[]).map(shown)
+const itemRows = (tree: Node): number => nodes(tree, 'Box').filter(box => String(box.key).startsWith('item-')).length
+
+test('a stamped list\'s header has the stamp after its counts, whole, at 96 and at 140 columns, alone and beside the Claude column: ` 1 open · updated just now ` right after an add, the sent count before the stamp', () => {
+  const sent = stampedList(2, STAMP_NOW)
+  sent.items[1] = { ...(sent.items[1] as Item), state: 'done-pending' }
+  for (const columns of [96, 140]) {
+    for (const todo of [[], flight(1)]) {
+      const where = `${columns} columns, ${todo.length === 0 ? 'alone' : 'beside the column'}`
+      expect(headerCells(drawnAt(stampedList(1, STAMP_NOW), viewAt(STAMP_NOW, columns, { todo }))), where).toEqual([' Human TODO ', ' 1 open · updated just now '])
+      expect(headerCells(drawnAt(sent, viewAt(STAMP_NOW, columns, { todo }))), where).toEqual([' Human TODO ', ' 1 open, 1 sent · updated just now '])
+      // The text is the stamp module's at the time the draw read.
+      expect(headerCells(drawnAt(stampedList(1, STAMP_NOW), viewAt(STAMP_NOW + 5 * MINUTE, columns, { todo })))[1], where).toBe(' 1 open · updated 5m ago ')
+    }
+  }
+})
+
+test('a stamp of 0 is a stamp: the header draws it, and asks for its change a minute after it', () => {
+  const store = stampedList(1, 0)
+  const v = viewAt(30_000, 120)
+  expect(headerCells(drawnAt(store, v))[1]).toBe(' 1 open · updated just now ')
+  expect(drawnStamps(store, v)).toEqual([60_000])
+})
+
+test('an unstamped list draws its header as it always did, in every shape of it, and asks for no redraw: the counts alone', () => {
+  const shapes: [string, Store, View][] = [
+    ['plain, alone', humans(8), viewAt(STAMP_NOW, 140)],
+    ['plain, beside the column', humans(8), viewAt(STAMP_NOW, 96, { todo: flight(1) })],
+    ['stacked, squeezed', humans(8), viewAt(STAMP_NOW, 60, { todo: flight(1), isDocked: true })],
+    ['stacked, narrower than its chip', { ...humans(8), term: 'x'.repeat(20) }, viewAt(STAMP_NOW, 26)],
+    ['no width to lay out in', humans(8), { ...view(), now: STAMP_NOW }],
+  ]
+  for (const [name, store, v] of shapes) {
+    const cells = headerCells(drawnAt(store, v))
+    expect(cells[1], name).toBe(' 8 open ')
+    expect(drawnStamps(store, v), name).toEqual([])
+    expect(JSON.stringify(drawnAt(store, v)), name).not.toContain('updated')
+  }
+})
+
+test('the band asks for the stamp it drew whole and for none it did not: the plain header at every width, a band with no width, and not the Claude column drawn alone with no human item', () => {
+  const store = stampedList(3, STAMP_NOW)
+  const due = STAMP_NOW + MINUTE
+  const full = ' 3 open · updated just now '
+  // A plain header wraps its count, so it draws the stamp whole at any width its chip fits.
+  for (let columns = 13; columns <= 140; columns++) {
+    const v = viewAt(STAMP_NOW, columns)
+    expect(headerCells(drawnAt(store, v))[1], `${columns}`).toBe(full)
+    expect(drawnStamps(store, v), `${columns}`).toEqual([due])
+  }
+  for (const columns of [96, 120, 140]) expect(drawnStamps(store, viewAt(STAMP_NOW, columns, { todo: flight(2) })), `${columns} beside the column`).toEqual([due])
+  const unsized: View = { ...view(), now: STAMP_NOW }
+  expect(headerCells(drawnAt(store, unsized))[1]).toBe(full)
+  expect(drawnStamps(store, unsized)).toEqual([due])
+  // No human item: the band is the Claude column alone, which draws no header and no stamp.
+  const empty = stampedList(0, STAMP_NOW)
+  const alone = viewAt(STAMP_NOW, 120, { todo: flight(2) })
+  expect(JSON.stringify(drawnAt(empty, alone))).not.toContain('updated')
+  expect(drawnStamps(empty, alone)).toEqual([])
+})
+
+test('the header takes the lines the stamped count wraps to beside its chip, and the fold takes them from the rows: ` review TODO ` and ` 8 open · updated just now ` fill a list of 40 exactly, and in 39 columns the first text wraps', () => {
+  const MAX_ROWS = 6
+  // The count's text and its lines at each age, in a list of 40 (the text of `just now` fills it) and in one of 39 (it does not). The dated text of 48 hours is the longest and wraps in both.
+  const wanted: [number, string, number, number][] = [
+    [0, ' 8 open · updated just now ', 1, 2],
+    [MINUTE, ' 8 open · updated 1m ago ', 1, 1],
+    [10 * MINUTE, ' 8 open · updated 10m ago ', 1, 1],
+    [HOUR, ' 8 open · updated 1h ago ', 1, 1],
+    [48 * HOUR, ' 8 open · updated Dec 5 12:00 ', 2, 2],
+  ]
+  for (const [age, text, at40, at39] of wanted) {
+    for (const [columns, lines] of [[40, at40], [39, at39]] as const) {
+      const where = `age ${age / MINUTE} min, ${columns} columns`
+      const tree = drawnAt(stampedList(8, STAMP_NOW - age, { term: 'review' }), viewAt(STAMP_NOW, columns, { maxRows: MAX_ROWS }))
+      const [chip, count] = headerCells(tree) as [string, string]
+      expect(chip, where).toBe(' review TODO ')
+      expect(count, where).toBe(text)
+      // The header's lines are the count's wrapped lines (layout.ts), and the rows are what the fold leaves of the band's height: one fewer than the room for the summary row.
+      expect(headerLines(chip, count, columns), where).toBe(lines)
+      expect(itemRows(tree), where).toBe(MAX_ROWS - 1 - lines)
+    }
+  }
+})
+
+test('between two change times of the stamp the band is the same tree, and at each the header\'s text is the next: 107 changes in the first 48 hours, drawn where the text wraps at one of them and where it fills the line', () => {
+  for (const columns of [39, 40, 96]) {
+    const store = stampedList(8, STAMP_NOW, { term: 'review' })
+    const at = (now: number): Node => drawnAt(store, viewAt(now, columns, { maxRows: 6 }))
+    let now = STAMP_NOW
+    let changes = 0
+    for (;;) {
+      const next = stampChange(STAMP_NOW, now)
+      if (next === null || next > STAMP_NOW + 48 * HOUR) break
+      const first = at(now)
+      expect(JSON.stringify(at(next - 1)), `${columns}, ${now - STAMP_NOW} ms in`).toBe(JSON.stringify(first))
+      expect(headerCells(at(next))[1], `${columns}, at ${next - STAMP_NOW} ms`).not.toBe(headerCells(first)[1])
+      expect(drawnStamps(store, viewAt(now, columns)), `${columns}, ${now - STAMP_NOW} ms in`).toEqual([next])
+      now = next
+      changes++
+    }
+    expect(changes, `${columns}`).toBe(107)
+  }
+})
+
+// One age in each tier of the stamp's text: just now, minutes of one and two digits, hours of one and two, the date with a one-digit and a two-digit day, and a date of an earlier year.
+const TIER_AGES = [0, MINUTE, 10 * MINUTE, HOUR, 10 * HOUR, 47 * HOUR, 3 * DAY, 20 * DAY, 400 * DAY]
+
+test('a stacked header draws the stamp whole or not at all: at every layout width from 20 to 40, in a squeezed list beside the docked pane and in a list narrower than its 20-column term\'s chip, for every tier of the stamp, its count line holds the whole stamp when that fits the width and the counts alone when it does not, and the band asks for the stamp only when it drew it', () => {
+  let wholes = 0
+  let nones = 0
+  for (const age of TIER_AGES) {
+    const stamp = STAMP_NOW - age
+    const full = ` 8 open · ${liveStamp(stamp, STAMP_NOW)} `
+    const change = stampChange(stamp, STAMP_NOW)
+    for (let width = 20; width <= 40; width++) {
+      // The squeezed list's box is the band less the column's 32, and its layout width the box less the empty column it keeps.
+      const cases: [string, Store, View][] = [['squeezed', stampedList(8, stamp), viewAt(STAMP_NOW, width + 33, { todo: flight(1), isDocked: true })]]
+      if (width <= 27) cases.push(['narrower than its chip', stampedList(8, stamp, { term: 'x'.repeat(20) }), viewAt(STAMP_NOW, width)])
+      for (const [kind, store, v] of cases) {
+        const where = `${kind}, ${full.trim()}, ${width} columns`
+        const tree = drawnAt(store, v)
+        expect(headerOf(tree).flexDirection, where).toBe('column')
+        const cells = headerCells(tree)
+        expect(cells, where).toHaveLength(2)
+        const fits = displayColumns(full) <= width
+        expect(cells[1], where).toBe(fits ? full : ' 8 open ')
+        expect(drawnStamps(store, v), where).toEqual(fits && change !== null ? [change] : [])
+        if (fits) wholes++
+        else nones++
+      }
+    }
+  }
+  // Both branches ran: the stamp fits some widths and tiers and not others.
+  expect(wholes).toBeGreaterThan(50)
+  expect(nones).toBeGreaterThan(50)
+})
+
+test('a stacked header with no line for its count is the chip alone and draws no stamp, and the band asks for none: at maxRows 2 beside the docked pane, in a list wide enough for the whole stamp', () => {
+  const store = stampedList(8, STAMP_NOW)
+  const squeezedAt = (maxRows: number): View => viewAt(STAMP_NOW, 40 + 33, { todo: flight(1), isDocked: true, maxRows })
+  const cramped = drawnAt(store, squeezedAt(2))
+  expect(headerCells(cramped)).toEqual([' Human TODO '])
+  expect(JSON.stringify(cramped)).not.toContain('updated')
+  expect(drawnStamps(store, squeezedAt(2))).toEqual([])
+  // With the room for its count line, the same list, width and clock draw the stamp, and ask for it.
+  expect(headerCells(drawnAt(store, squeezedAt(10)))).toEqual([' Human TODO ', ' 8 open · updated just now '])
+  expect(drawnStamps(store, squeezedAt(10))).toEqual([STAMP_NOW + MINUTE])
+})
+
+test('the band asks for exactly the stamps it draws whole: in every combination of width, height, dock, Claude list, term and age of a sweep, any trace of the stamp in the header is the whole of it, and the ask follows', () => {
+  let drew = 0
+  let left = 0
+  for (const term of [null, 'x'.repeat(20)]) {
+    for (const columns of [10, 12, 19, 20, 27, 28, 39, 40, 52, 53, 60, 63, 64, 95, 96, 140]) {
+      for (const isDocked of [false, true]) {
+        for (const todo of [[], flight(1), [...flight(3), ...queue(2)]]) {
+          for (const maxRows of [1, 2, 3, 6, 50]) {
+            for (const age of [0, 10 * MINUTE, 5 * HOUR, 3 * DAY]) {
+              const stamp = STAMP_NOW - age
+              const store = stampedList(8, stamp, { term })
+              const v = viewAt(STAMP_NOW, columns, { todo, maxRows, isDocked })
+              const where = `${term === null ? 'default' : 'long'} term, ${columns} columns, docked ${isDocked}, ${todo.length} steps, ${maxRows} rows, age ${age / MINUTE} min`
+              const cells = headerCells(drawnAt(store, v))
+              const text = liveStamp(stamp, STAMP_NOW)
+              const hasWhole = cells.some(cell => cell.includes(text))
+              expect(cells.some(cell => /updated|·/.test(cell)), where).toBe(hasWhole)
+              const change = stampChange(stamp, STAMP_NOW)
+              expect(drawnStamps(store, v), where).toEqual(hasWhole && change !== null ? [change] : [])
+              if (hasWhole) drew++
+              else left++
+            }
+          }
+        }
+      }
+    }
+  }
+  expect(drew).toBeGreaterThan(100)
+  expect(left).toBeGreaterThan(100)
+})
+
+test('the band\'s lines are its header\'s and its rows, as the fold counts them, with the stamp: at 96 and 140 columns the header stays one line, and 8 items fill every maxRows from 3 to 9', () => {
+  for (const columns of [96, 140]) {
+    for (const todo of [[], flight(1)]) {
+      for (let maxRows = 3; maxRows <= 10; maxRows++) {
+        const where = `${columns} columns, ${todo.length} steps, ${maxRows} rows`
+        const tree = drawnAt(stampedList(8, STAMP_NOW), viewAt(STAMP_NOW, columns, { todo, maxRows }))
+        const humanList = todo.length === 0 ? tree : (columnsOf(tree)[0] as Node)
+        const rows = (humanList.children as Node[]).slice(1)
+        // The header is one line, the rows are the items and the summary row, and together they are the band's height or, with room to spare, the header and the 8 items.
+        expect(1 + rows.length, where).toBe(Math.min(maxRows, 9))
+      }
+    }
+  }
 })

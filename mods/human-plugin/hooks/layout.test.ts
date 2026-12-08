@@ -1129,6 +1129,30 @@ test('the header counts the count\'s wrapped lines in the columns the chip leave
   expect(wrapText(' 8 open ', 7)).toEqual([' 8 open', ' '])
 })
 
+test('the header counts a stamped count\'s lines the same way: ` 8 open · updated just now ` is 27 columns, one line in the 27 a list of 40 leaves beside ` review TODO `, two in the 26 of a list of 39, and the dated text wraps by words', () => {
+  const chip = ' review TODO '
+  const count = ' 8 open · updated just now '
+  expect(displayColumns(chip)).toBe(13)
+  expect(displayColumns(count)).toBe(27)
+  expect(headerLines(chip, count, 40)).toBe(1)
+  // The space after the word that fills the row takes a row of its own.
+  expect(headerLines(chip, count, 39)).toBe(2)
+  expect(wrapText(count, 26)).toEqual([' 8 open · updated just now', ' '])
+  // Each later text of the stamp is no wider, and the dated one is wider and wraps at its words.
+  for (const text of [' 8 open · updated 1m ago ', ' 8 open · updated 10m ago ', ' 8 open · updated 1h ago ']) expect(headerLines(chip, text, 39), text).toBe(1)
+  expect(headerLines(chip, ' 8 open · updated Dec 5 12:00 ', 40)).toBe(2)
+  expect(wrapText(' 8 open · updated Dec 5 12:00 ', 27)).toEqual([' 8 open · updated Dec 5 ', '12:00 '])
+})
+
+test('a header that gains a line when its stamp\'s text changes takes a row from the fold, and one that loses a line gives it back: 8 items in a band of 6 lines draw 4 rows and the summary under a one-line header and 3 under a two-line one', () => {
+  const items = [1, 2, 3, 4, 5, 6, 7, 8].map(id => item(id))
+  const rowsUnder = (lines: number): number => bandRows(items, 6 - lines).length
+  expect(rowsUnder(1)).toBe(5)
+  expect(rowsUnder(2)).toBe(4)
+  // Whatever the header's lines, the rows and the header never take more than the band: the summary row stands in for the last row that would fit.
+  for (let room = 0; room <= 12; room++) for (let lines = 1; lines <= 4; lines++) expect(lines + bandRows(items, Math.max(0, room - lines)).length, `${room}, ${lines}`).toBeLessThanOrEqual(Math.max(room, lines))
+})
+
 test('a count wider than the columns the chip leaves wraps word by word there, and with no column left it takes a line per character', () => {
   // The count ` 1234 open, 999999999999 sent ` is 30 columns: the 28 a list of 40 leaves beside the chip hold ` 1234 open, 999999999999` and `sent `.
   const count = ` 1234 open, ${'9'.repeat(12)} sent `

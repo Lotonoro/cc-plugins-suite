@@ -21,11 +21,13 @@ import {
   rowLayout,
   squeezedFold,
   type Answer,
+  type BandRow,
   type BandWidths,
   type Control,
   type ListWidth,
   type RowTexts,
 } from './layout'
+import { liveStamp, stampChange } from './stamp'
 import { tablesAsLists } from './tables'
 import { HEADING, HEADING_TAIL, bandCountsText, countsText, inDisplayOrder, stepHead, stepParts } from './todo'
 
@@ -399,11 +401,15 @@ export const claudeColumn = (t: Table, h: Handlers, todo: readonly TodoItem[], w
 }
 
 // The header's two cells: the chip, the line that asks for the person's attention (filled `warning` while the agent is stuck on an open blocking
-// item, `permission` otherwise), and the count after it in plain text: the open items, and the sent ones by their own count.
-const headerTexts = (store: Store): { chip: string; count: string } => {
+// item, `permission` otherwise), and the count after it in plain text: the open items, and the sent ones by their own count (`counts`, which the stamp follows).
+const headerTexts = (store: Store): { chip: string; counts: string } => {
   const pending = store.items.filter(it => it.state === 'done-pending').length
-  return { chip: ` ${chipText(store.term)} `, count: ` ${store.items.filter(it => it.state === 'open').length} open${pending > 0 ? `, ${pending} sent` : ''} ` }
+  return { chip: ` ${chipText(store.term)} `, counts: ` ${store.items.filter(it => it.state === 'open').length} open${pending > 0 ? `, ${pending} sent` : ''}` }
 }
+
+// The one rule for whether a stamp's text is drawn whole: its display columns against the room it is given. A stamp is drawn whole or not at all, so no stale part of an age (` … updated 3m a`)
+// stays on screen with no redraw behind it.
+export const stampFits = (text: string, room: number): boolean => displayColumns(text) <= room
 
 // The header of a list that is not squeezed and holds its chip: the chip, then the count, which wraps word by word in the columns the chip leaves (headerLines).
 type Fill = 'warning' | 'permission'
@@ -426,6 +432,48 @@ const squeezedHeader = (t: Table, chip: string, count: string, fill: Fill, lines
     ],
   })
 
+// What the human list's header and rows are, from the store and the view alone: the widths, the header's chip and count text, its lines (`top`) and the rows under it, and the stamp the header
+// draws, if it draws one (`stamp`: the stamp itself, null where there is none or it is left out). The band draws from this, and so does `drawnStamps`, so what the band asks the refresh for is
+// what it drew.
+// A stamp follows the counts after a ` · ` and is drawn whole or not at all (stampFits). A plain header wraps its count over as many lines as it needs, so it draws the stamp whole and the
+// fold counts the lines the longer text takes. A stacked header (a squeezed list, or one narrower than its chip) draws it on the count's line only when the fold leaves it that line (`top` 2) and the
+// whole text fits the list's layout width, where the count would otherwise be cut; else the line holds the counts alone. A band with no human list (a Claude column alone) draws no header.
+type HeaderPlan = { widths: BandWidths; fit: number | null; chip: string; count: string; stamp: number | null; squeezed: boolean; stacked: boolean; top: number; rows: BandRow[] }
+const headerPlan = (store: Store, view: View): HeaderPlan => {
+  const todo = view.claude?.items ?? []
+  const widths: BandWidths = view.claude === undefined ? { human: null, claude: null } : bandWidths(view.claude.columns, store.items.length, todo, view.claude.isDocked)
+  // The columns the human rows are laid out in; null for a band with no width to lay them out in, which draws them whole.
+  const fit = widths.human === null ? null : widths.human.layout
+  // The column's fold count (its header, every in-flight row and its queued line) can make the band taller than `maxRows` beside the human list.
+  const columnLines = widths.human !== null && widths.claude !== null ? foldCount(todo) : 0
+  const { chip, counts } = headerTexts(store)
+  const squeezed = isSqueezed(widths)
+  const stacked = squeezed || isChipShort(widths, chip)
+  const room = humanFoldRows(view.maxRows, columnLines)
+  const hasHeader = widths.claude === null || widths.human !== null
+  const stamp = hasHeader && store.stamp !== undefined ? store.stamp : null
+  const bare = `${counts} `
+  const stamped = stamp === null ? null : `${counts} · ${liveStamp(stamp, view.now)} `
+  const plan = { widths, fit, chip, squeezed, stacked }
+  if (!stacked) {
+    // The header's lines, and the rows that fit under it: the lines its count wraps to.
+    const count = stamped ?? bare
+    const top = fit === null ? 1 : headerLines(chip, count, fit)
+    return { ...plan, count, stamp, top, rows: bandRows(store.items, Math.max(0, room - top)) }
+  }
+  // A list with the stacked header folds the header and the rows together.
+  const { top, rows } = squeezedFold(store.items, room)
+  const whole = stamped !== null && top > 1 && fit !== null && stampFits(stamped, fit) ? stamped : null
+  return { ...plan, count: whole ?? bare, stamp: whole === null ? null : stamp, top, rows }
+}
+
+// The next time the text of each stamp the band draws whole changes (stamp.ts), for the band's hook to ask the refresh for: none for a stamp that is not drawn or that never changes again.
+export const drawnStamps = (store: Store, view: View): number[] => {
+  const { stamp } = headerPlan(store, view)
+  const change = stamp === null ? null : stampChange(stamp, view.now)
+  return change === null ? [] : [change]
+}
+
 // The band above the prompt: a header with the count, then the rows that fit. When items are folded, the summary row is the way into
 // the pane for them. The pane is also opened by a title, and closed by its own close or a press on the item it shows. On a band wide
 // enough, and with a Claude list to show, the Claude column is drawn beside the human list at the band's right edge (layout.ts). The human list's
@@ -435,19 +483,7 @@ const squeezedHeader = (t: Table, chip: string, count: string, fill: Fill, lines
 export const band = (t: Table, h: Handlers, store: Store, view: View): RenderElement => {
   const open = store.items.filter(it => it.state === 'open')
   const todo = view.claude?.items ?? []
-  const widths: BandWidths = view.claude === undefined ? { human: null, claude: null } : bandWidths(view.claude.columns, store.items.length, todo, view.claude.isDocked)
-  // The columns the human rows are laid out in; null for a band with no width to lay them out in, which draws them whole.
-  const fit = widths.human === null ? null : widths.human.layout
-  // The column's fold count (its header, every in-flight row and its queued line) can make the band taller than `maxRows` beside the human list.
-  const columnLines = widths.human !== null && widths.claude !== null ? foldCount(todo) : 0
-  const { chip, count } = headerTexts(store)
-  const squeezed = isSqueezed(widths)
-  const stacked = squeezed || isChipShort(widths, chip)
-  const room = humanFoldRows(view.maxRows, columnLines)
-  // The header's lines, and the rows that fit under it. A list with the stacked header (a squeezed one, or one narrower than its chip) folds both together; any other
-  // list's header takes the lines its count wraps to.
-  const wrapped = fit === null ? 1 : headerLines(chip, count, fit)
-  const { top, rows } = stacked ? squeezedFold(store.items, room) : { top: wrapped, rows: bandRows(store.items, Math.max(0, room - wrapped)) }
+  const { widths, fit, chip, count, squeezed, stacked, top, rows } = headerPlan(store, view)
   const fill = open.some(it => it.blocking) ? 'warning' : 'permission'
   const header = stacked ? squeezedHeader(t, chip, count, fill, top) : plainHeader(t, chip, count, fill)
   const body = rows.map(row => (row.kind === 'item' ? itemRow(t, h, row.item, view, fit, squeezed) : summaryRow(t, h, row, fit)))

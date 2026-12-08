@@ -2,6 +2,7 @@ import type { Item, TodoItem, Turn } from '../types'
 import { cutLine, cutText } from './cut'
 import { formsOf, humanTurn, isNumbered, labelOf, orderedOptions, replyText, turnsOf, type AnswerOutcome, type Form, type ShownOutcome } from './done'
 import { LINE_BREAK, openRanked, rankOrder } from './items'
+import { printedStamp } from './stamp'
 import { GLYPH, countsText, etaTail, headingOf, inDisplayOrder } from './todo'
 
 // The bounds the answers keep, in UTF-16 units. `cap` is the most `/todo <n>` prints, the cut line included, and the most a walk's question holds;
@@ -148,9 +149,10 @@ const parseForm = (rest: string): Form | null => {
   return text === null ? null : { kind: 'reply', text }
 }
 
-// The answer to an ask on the list, and the item it shows (null when it shows none): the command clears that item's unread mark.
-export const answerTo = (items: readonly Item[], ask: ListAsk): { text: string; shown: number | null } => {
-  if (ask.kind === 'list') return { text: answerList(items), shown: null }
+// The answer to an ask on the list, and the item it shows (null when it shows none): the command clears that item's unread mark. `stamped`: the list's stamp and the time now,
+// when the list has a stamp, which the list's answer leads with and an item's does not.
+export const answerTo = (items: readonly Item[], ask: ListAsk, stamped?: { stamp: number; now: number }): { text: string; shown: number | null } => {
+  if (ask.kind === 'list') return { text: answerList(items, stamped), shown: null }
   const item = items.find(it => isNumbered(it, ask.digits))
   return item === undefined ? { text: NO_SUCH, shown: null } : { text: answerItem(item), shown: item.id }
 }
@@ -176,16 +178,18 @@ export const answerLine = (outcome: AnswerOutcome): string => {
 }
 
 // The list: the open items, then the answered ones (state done-waiting or done-pending), each group in the ranking. The first
-// LIMITS.listItems are named; the rest fold into one line of their numbers, in id order.
-const answerList = (items: readonly Item[]): string => {
-  if (items.length === 0) return NOTHING
+// LIMITS.listItems are named; the rest fold into one line of their numbers, in id order. A stamped list leads with the stamp's printed text (stamp.ts) on a line of its own, before the item lines
+// or the line that says none is there: `/todo` prints no heading for the stamp to follow.
+const answerList = (items: readonly Item[], stamped?: { stamp: number; now: number }): string => {
+  const lead = stamped === undefined ? [] : [`${INDENT}${printedStamp(stamped.stamp, stamped.now)}`]
+  if (items.length === 0) return [...lead, NOTHING].join('\n')
   const open = openOf(items)
   const answered = items.filter(it => it.state !== 'open').sort(rankOrder)
   const listed = [...open, ...answered]
   const lines = listed.slice(0, LIMITS.listItems).map(listLine)
   const folded = listed.slice(LIMITS.listItems).map(it => it.id).sort((a, b) => a - b)
   if (folded.length > 0) lines.push(`${INDENT}and ${folded.length} more: ${rangesOf(folded)}`)
-  return lines.join('\n')
+  return [...lead, ...lines].join('\n')
 }
 
 // One item's list line: its number, whether it is blocking, and its title on one line, cut to the list's width. An answered item adds its

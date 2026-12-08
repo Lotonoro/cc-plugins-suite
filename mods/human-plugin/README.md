@@ -65,6 +65,11 @@ from the repository root.
   shows is sent, and closes when none is left.
 - **See which ask is open.** The list above the prompt marks the ask the pane
   is open on with `▸`, and clicking that ask’s title closes the pane.
+- **See when the list last changed.** The header above the prompt ends with how
+  long ago a request was last added, changed, answered or removed (`updated 3m ago`;
+  from 48 hours on, the date and time). `/todo` starts with the time of that change
+  (`updated 14:32`). Beside a docked pane, a list too narrow to show all of it shows
+  none of it.
 - **Answer from the prompt.** Run `/todo` to list requests and
   `/todo <n>` to see one item and its valid responses. For example, run
   `/todo 4 done` or `/todo 4 reply Use the existing API`.

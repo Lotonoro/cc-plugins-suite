@@ -85,6 +85,53 @@ test('the band\'s Claude column draws each row as its glyph, its title and its E
 
 const BAND_PROPS = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: {} }
 
+test('the band draws the stamp of the last update, and draws it again when its text changes with no input: `updated just now` after an add, `1m ago` at the minute, `2m ago` at the next, `1h ago` at the hour', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
+  const count = async (): Promise<string> => /" 1 open · updated [^"]*"/.exec(JSON.stringify(await ui.drawn()))?.[0] ?? 'no stamp'
+  expect(await count()).toBe('" 1 open · updated just now "')
+  await clock.advance(59_999)
+  expect(await count()).toBe('" 1 open · updated just now "')
+  await clock.advance(1)
+  expect(await count()).toBe('" 1 open · updated 1m ago "')
+  await clock.advance(60_000)
+  expect(await count()).toBe('" 1 open · updated 2m ago "')
+  await clock.advance(58 * 60_000)
+  expect(await count()).toBe('" 1 open · updated 1h ago "')
+})
+
+test('an update moves the stamp the band draws, and a mark that is not an update does not: an add after ten minutes reads `just now`, and a title press that only clears the unread mark leaves it', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, bodyColumns: 120 } })
+  const count = async (): Promise<string> => /" \d+ open · updated [^"]*"/.exec(JSON.stringify(await ui.drawn()))?.[0] ?? 'no stamp'
+  await clock.advance(10 * 60_000)
+  expect(await count()).toBe('" 1 open · updated 10m ago "')
+  await ui.press({ key: 'title-1' })
+  expect(await count()).toBe('" 1 open · updated 10m ago "')
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a cache' })
+  expect(await count()).toBe('" 2 open · updated just now "')
+})
+
+test('/todo prints the stamp first, the clock time of the last update and its date once the day has turned, and /todo <n> prints none', async ($, on) => {
+  const clock = mock.clock(on, { now: new Date(2026, 11, 7, 14, 32).getTime() })
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  const run = (args: string) => $.command.run({ command: 'todo', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect((await run('')).text).toBe('  updated 14:32\n  #1 non-blocking: Pick a db')
+  await clock.advance(26 * 60 * 60_000)
+  expect((await run('')).text).toBe('  updated Dec 7 14:32\n  #1 non-blocking: Pick a db')
+  expect((await run('1')).text).not.toContain('updated')
+  await $.tool.call({ tool: TOOL, action: 'remove', id: 1 })
+  expect((await run('')).text).toBe('  updated 16:32\n  Nothing is on the list.')
+})
+
 test('a done press waits out the undo window and sends once; a second press inside the window sends nothing', async ($, on) => {
   const sent: string[] = []
   on('prompt.submit', (_$, e) => {
@@ -1229,15 +1276,16 @@ test('the summary row drawn through the terminal\'s table is one line cut at the
   on('ui.panes', () => ({ value: [] }))
   for (let k = 1; k <= 8; k++) await $.tool.call({ tool: TOOL, action: 'add', title: `Blocking ask ${k}`, blocking: true })
   for (let k = 1; k <= 3; k++) await $.tool.call({ tool: TOOL, action: 'add', title: `Other ask ${k}` })
-  const props = { ...BAND_PROPS, maxRows: 6 }
+  const props = { ...BAND_PROPS, maxRows: 9 }
   const band = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props })
   for (const columns of [20, 22, 23, 24, 25, 26, 30, 40, 80, 120]) {
     await band.redraw({ ...props, bodyColumns: columns })
     const tree = await band.drawn()
     const where = `band of ${columns}`
-    // The header takes the lines its count wraps to beside the chip, the summary one: the rest of the 6 rows are items, the blocking ones first.
+    // The header takes the lines its count wraps to beside the chip, the stamp of the last add after the counts (`just now`: the clock has not moved), the summary one: the rest of the 9 rows
+    // are items, the blocking ones first. The stamped count wraps to 5 lines at 20 columns, which leaves 3 items, and to one from 40.
     const shown = elementsOf(tree as El, 'Box').filter(box => String(box.props?.key).startsWith('item-')).length
-    expect(shown, where).toBe(6 - headerLines(' Human TODO ', ' 11 open ', columns) - 1)
+    expect(shown, where).toBe(9 - headerLines(' Human TODO ', ' 11 open · updated just now ', columns) - 1)
     expect(shown, where).toBeGreaterThanOrEqual(3)
     const more = elementsOf(tree as El, 'Button').find(button => button.props?.key === 'band-more')
     const summary = `+${8 - shown} blocking · +3 more […]`

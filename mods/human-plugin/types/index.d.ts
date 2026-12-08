@@ -49,13 +49,14 @@ export type Item = {
   windowChanged: boolean
   // How many times the agent has re-asked the item: an update that changes both its title and its detail, which starts its exchange over (items.ts). 0 when the item is filed, and for
   // an item an older release stored (the normalizer, items.ts). The walk's guard reads it (done.ts), since a re-ask empties the thread the guard otherwise tells a changed item by, and it
-  // is part of the pane's whole-item comparison (sameContent, pane.ts).
+  // is part of the item's content (sameItem, items.ts).
   reasks: number
 }
 
-// The whole list, in one value so a write checks it at once: the items, the number the next item takes, and the term the agent states for
-// the human (null until one is stated, '' once the agent clears it).
-export type Store = { items: Item[]; next: number; term: string | null }
+// The whole list, in one value so a write checks it at once: the items, the number the next item takes, the term the agent states for
+// the human (null until one is stated, '' once the agent clears it), and the stamp, the time of the list's last update in epoch milliseconds (items.ts says what is one).
+// The stamp is absent, never a falsy value, while the list has never been stamped: a fresh list, an emptied one, one an older release wrote. 0 is a real stamp.
+export type Store = { items: Item[]; next: number; term: string | null; stamp?: number }
 
 // A done notice the agent is still owed (turns.ts). It is kept in the state, since a reload starts the module's own variables over.
 export type Notice = { id: number; text: string }
