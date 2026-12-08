@@ -707,6 +707,8 @@ describe('keptTail', () => {
     const { before } = readWindow(heldAndCounted(source, max))
     expect(Array.from(markedWindow(before - 1, Array.from(source).slice(before - 1).join(''), 0)).length).toBeGreaterThan(max)
   }
+  // The first length whose longest kept tail states a count of `digits + 1` digits, for a tail that ends in `ending`: the longest tail the bound holds behind a count of `digits` digits, and 10^digits cut before it, a count that has one digit more.
+  const gainsDigitAt = (digits: number, ending: string): number => LAST_MESSAGE_CHARS - (markedWindow(10 ** digits - 1, ending, 0).length - ending.length) + 10 ** digits
 
   test('the worker\'s last message is kept to its last 20,000 code points', () => {
     expect(LAST_MESSAGE_CHARS).toBe(20_000)
@@ -723,9 +725,11 @@ describe('keptTail', () => {
   })
 
   test('the bound holds exactly where the count the mark states gains a digit', () => {
-    for (let length = 29_960; length <= 30_000; length++) wholeAndCounted(length)
-    for (let length = 99_960; length <= 100_020; length++) wholeAndCounted(length)
-    for (let length = 1_019_960; length <= 1_020_020; length++) wholeAndCounted(length)
+    // The lengths either side of each boundary: a count of six digits wants a text of a million characters, so two only.
+    for (const [digits, reach] of [[4, 5], [5, 5], [6, 2]] as const) {
+      const at = gainsDigitAt(digits, '')
+      for (let length = at - reach; length <= at + reach; length++) wholeAndCounted(length)
+    }
   })
 
   test('a text already cut to the bound is kept as it is, so a second cut changes nothing', () => {
@@ -761,13 +765,14 @@ describe('keptTail', () => {
   })
 
   test('the bound holds exactly where the count the mark states gains a digit for a tail that ends as a cut mark does, too', () => {
-    const exactlyHeld = (length: number): void => {
-      expect(Array.from(heldAndCounted(`${'h'.repeat(length - 21)} …+4 characters after`, LAST_MESSAGE_CHARS)).length).toBe(LAST_MESSAGE_CHARS)
+    const ending = ' …+4 characters after'
+    // The three lengths either side of each boundary; the count of six digits is the test above's.
+    for (const digits of [4, 5]) {
+      const at = gainsDigitAt(digits, ending)
+      for (let length = at - 3; length <= at + 3; length++) {
+        expect(Array.from(heldAndCounted(`${'h'.repeat(length - ending.length)}${ending}`, LAST_MESSAGE_CHARS)).length).toBe(LAST_MESSAGE_CHARS)
+      }
     }
-    // The count gains its digit at a length of 29,954, 119,953 and 1,019,952 here: each range holds that length and the eight either side of it.
-    for (let length = 29_946; length <= 29_962; length++) exactlyHeld(length)
-    for (let length = 119_945; length <= 119_961; length++) exactlyHeld(length)
-    for (let length = 1_019_944; length <= 1_019_960; length++) exactlyHeld(length)
   })
 
   test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
