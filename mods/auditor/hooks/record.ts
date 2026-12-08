@@ -623,20 +623,19 @@ export const droppedLines = (blocks: readonly string[], transcript: string): str
 // The most code points the worker's last message is kept to.
 export const LAST_MESSAGE_CHARS = 20_000
 
-// The last code points of `text` that `max` has room for behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The count the mark states is the count of what the tail it leaves cuts, and the tail is what the mark leaves of the room, so the number of digits the mark has is found by trying one, two, three and so on until the count has that many. A tail that ends as a mark does carries a mark after it as well (`markedWindow`), which the first cut leaves no room for: the cut is made again with the room that mark took.
+// The last code points of `text` that `max` has room for behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The tail is the longest whose marked text fits. What a tail leaves of the room depends on the tail itself, on the digits of the count the mark states and on whether a mark follows it, which a tail that ends as a mark does carry (`markedWindow`), so the tails are tried from the longest the shortest mark leaves room for, one code point shorter each time, until one fits. A `max` with no room for the mark gets the mark alone, counting every character as cut.
 export const keptTail = (text: string, max: number): string => {
   if (text.length <= max) return text
   const chars = Array.from(text)
   if (chars.length <= max) return text
-  const cutTo = (room: number): string => {
-    for (let digits = 1; ; digits++) {
-      const cut = chars.length - (room - markedWindow(10 ** (digits - 1), '', 0).length)
-      if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
-    }
+  const marked = (kept: number): string => markedWindow(chars.length - kept, chars.slice(chars.length - kept).join(''), 0)
+  let kept = Math.max(0, max - markedWindow(1, '', 0).length)
+  let result = marked(kept)
+  while (kept > 0 && Array.from(result).length > max) {
+    kept--
+    result = marked(kept)
   }
-  const first = cutTo(max)
-  const over = Array.from(first).length - max
-  return over > 0 ? cutTo(max - over) : first
+  return result
 }
 
 // One page: the numbers of its first and last entries, and its text, header first.

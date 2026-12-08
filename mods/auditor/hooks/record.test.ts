@@ -702,6 +702,11 @@ describe('keptTail', () => {
     expect(before + Array.from(window).length).toBe(Array.from(source).length)
     return kept
   }
+  // `source` held and counted as `heldAndCounted` has it, with the longest tail that fits: the tail one code point longer, behind the mark that counts what it cuts, would be over `max`.
+  const longestHeld = (source: string, max: number): void => {
+    const { before } = readWindow(heldAndCounted(source, max))
+    expect(Array.from(markedWindow(before - 1, Array.from(source).slice(before - 1).join(''), 0)).length).toBeGreaterThan(max)
+  }
 
   test('the worker\'s last message is kept to its last 20,000 code points', () => {
     expect(LAST_MESSAGE_CHARS).toBe(20_000)
@@ -766,6 +771,26 @@ describe('keptTail', () => {
 
   test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
     for (const source of [`${'x'.repeat(100)} …+4 characters after`, `${'x'.repeat(50)}…+4 characters before ${'y'.repeat(15)}`, 'x'.repeat(200)]) heldAndCounted(source, 60)
+  })
+
+  test('a bound that leaves room for the mark keeps the longest tail that fits, however the tail starts and ends', () => {
+    const sources = (length: number): string[] => [
+      'x'.repeat(length),
+      `${'x'.repeat(length - 21)} …+4 characters after`,
+      `${'x'.repeat(length - 23)} …+123 characters after`,
+      `…+4 characters before ${'x'.repeat(length - 22)}`,
+      `…+4 characters before ${'x'.repeat(length - 43)} …+4 characters after`,
+    ]
+    for (let max = 24; max <= 80; max++) for (const length of [99, 100, 101, 120, 150, 999]) for (const source of sources(length)) longestHeld(source, max)
+  })
+
+  test('a tail cut to just short of the space that opens the mark it ends as reads as no mark, so no mark follows it', () => {
+    expect(keptTail(`${'h'.repeat(99)} …+4 characters after`, 44)).toBe('…+100 characters before …+4 characters after')
+  })
+
+  test('a bound with no room for the mark gets the mark alone, counting every character as cut', () => {
+    expect(keptTail('x'.repeat(100), 10)).toBe('…+100 characters before ')
+    expect(keptTail(`${'x'.repeat(100)} …+4 characters after`, 20)).toBe('…+121 characters before ')
   })
 })
 
