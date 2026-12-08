@@ -55,7 +55,7 @@ const fitted = (quotes: readonly StandingQuote[]): StandingQuote[] => {
   return kept
 }
 
-// The quotes after the user's prompt `text` (`length`, its original length in characters, where the text was cut before it came here): as they were for a prompt with no trigger phrase. Otherwise the prompt's quote joins it, with two slots for role prompts: the first role prompt's quote stays, and a later one replaces the newest role quote, so one aside that holds a role phrase does not evict the assignment. The other slots hold the newest standing prompts. A prompt whose window (`windowOf`) repeats a kept quote's word for word, whatever either cut around it, replaces it as the newest and takes no second slot.
+// The quotes after the user's prompt `text` (`length`, its original length in characters, where the text was cut before it came here): as they were for a prompt with no trigger phrase. Otherwise the prompt's quote joins it, with two slots for role prompts: the first role prompt's quote stays, and a later one replaces the newest role quote, so one aside that holds a role phrase does not evict the assignment. The other slots hold the newest standing prompts. A prompt whose window (`windowOf`) repeats a kept quote's word for word, whatever either cut around it, takes no second slot: it replaces that quote as the newest, except the first role quote, which stays where it is, as it was quoted.
 export const keep = (quotes: readonly StandingQuote[], text: string, length?: number): StandingQuote[] => {
   const quote = quoteOf(text, length)
   if (quote === undefined) return [...quotes]
