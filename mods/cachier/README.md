@@ -4,8 +4,8 @@
 
 Cachier can keep Claude Code’s prompt cache warm while you’re away. A cheap
 refresh can save you the cost of rebuilding the cache when you return.
-By default, Cachier measures cache costs and shows what could save you money.
-You decide whether to flip the switch.
+By default, Cachier measures cache costs and switches keepalive on or off
+itself when your own pauses show it would save you money, and says so.
 
 ## How it works
 
@@ -62,9 +62,12 @@ savings make it worth switching.
 
 ### Auto: keepalive that switches itself
 
-Set the plugin’s `keepalive_default` option to `auto`, or run
-`/cachier keepalive default auto`, and new sessions start with keepalive off,
-as Claude Code behaves without Cachier. At each prompt of yours, Cachier prices
+Auto is the default: a new install, and any install that never set the plugin’s
+`keepalive_default` option, runs it. To turn it off, run
+`/cachier keepalive default off`.
+
+Under auto, new sessions start with keepalive off, as Claude Code behaves
+without Cachier. At each prompt of yours, Cachier prices
 keepalive on against keepalive off over your recorded pauses at the cache
 lifetime you are on, and switches to the state that would have cost less. It
 switches only when the saving is at least a cent and at least a twentieth of

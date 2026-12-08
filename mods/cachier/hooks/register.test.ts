@@ -1,4 +1,5 @@
-import { describe, expect, mock, test } from 'claude-code/testing'
+import { describe, expect, mock, test as kitTest } from 'claude-code/testing'
+import type { TestBody, TestOptions, TestRest } from 'claude-code/testing'
 import { LIST } from './command'
 import { assistant, CHUNK_BYTES, drawnLabels, fakeFiles, LABELS, lines, mislabelled, UNLABELLED, user, withoutLabel } from './fixture'
 import { HISTORY_BOUND, keyOf } from './history'
@@ -7,6 +8,13 @@ import { COMPACT_FLOOR_TOKENS, stepNoticeOf, windowNoticeOf } from './night'
 import { NOTICES_KEY } from './nightstep'
 import { alarmOf, learnTranscript, pressCountdown, pressOnce, restoreState, STATE_SHAPE } from './register'
 import { INITIAL_STATS } from './stats'
+
+// The kit loads the plugin with the manifest's default for each option a case leaves unset, and the manifest starts a session under auto. `test` declares a case of this file with `keepalive_default` off
+// unless the case sets its own, so each keeps the start mode its assertions were written for; `kitTest` is the kit's own function, for a case that reads the manifest's default.
+const test = (name: string, ...rest: TestRest): void => {
+  const [options, body]: readonly [TestOptions, TestBody] = rest.length === 1 ? [{}, rest[0]] : rest
+  kitTest(name, { ...options, options: { keepalive_default: 'off', ...options.options } }, body)
+}
 
 const PATH = '/home/test/.claude/projects/p/s1.jsonl'
 const T0 = Date.parse('2026-10-18T10:00:00.000Z')
@@ -6514,9 +6522,9 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
     ['on', 'on, refreshing', false],
     ['auto', 'off', true],
     ['off', 'off', false],
-    ['automatic', 'off', false],
+    ['automatic', 'off', true],
   ] as const) {
-    test(`the option ${value} starts a session ${heading}${governed ? ', with auto in charge' : ', with no auto row'}: on and auto read as themselves, anything else as off`, { options: { keepalive_default: value } }, async ($, on) => {
+    test(`the option ${value} starts a session ${heading}${governed ? ', with auto in charge' : ', with no auto row'}: on, off and auto read as themselves, anything else as the manifest's default, auto`, { options: { keepalive_default: value } }, async ($, on) => {
       kaWorld(on, cached())
       const clock = mock.clock(on, { now: T0 })
       await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
@@ -6524,9 +6532,21 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
       const text = await toggle($, 'status')
       expect(text).toContain(`Keepalive  ${heading}`)
       expect((await autoRowOf($)) !== undefined).toBe(governed)
-      expect(text).toContain(`start mode: ${value === 'automatic' ? 'off' : value} (keepalive_default)`)
+      expect(text).toContain(`start mode: ${value === 'automatic' ? 'auto' : value} (keepalive_default)`)
     })
   }
+
+  // Declared through the kit's own `kitTest`, which sets no option: the plugin loads with the manifest's default, so an install that never chose a start mode starts a session under auto.
+  kitTest("an install that never set keepalive_default starts a session off with auto in charge, as the manifest's default says", async ($, on) => {
+    kaWorld(on, cached())
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    const text = await toggle($, 'status')
+    expect(text).toContain('Keepalive  off')
+    expect(await autoRowOf($)).toBeDefined()
+    expect(text).toContain('start mode: auto (keepalive_default)')
+  })
 
   for (const source of ['startup', 'resume', 'clear'] as const) {
     test(`under auto a ${source} starts with keepalive off, and the Keepalive section says auto waits for numbers, with how many of the 5 priceable pauses it has`, AUTO, async ($, on) => {
@@ -10209,8 +10229,8 @@ describe('the Settings rows: each is `name: value (source) · change`, the same 
     { name: 'a count learned from the stored pauses', rows: [`refreshes/pause: learned · ${COUNT}`], run: ($, on) => startedWorld($, on, { ...opusCached(), store: LONG_PAUSES }) },
     { name: 'new sessions that start on', options: { keepalive_default: 'on' }, rows: ['start mode: on (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)'], run: ($, on) => startedWorld($, on) },
     { name: 'new sessions that start under auto', options: { keepalive_default: 'auto' }, rows: ['start mode: auto (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)'], run: ($, on) => startedWorld($, on) },
-    // A value that is none of the three is the mode that costs nothing, and the row says so.
-    { name: 'a start mode that is none of the three', options: { keepalive_default: 'automatic' }, rows: ['start mode: off (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)'], run: ($, on) => startedWorld($, on) },
+    // A value that is none of the three reads as the manifest's default, and the row says so.
+    { name: 'a start mode that is none of the three', options: { keepalive_default: 'automatic' }, rows: ['start mode: auto (keepalive_default) · /cachier keepalive default on|off|auto (new sessions)'], run: ($, on) => startedWorld($, on) },
     { name: 'a unit the cost_unit option sets', options: { cost_unit: 'tokens' }, rows: ['unit: tokens (cost_unit) · set cost_unit to dollars in /config'], run: ($, on) => startedWorld($, on) },
     { name: 'the overnight option off', options: { overnight: 'off' }, rows: ['night stop: off (overnight) · overnight'], run: ($, on) => startedWorld($, on) },
     // Only `off` turns it off: a value the engine hands unset or another word leaves it on.
