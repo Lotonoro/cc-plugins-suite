@@ -623,52 +623,36 @@ export const droppedLines = (blocks: readonly string[], transcript: string): str
 // The most code points the worker's last message is kept to.
 export const LAST_MESSAGE_CHARS = 20_000
 
+// The longest tail of `chars`, of at most `most` code points, whose text behind the mark that counts the code points cut before it (`markedWindow`) `fits`, tried one code point shorter each time. The empty string where none fits: it claims nothing, and holds any bound.
+const longestTail = (chars: readonly string[], most: number, fits: (marked: string) => boolean): string => {
+  for (let kept = most; kept >= 0; kept--) {
+    const marked = markedWindow(chars.length - kept, chars.slice(chars.length - kept).join(''), 0)
+    if (fits(marked)) return marked
+  }
+  return ''
+}
+
 // The last code points of `text` that `max` has room for behind a mark that counts the characters cut before them (`markedWindow`), the mark counted in the `max`: a text within `max` is returned as it is, so one cut already is not cut again. The tail is the longest whose marked text fits. What a tail leaves of the room depends on the tail itself, on the digits of the count the mark states and on whether a mark follows it, which a tail that ends as a mark does carry (`markedWindow`), so the tails are tried from the longest the shortest mark leaves room for, one code point shorter each time, until one fits. A `max` that cannot hold even the mark that counts every character as cut keeps nothing: the empty string claims nothing, and holds the bound. A `max` with a fraction has the room of its whole part, so the count the mark states is whole.
 export const keptTail = (text: string, max: number): string => {
   if (text.length <= max) return text
   const chars = Array.from(text)
   if (chars.length <= max) return text
-  for (let kept = Math.max(0, Math.floor(max) - markedWindow(1, '', 0).length); kept >= 0; kept--) {
-    const marked = markedWindow(chars.length - kept, chars.slice(chars.length - kept).join(''), 0)
-    if (Array.from(marked).length <= max) return marked
-  }
-  return ''
+  return longestTail(chars, Math.max(0, Math.floor(max) - markedWindow(1, '', 0).length), marked => Array.from(marked).length <= max)
 }
 
 // The most UTF-8 bytes the copy of a brief that an open review keeps (`OpenReview.brief`) holds.
 export const BRIEF_COPY_BYTES = 8_192
 
-// `keptTail` for a bound in UTF-8 bytes: the last code points of `text` that `max` bytes have room for behind a mark that counts the code points cut before them (`markedWindow`), the mark counted in the `max`, and a text within `max` returned as it is. A code point is kept whole or not at all, so the room may be left short by up to three bytes. The mark's digits are found as `keptTail` finds them, and a tail that ends as a mark does is cut again with the room that mark took, until the copy is within `max`.
+// `keptTail` for a bound in UTF-8 bytes: the longest tail of `text` whose marked text is within `max` bytes, the mark counted in them, and a text within `max` returned as it is. A code point is kept whole or not at all, so the room may be left short by up to three bytes.
 export const keptTailBytes = (text: string, max: number): string => {
   if (bytesOf(text) <= max) return text
   const chars = Array.from(text)
-  // The bytes of the last code points, as many as could ever fit: each takes at least one.
-  const sizes = chars.slice(Math.max(0, chars.length - max)).map(bytesOf)
-  // How many of the last code points fit in `space` bytes.
-  const fitting = (space: number): number => {
-    let left = space
-    let count = 0
-    for (let i = sizes.length - 1; i >= 0; i--) {
-      const size = sizes[i] ?? Infinity
-      if (size > left) break
-      left -= size
-      count++
-    }
-    return count
-  }
-  const cutTo = (room: number): string => {
-    for (let digits = 1; ; digits++) {
-      const cut = chars.length - fitting(room - bytesOf(markedWindow(10 ** (digits - 1), '', 0)))
-      if (String(cut).length === digits) return markedWindow(cut, chars.slice(cut).join(''), 0)
-    }
-  }
-  let room = max
-  for (;;) {
-    const kept = cutTo(room)
-    const over = bytesOf(kept) - max
-    if (over <= 0 || room <= over) return kept
-    room -= over
-  }
+  // The most code points the room the shortest mark leaves holds: each takes from one to four bytes.
+  const sizeAt = (back: number): number => bytesOf(chars[chars.length - 1 - back] ?? '')
+  let most = 0
+  let room = max - bytesOf(markedWindow(1, '', 0))
+  while (most < chars.length && sizeAt(most) <= room) room -= sizeAt(most++)
+  return longestTail(chars, most, marked => bytesOf(marked) <= max)
 }
 
 // One page: the numbers of its first and last entries, and its text, header first.
