@@ -11,7 +11,7 @@ import {
   ARG_HINT, CLAUDE_COMMAND, CLAUDE_DESCRIPTION, CLAUDE_FAILED, CLAUDE_REBUILDING, CLAUDE_USAGE, COMMAND, DESCRIPTION, DO_ARG_HINT, DO_COMMAND, DO_DESCRIPTION, DO_FAILED, DO_REBUILDING,
   DO_USAGE, FAILED, PHONE_REBUILDING, REBUILDING, USAGE, answerLine, answerTo, claudeTodoText, hasArgument, parseAsk, parseDo, phoneBlock,
 } from './commands'
-import { carried, carryHeld, endTurn, giveBack, handOver, notEntered, offer, onItsWay, pending, reset, setOnChange, startTurn } from './turns'
+import { carried, carryHeld, endTurn, giveBack, handOver, notEntered, offer, onItsWay, owed, pending, reset, setOnChange, startTurn } from './turns'
 import { backlogPane, backlogStamps, band, drawnStamps, pane, toolLine, type Handlers, type View } from './ui'
 import { bandDraws } from './layout'
 import { askRefresh, cancelRefresh } from './refresh'
@@ -108,26 +108,26 @@ const saveNotices = ($: EngineInterface): void => {
     .catch((err: unknown) => $.ui.log(`human-plugin: the notices were not saved: ${String(err)}`))
 }
 
-// A reload runs session.start again with the module's variables fresh, so the notices it was owed come back from the state: each one whose
-// item is still on the list. A held one is held again, for the human's next prompt, as an interrupt left it. Waiting ones: an idle session
+// A reload runs session.start again with the module's variables fresh, so the notices it was owed come back from the state: each one still owed
+// (turns.ts, owed: an item's while the item is on the list, an entry about no item always). A held one is held again, for the human's next prompt, as an interrupt left it. Waiting ones: an idle session
 // submits them all as one prompt (a refused one is held, as any refused submit is); with a turn running, they wait for its read point.
 // The stored value is then rewritten to what is still owed. `raw` is the stored value as session.start read it, before any change could
 // overwrite it. An older release stored the owed notices as one list, all of them waiting ones.
 const restoreNotices = async ($: EngineInterface, raw: OwedNotices | OwedNotices['waiting']): Promise<void> => {
   const stored = Array.isArray(raw) ? { held: [], waiting: raw } : raw
   if (stored.held.length === 0 && stored.waiting.length === 0) return
-  // An unreadable list checks nothing, as at a read point (liveNow): every owed notice is re-offered, so none is lost to a failed read.
-  let isLive: (notice: { id: number }) => boolean
+  // An unreadable list checks nothing, as at a read point (liveNow): every item's notice is re-offered, so none is lost to a failed read.
+  let isLive: (id: number) => boolean
   try {
     const store = await readList($)
-    isLive = notice => stateOf(store, notice.id) !== 'missing'
+    isLive = id => stateOf(store, id) !== 'missing'
   } catch (err) {
     $.ui.log(`human-plugin: the list could not be read to check the owed notices, so they are re-offered unchecked: ${String(err)}`)
     isLive = () => true
   }
-  const held = stored.held.filter(isLive)
+  const held = stored.held.filter(notice => owed(notice, isLive))
   if (held.length > 0) giveBack(held)
-  const live = stored.waiting.filter(isLive)
+  const live = stored.waiting.filter(notice => owed(notice, isLive))
   const [first, ...rest] = live
   if (first !== undefined) {
     if (offer(first) === 'submit') inBackground($, enter($, live.map(notice => notice.text).join('\n\n'), () => notEntered(live)))

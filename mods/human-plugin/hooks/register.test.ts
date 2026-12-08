@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { register, wireHooks } from './register'
-import { offer, reset, setOnChange, startTurn, takeHeld, endTurn } from './turns'
+import { handOver, offer, reset, setOnChange, setWalkAsking, startTurn, takeHeld, endTurn } from './turns'
+import { release } from './deliver'
 import { EMPTY, TOOL, act, normalizeStore } from './items'
 import { NO_ETA, TODO_TOOL, fillTodo, readTodo } from './todo'
 import { REMINDER_TEXT } from './reminder'
@@ -2551,6 +2552,240 @@ test('a session end drops the stored notices with the module\'s own', async () =
   expect(values.notices).toEqual({ held: [], waiting: [] })
 })
 
+// ---- An entry about no item (turns.ts): the question whether the Agent TODO list is current. It has no id, so the human list never decides whether it is owed; every test
+// below runs with a list that holds none of the items the notices beside it are about, or none at all.
+const ASK = { text: 'Is your list current?', pointer: 'human-plugin: the question about your list is above.', name: 'the list question' }
+const STRAY = { text: 'stray' }
+// A `$` that records the log's lines (each with the place it was sent to) and the rows appended to the conversation.
+const watching = <E extends { ui: object }>(env: E, logs: string[], rows: string[] = []) => ({
+  ...env,
+  ui: { ...env.ui, log: (text: string, options?: { to?: string }) => void logs.push(options?.to === undefined ? text : `${options.to}: ${text}`) },
+  session: {
+    append: async (e: { message: { content: { text: string }[] } }) => {
+      rows.push(e.message.content[0]?.text ?? '')
+      return {}
+    },
+  },
+})
+
+test('a question waiting at a reload is re-delivered once, whatever the human list holds: the reloaded session submits its text, and the state no longer holds it', async () => {
+  freshModule()
+  const before = wire()
+  const submitted: unknown[] = []
+  const { env, values } = memEnv([], [], null, submitted)
+  await started(before, env)
+  await (before.hooks['turn.start'] as Handler)(env as never, { turnId: 't1' } as never, next(false) as never)
+  offer(ASK)
+  await settle()
+  expect(values.notices).toEqual({ held: [], waiting: [ASK] })
+  freshModule()
+  await started(wire(), env)
+  await settle()
+  expect(submitted).toEqual([{ text: ASK.text }])
+  expect(values.notices).toEqual({ held: [], waiting: [] })
+})
+
+test('a held question stays held across a reload: no turn starts, and the human\'s next prompt carries it once, though the human list is empty', async () => {
+  freshModule()
+  const before = wire()
+  const submitted: unknown[] = []
+  const { env, values } = memEnv([], [], null, submitted)
+  await started(before, env)
+  await (before.hooks['turn.start'] as Handler)(env as never, { turnId: 't1' } as never, next(false) as never)
+  offer(ASK)
+  await (before.hooks['turn.complete'] as Handler)(env as never, { agentId: undefined, isAborted: true, turnId: 't1' } as never, next(false) as never)
+  await settle()
+  expect(values.notices).toEqual({ held: [ASK], waiting: [] })
+  freshModule()
+  const after = wire()
+  await started(after, env)
+  await settle()
+  expect(submitted).toEqual([])
+  expect(await entered(after.hooks, env, { origin: { kind: 'composer' }, text: 'hi' })).toEqual([{ origin: { kind: 'composer' }, text: 'hi', context: [ASK.text] }])
+  await settle()
+  expect(values.notices).toEqual({ held: [], waiting: [] })
+})
+
+test('a restore re-offers the question and the notices of the items still on the list, in their stored order, and drops the notice of an item the agent removed', async () => {
+  freshModule()
+  const submitted: unknown[] = []
+  const { env, values } = memEnv([made(2, { detail: '' })], [], null, submitted)
+  values.notices = { held: [{ id: 1, text: '#1 is done: a' }, ASK], waiting: [{ id: 1, text: '#1 is done: a' }, ASK, { id: 2, text: '#2 is done: b' }] }
+  await started(wire(), env)
+  await settle()
+  expect(submitted).toEqual([{ text: `${ASK.text}\n\n#2 is done: b` }])
+  expect(values.notices).toEqual({ held: [ASK], waiting: [] })
+})
+
+test('a restore waits for a running turn with the question, as with any notice: it is saved as waiting and delivered by that turn\'s end', async () => {
+  freshModule()
+  startTurn()
+  const wired = wire()
+  const submitted: unknown[] = []
+  const { env, values } = memEnv([], [], null, submitted)
+  values.notices = { held: [], waiting: [ASK] }
+  await started(wired, env)
+  await settle()
+  expect(submitted).toEqual([])
+  expect(values.notices).toEqual({ held: [], waiting: [ASK] })
+  await (wired.hooks['turn.complete'] as Handler)(env as never, { agentId: undefined, isAborted: false, turnId: 't1' } as never, next(false) as never)
+  await settle()
+  expect(submitted).toEqual([{ text: ASK.text }])
+})
+
+test('a restore whose list read fails keeps the notice of every item and the question, and still drops an entry that is neither', async () => {
+  freshModule()
+  const submitted: unknown[] = []
+  const { env, values } = memEnv([made(1, { detail: '' })], [], null, submitted)
+  values.notices = { held: [STRAY], waiting: [{ id: 1, text: '#1 is done: a' }, STRAY, ASK] }
+  let listReads = 0
+  const get = env.state.get
+  const failing = {
+    ...env,
+    state: {
+      ...env.state,
+      get: async (ref: { key: string }) => {
+        if (ref.key === 'list' && ++listReads === 2) throw new Error('list unreadable')
+        return get(ref)
+      },
+    },
+  }
+  await started(wire(), failing)
+  await settle()
+  expect(submitted).toEqual([{ text: `#1 is done: a\n\n${ASK.text}` }])
+  expect(values.notices).toEqual({ held: [], waiting: [] })
+})
+
+test('a restore drops a stored entry that is no item\'s notice and no question, though the list reads and holds every item', async () => {
+  freshModule()
+  const submitted: unknown[] = []
+  const { env, values } = memEnv([made(1, { detail: '' })], [], null, submitted)
+  values.notices = { held: [STRAY, { id: 'one', text: 'x' }], waiting: [STRAY] }
+  await started(wire(), env)
+  await settle()
+  expect(submitted).toEqual([])
+  expect(values.notices).toEqual({ held: [], waiting: [] })
+})
+
+test('a turn that starts appends a waiting question as one row and shows it as sent, though the human list is empty', async () => {
+  reset()
+  const { hooks } = wire()
+  startTurn()
+  offer(ASK)
+  const logs: string[] = []
+  const rows: string[] = []
+  const { env } = memEnv([], [], null)
+  await (hooks['turn.start'] as Handler)(watching(env, logs, rows) as never, { turnId: 't1' } as never, next(false) as never)
+  expect(rows).toEqual([ASK.text])
+  expect(logs).toEqual([`sent to Claude: ${ASK.text}`])
+})
+
+test('a batch that ends appends a waiting question, though the human list is empty', async () => {
+  reset()
+  const { hooks } = wire()
+  startTurn()
+  offer(ASK)
+  const rows: string[] = []
+  const { env } = memEnv([], [], null)
+  await (hooks['classic.PostToolBatch'] as Handler)(watching(env, [], rows) as never, { tool_calls: [] } as never, next(false) as never)
+  expect(rows).toEqual([ASK.text])
+})
+
+test('a turn that ends submits a waiting question whatever the human list holds, and so does one whose list read fails', async () => {
+  reset()
+  const { hooks, catches } = wire()
+  startTurn()
+  offer(ASK)
+  const submitted: unknown[] = []
+  const { env } = memEnv([], [], null, submitted)
+  await (hooks['turn.complete'] as Handler)(env as never, { agentId: undefined, isAborted: false, turnId: 't1' } as never, next(false) as never)
+  await settle()
+  expect(submitted).toEqual([{ text: ASK.text }])
+  reset()
+  startTurn()
+  offer(ASK)
+  const submits: unknown[] = []
+  await (catches['turn.complete'] as Handler)(broken([], submits) as never, { agentId: undefined, isAborted: false, turnId: 't2' } as never, next(false) as never)
+  expect(submits).toEqual([{ text: ASK.text }])
+})
+
+test('a turn that ends with the question appended and no request after it submits its pointer line, not its text', async () => {
+  reset()
+  const { hooks } = wire()
+  startTurn()
+  offer(ASK)
+  const submitted: unknown[] = []
+  const rows: string[] = []
+  const { env } = memEnv([], [], null, submitted)
+  await (hooks['classic.PostToolBatch'] as Handler)(watching(env, [], rows) as never, { tool_calls: [] } as never, next(false) as never)
+  expect(rows).toEqual([ASK.text])
+  await (hooks['turn.complete'] as Handler)(env as never, { agentId: undefined, isAborted: false, turnId: 't1' } as never, next(false) as never)
+  await settle()
+  expect(submitted).toEqual([{ text: ASK.pointer }])
+})
+
+test('the human\'s prompt carries a held question and the held notices of the items on the list, drops the notice of an item that is gone, and shows what it carried as sent', async () => {
+  reset()
+  const { hooks } = wire()
+  startTurn()
+  offer({ id: 1, text: '#1 is done: a' })
+  offer(ASK)
+  offer({ id: 2, text: '#2 is done: b' })
+  endTurn('t1', true, () => true)
+  const logs: string[] = []
+  const { env } = memEnv([made(2, { detail: '' })], [], null)
+  const seen = await entered(hooks, watching(env, logs), { origin: { kind: 'composer' }, text: 'hi' })
+  expect(seen).toEqual([{ origin: { kind: 'composer' }, text: 'hi', context: [`${ASK.text}\n\n#2 is done: b`] }])
+  expect(logs).toEqual([`sent to Claude: ${ASK.text} #2 is done: b`])
+})
+
+test('a prompt.submit whose list read throws carries a held question unchecked, as it carries the held notices of items', async () => {
+  reset()
+  const { catches } = wire()
+  startTurn()
+  offer(ASK)
+  endTurn('t1', true, () => true)
+  const seen: unknown[] = []
+  const passed = (async (e: unknown) => {
+    seen.push(e)
+    return { text: 'hi' }
+  }) as Next
+  passed.called = false
+  passed.error = { kind: 'throw', message: 'list unreadable', budget: 1000 }
+  await (catches['prompt.submit'] as Handler)(broken([], []) as never, { origin: { kind: 'composer' }, text: 'hi' } as never, passed as never)
+  expect(seen).toEqual([{ origin: { kind: 'composer' }, text: 'hi', context: [ASK.text] }])
+})
+
+test('the Stop hook withholds the idle rule\'s steer while the question waits, and its debug line names a notice or the list question', async () => {
+  reset()
+  const { hooks } = wire()
+  startTurn()
+  offer(ASK)
+  const logs: string[] = []
+  const { env } = memEnv([made(1), made(2)], [], null)
+  const stop = { stop_hook_active: false, background_tasks: [], session_crons: [] }
+  const answered = await (hooks['classic.Stop'] as Handler)(watching(env, logs) as never, stop as never, next(false) as never)
+  expect(answered).toEqual({ passed: stop })
+  expect(logs).toEqual(["debug: human-plugin: idle rule: withheld: an answer on its way: a notice or the list question waits for a request or the turn's end"])
+})
+
+test('a walk\'s release names the question in its debug line as it names an item, by the name the question carries: the pointer to what was appended, then the notices it carries', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  await handOver(async () => true, async () => () => true)
+  setWalkAsking(true)
+  endTurn('t1', false, () => true)
+  offer({ id: 1, text: '#1 is done: a' })
+  offer({ ...ASK, name: 'another question', text: 'Another?' })
+  const logs: string[] = []
+  const submitted: unknown[] = []
+  const { env } = memEnv([made(1, { detail: '' })], [], null, submitted)
+  await release(watching(env, logs) as never, () => false)
+  expect(submitted).toEqual([{ text: `${ASK.pointer}\n\n#1 is done: a\n\nAnother?` }])
+  expect(logs).toEqual(["debug: human-plugin: released at the walk's end: a pointer to the list question, then notices for #1, another question"])
+})
+
 // The key a command's hook is stored under: the event, then the matcher as JSON, which names the command.
 const commandKey = (name: string): string => `command.run ${JSON.stringify({ command: name })}`
 // The `/todo` command: registered at session start, answered by its command hook, and waiting for a rebuild as the tool does.
@@ -3247,6 +3482,16 @@ test('session.start registers both tools, neither deferred: the human list\'s an
   await (hooks['session.start'] as Handler)({ ...env, tool: { register: async (spec: unknown) => void registered.push(spec) } } as never, {} as never, next(false) as never)
   expect(registered).toEqual([TOOL_SPEC, TODO_SPEC])
   expect(TODO_SPEC.isDeferred).toBe(false)
+})
+
+test('the description registered for the Claude list\'s tool at session.start says that when the plugin asks whether the list is current the answer is a write, unchanged if nothing moved', async () => {
+  reset()
+  const { hooks } = wire()
+  const { env } = memEnv([], [], null)
+  const registered: { name: string; description: string }[] = []
+  await (hooks['session.start'] as Handler)({ ...env, tool: { register: async (spec: { name: string; description: string }) => void registered.push(spec) } } as never, {} as never, next(false) as never)
+  const spec = registered.find(it => it.name === 'claude_todo')
+  expect(spec?.description).toContain('when the plugin asks whether the list is current, answer with a write, unchanged if nothing moved')
 })
 
 test('the permission check allows the Claude list\'s tool without asking the person', async () => {

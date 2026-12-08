@@ -199,6 +199,11 @@ test('the Claude TODO tool description carries the steering\'s rules in short', 
   }
 })
 
+test('the Claude TODO tool description names the one exception to writing only when something moved: when the plugin asks whether the list is current, answer with a write, unchanged if nothing moved', () => {
+  expect(TODO_SPEC.description).toContain('not on a turn where nothing moved')
+  expect(TODO_SPEC.description).toContain('The one exception: when the plugin asks whether the list is current, answer with a write, unchanged if nothing moved.')
+})
+
 test('the steering section and the tool description each say to give every entry an ETA and to write no ETA when there is none', () => {
   for (const text of [STEERING.text, TODO_SPEC.description]) {
     expect(text).toContain('`eta`')

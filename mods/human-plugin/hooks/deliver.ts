@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import type { Item } from '../types'
+import type { Item, Notice } from '../types'
 import { doneNotice, stateOf } from './done'
 import { readList } from './shared'
 import { endHold, notEntered, offer, type Submit } from './turns'
@@ -19,12 +19,15 @@ export async function enter($: EngineInterface, text: string, onRefused: () => v
   }
 }
 
-// The debug line of a release: what its prompt carries, the pointer to the notices appended that no request carried, then the notices of the items it names.
+// How a debug line names a notice: an item's by its number, an entry about no item by the name it carries.
+const nameOf = (notice: Notice): string => (notice.id === undefined ? notice.name : `#${notice.id}`)
+
+// The debug line of a release: what its prompt carries, the pointer to the notices appended that no request carried, then the notices it carries.
 const releaseLine = (submit: Submit): string => {
-  const named = (ids: readonly number[]): string => ids.map(id => `#${id}`).join(', ')
+  const pointed = [...submit.pointed.map(id => `#${id}`), ...submit.pointedNames]
   const parts = [
-    ...(submit.pointed.length > 0 ? [`a pointer to ${named(submit.pointed)}`] : []),
-    ...(submit.notices.length > 0 ? [`notices for ${named(submit.notices.map(notice => notice.id))}`] : []),
+    ...(pointed.length > 0 ? [`a pointer to ${pointed.join(', ')}`] : []),
+    ...(submit.notices.length > 0 ? [`notices for ${submit.notices.map(nameOf).join(', ')}`] : []),
   ]
   return `human-plugin: released at the walk's end: ${parts.join(', then ')}`
 }

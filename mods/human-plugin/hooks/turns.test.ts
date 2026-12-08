@@ -1,5 +1,9 @@
 import { expect, test } from 'claude-code/testing'
-import { carried, carryHeld, carriesHeld, endHold, endTurn, giveBack, handOver, notEntered, offer, pending, reset, setOnChange, setWalkAsking, startTurn, takeHeld, unreadIds } from './turns'
+import type { Notice } from '../types'
+import { pointerText } from './done'
+import {
+  carried, carryHeld, carriesHeld, endHold, endTurn, giveBack, handOver, notEntered, offer, onItsWay, owed, pending, reset, setOnChange, setWalkAsking, startTurn, takeHeld, undelivered, unreadIds,
+} from './turns'
 
 // The queue is module state: each test starts from an idle session with nothing held.
 // LIVE: every item is still on the list.
@@ -541,6 +545,7 @@ test('a turn that ends, not interrupted, while a walk is asking submits nothing:
     text: 'human-plugin: #1 was marked done while you worked; its notice is above.\n\n#2 is done: b\n\n#4 is done: d',
     notices: [{ id: 2, text: '#2 is done: b' }, { id: 4, text: '#4 is done: d' }],
     pointed: [1],
+    pointedNames: [],
   })
   setOnChange(() => {})
 })
@@ -556,7 +561,7 @@ test('a request that starts before the walk\'s release carries the notices a tur
   carried()
   expect(endTurn('t2', false, LIVE)).toBe(null)
   offer({ id: 2, text: '#2 is done: b' })
-  expect(endHold(LIVE)).toEqual({ text: '#2 is done: b', notices: [{ id: 2, text: '#2 is done: b' }], pointed: [] })
+  expect(endHold(LIVE)).toEqual({ text: '#2 is done: b', notices: [{ id: 2, text: '#2 is done: b' }], pointed: [], pointedNames: [] })
 })
 
 test('a pointer a turn kept for the walk\'s release is left out when the item of the notice it points to has gone', async () => {
@@ -604,6 +609,7 @@ test('the release ends the hold and delivers the waiting notices whose items are
     text: '#1 is done: a\n\n#3 is done: c',
     notices: [{ id: 1, text: '#1 is done: a' }, { id: 3, text: '#3 is done: c' }],
     pointed: [],
+    pointedNames: [],
   })
   expect(told).toBeGreaterThan(before)
   expect(pending()).toEqual({ held: [], waiting: [] })
@@ -700,7 +706,7 @@ test('the release leaves the notices an interrupt held for the human\'s prompt, 
   setWalkAsking(true)
   expect(endTurn('t1', true, LIVE)).toBe(null)
   offer({ id: 3, text: '#3 is done: c' })
-  expect(endHold(LIVE)).toEqual({ text: '#3 is done: c', notices: [{ id: 3, text: '#3 is done: c' }], pointed: [] })
+  expect(endHold(LIVE)).toEqual({ text: '#3 is done: c', notices: [{ id: 3, text: '#3 is done: c' }], pointed: [], pointedNames: [] })
   expect(takeHeld()).toEqual([{ id: 2, text: '#2 is done: b' }])
 })
 
@@ -731,6 +737,7 @@ test('a release delivers a pointer alone when a turn that ended during the walk 
     text: 'human-plugin: #1 was marked done while you worked; its notice is above.',
     notices: [],
     pointed: [1],
+    pointedNames: [],
   })
 })
 
@@ -748,4 +755,368 @@ test('a release that has pointed to the appended notices has taken them: a turn 
   startTurn()
   offer({ id: 2, text: '#2 is done: b' })
   expect(endTurn('t2', false, LIVE)?.text).toBe('#2 is done: b')
+})
+
+// ---- An entry about no item: the question whether the Agent TODO list is current (todo.ts words it, deliver.ts offers it). It has no id, a pointer line of its own and a name, so
+// what the human list holds never decides whether it is owed. The predicates below answer as the hooks' do: an id is on the list or it is not, and the id an entry about no item
+// lacks (`undefined`) is never on it.
+const ASK: Notice = { text: 'Is your list current?', pointer: 'human-plugin: the question about your list is above.', name: 'the list question' }
+const NAME = 'the list question'
+const item = (id: number): Notice => ({ id, text: `#${id} is done: item` })
+const onList = (...ids: number[]) => (id: number): boolean => ids.includes(id)
+const readOf = (...ids: number[]) => async () => onList(...ids)
+// A prompt that enters, and what it was passed as context.
+const entering = (seen: unknown[]) => async (e: Prompt): Promise<Answer> => {
+  seen.push(e.context)
+  return { text: e.text }
+}
+
+test('an item\'s entry is owed while its item is on the list, an entry about no item always, and any other entry never, though the list could not be read and every id is kept', () => {
+  expect(owed(item(1), onList(1))).toBe(true)
+  expect(owed(item(1), onList(2))).toBe(false)
+  expect(owed(ASK, onList())).toBe(true)
+  expect(owed(ASK, () => true)).toBe(true)
+  // No numeric id and none of the fields an entry about no item has: it names no item and no question, so there is nothing to deliver for.
+  for (const stray of [
+    { text: 'x' },
+    { id: 'one', text: 'x' },
+    { text: 'x', pointer: 'p' },
+    { text: 'x', name: 'n' },
+    { pointer: 'p', name: 'n' },
+    { text: 'x', pointer: 1, name: 'n' },
+    { text: 3, pointer: 'p', name: 'n' },
+    { text: 'x', pointer: 'p', name: null },
+  ]) {
+    expect(owed(stray as never, () => true)).toBe(false)
+  }
+})
+
+test('an entry about no item offered while a turn runs is appended at the next read point, once, with no item on the list; a request that carries it leaves nothing for the turn\'s end', async () => {
+  reset()
+  startTurn()
+  expect(offer(ASK)).toBe('queued')
+  const appended: string[] = []
+  await handOver(kept(appended), readOf())
+  await handOver(kept(appended), readOf())
+  expect(appended).toEqual([ASK.text])
+  carried()
+  expect(endTurn('t1', false, onList())).toBe(null)
+})
+
+test('a read point drops an item\'s notice only for its own item, and keeps the entry about no item between the notices that stay, in the order they came', async () => {
+  reset()
+  startTurn()
+  offer(item(1))
+  offer(ASK)
+  offer(item(2))
+  const appended: string[] = []
+  await handOver(kept(appended), readOf(2))
+  expect(appended).toEqual([ASK.text, '#2 is done: item'])
+})
+
+test('a turn that ends before a read point submits one prompt with the entry\'s text among the notices waiting, in the order they came, and a submit that does not enter holds all of them', () => {
+  reset()
+  startTurn()
+  offer(item(1))
+  offer(ASK)
+  offer(item(2))
+  const submit = endTurn('t1', false, onList(1, 2))
+  expect(submit).toEqual({ text: ['#1 is done: item', ASK.text, '#2 is done: item'].join('\n\n'), notices: [item(1), ASK, item(2)], pointed: [], pointedNames: [] })
+  notEntered(submit?.notices ?? [])
+  expect(takeHeld()).toEqual([item(1), ASK, item(2)])
+})
+
+test('a turn\'s end submits the text of a waiting entry about no item though no item is on the list, and drops the notices of the items that are gone', () => {
+  reset()
+  startTurn()
+  offer(item(1))
+  offer(ASK)
+  expect(endTurn('t1', false, onList())?.text).toBe(ASK.text)
+})
+
+test('a turn that ends with the entry appended and no request after it submits its own pointer line after the pointer to the items\' notices appended, and never its text', async () => {
+  reset()
+  startTurn()
+  offer(item(4))
+  offer(ASK)
+  await handOver(kept([]), readOf(4))
+  const submit = endTurn('t1', false, onList(4))
+  expect(submit).toEqual({ text: `${pointerText([4])}\n\n${ASK.pointer}`, notices: [], pointed: [4], pointedNames: [NAME] })
+  expect(submit?.text.includes(ASK.text)).toBe(false)
+  // The prompt keeps the session busy until its turn starts.
+  expect(offer(item(5))).toBe('queued')
+})
+
+test('a turn that ends with only the entry appended and no request after it submits its pointer line alone, though no item is on the list', async () => {
+  reset()
+  startTurn()
+  offer(item(1))
+  offer(ASK)
+  await handOver(kept([]), readOf(1))
+  expect(endTurn('t1', false, onList())?.text).toBe(ASK.pointer)
+})
+
+test('an interrupt holds the entry for the human\'s next prompt though no item is on the list, and that prompt carries it as context once', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  expect(endTurn('t1', true, onList())).toBe(null)
+  expect(pending()).toEqual({ held: [ASK], waiting: [] })
+  const seen: unknown[] = []
+  await carryHeld(composer('hi'), entering(seen), onList())
+  await carryHeld(composer('again'), entering(seen), onList())
+  expect(seen).toEqual([[ASK.text], undefined])
+})
+
+test('the human\'s prompt carries a held entry about no item, beside the held notices of the items still on the list, in the order they were held', async () => {
+  reset()
+  startTurn()
+  offer(item(1))
+  offer(ASK)
+  offer(item(2))
+  endTurn('t1', true, onList(1, 2))
+  const seen: unknown[] = []
+  await carryHeld(composer('hi'), entering(seen), onList(2))
+  expect(seen).toEqual([[`${ASK.text}\n\n#2 is done: item`]])
+})
+
+test('a refused submit holds the entry, and a prompt of the human\'s that is refused gives it back, so the next prompt carries it once', async () => {
+  reset()
+  expect(offer(ASK)).toBe('submit')
+  notEntered([ASK])
+  expect(pending()).toEqual({ held: [ASK], waiting: [] })
+  const seen: unknown[] = []
+  await carryHeld(composer('hi'), async (e: Prompt): Promise<Answer> => {
+    seen.push(e.context)
+    return { drop: 'no' }
+  }, onList())
+  expect(pending()).toEqual({ held: [ASK], waiting: [] })
+  await carryHeld(composer('again'), entering(seen), onList())
+  await carryHeld(composer('once more'), entering(seen), onList())
+  expect(seen).toEqual([[ASK.text], [ASK.text], undefined])
+})
+
+test('while a walk is asking the entry waits and no submit is tried; the walk\'s release delivers it once, beside the notices that waited with it', () => {
+  reset()
+  setWalkAsking(true)
+  expect(offer(ASK)).toBe('walk')
+  expect(offer(item(1))).toBe('walk')
+  expect(pending()).toEqual({ held: [], waiting: [ASK, item(1)] })
+  expect(endHold(onList(1))).toEqual({ text: `${ASK.text}\n\n#1 is done: item`, notices: [ASK, item(1)], pointed: [], pointedNames: [] })
+  expect(endHold(onList(1))).toBe(null)
+})
+
+test('a release that finds the entry appended and no request after it submits its pointer line, naming it, and not its text', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  await handOver(kept([]), readOf())
+  setWalkAsking(true)
+  expect(endTurn('t1', false, onList())).toBe(null)
+  expect(undelivered(NAME)).toBe('unread')
+  expect(endHold(onList())).toEqual({ text: ASK.pointer, notices: [], pointed: [], pointedNames: [NAME] })
+})
+
+test('the next turn to start appends the entry a walk kept, once', async () => {
+  reset()
+  setWalkAsking(true)
+  offer(ASK)
+  setWalkAsking(false)
+  startTurn()
+  const appended: string[] = []
+  await handOver(kept(appended), readOf())
+  await handOver(kept(appended), readOf())
+  expect(appended).toEqual([ASK.text])
+  expect(endHold(onList())).toBe(null)
+})
+
+test('a /clear drops the entry from every list', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  endTurn('t0', true, onList())
+  startTurn()
+  offer(ASK)
+  await handOver(kept([]), readOf())
+  offer(ASK)
+  reset()
+  expect(undelivered(NAME)).toBe(null)
+  expect(pending()).toEqual({ held: [], waiting: [] })
+})
+
+test('an entry with no numeric id and none of the fields of an entry about no item is dropped at every site, though every item is on the list', async () => {
+  const stray = { text: 'stray' } as unknown as Notice
+  reset()
+  startTurn()
+  offer(stray)
+  const appended: string[] = []
+  await handOver(kept(appended), NOW)
+  expect(appended).toEqual([])
+  reset()
+  startTurn()
+  offer(stray)
+  expect(endTurn('t1', false, LIVE)).toBe(null)
+  reset()
+  startTurn()
+  offer(stray)
+  expect(endTurn('t1', true, LIVE)).toBe(null)
+  expect(takeHeld()).toEqual([])
+  reset()
+  setWalkAsking(true)
+  offer(stray)
+  expect(endHold(LIVE)).toBe(null)
+  reset()
+  giveBack([stray])
+  const seen: unknown[] = []
+  await carryHeld(composer('hi'), entering(seen), LIVE)
+  expect(seen).toEqual([undefined])
+})
+
+test('the entry is undelivered while it waits, then while it is appended and unread, and the test names which; once a request has carried it, it is not', async () => {
+  reset()
+  expect(undelivered(NAME)).toBe(null)
+  startTurn()
+  offer(ASK)
+  expect(undelivered(NAME)).toBe('waiting')
+  await handOver(kept([]), readOf())
+  expect(undelivered(NAME)).toBe('unread')
+  carried()
+  expect(undelivered(NAME)).toBe(null)
+})
+
+test('the entry is undelivered while it is held for the human\'s next prompt; not while that prompt is awaited with it, again if that prompt is refused, and not once a prompt carrying it has entered', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  endTurn('t1', true, onList())
+  expect(undelivered(NAME)).toBe('held')
+  const during: (string | null)[] = []
+  await carryHeld(composer('hi'), async (e: Prompt): Promise<Answer> => {
+    during.push(undelivered(NAME))
+    return { drop: 'no', text: e.text }
+  }, onList())
+  expect(during).toEqual([null])
+  expect(undelivered(NAME)).toBe('held')
+  await carryHeld(composer('again'), async (e: Prompt): Promise<Answer> => ({ text: e.text }), onList())
+  expect(undelivered(NAME)).toBe(null)
+})
+
+test('a refused submit holds the entry: it is undelivered, as held', () => {
+  reset()
+  expect(offer(ASK)).toBe('submit')
+  notEntered([ASK])
+  expect(undelivered(NAME)).toBe('held')
+})
+
+test('the test knows the entry by its name: the notice of an item, or an entry of another name, is never it', () => {
+  reset()
+  startTurn()
+  offer(item(1))
+  offer({ text: 'another', pointer: 'p', name: 'another entry' })
+  expect(undelivered(NAME)).toBe(null)
+  expect(undelivered('another entry')).toBe('waiting')
+  endTurn('t1', true, onList(1))
+  expect(undelivered(NAME)).toBe(null)
+  expect(undelivered('another entry')).toBe('held')
+})
+
+test('when copies of the entry sit in more than one list the test names the list that reaches the agent sooner: waiting or unread before held', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  endTurn('t1', true, onList())
+  expect(undelivered(NAME)).toBe('held')
+  startTurn()
+  offer(ASK)
+  expect(undelivered(NAME)).toBe('waiting')
+  await handOver(kept([]), readOf())
+  expect(undelivered(NAME)).toBe('unread')
+})
+
+test('a turn\'s end that takes the waiting entry for its prompt leaves it in no list: it is not undelivered while that prompt starts its turn, nor once the turn has started', () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  expect(endTurn('t1', false, onList())?.text).toBe(ASK.text)
+  expect(undelivered(NAME)).toBe(null)
+  startTurn()
+  expect(undelivered(NAME)).toBe(null)
+})
+
+test('while a read point awaits the entry\'s append it is in no list; a refused append puts it back to waiting, and a kept row leaves it unread', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  const during: (string | null)[] = []
+  await handOver(async () => {
+    during.push(undelivered(NAME))
+    return false
+  }, readOf())
+  expect(during).toEqual([null])
+  expect(undelivered(NAME)).toBe('waiting')
+  await handOver(async () => {
+    during.push(undelivered(NAME))
+    return true
+  }, readOf())
+  expect(during).toEqual([null, null])
+  expect(undelivered(NAME)).toBe('unread')
+})
+
+// The windows in which the entry is in no list though the agent has not read it (turns.ts holds three lists and no record of a submit in flight): a question offered in one is delivered a
+// second time, which costs the agent one more read of it and nothing is lost.
+test('after a turn\'s end has submitted a prompt that points to the appended entry, it is not undelivered until that turn starts; one offered then is appended at that turn\'s first read point', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  await handOver(kept([]), readOf())
+  expect(endTurn('t1', false, onList())?.text).toBe(ASK.pointer)
+  expect(undelivered(NAME)).toBe(null)
+  expect(offer(ASK)).toBe('queued')
+  expect(undelivered(NAME)).toBe('waiting')
+  startTurn()
+  const appended: string[] = []
+  await handOver(kept(appended), readOf())
+  expect(appended).toEqual([ASK.text])
+})
+
+test('an interrupt after the entry was appended leaves it in no list: it is not undelivered, and one offered with the session idle is submitted as its own turn', async () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  await handOver(kept([]), readOf())
+  expect(endTurn('t1', true, onList())).toBe(null)
+  expect(undelivered(NAME)).toBe(null)
+  expect(offer(ASK)).toBe('submit')
+})
+
+test('while an idle submit of the entry has not yet started its turn it is not undelivered; one offered then waits, and that turn appends it at its start', async () => {
+  reset()
+  expect(offer(ASK)).toBe('submit')
+  expect(undelivered(NAME)).toBe(null)
+  expect(offer(ASK)).toBe('queued')
+  expect(undelivered(NAME)).toBe('waiting')
+  startTurn()
+  const appended: string[] = []
+  await handOver(kept(appended), readOf())
+  expect(appended).toEqual([ASK.text])
+})
+
+test('the idle rule\'s input says an answer is on its way while the entry waits or is appended unread, and nothing once a request has carried it', async () => {
+  reset()
+  expect(onItsWay()).toBe(null)
+  startTurn()
+  offer(ASK)
+  expect(onItsWay()).toBe('answer')
+  await handOver(kept([]), readOf())
+  expect(onItsWay()).toBe('answer')
+  carried()
+  expect(onItsWay()).toBe(null)
+})
+
+test('a held entry is not on its way: the idle rule\'s input is nothing while it waits for the human\'s next prompt', () => {
+  reset()
+  startTurn()
+  offer(ASK)
+  endTurn('t1', true, onList())
+  expect(onItsWay()).toBe(null)
 })
