@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { COLOUR_SENTENCE, cacheLineOf, clockOf, cueOf, expiredAt, expiryOf, footerOf, glyphOf, labelled, pieOf, readingOf, refreshingOf, settleCold, touchedAt, touchOf, warmthOf, type PieState, type Run, type Tone } from './countdown'
+import { CAUSE_WORDS, COLOUR_SENTENCE, cacheLineOf, clockOf, cueOf, expiredAt, expiryOf, footerOf, glyphOf, labelled, pieOf, readingOf, refreshingOf, settleCold, touchedAt, touchOf, warmthOf, type PieState, type Run, type Tone } from './countdown'
 
 const T = 1_000_000
 const known = { kind: 'known' as const, touchMs: T, ttlMs: 300000, ttlLabel: '5m' as const, promptTokens: 1, outputTokens: 0, model: null, speed: null }
 const hour = { ...known, ttlMs: 3600000, ttlLabel: '1h' as const }
 const COLD = { reason: 'model switch' as const, atMs: T }
+const COMPACTED = { reason: 'compaction' as const, atMs: T }
+const CLEARED = { reason: 'cleared' as const, atMs: T }
 const UPON = '~$0.42'
 
 describe('readingOf: the countdown the pie and its time show', () => {
@@ -125,7 +127,7 @@ describe('readingOf given a span: the pie\'s quarter step over the whole stretch
     const FIGURE = '$0.004/refresh'
     const glyphsOf = (reading: ReturnType<typeof readingOf>) => [
       glyphOf(footerOf(reading, true)!.quarter),
-      cacheLineOf(reading, '5m', UPON, pieOf(reading, true, FIGURE, false))![0]!.text,
+      cacheLineOf(reading, '5m', UPON, pieOf(reading, true, FIGURE, false), null)![0]!.text,
     ]
     expect(glyphsOf(readingOf(known, null, null, T + 60000, UPON, SPAN))).toEqual(['◕', '◕'])
     expect(glyphsOf(readingOf(known, null, null, T + 60000, UPON))).toEqual(['●', '●'])
@@ -169,21 +171,35 @@ describe('footerOf: the pie and its words, and the tone the pie is drawn in', ()
 
 describe('warmthOf: the Cache line\'s words after the pie, the cache\'s state with its figure when one is drawn', () => {
   test('a warm cache gives its time left and its TTL label', () => {
-    expect(warmthOf(readingOf(known, null, null, T + 1000, UPON), '5m', UPON)).toBe('warm · 4:59 left · 5m TTL')
-    expect(warmthOf(readingOf(hour, null, null, T + 1000, UPON), '1h', UPON)).toBe('warm · 59:59 left · 1h TTL')
+    expect(warmthOf(readingOf(known, null, null, T + 1000, UPON), '5m', UPON, null)).toBe('warm · 4:59 left · 5m TTL')
+    expect(warmthOf(readingOf(hour, null, null, T + 1000, UPON), '1h', UPON, null)).toBe('warm · 59:59 left · 1h TTL')
   })
 
-  test('an expired or reset cache gives the figure to rebuild it, and with no figure just its state', () => {
-    const expired = readingOf(known, null, null, T + 300000, UPON)
-    expect(warmthOf(expired, '5m', UPON)).toBe('expired · rebuild ~$0.42')
-    expect(warmthOf(readingOf(known, null, COLD, T, UPON), '5m', UPON)).toBe('reset · rebuild ~$0.42')
-    expect(warmthOf(readingOf(known, null, COLD, T, ''), '5m', '')).toBe('reset')
-    expect(warmthOf(readingOf(known, null, null, T + 300000, ''), '5m', '')).toBe('expired')
+  test('an expired cache gives the figure to rebuild it, and with no figure just its state', () => {
+    expect(warmthOf(readingOf(known, null, null, T + 300000, UPON), '5m', UPON, null)).toBe('expired · rebuild ~$0.42')
+    expect(warmthOf(readingOf(known, null, null, T + 300000, ''), '5m', '', null)).toBe('expired')
   })
 
-  test('with nothing to count there is no line', () => {
-    expect(warmthOf(null, '5m', UPON)).toBe('')
-    expect(warmthOf(readingOf(known, null, { reason: 'cleared', atMs: T }, T, UPON), '5m', UPON)).toBe('')
+  test('a reset cache names its cause, with the figure to rebuild it, and with no figure just the state and its cause', () => {
+    expect(warmthOf(readingOf(known, null, COLD, T, UPON), '5m', UPON, 'model switch')).toBe('reset by model switch · rebuild ~$0.42')
+    expect(warmthOf(readingOf(known, null, COMPACTED, T, UPON), '5m', UPON, 'compaction')).toBe('reset by compaction · rebuild ~$0.42')
+    expect(warmthOf(readingOf(known, null, COLD, T, ''), '5m', '', 'model switch')).toBe('reset by model switch')
+    expect(warmthOf(readingOf(known, null, COMPACTED, T, ''), '5m', '', 'compaction')).toBe('reset by compaction')
+  })
+
+  test('with no reading, a standing mark gives its reset and cause, never a figure, and with no mark there is no line', () => {
+    expect(warmthOf(null, '5m', UPON, 'model switch')).toBe('reset by model switch')
+    expect(warmthOf(null, '5m', UPON, 'compaction')).toBe('reset by compaction')
+    expect(warmthOf(readingOf(known, null, CLEARED, T, UPON), '5m', UPON, 'cleared')).toBe('reset by /clear')
+    expect(warmthOf(readingOf({ kind: 'no-cache' }, null, COMPACTED, T, UPON), '5m', UPON, 'compaction')).toBe('reset by compaction')
+    expect(warmthOf(null, '5m', UPON, null)).toBe('')
+  })
+})
+
+// The nouns every surface that names a reset takes, whichever sentence it puts them in.
+describe('CAUSE_WORDS: the one word each reset cause is named by', () => {
+  test('a model switch, a compaction and a /clear each have their own', () => {
+    expect(CAUSE_WORDS).toEqual({ 'model switch': 'model switch', compaction: 'compaction', cleared: '/clear' })
   })
 })
 
@@ -209,6 +225,7 @@ describe('cacheLineOf: the Cache line as pieces, the pie\'s glyph in the pie\'s 
     reading: ReturnType<typeof readingOf>
     ttl?: '1h' | '5m'
     rebuild?: string
+    cause?: Parameters<typeof cacheLineOf>[4]
     on: boolean
     refresh?: string
     stopped?: boolean
@@ -229,13 +246,14 @@ describe('cacheLineOf: the Cache line as pieces, the pie\'s glyph in the pie\'s 
     { name: 'keepalive on with no refresh to send, in the last tenth: green', reading: tenth, on: true, glyph: '◔', tone: 'on', rest: 'warm · 0:20 left · 5m TTL' },
     { name: 'an expired cache, keepalive off: the empty pie, dim', reading: expired, on: false, glyph: '○', tone: 'gone', rest: 'expired · rebuild ~$0.42' },
     { name: 'an expired cache, keepalive on: the empty pie, green', reading: expired, on: true, glyph: '○', tone: 'on', rest: 'expired · rebuild ~$0.42' },
-    { name: 'a reset cache, keepalive off: the empty pie, dim', reading: cold, on: false, glyph: '○', tone: 'gone', rest: 'reset · rebuild ~$0.42' },
-    { name: 'a reset cache, keepalive on: the empty pie, green', reading: cold, on: true, glyph: '○', tone: 'on', rest: 'reset · rebuild ~$0.42' },
-    { name: 'a reset cache, keepalive on and a stop recorded: the empty pie, still green', reading: cold, on: true, stopped: true, glyph: '○', tone: 'on', rest: 'reset · rebuild ~$0.42' },
-    { name: 'a reset cache with no rebuild figure: the state alone after the pie', reading: readingOf(known, null, COLD, T, ''), rebuild: '', on: false, glyph: '○', tone: 'gone', rest: 'reset' },
+    { name: 'a reset cache, keepalive off: the empty pie, dim', reading: cold, cause: 'model switch', on: false, glyph: '○', tone: 'gone', rest: 'reset by model switch · rebuild ~$0.42' },
+    { name: 'a reset cache, keepalive on: the empty pie, green', reading: cold, cause: 'model switch', on: true, glyph: '○', tone: 'on', rest: 'reset by model switch · rebuild ~$0.42' },
+    { name: 'a reset cache, keepalive on and a stop recorded: the empty pie, still green', reading: cold, cause: 'model switch', on: true, stopped: true, glyph: '○', tone: 'on', rest: 'reset by model switch · rebuild ~$0.42' },
+    { name: 'a cache reset by a compaction, keepalive off: the empty pie, dim', reading: readingOf(known, null, COMPACTED, T, UPON), cause: 'compaction', on: false, glyph: '○', tone: 'gone', rest: 'reset by compaction · rebuild ~$0.42' },
+    { name: 'a reset cache with no rebuild figure: the state and its cause alone after the pie', reading: readingOf(known, null, COLD, T, ''), rebuild: '', cause: 'model switch', on: false, glyph: '○', tone: 'gone', rest: 'reset by model switch' },
     { name: 'a 1h TTL', reading: readingOf(hour, null, null, T + 1000, UPON), ttl: '1h', on: false, glyph: '●', tone: 'quiet', rest: 'warm · 59:59 left · 1h TTL' },
   ]
-  const lineOf = (c: Case) => cacheLineOf(c.reading, c.ttl ?? '5m', c.rebuild ?? UPON, pieOf(c.reading, c.on, c.refresh ?? null, c.stopped ?? false))
+  const lineOf = (c: Case) => cacheLineOf(c.reading, c.ttl ?? '5m', c.rebuild ?? UPON, pieOf(c.reading, c.on, c.refresh ?? null, c.stopped ?? false), c.cause ?? null)
 
   for (const c of cases) {
     test(c.name, () => {
@@ -246,15 +264,22 @@ describe('cacheLineOf: the Cache line as pieces, the pie\'s glyph in the pie\'s 
   test('the pieces joined are the glyph, a space and the warmth line', () => {
     for (const c of cases) {
       const text = lineOf(c)?.map((run) => run.text).join('')
-      expect(text).toBe(`${c.glyph} ${warmthOf(c.reading, c.ttl ?? '5m', c.rebuild ?? UPON)}`)
+      expect(text).toBe(`${c.glyph} ${warmthOf(c.reading, c.ttl ?? '5m', c.rebuild ?? UPON, c.cause ?? null)}`)
     }
   })
 
-  test('with nothing to count there is no line, whatever keepalive and a recorded stop say, and none after a /clear', () => {
-    for (const [on, stopped] of [[false, false], [true, false], [true, true]] as const) expect(cacheLineOf(null, '5m', UPON, pieOf(null, on, null, stopped))).toBeNull()
-    const cleared = readingOf(known, null, { reason: 'cleared', atMs: T }, T, UPON)
-    expect(cacheLineOf(cleared, '5m', UPON, pieOf(cleared, false, null, false))).toBeNull()
-    expect(cacheLineOf(cleared, '5m', UPON, pieOf(cleared, true, FIGURE, false))).toBeNull()
+  test('with nothing to count and no mark standing there is no line, whatever keepalive and a recorded stop say', () => {
+    for (const [on, stopped] of [[false, false], [true, false], [true, true]] as const) expect(cacheLineOf(null, '5m', UPON, pieOf(null, on, null, stopped), null)).toBeNull()
+  })
+
+  test('with no reading and a mark standing, the line is the reset and its cause alone, with no pie glyph, whatever keepalive and a recorded stop say', () => {
+    const cleared = readingOf(known, null, CLEARED, T, UPON)
+    const uncached = readingOf({ kind: 'no-cache' }, null, COMPACTED, T, UPON)
+    for (const [on, stopped] of [[false, false], [true, false], [true, true]] as const) {
+      expect(cacheLineOf(cleared, '5m', UPON, pieOf(cleared, on, FIGURE, stopped), 'cleared')).toEqual([{ text: 'reset by /clear', tone: 'quiet' }])
+      expect(cacheLineOf(uncached, '5m', UPON, pieOf(uncached, on, null, stopped), 'compaction')).toEqual([{ text: 'reset by compaction', tone: 'quiet' }])
+      expect(cacheLineOf(null, '5m', UPON, pieOf(null, on, null, stopped), 'model switch')).toEqual([{ text: 'reset by model switch', tone: 'quiet' }])
+    }
   })
 
   test('the glyph and its tone are the footer\'s pie\'s, from the one judgement', () => {

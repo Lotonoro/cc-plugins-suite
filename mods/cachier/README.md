@@ -100,6 +100,9 @@ from the repository root.
 - **Check the cache.** The footer pie shows how much time is left. Hover over the
   countdown to compare the cost of a refresh with the cost of a rebuild. Click
   the countdown or status to open the details pane.
+- **Read the Cache line.** The pane and `/cachier status` say whether the cache
+  is warm, expired or reset. A reset names its cause: `reset by model switch`,
+  `reset by compaction` or `reset by /clear`.
 - **Read the advice.** Open the pane or run `/cachier status` to see session
   totals, cache misses, and any recommended setup. Message timestamps give you a
   quick sense of how long each phase took.
