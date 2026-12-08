@@ -4,11 +4,13 @@ import { openOf } from './commands'
 import { readList } from './shared'
 import { TODO_NAME, readTodo } from './todo'
 
-// What the agent is told after the answer to the write that emptied its own list: one paragraph that comes from the plugin, says the list is empty, puts the human's own request first, and then sends the agent to this setup's
-// backlog, wherever its instructions or memory say it is (the plugin reads, parses and names no pool), with the one way out: nothing left that it can do without the human, and the turn ends as it was going to. It names no
-// entry and no human item. The tool is named from TODO_NAME, as steering.ts's spec names it.
+// What the agent is told after the answer to the write that emptied its own list: one paragraph that comes from the plugin, says the list is empty and that the human set the plugin to send it on (an agent that took the
+// paragraph for the tool's own text, not the human's, declined it: "you didn't ask for that"), puts the human's own request first, and then sends the agent to this setup's backlog, wherever its instructions or memory
+// say it is (the plugin reads, parses and names no pool), with the one way out: nothing left that it can do without the human, and the turn ends as it was going to. It names no entry and no human item. The tool is
+// named from TODO_NAME, as steering.ts's spec names it.
 export const NUDGE_TEXT = [
   `human-plugin: your list kept with ${TODO_NAME} is now empty.`,
+  'The human has set human-plugin to send you to your backlog at this point, so checking it is their standing request, not an extra.',
   "If more of the human's own request is still to do, do that first.",
   "Otherwise, before you end your turn, check this setup's backlog, wherever its instructions or your memory say it is (a tracking file, a ticketing system, a plan folder, a queue).",
   `If it holds work you can do now without the human, including work to start while agents or tasks you already started are running, put the next items on your list with ${TODO_NAME} and carry on.`,
