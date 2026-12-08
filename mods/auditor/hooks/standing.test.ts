@@ -68,8 +68,14 @@ describe('a user prompt is kept by the phrase it holds', () => {
     for (const prompt of inside) expect(after(prompt)).toEqual([])
   })
 
-  test('a phrase touching a digit or an underscore is no trigger', () => {
-    for (const prompt of ['2act as', 'act as2', '_act as', 'act as_', 'you are the_', 'from now on2']) expect(after(prompt)).toEqual([])
+  test('a phrase touching a digit or an underscore is no trigger, with a combining mark on it or without', () => {
+    const touching = ['2act as', 'act as2', '_act as', 'act as_', 'you are the_', 'from now on2', '2\u{301}act as', '_\u{301}act as', '2\u{328}\u{301}act as', 'act as2\u{301}']
+    for (const prompt of touching) expect(after(prompt)).toEqual([])
+  })
+
+  test('a combining mark on something that is no part of a word does not keep a phrase from standing alone', () => {
+    const beside = ['请\u{301}act as', 'x \u{301}act as', '.\u{301}act as', '\u{301}act as', '2\u{301} act as']
+    for (const prompt of beside) expect(after(prompt)).toEqual([role(prompt)])
   })
 
   test('a phrase touching an accented letter of Latin script is no trigger, on either side and however the accent is written', () => {
