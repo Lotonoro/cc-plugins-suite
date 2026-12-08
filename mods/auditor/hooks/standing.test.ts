@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { StandingQuote } from '../types/index'
-import { markedWindow } from './record'
+import { markedWindow, windowOf } from './record'
 import { keep, printStanding, renderStanding } from './standing'
 
 const role = (text: string): StandingQuote => ({ role: true, text })
@@ -275,6 +275,36 @@ describe('the section is at most 1,600 bytes, heading included', () => {
     expect(size([first, two, newest])).toBeGreaterThan(SECTION_BYTES)
     expect(size([first, newest])).toBeLessThanOrEqual(SECTION_BYTES)
     expect(after(...prompts)).toEqual([first, newest])
+  })
+
+  test('a first role quote that alone is over it, as no prompt gives, is cut to fit: its window loses its end, and the mark after it counts what was cut', () => {
+    const huge = role(markedWindow(40, 'x'.repeat(5000), 60))
+    expect(size([huge])).toBeGreaterThan(SECTION_BYTES)
+    for (const prompt of ['From now on, use tabs.', REVIEWER]) {
+      const kept = keep([huge], prompt)
+      const window = windowOf(kept[0]?.text ?? '')
+      expect(kept).toEqual([role(markedWindow(40, window, 60 + 5000 - window.length))])
+      expect('x'.repeat(5000).startsWith(window)).toBe(true)
+      expect(size(kept)).toBe(SECTION_BYTES)
+    }
+  })
+
+  test('the cut keeps whole characters of four bytes, and white space it leaves ending the window joins the count after it', () => {
+    const emoji = keep([role(markedWindow(7, '😀'.repeat(2000), 0))], 'From now on, use tabs.')
+    const window = windowOf(emoji[0]?.text ?? '')
+    expect(window).toBe('😀'.repeat(Array.from(window).length))
+    expect(emoji).toEqual([role(markedWindow(7, window, 2000 - Array.from(window).length))])
+    expect(size(emoji)).toBeLessThanOrEqual(SECTION_BYTES)
+    expect(size(emoji)).toBeGreaterThan(SECTION_BYTES - 4)
+
+    const spaced = keep([role(`${'x'.repeat(1000)}${' '.repeat(2000)}${'y'.repeat(2000)}`)], 'From now on, use tabs.')
+    expect(spaced).toEqual([role(markedWindow(0, 'x'.repeat(1000), 4000))])
+  })
+
+  test('the cut comes last: a standing quote or a newer role quote that is over it goes whole, and the first role quote stays whole while it fits', () => {
+    const huge = 'x'.repeat(5000)
+    expect(keep([instruction(huge)], 'From now on, use tabs.')).toEqual([instruction('From now on, use tabs.')])
+    expect(keep([role(MANAGER), role(huge)], 'From now on, use tabs.')).toEqual([role(MANAGER)])
   })
 })
 

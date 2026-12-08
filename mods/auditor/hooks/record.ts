@@ -27,9 +27,9 @@ const EDIT_PATH_KEYS: ReadonlyMap<string, string> = new Map([
 // The marker that states how many characters a clip cut, after the kept text.
 export const cutMark = (cut: number): string => ` …+${cut} characters`
 
-// The marks `markedWindow` puts on a side that cut something, as `windowOf` takes them off.
-const BEFORE_MARK = /^…\+\d+ characters before /
-const AFTER_MARK = / …\+\d+ characters after$/
+// The marks `markedWindow` puts on a side that cut something, as `readWindow` takes them off; the group is the count.
+const BEFORE_MARK = /^…\+(\d+) characters before /
+const AFTER_MARK = / …\+(\d+) characters after$/
 
 // A window of a longer text with the characters cut on each side counted, a side named by its word so that a count before the window and one after it are not read for each other. A side that cut nothing carries no mark, unless the text would then read back as another window, because the window's own words start or end as a mark does: both sides then carry theirs, a count of 0 for a side that cut nothing, so that the window's own words are never taken for a mark.
 export const markedWindow = (before: number, window: string, after: number): string => {
@@ -38,8 +38,16 @@ export const markedWindow = (before: number, window: string, after: number): str
   return windowOf(plain) === window ? plain : marked(true)
 }
 
+// The window a `markedWindow` text holds with the counts of the characters cut before and after it, its side marks, one at each end at most, taken off.
+export const readWindow = (text: string): { before: number; window: string; after: number } => {
+  const lead = BEFORE_MARK.exec(text)
+  const rest = lead === null ? text : text.slice(lead[0].length)
+  const tail = AFTER_MARK.exec(rest)
+  return { before: Number(lead?.[1] ?? 0), window: tail === null ? rest : rest.slice(0, tail.index), after: Number(tail?.[1] ?? 0) }
+}
+
 // The window a `markedWindow` text holds, its side marks taken off, so one window cut at different counts reads as one.
-export const windowOf = (text: string): string => text.replace(BEFORE_MARK, '').replace(AFTER_MARK, '')
+export const windowOf = (text: string): string => readWindow(text).window
 
 // The mod's one clipping rule: the first `max` characters, then the count cut; an uncut text carries no marker. Code points, so a cut never splits a surrogate pair.
 export const clip = (text: string, max: number): string => {

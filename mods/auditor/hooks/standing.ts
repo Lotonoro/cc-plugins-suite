@@ -1,5 +1,5 @@
 import type { StandingQuote } from '../types/index'
-import { clip, markedWindow, windowOf } from './record'
+import { clip, markedWindow, readWindow, windowOf } from './record'
 
 // The user's standing instructions to the worker, kept so that every brief can open with them. A reviewer is retired often and starts knowing only its brief, and a search of the transcript may bury a prompt given long ago, so a role the user assigned the worker would otherwise reach no reviewer. The plugin picks the prompts, not the model, so nothing is paraphrased.
 //
@@ -25,6 +25,7 @@ const SECTION_BYTES = 1_600
 const HEADING = "The user's standing instructions to the worker, quoted from the prompts the user submitted to it, oldest first. They stand until the user changes them; where two quotes that state the worker's role conflict, the later one governs. A cut is marked with the count of characters it left out:"
 
 const encoder = new TextEncoder()
+const bytesOf = (text: string): number => encoder.encode(text).length
 
 // The section a brief opens with: the heading, then each quote on a line of its own, oldest first. No quotes give none. A quote is one line (`quoteOf`), so none can read as a new section.
 export const renderStanding = (quotes: readonly StandingQuote[]): string => (quotes.length === 0 ? '' : [HEADING, ...quotes.map(q => `- ${q.text}`)].join('\n'))
@@ -49,14 +50,26 @@ const quoteOf = (text: string, length: number | undefined): StandingQuote | unde
   return { role, text: markedWindow(before, window, after > 0 ? after + raw.length - raw.trimEnd().length : 0) }
 }
 
-// The quotes cut to their bounds: at most QUOTES_CAP, and SECTION_BYTES once rendered. The oldest standing quote goes first, then, with none left, the newest role quote; the first role quote stays.
+// The quote cut to fit SECTION_BYTES alone: its window loses its end, and the characters lost, the white space that then ends the window among them, join the count after it, so that the marks still say what was cut. The window has the room the cap leaves beside the heading and both marks at their longest, the count after as if the whole window were cut, so the quote fits whatever the digits of its counts.
+const cutToFit = (quote: StandingQuote): StandingQuote => {
+  const { before, window, after } = readWindow(quote.text)
+  const chars = Array.from(window)
+  const room = SECTION_BYTES - bytesOf(renderStanding([{ ...quote, text: markedWindow(Math.max(before, 1), '', Math.max(after + chars.length, 1)) }]))
+  // The first character that takes the window past its room ends what it keeps.
+  let size = 0
+  const over = chars.findIndex(char => (size += bytesOf(char)) > room)
+  const kept = (over < 0 ? chars : chars.slice(0, over)).join('').trimEnd()
+  return { ...quote, text: markedWindow(before, kept, after + chars.length - Array.from(kept).length) }
+}
+
+// The quotes cut to their bounds: at most QUOTES_CAP, and SECTION_BYTES once rendered. The oldest standing quote goes first, then, with none left, the newest role quote; the first role quote stays, and is cut to fit (`cutToFit`) where it alone is over the cap, which no prompt's quote is.
 const fitted = (quotes: readonly StandingQuote[]): StandingQuote[] => {
   const kept = [...quotes]
-  while (kept.length > QUOTES_CAP || encoder.encode(renderStanding(kept)).length > SECTION_BYTES) {
+  while (kept.length > QUOTES_CAP || bytesOf(renderStanding(kept)) > SECTION_BYTES) {
     const oldest = kept.findIndex(q => !q.role)
     if (oldest >= 0) kept.splice(oldest, 1)
     else if (kept.length > 1) kept.pop()
-    else break
+    else return kept.map(cutToFit)
   }
   return kept
 }

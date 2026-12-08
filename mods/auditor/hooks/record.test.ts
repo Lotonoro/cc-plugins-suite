@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, EDITED_PATHS_CAP, editedLines, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, readWindow, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -39,6 +39,23 @@ describe('markedWindow', () => {
 
   test('a window whose own words read as a mark but whose cut sides carry theirs is marked as any other is', () => {
     expect(markedWindow(1100, '…+3 characters before abc', 600)).toBe('…+1100 characters before …+3 characters before abc …+600 characters after')
+  })
+})
+
+describe('readWindow', () => {
+  test('a text with no mark is its window, with nothing cut on either side', () => {
+    expect(readWindow('abc')).toEqual({ before: 0, window: 'abc', after: 0 })
+  })
+
+  test('each side that carries a mark gives its count, and the window is what lies between them', () => {
+    expect(readWindow(markedWindow(1100, 'abc def', 600))).toEqual({ before: 1100, window: 'abc def', after: 600 })
+    expect(readWindow(markedWindow(5, 'abc', 0))).toEqual({ before: 5, window: 'abc', after: 0 })
+    expect(readWindow(markedWindow(0, 'abc', 7))).toEqual({ before: 0, window: 'abc', after: 7 })
+  })
+
+  test('a window whose own words read as a mark is read whole, between marks of a count of 0', () => {
+    const window = '…+3 characters before abc …+4 characters after'
+    expect(readWindow(markedWindow(0, window, 0))).toEqual({ before: 0, window, after: 0 })
   })
 })
 
