@@ -4,6 +4,7 @@ import type { OwedNotices, Store } from '../types'
 import { PLUGIN, TOOL, act, carryNext, clearAll, parseInput, type Outcome } from './items'
 import { STEERING, TODO_SPEC, TOOL_SPEC } from './steering'
 import { countBatch } from './reminder'
+import { writeAndNudge } from './nudge'
 import { SUBAGENT_REFUSAL, TODO_NAME, TODO_TOOL, emptyTodo, parseTodo, readName, readTodo, readTodoStamp, todoLine, todoReply, writeName, writeTodo } from './todo'
 import { oneLine } from './cut'
 import { messageOf, stateOf } from './done'
@@ -240,8 +241,9 @@ const storeName = async ($: EngineInterface, name: string): Promise<void> => {
 // the list, so a subagent's call is refused. Like the human tool's, a call waits for a rebuild in progress, so it never reads or replaces a list the rebuild has not filled in. A refused
 // call changes nothing and takes no turn. A write stores the list with its stamp (writeTodo), and both are written before the name, so a list or stamp write that fails fails the call before the name changes. A call that writes either is followed up
 // once, after both writes and before the call answers, inside its place in the call order (todoTurn), so the pane that shows the list follows each call in order. A call that states a
-// name and no list writes no list, and is a read in every other way.
-const todoAnswer = async ($: EngineInterface, e: unknown) => {
+// name and no list writes no list, and is a read in every other way. The list is written through writeAndNudge, which needs the list as it stood before the write: a write that takes a list holding entries
+// to empty is answered with the nudge after the reply, while `nudging` (the setting) is on and no open human item is blocking.
+const todoAnswer = async ($: EngineInterface, e: unknown, nudging: boolean) => {
   const parsed = parseTodo(e)
   if (!parsed.ok) return { deny: `${TODO_NAME}: ${parsed.reason}` }
   if (typeof (e as { agentId?: unknown }).agentId === 'string') return { deny: `${TODO_NAME}: ${SUBAGENT_REFUSAL}` }
@@ -251,10 +253,12 @@ const todoAnswer = async ($: EngineInterface, e: unknown) => {
   try {
     await before
     if (!(await restored($))) return { deny: `${TODO_NAME}: the list is still being rebuilt from the transcript; call again in a moment` }
-    if (parsed.value !== null) await writeTodo($, parsed.value)
+    const listed = parsed.value
+    const nudge = listed === null ? null : await writeAndNudge($, listed, nudging, () => writeTodo($, listed))
     if (parsed.name !== null) await storeName($, parsed.name)
-    if (parsed.value !== null || parsed.name !== null) await followTodo($)
-    return { result: todoReply(parsed.value ?? (await readTodo($)), await readName($)) }
+    if (listed !== null || parsed.name !== null) await followTodo($)
+    const reply = todoReply(listed ?? (await readTodo($)), await readName($))
+    return { result: nudge === null ? reply : `${reply}\n\n${nudge}` }
   } finally {
     turn.done()
   }
@@ -279,9 +283,9 @@ const carry = async ($: EngineInterface): Promise<void> => {
   await updateList($, store => carryNext(store, saved))
 }
 
-// The plugin's hooks, with the undo window they use. `register` is the one the engine loads, with the fixed window; the window is a
-// parameter only so that a test can load the same hooks with another (register.test.ts).
-export const wireHooks = (on: On, windowMs: number): void => {
+// The plugin's hooks, with the undo window they use and whether the nudge to a Claude list that was emptied is on (the setting, on unless a caller says otherwise). `register` is the one the engine loads, with the
+// fixed window and the setting's value; the window is a parameter only so that a test can load the same hooks with another (register.test.ts).
+export const wireHooks = (on: On, windowMs: number, backlogNudge = true): void => {
   // Also what a reload runs again (session.start fires once per fresh load of the plugin): the undo windows its old timers held are timed again,
   // and the notices it was owed come back from the state. Their read is made first, before the change hook is set, since a change saves the
   // module's own notices over them. A failed read still fails where it is awaited, after the tool is registered. The hook is set next, so
@@ -335,7 +339,7 @@ export const wireHooks = (on: On, windowMs: number): void => {
   // `claude plugin validate` reports a matcher whose value is a constant as {tool=?}.
   on('tool.check', { tool: 'mcp__human-plugin__claude_todo' }, () => ({ decision: 'allow' })).catch(($, e, next) => next(e))
 
-  on('tool.call', { tool: 'mcp__human-plugin__claude_todo' }, ($, e) => todoAnswer($, e)).catch(($, e, next) =>
+  on('tool.call', { tool: 'mcp__human-plugin__claude_todo' }, ($, e) => todoAnswer($, e, backlogNudge)).catch(($, e, next) =>
     next.called ? next(e) : { deny: `${TODO_NAME}: the mod failed to answer the call` },
   )
 
@@ -566,4 +570,5 @@ export const wireHooks = (on: On, windowMs: number): void => {
   })
 }
 
-export const register: Register = on => wireHooks(on, UNDO_WINDOW_MS)
+// The `backlog_nudge` setting is on unless it is false, so a load that gives no value has it on, as the manifest's default does.
+export const register: Register = (on, options) => wireHooks(on, UNDO_WINDOW_MS, options.backlog_nudge !== false)
