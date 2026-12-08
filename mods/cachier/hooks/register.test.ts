@@ -2237,7 +2237,7 @@ describe('keepalive', () => {
     expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache · nothing scheduled')
   })
 
-  test('a /clear with keepalive on: the line under the on, no count heading says there is no cache until the next reply, and no sentence', async ($, on) => {
+  test('a /clear with keepalive on: the reason under the on, no count heading says the cache was cleared by /clear, the line beneath it that there is no cache until the next reply, and no sentence', async ($, on) => {
     kaWorld(on, cached())
     const clock = mock.clock(on, { now: T0 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
@@ -2246,7 +2246,7 @@ describe('keepalive', () => {
     await clock.advance(1000)
     await toggle($, 'keepalive on 60 2')
     const text = await toggle($, 'status')
-    expect(text).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
+    expect(text).toContain('Keepalive  on, no count cleared by /clear · resumes on next reply no live cache · nothing scheduled · cache from next reply')
     expect(text).not.toContain('pie: amber')
   })
 
@@ -2318,7 +2318,7 @@ describe('keepalive', () => {
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog' } as any)
     await clock.advance(240000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count reset by model switch · resumes on next reply no live cache · nothing scheduled · cache from next reply')
   })
 
   test('a compaction leaves the cache cold: no ping is sent until a main-thread write lands', async ($, on) => {
@@ -2332,7 +2332,7 @@ describe('keepalive', () => {
     await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
     await clock.advance(240000)
     expect(rec.forks).toEqual([])
-    expect(await toggle($, 'status')).toContain('Keepalive  on, no count no live cache · nothing scheduled · cache from next reply')
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count reset by compaction · resumes on next reply no live cache · nothing scheduled · cache from next reply')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240000)
@@ -10540,7 +10540,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     await switching
   })
 
-  test('a cold mark from a model switch with its mark set and its write unrecorded, in the last quarter: the pending reason is followed by the no-live-cache line', { options: { keepalive_lead_s: 20, keepalive_count: 2 } }, async ($, on) => {
+  test('a cold mark from a model switch with its mark set and its write unrecorded, in the last quarter: the pending reason is followed by the reset reason and the no-live-cache line', { options: { keepalive_lead_s: 20, keepalive_count: 2 } }, async ($, on) => {
     const doc: any = { text: '', exists: false }
     kaWorld(on, doc)
     let release: () => void = () => {}
@@ -10568,7 +10568,7 @@ describe('the Keepalive section: the colour sentence and the offer while keepali
     await clock.settle()
     try {
       expect(holding).toBe(true)
-      expect(await toggle($, 'status')).toContain('Keepalive  paused recording cache reset no live cache · nothing scheduled · cache from next reply')
+      expect(await toggle($, 'status')).toContain('Keepalive  paused recording cache reset reset by model switch · resumes on next reply no live cache · nothing scheduled · cache from next reply')
     } finally {
       release()
     }
@@ -11739,13 +11739,18 @@ describe('a model switch counts as a reset only on a cache cachier read as warm'
     expect((await paneRows($)).slice(0, 3)).toEqual(['Cache', '○ expired · rebuild ~$0.09', ''])
   })
 
-  test('keepalive turned on after a switch on a cache that had already expired is paused on its expiry', async ($, on) => {
+  test('keepalive turned on after a switch on a cache that had already expired is paused on its expiry, and the reason and the answer to turning it on say the cache expired and name no switch', async ($, on) => {
     const clock = await expiredSwitch($, on)
-    await toggle($, 'keepalive on 60 2')
+    const enabled = await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
     const answer = await toggle($, 'status')
-    expect(answer).toContain('Keepalive  paused cache expired')
+    expect(answer).toContain('Keepalive  paused cache expired · resumes on next prompt')
     expect(answer).not.toContain('no live cache')
+    expect(enabled).toContain('Paused: the cache expired; it resumes after your next prompt.')
+    for (const text of [answer, enabled]) {
+      expect(text).not.toContain('model switch')
+      expect(text).not.toMatch(/reset by|cleared by/)
+    }
   })
 
   test('two switches with no reply between them leave the first switch\'s mark, which ends when the next request starts, and the second adds nothing to the reset times', async ($, on) => {
@@ -12193,7 +12198,7 @@ const countUsed = async ($: any, clock: any) => {
 }
 
 describe('a standing stop leaves the pie green beside reset or no count with keepalive on, and its hover reads paused until the next prompt', () => {
-  test('a count-used stop stands over a model switch: the pie is green beside reset, its hover reads paused, and the heading reads paused', async ($, on) => {
+  test('a count-used stop stands over a model switch: the pie is green beside reset, its hover reads paused, and the heading reads paused with the stop\'s own reason', async ($, on) => {
     const clock = await startedWorld($, on)
     await countUsed($, clock)
     await SWITCH($)
@@ -12202,26 +12207,31 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     expect(pie.words).toBe('reset')
     expect(pie.pie).toContain('"color":"success"')
     expect(pie.drawn).toContain('cache keepalive is paused')
-    expect(await toggle($, 'status')).toContain('Keepalive  paused')
+    const answer = await toggle($, 'status')
+    expect(answer).toContain('Keepalive  paused count used · resumes on next prompt')
+    expect(answer).not.toContain('resumes on next reply')
   })
 
-  test('a cache-expired stop stands over a compaction: the pie is green beside reset, and the heading reads paused', async ($, on) => {
+  test('a cache-expired stop stands over a compaction: the pie is green beside reset, and the heading reads paused with the stop\'s own reason', async ($, on) => {
     const clock = await startedWorld($, on)
     await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await clock.advance(310000)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, 'status')).toContain('Keepalive  paused')
+    expect(await toggle($, 'status')).toContain('Keepalive  paused cache expired · resumes on next prompt')
     await COMPACT($)
     await clock.advance(1000)
     const pie = await pieDrawn($)
     expect(pie.words).toBe('reset')
     expect(pie.pie).toContain('"color":"success"')
     expect(pie.drawn).toContain('cache keepalive is paused')
+    const answer = await toggle($, 'status')
+    expect(answer).toContain('Keepalive  paused cache expired · resumes on next prompt')
+    expect(answer).not.toContain('resumes on next reply')
   })
 
-  test('a failure stop stands over a model switch: the pie is green beside reset, and the heading reads stopped', async ($, on) => {
+  test('a failure stop stands over a model switch: the pie is green beside reset, and the heading reads stopped with the stop\'s own reason', async ($, on) => {
     const doc: any = opusCached()
     doc.fork = { isAnswered: false, reason: 'empty-reply', usage: { ...ZERO, cache_creation_input_tokens: 18000 } }
     const clock = await startedWorld($, on, doc)
@@ -12229,13 +12239,16 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     await mainStep($)
     await turnEnd($)
     await clock.advance(241000)
-    expect(await toggle($, 'status')).toContain('Keepalive  stopped')
+    expect(await toggle($, 'status')).toContain('Keepalive  stopped reply not served from cache · restarts on next prompt')
     await SWITCH($)
     await clock.advance(1000)
     const pie = await pieDrawn($)
     expect(pie.words).toBe('reset')
     expect(pie.pie).toContain('"color":"success"')
     expect(pie.drawn).toContain('cache keepalive is paused')
+    const answer = await toggle($, 'status')
+    expect(answer).toContain('Keepalive  stopped reply not served from cache · restarts on next prompt')
+    expect(answer).not.toContain('resumes on next reply')
   })
 
   test('a stop standing, then a failed transcript read that leaves the TTL unread: the pie is green beside no count, and its hover reads paused', async ($, on) => {
@@ -12604,9 +12617,10 @@ describe('the Cache line opens with the pie: the footer\'s glyph in the status a
   }
 })
 
-// Each reset cause has one wording, which the Cache line takes: `reset by model switch`, `reset by compaction` and `reset by /clear`. With a reading the line opens with the pie's glyph and
-// carries the rebuild figure; with a mark and no reading (after /clear, or a compaction over no known cache) it is those words alone. The footer's word stays its own: `reset`, `no count`, or nothing.
-describe('each reset cause is worded once: the Cache line names it alike in the status answer and the pane', () => {
+// Each reset cause has one word, which every surface that names a reset takes. The Cache line reads `reset by model switch`, `reset by compaction` and `reset by /clear`. With a reading the line opens with the pie's glyph and
+// carries the rebuild figure; with a mark and no reading (after /clear, or a compaction over no known cache) it is those words alone. The footer's word stays its own: `reset`, `no count`, or nothing. With keepalive on, the
+// Keepalive section's reason line under its `on, no count` heading and the answer to `/cachier keepalive on` name the same cause, and say when keepalive resumes.
+describe('each reset cause is worded once: the Cache line, the Keepalive reason and the answer to turning keepalive on name it alike in the status answer and the pane', () => {
   const CAUSES = ['model switch', 'compaction', '/clear']
   // The causes a text names.
   const namedIn = (text: string | null): string[] => CAUSES.filter((cause) => (text ?? '').includes(cause))
@@ -12616,17 +12630,26 @@ describe('each reset cause is worded once: the Cache line names it alike in the 
     const at = rows.indexOf('Cache')
     return { footer: await hint($), answer: sectionLines(await commandText($, 'status'), 'Cache')?.[0] ?? null, pane: at < 0 ? null : (rows[at + 1] ?? null) }
   }
+  // The Keepalive section as the pane draws it and as the status answer states it: its heading, and its lines in order.
+  const keepaliveLines = async ($: any): Promise<{ heading: string | undefined; pane: string[]; answer: string[] }> => {
+    const rows = await paneRows($)
+    const at = rows.findIndex((row) => row.startsWith('Keepalive'))
+    return { heading: rows[at], pane: rows.slice(at + 1, rows.indexOf('', at)), answer: sectionLines(await commandText($, 'status'), 'Keepalive') ?? [] }
+  }
+  // The row under the reason line, which every state with no cache to count from draws.
+  const FIGURE_ROW = 'no live cache · nothing scheduled · cache from next reply'
   // Keepalive turned on at a 60 s lead with two refreshes, where a case runs with it on.
   const keepaliveOn = async ($: any, clock: any, keepalive: boolean) => {
     if (!keepalive) return
     await toggle($, 'keepalive on 60 2')
     await clock.advance(1000)
   }
-  // A warm cache of Opus 5.5 reset in each way. `/clear` starts a session with keepalive off, so a case with it on turns it on after.
-  const RESETS: { name: string; cause: string; footer: [off: string, on: string]; line: string; reach: ($: any, on: any, keepalive: boolean) => Promise<any> }[] = [
+  // A warm cache of Opus 5.5 reset in each way. `reset` is how the Keepalive reason and the answer to turning keepalive on word it. `/clear` starts a session with keepalive off, so a case with it on turns it on after.
+  const RESETS: { name: string; cause: string; reset: string; footer: [off: string, on: string]; line: string; reach: ($: any, on: any, keepalive: boolean) => Promise<any> }[] = [
     {
       name: 'a warm model switch',
       cause: 'model switch',
+      reset: 'reset by model switch',
       footer: ['reset', 'reset'],
       line: '○ reset by model switch · rebuild ~$0.09',
       reach: async ($, on, keepalive) => {
@@ -12640,6 +12663,7 @@ describe('each reset cause is worded once: the Cache line names it alike in the 
     {
       name: 'a compaction',
       cause: 'compaction',
+      reset: 'reset by compaction',
       footer: ['reset', 'reset'],
       line: '○ reset by compaction · rebuild ~$0.09',
       reach: async ($, on, keepalive) => {
@@ -12653,6 +12677,7 @@ describe('each reset cause is worded once: the Cache line names it alike in the 
     {
       name: '/clear',
       cause: '/clear',
+      reset: 'cleared by /clear',
       footer: ['', 'no count'],
       line: 'reset by /clear',
       reach: async ($, on, keepalive) => {
@@ -12665,9 +12690,18 @@ describe('each reset cause is worded once: the Cache line names it alike in the 
     },
   ]
   // A cache no mark stands over.
-  const PLAIN: { name: string; footer: string; line: string; reach: ($: any, on: any) => Promise<unknown> }[] = [
+  const PLAIN: { name: string; footer: string; line: string; reach: ($: any, on: any) => Promise<any> }[] = [
     { name: 'a warm cache', footer: '4:59', line: '● warm · 4:59 left · 5m TTL', reach: ($, on) => startedWorld($, on) },
-    { name: 'an expired cache', footer: '~$0.09 to rebuild', line: '○ expired · rebuild ~$0.09', reach: async ($, on) => (await startedWorld($, on)).advance(310000) },
+    {
+      name: 'an expired cache',
+      footer: '~$0.09 to rebuild',
+      line: '○ expired · rebuild ~$0.09',
+      reach: async ($, on) => {
+        const clock = await startedWorld($, on)
+        await clock.advance(310000)
+        return clock
+      },
+    },
   ]
 
   for (const s of RESETS) {
@@ -12756,6 +12790,155 @@ describe('each reset cause is worded once: the Cache line names it alike in the 
       await SWITCH($)
       await clock.advance(1000)
       expect(await surfaces($)).toEqual({ footer: keepalive ? 'no count' : '', answer: null, pane: null })
+      if (keepalive) {
+        const keepaliveSection = await keepaliveLines($)
+        expect(keepaliveSection.heading).toBe('Keepalive  on, no count')
+        expect([keepaliveSection.answer[0], keepaliveSection.pane[0]]).toEqual([FIGURE_ROW, FIGURE_ROW])
+      }
+    })
+  }
+
+  // With keepalive on and no count after a reset, the heading stays `on, no count` and a reason line beneath it names the cause and says keepalive resumes on the next reply, above the figure row.
+  for (const s of RESETS) {
+    test(`${s.name}, keepalive on: the heading stays on, no count and the reason beneath it says ${s.reset} and that keepalive resumes on the next reply, in the status answer and the pane`, async ($, on) => {
+      await s.reach($, on, true)
+      const seen = await keepaliveLines($)
+      expect(seen.heading).toBe('Keepalive  on, no count')
+      for (const shown of [seen.answer, seen.pane]) expect(shown.slice(0, 2)).toEqual([`${s.reset} · resumes on next reply`, FIGURE_ROW])
+    })
+
+    test(`${s.name}: /cachier keepalive on says the cache was ${s.reset} and that nothing is scheduled until the next reply writes a new one`, async ($, on) => {
+      await s.reach($, on, false)
+      expect(await toggle($, 'keepalive on 60 2')).toBe(`keepalive on: lead 60 s, 2 refreshes. The cache was ${s.reset}, so nothing is scheduled until the next reply writes a new one.`)
+    })
+
+    // One state, every surface: the footer's word, the Cache line in the status answer and in the pane, the Keepalive reason in both, and the answer to turning keepalive on.
+    test(`${s.name}: the Cache line, the Keepalive reason and the answer to keepalive on all name ${s.cause}, and the footer names none`, async ($, on) => {
+      const clock = await s.reach($, on, false)
+      const enabled = await toggle($, 'keepalive on 60 2')
+      await clock.advance(1000)
+      const seen = await surfaces($)
+      const keepaliveSection = await keepaliveLines($)
+      const everySurface = [seen.footer, seen.answer, seen.pane, keepaliveSection.answer[0] ?? null, keepaliveSection.pane[0] ?? null, enabled]
+      expect(everySurface.map(namedIn)).toEqual([[], [s.cause], [s.cause], [s.cause], [s.cause], [s.cause]])
+    })
+  }
+
+  for (const s of PLAIN) {
+    test(`${s.name} and no reset, keepalive turned on: no surface names a cause`, async ($, on) => {
+      const clock = await s.reach($, on)
+      const enabled = await toggle($, 'keepalive on 60 2')
+      await clock.advance(1000)
+      const seen = await surfaces($)
+      const keepaliveSection = await keepaliveLines($)
+      const everySurface = [seen.footer, seen.answer, seen.pane, keepaliveSection.answer[0] ?? null, keepaliveSection.pane[0] ?? null, enabled]
+      expect(everySurface.map(namedIn)).toEqual([[], [], [], [], [], []])
+    })
+  }
+
+  test('before the first reply with no mark: keepalive on has no reason line, and the answer to turning it on says there is no live cache yet', async ($, on) => {
+    const clock = await startedWorld($, on, { text: '', exists: false })
+    const enabled = await toggle($, 'keepalive on 60 2')
+    await clock.advance(1000)
+    const seen = await keepaliveLines($)
+    expect(seen.heading).toBe('Keepalive  on, no count')
+    expect([seen.answer[0], seen.pane[0]]).toEqual([FIGURE_ROW, FIGURE_ROW])
+    expect(enabled).toBe('keepalive on: lead 60 s, 2 refreshes. No live cache to count from yet, so nothing is scheduled until there is one.')
+  })
+
+  test('a model switch in a fresh session before the first reply leaves no reason line, and the answer to turning keepalive on names no switch', async ($, on) => {
+    const clock = await startedWorld($, on, { text: '', exists: false })
+    await SWITCH($)
+    await clock.advance(1000)
+    const enabled = await toggle($, 'keepalive on 60 2')
+    await clock.advance(1000)
+    const seen = await keepaliveLines($)
+    expect(seen.heading).toBe('Keepalive  on, no count')
+    expect([seen.answer[0], seen.pane[0]]).toEqual([FIGURE_ROW, FIGURE_ROW])
+    expect(enabled).toBe('keepalive on: lead 60 s, 2 refreshes. No live cache to count from yet, so nothing is scheduled until there is one.')
+  })
+
+  // The reason ends with the mark. Over a cache cachier has read, the next request's start settles the mark.
+  for (const s of RESETS.filter((r) => r.cause !== '/clear')) {
+    test(`${s.name} over a read cache: the reason ends when the next request starts`, async ($, on) => {
+      const clock = await s.reach($, on, true)
+      expect((await keepaliveLines($)).answer[0]).toBe(`${s.reset} · resumes on next reply`)
+      await mainStep($)
+      await clock.advance(1000)
+      const requested = await keepaliveLines($)
+      expect(requested.heading).toBe('Keepalive  on, refreshing')
+      for (const shown of [requested.answer, requested.pane]) expect(shown.join(' ')).not.toMatch(/reset by|cleared by|resumes on next reply/)
+    })
+  }
+
+  // Over a view cachier cannot read (after /clear, a compaction with no known cache, a switch on an unread view) there is no cache view to settle the mark on at a request's start: it ends when the first reply is read.
+  const UNREAD: { name: string; reset: string; reach: ($: any, on: any, doc: any) => Promise<any> }[] = [
+    {
+      name: '/clear into a new session',
+      reset: 'cleared by /clear',
+      reach: async ($, on, doc) => {
+        const clock = await startedWorld($, on, doc)
+        doc.text = ''
+        doc.exists = false
+        await $.classic.SessionStart({ source: 'clear', transcript_path: `${PATH}.next` } as any)
+        await clock.advance(1000)
+        await keepaliveOn($, clock, true)
+        return clock
+      },
+    },
+    {
+      name: 'a compaction with no known cache',
+      reset: 'reset by compaction',
+      reach: async ($, on, doc) => {
+        const clock = await startedWorld($, on, doc)
+        doc.text = ''
+        doc.exists = false
+        await $.classic.SessionStart({ source: 'clear', transcript_path: `${PATH}.next` } as any)
+        await clock.advance(1000)
+        await keepaliveOn($, clock, true)
+        await COMPACT($)
+        await clock.advance(1000)
+        return clock
+      },
+    },
+    {
+      name: 'a model switch on an unread view',
+      reset: 'reset by model switch',
+      reach: async ($, on, doc) => {
+        doc.text = ''
+        doc.broken = true
+        const clock = await startedWorld($, on, doc)
+        await keepaliveOn($, clock, true)
+        await SWITCH($)
+        await clock.advance(1000)
+        return clock
+      },
+    },
+  ]
+  for (const s of UNREAD) {
+    test(`${s.name}: the reason stands through the next request and ends when the first reply is read`, async ($, on) => {
+      const doc: any = opusCached()
+      const clock = await s.reach($, on, doc)
+      const reason = `${s.reset} · resumes on next reply`
+      const standing = await keepaliveLines($)
+      expect([standing.heading, standing.answer[0], standing.pane[0]]).toEqual(['Keepalive  on, no count', reason, reason])
+      // The request starts and the transcript holds no reply yet: the mark stands.
+      await mainStep($)
+      await clock.advance(1000)
+      const requested = await keepaliveLines($)
+      expect([requested.heading, requested.answer[0], requested.pane[0]]).toEqual(['Keepalive  on, no count', reason, reason])
+      // The first reply is read: the mark ends with it, and keepalive counts from the cache it wrote.
+      doc.broken = false
+      doc.exists = true
+      doc.text = lines([
+        user({ uuid: 'n1', parent: null, ts: iso(clock.now()) }),
+        assistant({ uuid: 'n2', parent: 'n1', ts: iso(clock.now()), write: 18551, tags: FIVE, model: 'claude-opus-5-5', speed: 'standard' }),
+      ])
+      await turnEnd($)
+      await clock.advance(1000)
+      const replied = await keepaliveLines($)
+      expect(replied.heading).toBe('Keepalive  on, refreshing')
+      for (const shown of [replied.answer, replied.pane]) expect(shown.join(' ')).not.toMatch(/reset by|cleared by|resumes on next reply/)
     })
   }
 })

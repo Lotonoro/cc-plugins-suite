@@ -686,11 +686,13 @@ const tallyWrite = async ($: Dollar, change: (t: TallyState) => TallyState) => {
 
 // The cache as keepalive counts it: a cold cache has no live entry to count from until a request touches it again.
 const effectiveOf = (view: CacheView, cold: ColdMark | null): CacheView => cold === null ? view : NO_CACHE
-const effectiveView = async ($: Dollar): Promise<CacheView> => {
+// That view with the cause of the mark that made it so, null with none, read together: what a surface that names the reset needs.
+const effectiveWithCause = async ($: Dollar): Promise<{ view: CacheView; cause: ColdMark['reason'] | null }> => {
   const view = (await $.state.get(VIEW)).value ?? NO_CACHE
   const cold = (await $.state.get(COLD)).value ?? null
-  return effectiveOf(view, cold)
+  return { view: effectiveOf(view, cold), cause: cold?.reason ?? null }
 }
+const effectiveView = async ($: Dollar): Promise<CacheView> => (await effectiveWithCause($)).view
 
 // A fork's end, as a ping sees it: a reply, a throw, or the TTL lapsing before any reply.
 type Ended = { kind: 'reply'; reply: ModelForkResult } | { kind: 'threw'; err: unknown } | { kind: 'lapsed' }
@@ -912,7 +914,7 @@ const keepaliveTick = async ($: Dollar) => {
       if (seen === null) return
     }
     const { held, k, decidedMs, view, live, money, rest } = seen
-    const verdict = step(k, view, live, gapOpen(k), decidedMs, money, null, rest.fact)
+    const verdict = step(k, view, live, gapOpen(k), decidedMs, money, null, rest.fact, null)
     if (verdict.kind === 'stop') {
       const committed = await $.state.set(KEEPALIVE, { ...k, stop: verdict.reason }, { ifVersion: held.version })
       // The stop a due fact gave is the day's step: it is recorded once the commit has landed, so a commit that lost its version check uses nothing up and the next tick decides again.
@@ -965,19 +967,19 @@ const turnOff = async ($: Dollar): Promise<string> => {
 }
 
 // Turns keepalive on with a lead and a count: a state change only, which the pie's click and the command both make, and which takes a session auto governs for the user, as turnOff does.
-// Returns the figures the run starts with, for the command's answer.
+// Returns the figures the run starts with, and the standing mark's cause, for the command's answer.
 const turnOn = async ($: Dollar, leadMs: number, count: number | null) => {
   const nowMs = await $.clock.now()
   // The user's action ends the rest's held step: noted before the edit below, which clears any stop.
   await userActed($, nowMs)
-  const view = await effectiveView($)
+  const { view, cause } = await effectiveWithCause($)
   const live = (await $.state.get(TOUCH)).value ?? null
   const money = moneyOf(view)
   const runCount = countNow(count, view, money, leadMs, nowMs)
   await editKeepalive($, (k) => takenOver(enable(k, leadMs, count, runCount, view, live, nowMs)))
   await tallyWrite($, (t) => ({ ...t, raisedMs: null }))
   // The stop enable wrote, and whether the cache is warm, both worked out from the same figures.
-  return { view, money, runCount, stop: enabledStop(view, leadMs, live, nowMs), warm: !expiredAt(view, live, nowMs) }
+  return { view, cause, money, runCount, stop: enabledStop(view, leadMs, live, nowMs), warm: !expiredAt(view, live, nowMs) }
 }
 
 // A session that starts on, at the defaults a click uses. No cache is read yet, so the run waits for its figures, which the hover
@@ -1094,6 +1096,8 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
   const raw = (await $.state.get(VIEW)).value ?? NO_CACHE
   const cold = (await $.state.get(COLD)).value ?? null
   const view = effectiveOf(raw, cold)
+  // The cause of the mark that made the view so: the Cache line and the Keepalive reason both name the reset by it.
+  const cause = cold?.reason ?? null
   const money = moneyOf(view)
   const tally = (await $.state.get(TALLY)).value ?? INITIAL_TALLY
   const stats = (await $.state.get(STATS)).value ?? INITIAL_STATS
@@ -1115,12 +1119,12 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
   const kept = keptOf(held, view, money, nowMs)
   // The rest fact the tick would act on, from the same held state, so the heading and the rows agree with it.
   const rest = restInputsOf(held.config !== null, view, money, nowMs)
-  const verdict = step(held, view, live, gapOpen(held), nowMs, money, rebuildPriced, restFactOf(rest))
+  const verdict = step(held, view, live, gapOpen(held), nowMs, money, rebuildPriced, restFactOf(rest), cause)
   // The pie's own judgement, from the held state and the view under the cold mark, judged once: the Cache line's glyph and the Keepalive section's
   // colour sentence both read it, so the sentence is shown exactly where the glyph can be amber or red.
   const pie = pieOf(reading, held.config !== null, costOf(held, view, money, pair)?.label ?? null, held.stop !== null)
   // The mark's cause goes beside the reading: a /clear mark, or a mark over no cache, leaves no reading, and the line still names the reset.
-  const cache = cacheLineOf(reading, raw.kind === 'known' ? raw.ttlLabel : '5m', rebuild, pie, cold?.reason ?? null)
+  const cache = cacheLineOf(reading, raw.kind === 'known' ? raw.ttlLabel : '5m', rebuild, pie, cause)
   // While keepalive is off, the offer a press would start: the same figure the tick writes, from the same inputs.
   const offer = held.config === null && defaultRun !== undefined ? offerNow(held, view, money, nowMs, defaultRun, pair) : null
   return {
@@ -1163,8 +1167,8 @@ const cachierCommand = async ($: Dollar, args: string, origin: { kind: string })
     case 'on': {
       // Only the user's own toggle turns keepalive on: a command from a plugin, a schedule or a peer is refused.
       if (!isUserPrompt(origin)) return `keepalive stays off: only the user's own ${KEEPALIVE_COMMAND} turns it on.`
-      const { view, money, runCount, stop, warm } = await turnOn($, request.leadMs, request.count)
-      return enableText(view, request.leadMs, runCount, stop, money, { warm, rebuild: view.kind === 'known' ? rebuildSpendOf(view, money) : null })
+      const { view, cause, money, runCount, stop, warm } = await turnOn($, request.leadMs, request.count)
+      return enableText(view, request.leadMs, runCount, stop, money, { warm, rebuild: view.kind === 'known' ? rebuildSpendOf(view, money) : null }, cause)
     }
     case 'default':
       // As with on, only the user's own command makes keepalive start on in later sessions, or switch itself on there, which spends the same money.

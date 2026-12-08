@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import type { CacheView, KeepaliveState, RestFact, Spend } from '../types'
+import type { CacheView, ColdMark, KeepaliveState, RestFact, Spend } from '../types'
 import {
   armedOf,
   autoLine,
@@ -55,9 +55,9 @@ import {
   recount,
 } from './keepalive'
 import type { Comparison } from './advice'
-import { expiredAt } from './countdown'
+import { CAUSE_WORDS, expiredAt } from './countdown'
 import { pieces } from './fixture'
-import { plainOf } from './sections'
+import { plainOf, wrapLine } from './sections'
 import { sessionLineOf } from './stats'
 import { PRICES, TOKENS, type Money } from './prices'
 import { rebuildSpendOf } from './verdict'
@@ -67,10 +67,11 @@ const T = 1_000_000
 // A step's and a figure's lines as the tests below read them: each line's text, a labelled line being its pieces joined. The pieces have their own tests at the end.
 const readStep = (s: Step) => ({ ...s, lines: s.lines.map(plainOf) })
 const readFigure = (f: Figure | null) => (f === null ? null : { ...f, lines: f.lines.map(plainOf) })
-// The rest fact is the step's last input: a test that names none runs with none.
+// The rest fact and the cause of the reset mark standing are the step's last inputs: a test that names none runs with none.
 const NO_REST: RestFact = { kind: 'none', canAct: false }
-const stepWith = (k: KeepaliveState, view: CacheView, live: number | null, gap: boolean, now: number, money: Money, rebuild: Spend | null, rest: RestFact = NO_REST) =>
-  readStep(stepRaw(k, view, live, gap, now, money, rebuild, rest))
+type Cause = ColdMark['reason'] | null
+const stepWith = (k: KeepaliveState, view: CacheView, live: number | null, gap: boolean, now: number, money: Money, rebuild: Spend | null, rest: RestFact = NO_REST, cause: Cause = null) =>
+  readStep(stepRaw(k, view, live, gap, now, money, rebuild, rest, cause))
 const costWith = (...args: Parameters<typeof costRaw>) => readFigure(costRaw(...args))
 const offerWith = (...args: Parameters<typeof offerRaw>) => readFigure(offerRaw(...args))
 const pressOfferWith = (...args: Parameters<typeof pressOfferRaw>) => readFigure(pressOfferRaw(...args))
@@ -90,11 +91,13 @@ const ANSWER_REBUILD = `if it goes cold, your next prompt rebuilds it: ${WRITTEN
 const known = { kind: 'known' as const, touchMs: T, ttlMs: 300000, ttlLabel: '5m' as const, promptTokens: 32884, outputTokens: 0, model: 'claude-opus-5-5', speed: 'standard' }
 // The tests below word their figures in tokens, as a session with no price list does; the dollar wording has its own tests.
 const rebuildOf = (v: CacheView, money: Money) => (v.kind === 'known' ? rebuildSpendOf(v, money) : null)
-const step = (k: KeepaliveState, v: CacheView, live: number | null, gap: boolean, now: number, rest: RestFact = NO_REST) => stepWith(k, v, live, gap, now, TOKENS, rebuildOf(v, TOKENS), rest)
+const step = (k: KeepaliveState, v: CacheView, live: number | null, gap: boolean, now: number, rest: RestFact = NO_REST, cause: Cause = null) =>
+  stepWith(k, v, live, gap, now, TOKENS, rebuildOf(v, TOKENS), rest, cause)
 const pairOf = (v: CacheView, money: Money, warm = true) => ({ warm, rebuild: rebuildOf(v, money) })
 const costOf = (k: KeepaliveState, v: CacheView, warm = true) => costWith(k, v, TOKENS, pairOf(v, TOKENS, warm))
 const costText = (v: typeof known, lead: number, count: number) => costTextWith(v, lead, refreshIntervalMs(lead, v.ttlMs)!, count, TOKENS, pairOf(v, TOKENS))
-const enableText = (v: CacheView, lead: number, count: number, stop: string | null, warm = true) => enableTextWith(v, lead, count, stop, TOKENS, pairOf(v, TOKENS, warm))
+const enableText = (v: CacheView, lead: number, count: number, stop: string | null, warm = true, cause: Cause = null) =>
+  enableTextWith(v, lead, count, stop, TOKENS, pairOf(v, TOKENS, warm), cause)
 // Opus 5.5 rates per token: input $4, 5 m write $5, 1 h write $8, read $0.20 per million.
 const OPUS = PRICES
 const DOLLARS: Money = { unit: 'dollars', list: OPUS, model: 'claude-opus-5-5', speed: 'standard', ttl: '5m' }
@@ -331,6 +334,82 @@ describe('step', () => {
         }
       }
     })
+  })
+})
+
+// A reset mark leaves keepalive no cache to count from: it is handed a no-cache view, and the mark's cause reaches the judge as an input, since the judge is pure and reads no state. The
+// no-count verdict then says what reset the cache and when keepalive resumes, on the reason line beneath the unchanged heading. Each cause's word is countdown.ts's; the sentence round it is the judge's.
+describe('a reset mark over no cache: the no-count verdict says what reset the cache and when keepalive resumes', () => {
+  const NO_CACHE: CacheView = { kind: 'no-cache' }
+  const FIGURE = 'no live cache · nothing scheduled · cache from next reply'
+  const RESETS: [ColdMark['reason'], string][] = [
+    ['model switch', 'reset by model switch'],
+    ['compaction', 'reset by compaction'],
+    ['cleared', 'cleared by /clear'],
+  ]
+
+  test('each cause is named on the reason line, beneath the heading, the kind and the figure row of the verdict with no mark', () => {
+    const unmarked = step(on(60000, 2), NO_CACHE, null, true, T)
+    expect(unmarked).toEqual({ kind: 'wait', heading: 'on, no count', why: null, lines: [FIGURE] })
+    for (const [cause, reset] of RESETS) {
+      expect(step(on(60000, 2), NO_CACHE, null, true, T, NO_REST, cause)).toEqual({ ...unmarked, why: `${reset} · resumes on next reply` })
+    }
+  })
+
+  test('the cause is the word countdown.ts gives it, so a cause reworded there is reworded here', () => {
+    for (const [cause] of RESETS) expect(step(on(60000, 2), NO_CACHE, null, true, T, NO_REST, cause).why).toContain(CAUSE_WORDS[cause])
+  })
+
+  test('the reason holds whatever the time, the gap or the lead, since there is nothing to count from', () => {
+    for (const [cause, reset] of RESETS) {
+      for (const [gap, now, lead] of [[true, T + 999999999, 60000], [false, T, 60000], [true, T, 300000]] as const) {
+        expect(step(on(lead, 2), NO_CACHE, null, gap, now, NO_REST, cause)).toEqual({
+          kind: 'wait',
+          heading: 'on, no count',
+          why: `${reset} · resumes on next reply`,
+          lines: [FIGURE],
+        })
+      }
+    }
+  })
+
+  test('the reason is one row of the status answer, and begins with no state word, as no reason does', () => {
+    for (const [cause] of RESETS) {
+      const why = step(on(60000, 2), NO_CACHE, null, true, T, NO_REST, cause).why!
+      expect(why).not.toMatch(/^(keepalive |)(off|on|refreshing|paused|stopped|no count)\b/)
+      expect(wrapLine(why)).toHaveLength(1)
+    }
+  })
+
+  test('a recorded stop keeps its own reason, whether or not a mark stands', () => {
+    for (const stop of ['count used', 'cache expired', 'overnight', 'API error 529 (overloaded)']) {
+      const stopped = on(60000, 2, { stop })
+      const unmarked = step(stopped, NO_CACHE, null, true, T)
+      expect(unmarked.why).toContain(stop)
+      for (const [cause] of RESETS) expect(step(stopped, NO_CACHE, null, true, T, NO_REST, cause)).toEqual(unmarked)
+    }
+  })
+
+  test('a held rest stops keepalive with its own reason, whether or not a mark stands', () => {
+    const held: RestFact = { kind: 'held', canAct: true }
+    const unmarked = step(on(60000, 2), NO_CACHE, null, true, T, held)
+    expect(unmarked).toMatchObject({ kind: 'stop', reason: 'overnight', why: `overnight${RESUMES}` })
+    for (const [cause] of RESETS) expect(step(on(60000, 2), NO_CACHE, null, true, T, held, cause)).toEqual(unmarked)
+  })
+
+  test('keepalive off says nothing of a reset', () => {
+    for (const [cause] of RESETS) expect(step(INITIAL, NO_CACHE, null, true, T, NO_REST, cause)).toEqual({ kind: 'wait', heading: 'off', why: null, lines: [] })
+  })
+
+  test('while the mark\'s write is pending, the reset reason follows the pending one', () => {
+    for (const [cause, reset] of RESETS) {
+      expect(step(on(60000, 2, { coldPending: true }), NO_CACHE, null, true, T, NO_REST, cause)).toEqual({
+        kind: 'wait',
+        heading: 'paused',
+        why: 'recording cache reset',
+        lines: [`${reset} · resumes on next reply`, FIGURE],
+      })
+    }
   })
 })
 
@@ -604,8 +683,8 @@ describe('the overnight stop: the step\'s answer to a due or a held rest fact', 
   })
 
   test('the raw lines of the stop are labelled as the same lines of any stop by design are', () => {
-    const raw = stepRaw(on(60000, 2), known, null, true, WARM, TOKENS, rebuildOf(known, TOKENS), DUE)
-    const used = stepRaw(on(60000, 2, { remaining: 0 }), known, null, true, WARM, TOKENS, rebuildOf(known, TOKENS), NO_REST)
+    const raw = stepRaw(on(60000, 2), known, null, true, WARM, TOKENS, rebuildOf(known, TOKENS), DUE, null)
+    const used = stepRaw(on(60000, 2, { remaining: 0 }), known, null, true, WARM, TOKENS, rebuildOf(known, TOKENS), NO_REST, null)
     expect(raw.lines).toEqual(used.lines)
     expect(raw.lines).toEqual([pieces('refresh', ' ~33k cached'), 'every 4 min', pieces('if cold:', ' rebuild ~33k written')])
   })
@@ -655,6 +734,16 @@ describe('enable: a new run starts on, stopped only by its cache', () => {
 
   test('the toggle text names a failure stop as given, and says the next prompt restarts it', () => {
     expect(enableText(known, 60000, 3, 'API error 529 (overloaded)')).toContain('Stopped: API error 529 (overloaded); your next prompt restarts it.')
+  })
+
+  test('with no cache and no mark the toggle text says there is no live cache yet; with a mark it says what reset the cache and that nothing is scheduled until the next reply writes a new one', () => {
+    const none = enableText({ kind: 'no-cache' }, 60000, 3, null)
+    expect(none).toBe('keepalive on: lead 60 s, 3 refreshes. No live cache to count from yet, so nothing is scheduled until there is one.')
+    for (const [cause, reset] of [['model switch', 'reset by model switch'], ['compaction', 'reset by compaction'], ['cleared', 'cleared by /clear']] as const) {
+      const text = enableText({ kind: 'no-cache' }, 60000, 3, null, true, cause)
+      expect(text).toBe(`keepalive on: lead 60 s, 3 refreshes. The cache was ${reset}, so nothing is scheduled until the next reply writes a new one.`)
+      expect(text).toContain(CAUSE_WORDS[cause])
+    }
   })
 
   test('a user prompt refills the count and clears the stop; a prompt when off changes nothing', () => {
@@ -1023,7 +1112,7 @@ describe('the pair: the warm refresh price and the cold rebuild price, stated wh
     for (const money of [TOKENS, DOLLARS]) {
       const rebuild = rebuildOf(known, money)
       const sectionLines = (k: KeepaliveState, now: number) => stepWith(k, known, null, true, now, money, rebuild).lines
-      const answer = (stop: string | null, warm = true) => enableTextWith(known, 60000, 3, stop, money, pairOf(known, money, warm))
+      const answer = (stop: string | null, warm = true) => enableTextWith(known, 60000, 3, stop, money, pairOf(known, money, warm), null)
       const warmRow = sectionLines(on(60000, 2), T + 100000)[0]!.replace(/^refresh | · every 4 min$/g, '')
       expect(answer(null)).toContain(`A refresh reads the warm cache: ${warmRow},`)
       // The armed row of a pause by design reads the same figure as the warm row.
@@ -1031,7 +1120,7 @@ describe('the pair: the warm refresh price and the cold rebuild price, stated wh
       const rebuilt = sectionLines(on(60000, 2), T + 100000)[1]!.replace(/^if cold: rebuild /, '')
       expect(answer(null)).toContain(`; if it goes cold, your next prompt rebuilds it: ${rebuilt}.`)
       const next = sectionLines(on(60000, 2, { stop: 'API error 529 (overloaded)' }), expired)[0]!.replace(/^next refresh | · every 4 min$/g, '')
-      expect(enableTextWith(known, 60000, 3, null, money, pairOf(known, money, false))).toContain(`Next refresh: ${next},`)
+      expect(enableTextWith(known, 60000, 3, null, money, pairOf(known, money, false), null)).toContain(`Next refresh: ${next},`)
     }
   })
 
@@ -1103,12 +1192,12 @@ describe('the pair: the warm refresh price and the cold rebuild price, stated wh
   })
 
   test('the enable text at a lead at or above the TTL words the rebuild in dollars with tokens written, in tokens for a view with output, and tokens only for a model with no price', () => {
-    const priced = enableTextWith(known, 300000, 3, null, DOLLARS, pairOf(known, DOLLARS))
+    const priced = enableTextWith(known, 300000, 3, null, DOLLARS, pairOf(known, DOLLARS), null)
     expect(priced).toMatch(/ If it goes cold, your next prompt rebuilds it: ~\$0\.\d\d \(~33k written\)\.$/)
     const output = { ...known, promptTokens: 33000, outputTokens: 200 }
     expect(enableText(output, 300000, 3, null)).toMatch(/ If it goes cold, your next prompt rebuilds it: ~33k written\.$/)
     const unpriced = { ...known, model: 'claude-nonesuch-1' }
-    const none = enableTextWith(unpriced, 300000, 3, null, DOLLARS, pairOf(unpriced, DOLLARS))
+    const none = enableTextWith(unpriced, 300000, 3, null, DOLLARS, pairOf(unpriced, DOLLARS), null)
     expect(none).toMatch(/ If it goes cold, your next prompt rebuilds it: ~33k written\.$/)
     expect(none).not.toContain('$')
   })
@@ -1467,7 +1556,7 @@ describe('plannedOf: the run\'s count and the refreshes still to come, where the
 // state a fact or a figure without a label are plain text. The text of each line is pinned above, through its text; these pin the pieces, read raw.
 describe('the labels of the Keepalive figures: each is the first, dim piece of its line', () => {
   const rawStep = (k: KeepaliveState, view: CacheView, gap: boolean, now: number, live: number | null = null, rest: RestFact = NO_REST) =>
-    stepRaw(k, view, live, gap, now, TOKENS, rebuildOf(view, TOKENS), rest)
+    stepRaw(k, view, live, gap, now, TOKENS, rebuildOf(view, TOKENS), rest, null)
   const LAST = { read: 14361, write: 18523 }
 
   test('refresh, if cold: and next in, on a running keepalive with its schedule', () => {
