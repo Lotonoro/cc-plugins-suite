@@ -103,7 +103,7 @@ export async function personClosed<Answer>($: EngineInterface, e: PaneCloseInput
 // and the item's box, and every open sets them anew.
 const paneRequest = (id: number, items: readonly Item[]): PaneOpenArgs => ({ id: PANE, title: 'Items for you', rows: paneRows(items.find(it => it.id === id)), focus: true })
 
-// The backlog's request for `view`: the Claude list's heading as the title, a row for its header and one for each item, and the keyboard, so a list taller than the pane scrolls.
+// The backlog's request for `view`: the Claude list's heading as the title, a row for its header, one for its stamp and one for each item, and the keyboard, so a list taller than the pane scrolls.
 const backlogRequest = ({ todo, heading }: ClaudeView): PaneOpenArgs => ({ id: PANE, title: heading, rows: backlogRows(todo), focus: true })
 
 // Records what the backlog asks of the pane for `view` (asked) as the open is made, so a call that follows while the open is in flight is compared with what it asked for.
