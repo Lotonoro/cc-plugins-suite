@@ -764,9 +764,10 @@ describe('keptTail', () => {
     const exactlyHeld = (length: number): void => {
       expect(Array.from(heldAndCounted(`${'h'.repeat(length - 21)} …+4 characters after`, LAST_MESSAGE_CHARS)).length).toBe(LAST_MESSAGE_CHARS)
     }
-    for (let length = 29_930; length <= 30_000; length++) exactlyHeld(length)
-    for (let length = 119_930; length <= 120_000; length++) exactlyHeld(length)
-    for (let length = 1_019_930; length <= 1_020_020; length++) exactlyHeld(length)
+    // The count gains its digit at a length of 29,954, 119,953 and 1,019,952 here: each range holds that length and the eight either side of it.
+    for (let length = 29_946; length <= 29_962; length++) exactlyHeld(length)
+    for (let length = 119_945; length <= 119_961; length++) exactlyHeld(length)
+    for (let length = 1_019_944; length <= 1_019_960; length++) exactlyHeld(length)
   })
 
   test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
