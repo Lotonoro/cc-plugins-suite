@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import { replay, rowsOf, type Source } from './replay'
 import { expire, reply } from './done'
 import { TOOL, act, parseInput } from './items'
-import { NO_ETA, TODO_TOOL } from './todo'
+import { LIST_QUESTION, LIST_QUESTION_POINTER, NO_ETA, TODO_TOOL } from './todo'
 import { correctionText } from './restatement'
 import type { Store } from '../types'
 
@@ -1055,6 +1055,37 @@ test('a transcript holding the reminder rebuilds the same human list and Claude 
   const withReminder = await replay([sourceOf(body(link('n1', 'r2', at(5), attachment), link('b1', 'n1', at(5), blob)))])
   expect(withReminder.store).toEqual(plain.store)
   expect(withReminder.todo).toEqual(plain.todo)
+})
+
+// The question the Agent TODO's stamp asks (todo.ts), as a transcript holds it: a prompt the plugin submitted, a row it appended, the line that points to that row, and the context beside the
+// human's next prompt. None is a done notice, so none changes either list, the stamp included, whatever the lists hold.
+test('a transcript holding the question whether the Agent TODO list is current, as a submitted prompt, an appended row, its pointer line and held context, rebuilds the same lists as the transcript without it', async () => {
+  const body = (...extra: string[]) =>
+    lines(
+      link('u0', null, at(0), prompt('start')),
+      link('a1', 'u0', at(1), toolUse('t1', { action: 'add', title: 'Pick a db', blocking: true })),
+      link('r1', 'a1', at(2), toolResult('t1', 'added #1')),
+      link('a2', 'r1', at(3), todoUse('w1', { entries: entries(['Build', 'in_flight']) })),
+      link('r2', 'a2', at(4), toolResult('w1', 'Agent TODO: 1 in flight, 0 queued')),
+      ...extra,
+    )
+  const held = { type: 'attachment', attachment: { type: 'hook_additional_context', hookName: 'prompt.submit', hookEvent: 'UserPromptSubmit', content: [LIST_QUESTION] } }
+  const submitted = { type: 'user', message: { role: 'user', content: LIST_QUESTION }, origin: { kind: 'plugin', name: 'human-plugin' } }
+  const plain = await replay([sourceOf(body())])
+  const asked = await replay([
+    sourceOf(
+      body(
+        link('q1', 'r2', at(5), submitted),
+        link('q2', 'q1', at(6), note(LIST_QUESTION)),
+        link('q3', 'q2', at(7), note(LIST_QUESTION_POINTER)),
+        link('p2', 'q3', at(8), prompt('what did I mark done?')),
+        link('h2', 'p2', at(9), held),
+      ),
+    ),
+  ])
+  expect(plain.store.items.map(it => `${it.id}:${it.state}`)).toEqual(['1:open'])
+  expect(plain.todo).toEqual(entries(['Build', 'in_flight']))
+  expect(asked).toEqual(plain)
 })
 
 // The rebuilt list's stamp is the time of the last live step that changed an item's content (the content rule, items.ts): a step is a transcript row's time, the row that answers a call
