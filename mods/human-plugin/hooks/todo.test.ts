@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import {
-  ETA_MAX, GLYPH, HEADING, HEADING_TAIL, LIST_QUESTION, LIST_QUESTION_NAME, LIST_QUESTION_POINTER, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL, bandCountsText, countsText, etaTail, headingOf,
-  inDisplayOrder, normalizeStamp, normalizeTodo, parseTodo, stepHead, stepParts, todoLine, todoReply,
+  ETA_MAX, GLYPH, HEADING, HEADING_TAIL, LIST_QUESTION, LIST_QUESTION_NAME, LIST_QUESTION_POINTER, LIST_TOASTS, NO_ETA, STATES, TITLE_MAX, TODO_NAME, TODO_TOOL, bandCountsText, countsText, etaTail,
+  headingOf, inDisplayOrder, normalizeStamp, normalizeTodo, parseTodo, stepHead, stepParts, todoLine, todoReply,
 } from './todo'
 import { displayColumns } from './columns'
 import { HEAD_MIN, TITLE_MIN } from './layout'
@@ -404,4 +404,18 @@ test('the pointer line says the question was asked while the agent worked and is
   expect(LIST_QUESTION_POINTER).toContain('while you worked')
   expect(LIST_QUESTION_POINTER).toContain('above')
   expect(LIST_QUESTION_NAME).toBe('the list question')
+})
+
+// What a press of the stamp toasts, by what the press did: the toast is all the person sees of a press that sends nothing, so each says what was asked and where the question stands.
+test('the four toasts of a press say what was asked and where the question stands: asked, asked during a walk, already asked and held, already asked and not yet read', () => {
+  expect(Object.keys(LIST_TOASTS)).toEqual(['asked', 'walk', 'held', 'waiting'])
+  for (const toast of Object.values(LIST_TOASTS)) {
+    expect(toast).toContain('Claude whether its list is current')
+    expect(toast).not.toMatch(/[\r\n]/)
+  }
+  expect(LIST_TOASTS.asked).toBe('asked Claude whether its list is current')
+  expect(LIST_TOASTS.walk).toBe('asked Claude whether its list is current; it goes when the walk ends')
+  expect(LIST_TOASTS.held).toBe('already asked Claude whether its list is current; it goes with your next message')
+  expect(LIST_TOASTS.waiting).toBe('already asked Claude whether its list is current; it has not read the question yet')
+  expect(new Set(Object.values(LIST_TOASTS)).size).toBe(4)
 })

@@ -55,9 +55,11 @@ export type Handlers = {
   reply: (id: number, text: string) => void
   // A brief's copy button: puts `text`, one fenced block's lines, on the clipboard of the surface pressed on.
   copy: (text: string, surface: UiCopyArgs['surface']) => void
-  // A press on the Claude column, on the counts in its header or on its `+N queued` row alike (nothing else in the column takes a press): opens the pane on the Claude list, or
-  // closes the pane when it shows it.
+  // A press on the Claude column, on the counts in its header or on its `+N queued` row alike (the stamp's line takes its own press, `stamp`, and nothing else in the column takes one): opens the pane on the
+  // Claude list, or closes the pane when it shows it.
   backlog: () => void
+  // A press on the Agent TODO's stamp line, in the column or in the pane on the Claude list alike: asks the agent whether its list is current (deliver.ts). It changes neither list.
+  stamp: () => void
 }
 
 // What the band draws with: the rows the surface has, the time now, and the undo window's length. `selected`: what the pane shows, if anything (an item, the Claude list, or
@@ -373,12 +375,18 @@ const stepRow = (t: Table, item: TodoItem, room: number): RenderElement => {
   })
 }
 
+// The Agent TODO's stamp line, in the column and in the pane alike: the stamp's live text as one plain, dim button whose press asks the agent whether its list is current (`Handlers.stamp`), in a row Box of its own, which
+// sizes the button to its text (the engine gives a box no press). `key`: the button's address, which the column and the pane each keep to themselves. The text is handed whole: a stamp is drawn whole or not at all
+// (stampFits), so the button has no text to wrap.
+const stampLine = (t: Table, h: Handlers, key: string, text: string): RenderElement =>
+  t.Box({ children: [t.Button({ key, plain: true, dimColor: true, label: text, onPress: () => h.stamp() })] })
+
 // The Claude column: its header with the counts in the short form (columnHeader cuts its two parts), then its rows (see claudeRows), each within the column's layout width, inside
 // the box's padding: the header's parts and `+N queued` cut at it, a step's row by stepRow. `height`: the human list's lines, which the queued rows fill down to; the queued steps keep
-// one line however small it is. Two things in it open the backlog (the engine gives a box no press), each a plain button in a row Box of its own: the counts, after the heading word,
-// which is text, and the dim `+N queued` row. A column too narrow for the counts has no press in its header (columnHeader), and claudeRows is told so: the queued line is then
-// `+N queued`, the only press left. In a row a button is sized to its text, where the column's stretch would give it the whole line, blank tail included; and under the pointer a plain
-// button inverts, so those two reverse their colours and nothing else in the column does. The item rows (stepRow) are a glyph Text, a title Text and, for every step, a tail Text wherever the room keeps a character of it,
+// one line however small it is. Three things in it take a press (the engine gives a box no press), each a plain button in a row Box of its own: the counts, after the heading word,
+// which is text, and the dim `+N queued` row, which open the backlog, and the dim stamp's line, which asks the agent whether its list is current (stampLine). A column too narrow for the counts has no press in its header (columnHeader), and claudeRows is told so: the queued line is then
+// `+N queued`, the only press left but the stamp's. In a row a button is sized to its text, where the column's stretch would give it the whole line, blank tail included; and under the pointer a plain
+// button inverts, so those three reverse their colours and nothing else in the column does. The item rows (stepRow) are a glyph Text, a title Text and, for every step, a tail Text wherever the room keeps a character of it,
 // side by side, with no address, press or hover: no pane shows one Claude item alone, so a row offers nothing to press. Text and button alike wrap their text rather than cutting it, so
 // each is handed its text cut already. The heading is the default one with no `name`, cut as columnHeader cuts it; a name the agent stated is the heading's cuttable part, which gives way first (nameFirstHeader).
 // `stamp`: the text of the stamp's line, drawn dim under the header, or null for no line. The text is the whole of a live text (stamp.ts) that fits the layout width, or there is no line (columnStamp), so the
@@ -394,7 +402,7 @@ export const claudeColumn = (t: Table, h: Handlers, todo: readonly TodoItem[], w
     ...(marginOf(width) > 0 ? { paddingLeft: marginOf(width) } : {}),
     children: [
       t.Box({ children: [t.Text({ children: [header.heading] }), ...(hasPress ? [button('claude-header', header.counts, false)] : [])] }),
-      ...(stamp === null ? [] : [t.Box({ children: [t.Text({ dimColor: true, children: [stamp] })] })]),
+      ...(stamp === null ? [] : [stampLine(t, h, 'claude-stamp', stamp)]),
       ...claudeRows(todo, height, hasPress, stamp !== null).map(row =>
         row.kind === 'item'
           ? stepRow(t, row.item, width.layout)
@@ -633,16 +641,16 @@ export const backlogStamps = (stamped: Stamped | undefined, body: number): numbe
 }
 
 // The backlog: the whole Claude list, read-only, in the pane that shows a human item otherwise. A header line with the counts in the long form (backlogHeader), then the stamp's row (backlogStamp: the live
-// text, dim, or a blank row), then the in-flight items and the queued ones, each in the agent's written order and each one row (backlogItem) in a `body`-column pane. The header and the stamp are set to
-// cut at their end and the engine cuts them, at the body's edge by the measure it draws by, so neither wraps. It presses nothing: the human never changes this list. `stamped`: the list's stamp and the
-// time now, where it has a stamp.
-export const backlogPane = (t: Table, todo: readonly TodoItem[], body: number, name = '', stamped?: Stamped): RenderElement => {
+// text as a dim button that asks the agent whether the list is current (stampLine), or a blank row), then the in-flight items and the queued ones, each in the agent's written order and each one row (backlogItem) in a
+// `body`-column pane. The header is set to cut at its end and the engine cuts it, at the body's edge by the measure it draws by, so it does not wrap; the stamp is drawn whole or not at all, so its button has nothing to cut.
+// The stamp's button is the one press the pane has, and it changes nothing in either list: the human never changes this one. `stamped`: the list's stamp and the time now, where it has a stamp.
+export const backlogPane = (t: Table, h: Handlers, todo: readonly TodoItem[], body: number, name = '', stamped?: Stamped): RenderElement => {
   const stamp = backlogStamp(stamped, body)
   return t.Box({
     flexDirection: 'column',
     children: [
       t.Text({ wrap: 'truncate-end', children: [backlogHeader(todo, body, name)] }),
-      stamp === null ? t.Box({ height: 1 }) : t.Text({ dimColor: true, wrap: 'truncate-end', children: [stamp] }),
+      stamp === null ? t.Box({ height: 1 }) : stampLine(t, h, 'backlog-stamp', stamp),
       ...inDisplayOrder(todo).map(item => backlogItem(t, item, body)),
     ],
   })

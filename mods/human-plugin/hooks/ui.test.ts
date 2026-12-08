@@ -18,7 +18,7 @@ const table = {
 } as unknown as Table
 // The same table with the `Input` a terminal or desktop surface has: the mobile table above has none.
 const withInput = { ...table, Input: (p: Record<string, unknown>) => ({ type: 'Input', ...p }) } as unknown as Table
-const handlers: Handlers = { pick: () => {}, done: () => {}, more: () => {}, reply: () => {}, copy: () => {}, backlog: () => {} }
+const handlers: Handlers = { pick: () => {}, done: () => {}, more: () => {}, reply: () => {}, copy: () => {}, backlog: () => {}, stamp: () => {} }
 const submit = (field: Node | undefined, text: string): void => (field?.onSubmit as (value: string, e: unknown) => void)(text, {})
 const view = (): View => ({ maxRows: 50, now: 0, windowMs: 5000 })
 
@@ -1355,7 +1355,7 @@ test('wherever the column is laid out in as many columns as its widest step row,
 })
 
 test('the pane\'s backlog draws each step of the named lists as the row it always drew: the glyph, the title and the ETA tail, a wide title\'s whole', () => {
-  const rows = (todo: TodoItem[]): string[] => ((backlogPane(table, todo, 250) as Node).children?.slice(2) as Node[]).map(row => shown(row))
+  const rows = (todo: TodoItem[]): string[] => ((backlogPane(table, handlers, todo, 250) as Node).children?.slice(2) as Node[]).map(row => shown(row))
   expect(rows(SHORT_LIST)).toEqual(['◐ M16 run 1 and 2 with tuner · ~1 h', '○ q1 · no ETA', '○ q2 · no ETA', '○ q3 · no ETA'])
   expect(rows(LONG_QUEUED_LIST)).toEqual(['◐ M16 run 1 and 2 with tuner · ~1 h', '○ q1 · no ETA', '○ q2 · no ETA', '○ q3 · no ETA', `○ ${'y'.repeat(80)} · no ETA`])
   expect(rows(LONG_LIST)).toEqual([`◐ ${'x'.repeat(80)} · ~1 h`])
@@ -2285,6 +2285,7 @@ test('a press on the counts and on +N queued runs the one handler for the Claude
     reply: () => void calls.push('reply'),
     copy: () => void calls.push('copy'),
     backlog: () => void calls.push('backlog'),
+    stamp: () => void calls.push('stamp'),
   }
   const right = columnsOf(withClaude(humans(4), [...flight(1), ...queue(5)], press))[1] as Node
   for (const button of nodes(right, 'Button')) (button.onPress as () => void)()
@@ -2415,7 +2416,7 @@ test('the backlog view is a header line with the counts in the long form, the st
       { type: 'Box', flexShrink: 0, children: [{ type: 'Text', dimColor: true, children: [tail] }] },
     ],
   })
-  expect((backlogPane(table, todo, 120) as Node).children).toStrictEqual([
+  expect((backlogPane(table, handlers, todo, 120) as Node).children).toStrictEqual([
     { type: 'Text', wrap: 'truncate-end', children: ['Agent TODO 2 in flight, 2 queued'] },
     BLANK_ROW,
     row('in_flight', 'x'.repeat(80), ' · ~10 min'),
@@ -2437,7 +2438,7 @@ test('the last part of each backlog row is its entry\'s ETA tail, dim in both st
     { title: 'Ship it', state: 'queued', eta: 'z'.repeat(30) },
     { title: 'Wait', state: 'queued', eta: 'no ETA' },
   ]
-  const rows = (backlogPane(table, todo, 120) as Node).children?.slice(2) as Node[]
+  const rows = (backlogPane(table, handlers, todo, 120) as Node).children?.slice(2) as Node[]
   expect(rows.map(row => nodes(rowParts(row).tail, 'Text').map(text => [shown(text), text.dimColor]))).toEqual(todo.map(it => [[etaTail(it), true]]))
   expect(rows.map(row => shown(row))).toEqual(['◐ Run the tests · ~10 min', `○ Ship it · ${'z'.repeat(30)}`, '○ Wait · no ETA'])
 })
@@ -2448,25 +2449,25 @@ test('a backlog row\'s tail is cut to the room the body leaves beside the head\'
     { title: 'x'.repeat(80), state: 'in_flight', eta: cjk },
     { title: 'x'.repeat(80), state: 'queued', eta: '~10 min' },
   ]
-  const tails = (body: number): string[][] => ((backlogPane(table, todo, body) as Node).children?.slice(2) as Node[]).map(row => nodes(rowParts(row).tail, 'Text').map(text => shown(text)))
+  const tails = (body: number): string[][] => ((backlogPane(table, handlers, todo, body) as Node).children?.slice(2) as Node[]).map(row => nodes(rowParts(row).tail, 'Text').map(text => shown(text)))
   expect(tails(48)).toEqual([[` · ${'漢'.repeat(16)}…`], [' · ~10 min']])
   expect(tails(97)).toEqual([[etaTail(todo[0] as TodoItem)], [' · ~10 min']])
   expect(tails(14)).toEqual([[], []])
-  const heads = ((backlogPane(table, todo, 14) as Node).children?.slice(2) as Node[]).map(row => shown(rowParts(row).glyph) + shown(rowParts(row).title))
+  const heads = ((backlogPane(table, handlers, todo, 14) as Node).children?.slice(2) as Node[]).map(row => shown(rowParts(row).glyph) + shown(rowParts(row).title))
   expect(heads).toEqual([`◐ ${'x'.repeat(80)}`, `○ ${'x'.repeat(80)}`])
 })
 
 test('a backlog row whose head is under the 12-column minimum keeps its tail beside the head\'s own columns: the head handed to the tail rule is the glyph, a space and the title', () => {
   // `◐ Wait` is 6 columns, so a body of 12 leaves the tail 6, ` · ~1…`; handed the title alone, 4 columns, the tail would keep 8.
   const todo: TodoItem[] = [{ title: 'Wait', state: 'in_flight', eta: '~10 min' }, { title: 'Wait', state: 'queued', eta: '~10 min' }]
-  const rows = (backlogPane(table, todo, 12) as Node).children?.slice(2) as Node[]
+  const rows = (backlogPane(table, handlers, todo, 12) as Node).children?.slice(2) as Node[]
   expect(rows.map(row => nodes(rowParts(row).tail, 'Text').map(text => shown(text)))).toEqual([[' · ~1…'], [' · ~1…']])
 })
 
 test('a step has the same style in the column and in the pane: the glyph in the state\'s colour and not dim, an in-flight title with no colour and no dim and a queued title dim with no colour, and the ETA tail dim with no colour in both states; no node of a step row takes a press, has an address or has a hover', () => {
   const todo = [...flight(1), ...queue(1)]
   const inColumn = claudeLines(claudeColumn(table, handlers, todo, { box: 40, layout: 40 }, 10) as Node).slice(1)
-  const inPane = (backlogPane(table, todo, 80) as Node).children?.slice(2) as Node[]
+  const inPane = (backlogPane(table, handlers, todo, 80) as Node).children?.slice(2) as Node[]
   // A row's glyph and title by their props alone: the cut text and the pane's wrap are not the style.
   const styleOf = (row: Node) => [rowParts(row).glyph, rowParts(row).title].flatMap(part => nodes(part, 'Text')).map(({ children, wrap, ...style }) => style)
   const flying = [{ type: 'Text', color: 'suggestion' }, { type: 'Text' }]
@@ -2483,30 +2484,30 @@ test('the backlog view asks for one row for its header, one for its stamp and on
     const todo = [...flight(Math.ceil(items / 2)), ...queue(Math.floor(items / 2))]
     expect(todo).toHaveLength(items)
     expect(backlogRows(todo), `${items} items`).toBe(rows)
-    expect((backlogPane(table, todo, 120) as Node).children, `${items} items, unstamped`).toHaveLength(rows)
-    expect((backlogPane(table, todo, 120, '', { stamp: STAMP_NOW, now: STAMP_NOW }) as Node).children, `${items} items, stamped`).toHaveLength(rows)
+    expect((backlogPane(table, handlers, todo, 120) as Node).children, `${items} items, unstamped`).toHaveLength(rows)
+    expect((backlogPane(table, handlers, todo, 120, '', { stamp: STAMP_NOW, now: STAMP_NOW }) as Node).children, `${items} items, stamped`).toHaveLength(rows)
   }
 })
 
 test('the backlog view drawn from an empty list is its header line and its blank stamp row, and asks for those two rows', () => {
-  const tree = backlogPane(table, [], 120) as Node
+  const tree = backlogPane(table, handlers, [], 120) as Node
   expect((tree.children as Node[]).map(line => [line.type, line.wrap, shown(line)])).toEqual([['Text', 'truncate-end', 'Agent TODO 0 in flight, 0 queued'], ['Box', undefined, '']])
   expect(backlogRows([])).toBe(2)
 })
 
 test('the backlog view\'s header line is the heading of the name stated and the counts in the long form, set to cut at its end, and its rows are the ones it draws with no name', () => {
   const todo = [...flight(2), ...queue(2)]
-  const tree = backlogPane(table, todo, 120, 'Ada') as Node
+  const tree = backlogPane(table, handlers, todo, 120, 'Ada') as Node
   expect((tree.children as Node[])[0]).toStrictEqual({ type: 'Text', wrap: 'truncate-end', children: ['Ada TODO 2 in flight, 2 queued'] })
-  sameTree((tree.children as Node[]).slice(1), ((backlogPane(table, todo, 120) as Node).children as Node[]).slice(1))
-  expect(shown((backlogPane(table, [], 120, 'Ada: backend') as Node).children?.[0])).toBe('Ada: backend TODO 0 in flight, 0 queued')
+  sameTree((tree.children as Node[]).slice(1), ((backlogPane(table, handlers, todo, 120) as Node).children as Node[]).slice(1))
+  expect(shown((backlogPane(table, handlers, [], 120, 'Ada: backend') as Node).children?.[0])).toBe('Ada: backend TODO 0 in flight, 0 queued')
   expect(backlogRows(todo)).toBe(6)
 })
 
 test('the backlog view cuts the name first at its body width: a name of 60 columns is `xxxxxxxxxxxxxxxxxxxx…` in 48 with the counts whole, and once it is an ellipsis the line is `… TODO <counts>` cut at the width, never wider than it', () => {
   const todo = [...flight(2), ...queue(2)]
   const name = 'x'.repeat(60)
-  const header = (body: number): string => shown((backlogPane(table, todo, body, name) as Node).children?.[0])
+  const header = (body: number): string => shown((backlogPane(table, handlers, todo, body, name) as Node).children?.[0])
   expect(header(48)).toBe(`${'x'.repeat(20)}… TODO 2 in flight, 2 queued`)
   expect(header(28)).toBe('… TODO 2 in flight, 2 queued')
   expect(header(27)).toBe('… TODO 2 in flight, 2 queu…')
@@ -2522,19 +2523,23 @@ test('with the name stated the backlog view\'s header line is cut to the width a
   const family = String.fromCodePoint(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467, 0x200d, 0x1f466)
   for (const name of ['漢'.repeat(30), family.repeat(8)]) {
     for (let body = 1; body <= 80; body++) {
-      const line = shown((backlogPane(table, todo, body, name) as Node).children?.[0])
+      const line = shown((backlogPane(table, handlers, todo, body, name) as Node).children?.[0])
       expect(displayColumns(line), `${JSON.stringify(name)} in ${body}`).toBeLessThanOrEqual(body)
       expect(line.includes('\u{200d}…') || line.includes('\u{200d} '), `${JSON.stringify(name)} in ${body}`).toBe(false)
     }
   }
 })
 
-test('the backlog view draws no control: no button, field or markdown that could change the Claude list', () => {
-  const tree = backlogPane(table, [...flight(2), ...queue(2)], 120)
+test('the backlog view draws no control that could change the Claude list: no field or markdown, and no button but the stamp\'s, which asks the agent a question and is there only where the list is stamped', () => {
+  const tree = backlogPane(table, handlers, [...flight(2), ...queue(2)], 120)
   expect(nodes(tree, 'Button')).toEqual([])
   expect(nodes(tree, 'Input')).toEqual([])
-  expect(nodes(backlogPane(withInput, [...flight(2), ...queue(2)], 120), 'Input')).toEqual([])
+  expect(nodes(backlogPane(withInput, handlers, [...flight(2), ...queue(2)], 120), 'Input')).toEqual([])
   expect(nodes(tree, 'Markdown')).toEqual([])
+  const stamped = backlogPane(withInput, handlers, [...flight(2), ...queue(2)], 120, '', { stamp: STAMP_NOW, now: STAMP_NOW })
+  expect(nodes(stamped, 'Button').map(b => b.key)).toEqual(['backlog-stamp'])
+  expect(nodes(stamped, 'Input')).toEqual([])
+  expect(nodes(stamped, 'Markdown')).toEqual([])
 })
 
 test('the item pane given the Claude list\'s selection draws no human item', () => {
@@ -2766,7 +2771,8 @@ test('the band\'s lines are its header\'s and its rows, as the fold counts them,
 })
 
 // The Agent TODO's stamp: the time of the agent's last write of the list (`view.claude.stamp`), drawn on a line of its own under the Claude column's header and under the backlog pane's header, as
-// the stamp module's live text, dim. Each is drawn whole or not at all, and the column counts its line in its fold count only while it draws it (layout.ts).
+// the stamp module's live text, dim, in a plain button whose press asks the agent whether the list is current (`Handlers.stamp`). Each is drawn whole or not at all, and the column counts its line in its
+// fold count only while it draws it (layout.ts).
 // The column of a band of `humanCount` human items (none: the column alone) beside the Claude list `todo` stamped at `stamp` (undefined: never stamped), read at `now`.
 const columnAt = (humanCount: number, columns: number, todo: TodoItem[], stamp: number | undefined, over: { now?: number; maxRows?: number; isDocked?: boolean } = {}): Node => {
   const tree = drawnAt(humans(humanCount), viewAt(over.now ?? STAMP_NOW, columns, { todo, stamp, maxRows: over.maxRows, isDocked: over.isDocked }))
@@ -2775,7 +2781,7 @@ const columnAt = (humanCount: number, columns: number, todo: TodoItem[], stamp: 
 // Five human items are a human list of 6 lines, tall enough for the column below to draw every row of the lists these tests use.
 const TALL = 5
 
-test('a stamped Agent TODO\'s column draws its header, then the stamp whole on a line of its own, dim, then its rows: at 96 and at 140 columns, beside the human list and alone', () => {
+test('a stamped Agent TODO\'s column draws its header, then the stamp whole on a line of its own, a dim button, then its rows: at 96 and at 140 columns, beside the human list and alone', () => {
   const todo = [...flight(1), ...queue(2)]
   for (const columns of [96, 140]) {
     for (const humanCount of [0, TALL]) {
@@ -2784,12 +2790,72 @@ test('a stamped Agent TODO\'s column draws its header, then the stamp whole on a
       // A column drawn alone has no human list's height to fill, so its queued steps are the one line that sums them up.
       const queued = humanCount === 0 ? ['+2 queued'] : ['○ q1 · eta q1', '○ q2 · eta q2']
       expect(lineTexts(column), where).toEqual(['Agent TODO 1 active, 2 queued', 'updated just now', '◐ f1 · eta f1', ...queued])
-      // The line is a row of its own holding the stamp's text in one dim Text, which sets no colour and holds no press.
-      expect(column.children?.[1], where).toStrictEqual({ type: 'Box', children: [{ type: 'Text', dimColor: true, children: ['updated just now'] }] })
+      // The line is a row of its own, which takes no press, holding the stamp's text as one plain, dim button that sets no colour: a button in a row is sized to its text, as `+N queued` is.
+      const line = column.children?.[1] as Node
+      expect(Object.keys(line), where).toEqual(['type', 'children'])
+      expect(line.type, where).toBe('Box')
+      expect(line.children, where).toHaveLength(1)
+      const button = (line.children as Node[])[0] as Node
+      expect(Object.keys(button).sort(), where).toEqual(['dimColor', 'key', 'label', 'onPress', 'plain', 'type'])
+      expect([button.type, button.key, button.plain, button.dimColor, button.label], where).toEqual(['Button', 'claude-stamp', true, true, 'updated just now'])
       // The text is the stamp module's at the time the draw read.
       expect(lineTexts(columnAt(humanCount, columns, todo, STAMP_NOW, { now: STAMP_NOW + 5 * MINUTE }))[1], where).toBe('updated 5m ago')
       expect(lineTexts(columnAt(humanCount, columns, todo, STAMP_NOW, { now: STAMP_NOW + 3 * HOUR }))[1], where).toBe('updated 3h ago')
     }
+  }
+})
+
+// A band drawn with handlers that record which one a press called, and the Claude column in it.
+const recordingBand = (humanCount: number, columns: number, todo: TodoItem[], stamp: number | undefined, calls: string[]): Node => {
+  const h: Handlers = { ...handlers, backlog: () => void calls.push('backlog'), stamp: () => void calls.push('stamp') }
+  return columnsOf(band(table, h, humans(humanCount), viewAt(STAMP_NOW, columns, { todo, stamp })) as Node)[humanCount === 0 ? 0 : 1] as Node
+}
+// Presses the button keyed `key` in a drawn tree; a button that is not there fails the test, instead of a press that does nothing.
+const pressed = (tree: unknown, key: string): void => {
+  const target = nodes(tree, 'Button').find(b => b.key === key)
+  if (target === undefined) throw new Error(`no button keyed ${key}`)
+  ;(target.onPress as () => void)()
+}
+
+test('a press on the column\'s stamp line calls the stamp handler and no other, at 96 and at 140 columns, beside the human list and alone; the counts and +N queued still open the backlog and never ask', () => {
+  const todo = [...flight(1), ...queue(5)]
+  for (const columns of [96, 140]) {
+    for (const humanCount of [0, TALL]) {
+      const where = `${columns} columns, ${humanCount === 0 ? 'alone' : 'beside the human list'}`
+      const calls: string[] = []
+      const column = recordingBand(humanCount, columns, todo, STAMP_NOW, calls)
+      // The column's buttons, in drawing order: the counts in the header, the stamp's line, and the queued steps' line.
+      expect(nodes(column, 'Button').map(b => b.key), where).toEqual(['claude-header', 'claude-stamp', 'claude-queued'])
+      pressed(column, 'claude-stamp')
+      expect(calls, where).toEqual(['stamp'])
+      pressed(column, 'claude-header')
+      pressed(column, 'claude-queued')
+      expect(calls, where).toEqual(['stamp', 'backlog', 'backlog'])
+      // The engine gives a box no press: nothing but the buttons holds one.
+      expect(nodes(column, 'Box').filter(box => box.onPress !== undefined), where).toEqual([])
+    }
+  }
+})
+
+test('an unstamped Agent TODO draws no stamp button, and nor does a stamped one whose column is too narrow for the whole text: alone in a band of 15 columns it has none, and from the 16 columns `updated just now` takes it has one', () => {
+  const todo = [...flight(1), ...queue(2)]
+  for (const columns of [96, 140]) {
+    for (const humanCount of [0, TALL]) {
+      const where = `${columns} columns, ${humanCount === 0 ? 'alone' : 'beside the human list'}`
+      expect(nodes(recordingBand(humanCount, columns, todo, undefined, []), 'Button').map(b => b.key), where).not.toContain('claude-stamp')
+    }
+  }
+  for (const [columns, isDrawn] of [[11, false], [15, false], [16, true]] as const) {
+    const column = recordingBand(0, columns, todo, STAMP_NOW, [])
+    expect(nodes(column, 'Button').some(b => b.key === 'claude-stamp'), `${columns} columns`).toBe(isDrawn)
+  }
+})
+
+test('the stamp button is drawn with the text the line draws, at every tier of the stamp, and keeps its key as the text changes: the engine finds a button again by its key after a redraw', () => {
+  for (const age of TIER_AGES) {
+    const text = liveStamp(STAMP_NOW - age, STAMP_NOW)
+    const button = nodes(recordingBand(TALL, 96, flight(1), STAMP_NOW - age, []), 'Button').find(b => b.key === 'claude-stamp')
+    expect(button?.label, text).toBe(text)
   }
 })
 
@@ -2939,22 +3005,47 @@ test('the band asks for exactly the Claude stamps it draws whole: in every combi
 // The backlog pane's stamp row: the second line of the pane, between the header and the items.
 const stampRowOf = (tree: unknown): Node => (tree as Node).children?.[1] as Node
 
-test('the backlog view draws the stamp row under its header, the stamp\'s live text, dim and set to cut at its end, then the items: header, stamp, rows', () => {
+test('the backlog view draws the stamp row under its header, the stamp\'s live text as a plain, dim button in a row of its own, then the items: header, stamp, rows', () => {
   const todo = [...flight(1), ...queue(1)]
   for (const [age, text] of [[0, 'updated just now'], [5 * MINUTE, 'updated 5m ago'], [3 * HOUR, 'updated 3h ago']] as const) {
-    const tree = backlogPane(table, todo, 120, '', { stamp: STAMP_NOW - age, now: STAMP_NOW }) as Node
+    const tree = backlogPane(table, handlers, todo, 120, '', { stamp: STAMP_NOW - age, now: STAMP_NOW }) as Node
     expect((tree.children as Node[]).map(row => shown(row)), text).toEqual(['Agent TODO 1 in flight, 1 queued', text, '◐ f1 · eta f1', '○ q1 · eta q1'])
-    expect(stampRowOf(tree), text).toStrictEqual({ type: 'Text', dimColor: true, wrap: 'truncate-end', children: [text] })
+    // The row takes no press and sets no width: a button in a row is sized to its text, as the column's stamp line is.
+    const row = stampRowOf(tree)
+    expect(Object.keys(row), text).toEqual(['type', 'children'])
+    expect(row.type, text).toBe('Box')
+    expect(row.children, text).toHaveLength(1)
+    const button = (row.children as Node[])[0] as Node
+    expect(Object.keys(button).sort(), text).toEqual(['dimColor', 'key', 'label', 'onPress', 'plain', 'type'])
+    expect([button.type, button.key, button.plain, button.dimColor, button.label], text).toEqual(['Button', 'backlog-stamp', true, true, text])
   }
+})
+
+test('a press on the backlog\'s stamp row calls the stamp handler and no other, and it is the one button the pane draws: an unstamped list or a body too narrow for the text draws none', () => {
+  const todo = [...flight(2), ...queue(2)]
+  const calls: string[] = []
+  const h: Handlers = { ...handlers, backlog: () => void calls.push('backlog'), stamp: () => void calls.push('stamp') }
+  for (const body of [96, 120, 140]) {
+    const stamped = backlogPane(table, h, todo, body, 'Ada', { stamp: STAMP_NOW, now: STAMP_NOW })
+    expect(nodes(stamped, 'Button').map(b => b.key), `${body}`).toEqual(['backlog-stamp'])
+    pressed(stamped, 'backlog-stamp')
+    expect(calls, `${body}`).toEqual(['stamp'])
+    calls.length = 0
+  }
+  expect(nodes(backlogPane(table, h, todo, 120, 'Ada'), 'Button')).toEqual([])
+  expect(nodes(backlogPane(table, h, todo, 15, '', { stamp: STAMP_NOW, now: STAMP_NOW }), 'Button')).toEqual([])
+  expect(nodes(backlogPane(table, h, todo, 16, '', { stamp: STAMP_NOW, now: STAMP_NOW }), 'Button').map(b => b.key)).toEqual(['backlog-stamp'])
+  // Drawing a button presses none.
+  expect(calls).toEqual([])
 })
 
 test('the backlog view\'s stamp row is blank for a list with no stamp, and a stamp of 0 draws', () => {
   const todo = flight(1)
-  expect(stampRowOf(backlogPane(table, todo, 120))).toStrictEqual(BLANK_ROW)
-  expect(stampRowOf(backlogPane(table, todo, 120, '', undefined))).toStrictEqual(BLANK_ROW)
-  expect(shown(stampRowOf(backlogPane(table, todo, 120, '', { stamp: 0, now: 30_000 })))).toBe('updated just now')
+  expect(stampRowOf(backlogPane(table, handlers, todo, 120))).toStrictEqual(BLANK_ROW)
+  expect(stampRowOf(backlogPane(table, handlers, todo, 120, '', undefined))).toStrictEqual(BLANK_ROW)
+  expect(shown(stampRowOf(backlogPane(table, handlers, todo, 120, '', { stamp: 0, now: 30_000 })))).toBe('updated just now')
   // A name that heads the list changes nothing below its header.
-  expect(shown(stampRowOf(backlogPane(table, todo, 120, 'Ada', { stamp: STAMP_NOW, now: STAMP_NOW })))).toBe('updated just now')
+  expect(shown(stampRowOf(backlogPane(table, handlers, todo, 120, 'Ada', { stamp: STAMP_NOW, now: STAMP_NOW })))).toBe('updated just now')
 })
 
 test('a body narrower than the stamp text leaves the stamp row blank with no character of the stamp, and the pane asks for no redraw for it; a body that holds the text draws it and asks for its next change, at every tier', () => {
@@ -2967,7 +3058,7 @@ test('a body narrower than the stamp text leaves the stamp row blank with no cha
     const change = stampChange(stamp, STAMP_NOW)
     for (let body = 1; body <= 40; body++) {
       const where = `${text}, a body of ${body}`
-      const row = stampRowOf(backlogPane(table, flight(1), body, '', stamped))
+      const row = stampRowOf(backlogPane(table, handlers, flight(1), body, '', stamped))
       const fits = displayColumns(text) <= body
       expect(shown(row), where).toBe(fits ? text : '')
       if (!fits) expect(row, where).toStrictEqual(BLANK_ROW)
@@ -2984,8 +3075,8 @@ test('a body narrower than the stamp text leaves the stamp row blank with no cha
 
 test('the pane\'s rows are the same lines whether the list is stamped or not: the header and the items are what they were, only the second line differs', () => {
   const todo = [...flight(2), ...queue(2)]
-  const plain = (backlogPane(table, todo, 120, 'Ada') as Node).children as Node[]
-  const stamped = (backlogPane(table, todo, 120, 'Ada', { stamp: STAMP_NOW, now: STAMP_NOW }) as Node).children as Node[]
+  const plain = (backlogPane(table, handlers, todo, 120, 'Ada') as Node).children as Node[]
+  const stamped = (backlogPane(table, handlers, todo, 120, 'Ada', { stamp: STAMP_NOW, now: STAMP_NOW }) as Node).children as Node[]
   expect(stamped).toHaveLength(plain.length)
   sameTree([stamped[0], ...stamped.slice(2)], [plain[0], ...plain.slice(2)])
   expect(shown(stamped[1])).toBe('updated just now')

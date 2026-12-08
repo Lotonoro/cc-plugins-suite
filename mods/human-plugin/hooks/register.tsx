@@ -16,7 +16,7 @@ import { backlogPane, backlogStamps, band, drawnStamps, pane, toolLine, type Han
 import { bandDraws } from './layout'
 import { askRefresh, cancelRefresh } from './refresh'
 import { correctionText, newlyRestated, restatedIds } from './restatement'
-import { enter } from './deliver'
+import { askListCurrent, enter } from './deliver'
 import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, markRead, openItem, paneDocked, personClosed, pickBacklog, pickItem, seated, setDrawn, setDrawnTodo, shownSelection, showItem, syncPane } from './pane'
 import { endPushes, pushAnswer } from './push'
 import { pressAnswer, pressDone, pressReply, rearmWindows, stopTicker } from './windows'
@@ -149,6 +149,7 @@ const handlers = ($: EngineInterface, windowMs: number): Handlers => ({
   reply: (id, text) => inBackground($, pressReply($, id, text, windowMs)),
   more: id => inBackground($, showItem($, id)),
   copy: (text, surface) => inBackground($, copyText($, text, surface)),
+  stamp: () => inBackground($, askListCurrent($)),
 })
 
 // The tool's answer. A blocking add, or an update that marks an open item blocking, plays a sound; the reply stays one line.
@@ -553,7 +554,7 @@ export const wireHooks = (on: On, windowMs: number): void => {
       const stamp = await readTodoStamp($)
       const now = await $.clock.now()
       const stamped = stamp === undefined ? undefined : { stamp, now }
-      const tree = backlogPane($.ui.resolve(e), todo, e.props.bodyColumns, name, stamped)
+      const tree = backlogPane($.ui.resolve(e), handlers($, windowMs), todo, e.props.bodyColumns, name, stamped)
       const changes = backlogStamps(stamped, e.props.bodyColumns)
       if (changes.length > 0) askRefresh($, Math.min(...changes), now)
       return tree

@@ -2,7 +2,8 @@ import type { EngineInterface } from 'claude-code'
 import type { Item, Notice } from '../types'
 import { doneNotice, stateOf } from './done'
 import { readList } from './shared'
-import { endHold, notEntered, offer, type Submit } from './turns'
+import { LIST_QUESTION, LIST_QUESTION_NAME, LIST_QUESTION_POINTER, LIST_TOASTS } from './todo'
+import { endHold, notEntered, offer, undelivered, type Submit, type Undelivered } from './turns'
 
 // A prompt the mod submits, which starts a turn when it enters. One that does not enter (a hook or a settings block refused
 // it, or it failed) is handed to onRefused: nothing else would deliver its notices.
@@ -71,4 +72,37 @@ export async function send($: EngineInterface, item: Item, token: number): Promi
   }
   $.ui.log(`human-plugin: sent #${item.id} for press ${token} via submit`, { to: 'debug' })
   await enter($, notice.text, () => notEntered([notice]))
+}
+
+// Why a press need not send the question again: where it is among the lists the queue keeps (turns.ts, undelivered).
+const WHERE: Record<Undelivered, string> = {
+  waiting: 'it is waiting to be read',
+  unread: 'it is in the conversation, unread',
+  held: "it is held for the person's next prompt",
+}
+
+// How the question went on its way, in the debug line, as `send` says it of an item's notice.
+const WENT: Record<ReturnType<typeof offer>, string> = {
+  submit: 'via submit',
+  queued: 'to the running turn',
+  walk: "kept for the walk's release or the next turn",
+}
+
+// A press of the Agent TODO's stamp: asks the main agent whether its list is current, through the owed-notice queue as a notice sends an item's (send), and toasts what the press did, since a press that sends
+// nothing shows the person nothing else. One question waits at a time: where the queue still holds the one an earlier press sent (`undelivered`), this sends nothing and says so, and a press after the agent
+// has been given the question sends it again. Idle, the question is submitted as a turn of its own; while a turn runs, or a submit is starting one, it waits for the turn's next read point; and while a walk is
+// asking, for its release or the next turn to start, with no submit tried. A submit that does not enter holds the question for the person's next prompt (enter), which the next press then says.
+// The press writes nothing: not the Agent TODO, its name or its stamp, nor the human list or the reminder's count. The agent's own write of the list moves the stamp.
+export async function askListCurrent($: EngineInterface): Promise<void> {
+  const question = { text: LIST_QUESTION, pointer: LIST_QUESTION_POINTER, name: LIST_QUESTION_NAME }
+  const where = undelivered(question.name)
+  if (where !== null) {
+    $.ui.log(`human-plugin: did not send the list question again: ${WHERE[where]}`, { to: 'debug' })
+    $.ui.toast(where === 'held' ? LIST_TOASTS.held : LIST_TOASTS.waiting)
+    return
+  }
+  const path = offer(question)
+  $.ui.log(`human-plugin: sent the list question ${WENT[path]}`, { to: 'debug' })
+  $.ui.toast(path === 'walk' ? LIST_TOASTS.walk : LIST_TOASTS.asked)
+  if (path === 'submit') await enter($, question.text, () => notEntered([question]))
 }

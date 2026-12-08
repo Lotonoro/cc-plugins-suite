@@ -242,3 +242,12 @@ export const LIST_QUESTION_POINTER = 'human-plugin: the human asked whether your
 
 // What the question's entry is called in debug lines, and what the queue knows it by (turns.ts, undelivered).
 export const LIST_QUESTION_NAME = 'the list question'
+
+// What a press of the stamp toasts, by what the press did (deliver.ts): the question was asked, asked while a walk holds what goes to the agent, or not asked again since it is held for the human's next prompt or
+// has not been read yet. A press that sends nothing shows the person nothing else, so each toast names the question and says where it stands, and none says the list was updated: the press writes nothing.
+export const LIST_TOASTS = {
+  asked: 'asked Claude whether its list is current',
+  walk: 'asked Claude whether its list is current; it goes when the walk ends',
+  held: 'already asked Claude whether its list is current; it goes with your next message',
+  waiting: 'already asked Claude whether its list is current; it has not read the question yet',
+} as const
