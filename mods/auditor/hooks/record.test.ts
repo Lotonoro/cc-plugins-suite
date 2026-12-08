@@ -725,6 +725,7 @@ describe('keptTail', () => {
     expect(keptTail('abc', 3)).toBe('abc')
     expect(keptTail('', LAST_MESSAGE_CHARS)).toBe('')
     expect(keptTail('x'.repeat(LAST_MESSAGE_CHARS), LAST_MESSAGE_CHARS)).toBe('x'.repeat(LAST_MESSAGE_CHARS))
+    expect(keptTail('x'.repeat(100), Infinity)).toBe('x'.repeat(100))
   })
 
   test('a longer text keeps its last characters behind a mark that counts those cut, and is exactly the bound long', () => {
@@ -817,8 +818,9 @@ describe('keptTail', () => {
     }
   })
 
-  test('a bound of nothing or less keeps nothing, and does not throw', () => {
-    for (const max of [0, -1, -100]) {
+  test('a bound of nothing or less, or that is no number, keeps nothing, and does not throw', () => {
+    // No text is within `NaN`, and no tail fits it.
+    for (const max of [0, -1, -100, -Infinity, NaN]) {
       expect(keptTail('x'.repeat(100), max)).toBe('')
       expect(keptTail('', max)).toBe('')
     }
