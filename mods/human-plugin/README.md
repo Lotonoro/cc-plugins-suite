@@ -131,8 +131,8 @@ tells the agent to look where your CLAUDE.md or memory says the backlog is, be
 it a tracking file, a ticketing system, a plan folder or a queue; the plugin
 doesn’t read or name it. It arrives in the answer to the agent’s own list
 write, so nothing in the terminal shows it and it adds no turn of its own. It
-doesn’t happen while a request marked blocking is open, since the agent has
-then said it can do nothing more without you. It’s on by default, and the
+doesn’t happen while a request marked blocking is open, since the agent is
+then waiting on you. It’s on by default, and the
 **Send the agent to its backlog** setting turns it off.
 
 It’s an ask, and the agent can decline it: some agents did when it was tried,
