@@ -1203,7 +1203,7 @@ describe('restored: keepalive state an earlier load left, in this version\'s sha
 })
 
 describe('modeOf and recount: the mode a session starts in, and an unpinned count that follows the prices', () => {
-  test('the default is off unless the option says on or auto', () => {
+  test('on and auto read as themselves, and any other value as off', () => {
     expect(modeOf('on')).toBe('on')
     expect(modeOf('auto')).toBe('auto')
     expect(modeOf('off')).toBe('off')
