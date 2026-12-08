@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { backlogTail, bandDraws, bandRows, bandWidths, claudeRows, columnHeader, cutTitle, cutToColumns, foldCount, headerLines, humanFoldRows, isChipShort, isSqueezed, nameFirstHeader, rowLayout, squeezedFold, wrapText, type BandWidths, type ClaudeRow, type Control, type RowTexts } from './layout'
+import { backlogTail, bandDraws, bandRows, bandWidths, claudeRows, columnHeader, columnTop, cutTitle, cutToColumns, foldCount, headerLines, humanFoldRows, isChipShort, isSqueezed, nameFirstHeader, rowLayout, squeezedFold, wrapText, type BandWidths, type ClaudeRow, type Control, type RowTexts } from './layout'
 import { displayColumns, unitsOf } from './columns'
 import { endsJoining } from './joining-oracle'
 import { SEQUENCES } from './sequences'
@@ -390,21 +390,78 @@ test('the fold count is the column\'s header, every in-flight row and, while a s
   expect(titles(claudeRows(todo, foldCount(todo) + 1))).toEqual(['f1', 'f2', 'f3', 'q1', '+3 queued'])
 })
 
-test('for every list and height, with a press in the header or without one, the column\'s drawn lines are its fold count at least and the larger of its fold count and the height at most, and the rows stand for every item', () => {
+test('for every list and height, stamped or not, with a press in the header or without one, the column\'s drawn lines are its fold count at least and the larger of its fold count and the height at most, and the rows stand for every item', () => {
   for (let inFlight = 0; inFlight <= 5; inFlight++) {
     for (let queued = 0; queued <= 5; queued++) {
       const todo = [...flying(inFlight), ...waiting(queued)]
       for (let height = 0; height <= 12; height++) {
         for (const hasPress of [true, false]) {
+          for (const isStamped of [false, true]) {
+            const where = `${inFlight} in flight, ${queued} queued, height ${height}, press ${hasPress}, stamped ${isStamped}`
+            const rows = claudeRows(todo, height, hasPress, isStamped)
+            // The top lines and the rows: the floor in the fold count and the floor in the queued rows' room hold each other.
+            expect(columnTop(isStamped) + rows.length, where).toBeGreaterThanOrEqual(foldCount(todo, isStamped))
+            expect(columnTop(isStamped) + rows.length, where).toBeLessThanOrEqual(Math.max(foldCount(todo, isStamped), height))
+            // Every in-flight item first, then every queued item as a row or counted by the summary, which is the last row.
+            expect(titles(rows.slice(0, inFlight)), where).toEqual(flying(inFlight).map(it => it.title))
+            expect(rows.slice(inFlight).reduce((total, row) => total + (row.kind === 'item' ? 1 : row.count), 0), where).toBe(queued)
+            expect(rows.slice(0, -1).every(row => row.kind === 'item'), where).toBe(true)
+          }
+        }
+      }
+    }
+  }
+})
+
+// The column's top lines are its header, and the stamp line under it while the list is stamped. They are counted here once, and the fold count and the queued rows' fill base both read the count.
+test('the column\'s top is its header alone while the list is unstamped, and its header and the stamp line once stamped', () => {
+  expect(columnTop(false)).toBe(1)
+  expect(columnTop(true)).toBe(2)
+})
+
+test('a stamped list\'s fold count is one more than the same list unstamped, and an unstamped list\'s is as it was; the default is unstamped', () => {
+  for (const todo of [[], flying(3), waiting(1), waiting(4), [...flying(3), ...waiting(4)]]) {
+    expect(foldCount(todo, true), `${todo.length} steps`).toBe(foldCount(todo, false) + 1)
+    expect(foldCount(todo, false), `${todo.length} steps`).toBe(foldCount(todo))
+  }
+  expect(foldCount([], true)).toBe(2)
+  expect(foldCount(flying(3), true)).toBe(5)
+  expect(foldCount([...flying(3), ...waiting(4)], true)).toBe(6)
+})
+
+test('a stamped column\'s queued rows start one line lower: the fold count is the height that leaves them one line, and a height one over it leaves two', () => {
+  const todo = [...flying(3), ...waiting(4)]
+  expect(titles(claudeRows(todo, foldCount(todo, true), true, true))).toEqual(['f1', 'f2', 'f3', '+4 queued'])
+  expect(titles(claudeRows(todo, foldCount(todo, true) + 1, true, true))).toEqual(['f1', 'f2', 'f3', 'q1', '+3 queued'])
+})
+
+test('beside a human list of height h a stamped column shows one queued row fewer than the same list unstamped, never fewer than its queued line, and the same in-flight rows', () => {
+  const todo = [...flying(2), ...waiting(3)]
+  // Height 7: unstamped, a header and two in-flight rows leave 4 for 3 queued; stamped, the stamp line leaves 3, which still holds them.
+  expect(titles(claudeRows(todo, 7, true, false))).toEqual(['f1', 'f2', 'q1', 'q2', 'q3'])
+  expect(titles(claudeRows(todo, 7, true, true))).toEqual(['f1', 'f2', 'q1', 'q2', 'q3'])
+  // Height 6: three queued rows unstamped, two stamped, the last of them the summary.
+  expect(titles(claudeRows(todo, 6, true, false))).toEqual(['f1', 'f2', 'q1', 'q2', 'q3'])
+  expect(titles(claudeRows(todo, 6, true, true))).toEqual(['f1', 'f2', 'q1', '+2 queued'])
+  // Height 5: two queued rows unstamped, one stamped, the summary of all three. Lower, the queued steps keep that one line whatever the height.
+  expect(titles(claudeRows(todo, 5, true, false))).toEqual(['f1', 'f2', 'q1', '+2 queued'])
+  expect(titles(claudeRows(todo, 5, true, true))).toEqual(['f1', 'f2', '+3 queued'])
+  expect(titles(claudeRows(todo, 4, true, true))).toEqual(['f1', 'f2', '+3 queued'])
+  for (let inFlight = 0; inFlight <= 4; inFlight++) {
+    for (let queued = 1; queued <= 8; queued++) {
+      for (let height = 0; height <= 14; height++) {
+        for (const hasPress of [true, false]) {
+          const list = [...flying(inFlight), ...waiting(queued)]
           const where = `${inFlight} in flight, ${queued} queued, height ${height}, press ${hasPress}`
-          const rows = claudeRows(todo, height, hasPress)
-          // The header and the rows: the floor in the fold count and the floor in the queued rows' room hold each other.
-          expect(1 + rows.length, where).toBeGreaterThanOrEqual(foldCount(todo))
-          expect(1 + rows.length, where).toBeLessThanOrEqual(Math.max(foldCount(todo), height))
-          // Every in-flight item first, then every queued item as a row or counted by the summary, which is the last row.
-          expect(titles(rows.slice(0, inFlight)), where).toEqual(flying(inFlight).map(it => it.title))
-          expect(rows.slice(inFlight).reduce((total, row) => total + (row.kind === 'item' ? 1 : row.count), 0), where).toBe(queued)
-          expect(rows.slice(0, -1).every(row => row.kind === 'item'), where).toBe(true)
+          const plain = claudeRows(list, height, hasPress, false)
+          const stamped = claudeRows(list, height, hasPress, true)
+          expect(titles(stamped.slice(0, inFlight)), where).toEqual(titles(plain.slice(0, inFlight)))
+          const queuedPlain = plain.length - inFlight
+          const queuedStamped = stamped.length - inFlight
+          expect(queuedStamped, where).toBeGreaterThanOrEqual(1)
+          // The queued rows' room is the height less the header and the in-flight rows, and at least the one line: the stamp line takes one of it, and where the queued rows filled the room that is a row fewer.
+          const room = Math.max(1, height - (1 + inFlight))
+          expect(queuedPlain - queuedStamped, where).toBe(queued >= room && room >= 2 ? 1 : 0)
         }
       }
     }
