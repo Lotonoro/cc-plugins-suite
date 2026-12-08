@@ -87,6 +87,15 @@ from the repository root.
   heading (`updated 14:32`), after “The Agent TODO list is empty.” too. A column
   or pane too narrow to show the whole line shows none of it, and a list with no
   recorded write time shows none.
+- **Ask whether the Agent TODO is current.** Click that line and the agent is
+  asked whether its list is up to date. The question reaches it as a prompt
+  when it is idle, at its next step or the end of its turn while it works, and
+  when the walk ends while `/do` is asking you. The agent answers by writing the
+  list again, changed where a step has moved and unchanged where none has, and
+  that write moves the time on the line. An answer in words alone leaves the
+  time where it was, and another click asks again. A click while the question
+  is still waiting, or held for your next message, sends nothing more and
+  says so in a short notice. The click itself changes neither list.
 
 ## On a Remote Control phone
 
