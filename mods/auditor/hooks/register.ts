@@ -1116,7 +1116,7 @@ const atStop = async ($: Scope, log: boolean, e: StopInput, beneath: Beneath | u
       const fact = stallFact(IDENTITY, c, e, listed)
       const wake = latest ? wakeOf(fact) : null
       const stored = withTranscript({ ...c, lastMessage, wake, stopped: latest }, e.transcript_path)
-      // The write judges the stall fact of the conversation it lands on, so a question put to the user, a message sent or a task begun since the decision refuses it. A nudge already out stays the decision's fact, which the write's own check of the nudge refuses by its own name.
+      // The write judges the stall fact of the conversation it lands on, so a question put to the user or a message sent, a broadcast included, since the decision refuses it. A nudge already out stays the decision's fact, which the write's own check of the nudge refuses by its own name.
       const written = ping === undefined ? undefined : withPing(stored, { text: ping.text, epoch: ping.epoch, stopped: { ...stopped, stall: fact === 'nudge already out' ? stopped.stall : fact } })
       got.pinged = written?.pinged === true
       // The Stop's verdict is the decision's, or the refusal of the ping's write where it was refused. Its record replaces the one before it, which a Stop that keeps none clears.

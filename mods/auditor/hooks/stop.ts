@@ -53,7 +53,7 @@ export const listVerdictOf = ({ todo, blocking }: Reading): LoggedVerdict => {
 // The TODO entries the lists left open, none where the list could not be read or is of a shape not known.
 export const openOf = ({ todo }: Reading): TodoEntry[] => (Array.isArray(todo) ? todo : [])
 
-// What the ping's write refuses on the conversation it lands on, or undefined where it may go ahead: the epoch is not the one the decision was made under, or a guard before the lists holds again. A guard the Stop's own facts settle cannot differ between the decision and the write; the ones that can are the auditor turned off, the user's own prompt arriving and a nudge committed. A nudge committed since the decision is the write's own refusal.
+// What the ping's write refuses on the conversation it lands on, or undefined where it may go ahead: the epoch is not the one the decision was made under, or a guard before the lists holds again. A guard the Stop's own event settles (a continuation, what the hooks beneath answered) cannot differ between the decision and the write; the ones that can are the auditor turned off, the user's own prompt arriving, the stall fact the write is handed (a question put to the user or a message sent since the decision changes it) and a nudge committed. A nudge committed since the decision is the write's own refusal.
 export const refusalOf = (c: Conversation, s: Stopped, epoch: number): StopVerdict | undefined => {
   if (!c.off && c.epoch !== epoch) return 'write refused: epoch moved'
   const verdict = guardOf(c, s)
