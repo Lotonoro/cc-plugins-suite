@@ -51,10 +51,12 @@ prompt holds one. It keeps at most four quotes, the first prompt that states a
 role among them, in at most 1,600 bytes. The match is a heuristic: a role given
 in other words, or through a slash command, is missed without a sign, and text
 you paste that holds one of the phrases can stand in for your own statement.
-The quotes last for the conversation: `/clear` empties them, a restart of
-Claude Code loses them until a prompt that matches arrives again, and
-`/auditor state` lists them. Before the reviewer raises a finding about who may
-make a decision, or about the agent’s role, it checks them.
+The quotes last for the conversation: `/clear` empties them, and
+`/auditor state` lists them. When Claude Code starts, resumes or forks a
+session, Auditor reads your earlier prompts back once from its transcript and
+quotes from them; if that read fails, `/auditor state` lists none until a
+prompt that matches arrives. Before the reviewer raises a finding about who
+may make a decision, or about the agent’s role, it checks them.
 
 **A nudge when the TODO list is left open.** If the main agent stops with
 entries still open on its TODO list and nothing in flight to wake it, Auditor
@@ -111,6 +113,12 @@ at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
   bytes, about 400 tokens, which a reviewer that is kept carries in its context
   once for each brief. The reviewer’s own instructions grew with them, so the
   room before it compacts is smaller.
+- **Read your standing instructions back once.** When Claude Code starts,
+  resumes or forks a session, Auditor reads the session transcript once, with a
+  `perl` process, for the prompts you submitted before. It costs no tokens, and
+  the start waits for it, for 15 seconds at most. On local transcripts of 41,
+  115 and 129 MB it took 0.06, 0.4 and 0.8 seconds on a busy machine. A
+  `/clear` or a compaction runs no scan.
 
 The footer and `/auditor` show estimated review spend and its share of
 the session total. The estimate prices each review at its own model’s API

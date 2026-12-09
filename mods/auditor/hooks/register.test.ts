@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { LOOKUP_TIMEOUT_MS, lineCommand, searchCommand } from './transcript'
+import { LOOKUP_TIMEOUT_MS, lineCommand, promptsCommand, searchCommand } from './transcript'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, REVIEW_ENDED, printMemory, renderMemory } from './memory'
 import { followUpText } from './notes'
 import { pingText } from './ping'
 import { BRIEF_COPY_BYTES, droppedOf, ENTRY_BYTES, keptTailBytes, markBlock } from './record'
 import { learn } from './reviewer'
-import { renderStanding } from './standing'
+import { keep, renderStanding } from './standing'
 import type { MemoryEntry } from '../types/index'
 import { REVIEWER_PROMPT } from './prompt'
 import { CATALOG_IDS, CATALOG_NAMES, apiErrorLine, catalogFile, fakeEngine } from './fakes'
@@ -65,6 +65,8 @@ type Opts = {
   failsCall?: (call: any) => boolean
   // The canned answer of every host command; the fields not given keep a clean run's values.
   run?: { stdout?: string; exitCode?: number; isStdoutTruncated?: boolean }
+  // Every host command is refused with this reason, as the engine refuses one it cannot start or one that outlasts its time.
+  runRefused?: string
   sendFails?: string
   sendThrows?: string
   // A note's send to main, below the plugin's gate: the sends numbered in `noteFailsAt` (1-based) are refused, every one throws with `noteThrows`, and the first is held until `until` once `reached` is called.
@@ -452,7 +454,7 @@ const engine = (on: any, opts: Opts = {}) => {
     }
     return next(seen.stripBriefs && e.key === 'conversation' ? { ...e, value: { ...e.value, briefsInFlight: undefined } } : e)
   })
-  on('process.run', (_$: any, e: any) => (seen.runs.push(e), { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...opts.run } }))
+  on('process.run', (_$: any, e: any) => (seen.runs.push(e), opts.runRefused === undefined ? { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...opts.run } } : { deny: opts.runRefused }))
   on('agent.register', (_$: any, e: any) => (seen.registered.push(e), { value: { agent: e.name } }))
   on('command.register', (_$: any, e: any) => (seen.commands.push(e), { value: { command: e.name } }))
   on('tool.register', (_$: any, e: any) => (seen.registeredTools.push(e), { value: { tool: `mcp__auditor__${e.name}` } }))
@@ -9069,6 +9071,170 @@ describe('the user\'s standing instructions', () => {
       expect(seen.spawns[1].prompt.split('\n')[0]).toBe(FINISHED)
       expect(seen.spawns[1].prompt).not.toContain(MANAGER)
     })
+  })
+})
+
+describe('the user\'s standing instructions read back from the transcript at a session start', () => {
+  const MANAGER = 'You are the manager of acme.'
+  const REVIEWER = 'Your role is now the reviewer of acme.'
+  const TABS = 'From now on, use tabs.'
+  const TESTS = 'From now on, run the tests first.'
+  const PATH = '/home/test/.claude/projects/p/s1.jsonl'
+  const HEADING = "The user's standing instructions to the worker, quoted from the prompts the user submitted to it, oldest first."
+  const role = (text: string) => ({ role: true, text })
+  const instruction = (text: string) => ({ role: false, text })
+  // One row of the scan's output, as the script prints it: the prompt's original length in characters, a tab, and its text, clipped to its first 8,000 characters, as a JSON string. The script prints the newest prompt first, which `printed` does for prompts given oldest first.
+  const row = (text: string, length = Array.from(text).length): string => `${length}\t${JSON.stringify(text)}\n`
+  const printed = (...oldestFirst: string[]): string => oldestFirst.map(text => row(text)).reverse().join('')
+  const state = async ($: any): Promise<string> => (await $.command.run({ command: 'auditor', args: 'state' })).text
+  const scanFailures = (seen: { logs: { text: string }[] }): string[] => debugLines(seen, 'transcript prompt scan failed')
+
+  describe('a start in a new process', () => {
+    test('a start of source resume holds the user\'s role prompt from the transcript, among the prompts that hold none: the digest, `/auditor state` and the first brief carry it before any prompt is submitted', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: printed('fix the parser', MANAGER, 'now the tests') } })
+      await startOf($, 'resume', PATH)
+      expect(seen.runs).toHaveLength(1)
+      expect(seen.runs[0].argv).toEqual(promptsCommand(PATH))
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [role(MANAGER)] })
+      // The path and the digest land in the start's one state change.
+      expect(seen.stateWriteAttempts).toBe(1)
+      expect((await state($)).split('\n').slice(-2)).toEqual(['session: s1', `role quote: ${MANAGER}`])
+      expect(debugLines(seen, 'read back 3 prompts from the session transcript in ')).toHaveLength(1)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await $.classic.Stop(stop)
+      const lines = seen.spawns[0].prompt.split('\n')
+      expect(lines[0].startsWith(HEADING)).toBe(true)
+      expect(lines.slice(1, 3)).toEqual([`- ${MANAGER}`, ''])
+    })
+
+    test('the prompts are folded oldest first: the first role prompt stays, the newest role prompt and the newest standing prompts follow it', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: printed(MANAGER, TABS, REVIEWER, TESTS) } })
+      await startOf($, 'resume', PATH)
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(TABS), role(REVIEWER), instruction(TESTS)])
+    })
+
+    test('a prompt read back that the digest already holds takes no second slot, so a start in a process that kept the quotes leaves them as they were', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { standing: [role(MANAGER), instruction(TABS)] }, run: { stdout: printed(MANAGER, TABS) } })
+      await startOf($, 'resume', PATH)
+      expect(seen.runs).toHaveLength(1)
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(TABS)])
+    })
+
+    test('the digest goes on taking the prompts the user submits after it was read back', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: printed(MANAGER) } })
+      await startOf($, 'resume', PATH)
+      await $.prompt.submit(COMPOSER(TABS))
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(TABS)])
+    })
+
+    for (const source of ['startup', 'resume', 'fork'] as const) {
+      test(`a start of source ${source} runs the scan on its transcript`, ON, async ($, on) => {
+        const seen = engine(on, { run: { stdout: printed(MANAGER) } })
+        await startOf($, source, PATH)
+        expect(seen.runs.map(run => run.argv)).toEqual([promptsCommand(PATH)])
+        expect(seen.conversation.standing).toEqual([role(MANAGER)])
+      })
+    }
+
+    for (const source of ['clear', 'compact'] as const) {
+      test(`a start of source ${source} runs no process and leaves the digest as the state had it, where a start of source resume runs one`, ON, async ($, on) => {
+        const seen = engine(on, { stateSeed: { standing: [instruction(TABS)] }, run: { stdout: printed(MANAGER) } })
+        await startOf($, source, PATH)
+        expect(seen.runs).toEqual([])
+        expect(seen.conversation.standing).toEqual([instruction(TABS)])
+        await startOf($, 'resume', PATH)
+        expect(seen.runs).toHaveLength(1)
+      })
+    }
+
+    for (const [what, path] of [['an empty', ''], ['an absent', undefined]] as const) {
+      test(`a start with ${what} transcript path runs no process, where a start with one runs it`, ON, async ($, on) => {
+        const seen = engine(on, { run: { stdout: printed(MANAGER) } })
+        await $.classic.SessionStart({ source: 'resume', transcript_path: path } as any)
+        expect(seen.runs).toEqual([])
+        expect(seen.conversation?.standing ?? []).toEqual([])
+        await startOf($, 'resume', PATH)
+        expect(seen.runs).toHaveLength(1)
+        expect(seen.conversation.standing).toEqual([role(MANAGER)])
+      })
+    }
+
+    test('a load of the module, which fires session.start and no new classic start, runs no scan', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { standing: [role(MANAGER)] }, run: { stdout: printed(TABS) } })
+      await $.session.start({ cwd: '/', surface: null, isInteractive: true })
+      expect(seen.runs).toEqual([])
+      await startOf($, 'resume', PATH)
+      expect(seen.runs).toHaveLength(1)
+    })
+
+    test('a /clear after a start that read the prompts back empties the digest and runs no scan', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: printed(MANAGER) } })
+      await startOf($, 'resume', PATH)
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+      await cleared($, seen)
+      expect(seen.runs).toHaveLength(1)
+      expect(seen.conversation.standing).toEqual([])
+    })
+
+    test('the process runs with a timeout of 15 seconds', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: printed(MANAGER) } })
+      await startOf($, 'resume', PATH)
+      expect(seen.runs[0].init).toEqual({ timeoutMs: 15_000 })
+    })
+  })
+
+  describe('what the scan reads', () => {
+    test('a scan that exits 0 with no output leaves the digest empty and records no failure', ON, async ($, on) => {
+      const seen = engine(on)
+      await startOf($, 'resume', PATH)
+      expect(seen.runs).toHaveLength(1)
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [] })
+      expect(seen.logs.map(line => line.text).filter(text => text.includes(' failed'))).toEqual([])
+    })
+
+    test('a prompt of 10,000 characters whose phrase starts at character 1,201, printed clipped to its first 8,000 characters with its original length, keeps the quote the live path keeps for the whole prompt, the cut marks included', ON, async ($, on) => {
+      const whole = `${'x'.repeat(1199)} you are the ${'y'.repeat(8788)}`
+      expect(Array.from(whole).length).toBe(10_000)
+      const seen = engine(on, { run: { stdout: row(Array.from(whole).slice(0, 8000).join(''), 10_000) } })
+      await startOf($, 'resume', PATH)
+      const window = `${'x'.repeat(99)} you are the ${'y'.repeat(188)}`
+      expect(seen.conversation.standing).toEqual([role(`…+1100 characters before ${window} …+8600 characters after`)])
+      expect(seen.conversation.standing).toEqual(keep([], whole))
+    })
+
+    test('output the engine cut keeps its whole rows, the newest prompts, and logs the cut: the first role quote is the earliest role prompt that survived', ON, async ($, on) => {
+      const stdout = `${row(TABS)}${row(REVIEWER)}6\t"You are the man`
+      const seen = engine(on, { run: { stdout, isStdoutTruncated: true } })
+      await startOf($, 'resume', PATH)
+      expect(seen.conversation.standing).toEqual([role(REVIEWER), instruction(TABS)])
+      expect(debugLines(seen, "output was cut by the engine, so its oldest prompts are missing")).toHaveLength(1)
+      expect(scanFailures(seen)).toEqual([])
+    })
+  })
+
+  describe('a scan that fails', () => {
+    const FAILURES: [string, Parameters<typeof engine>[1]][] = [
+      ['the command is refused, as one that cannot start or outlasts its time is', { runRefused: 'timed out after 15000 ms' }],
+      ['the command exits with a status, whatever it printed', { run: { exitCode: 2, stdout: printed(MANAGER) } }],
+      ['the command prints output that does not read', { run: { stdout: 'total\t0\n' } }],
+    ]
+    for (const [what, opts] of FAILURES) {
+      test(`when ${what}, it is recorded, the start still stores its transcript path, the next dispatch runs the review, and no later dispatch or prompt runs the scan again`, ON, async ($, on) => {
+        const seen = engine(on, opts)
+        await startOf($, 'resume', PATH)
+        expect(seen.runs).toHaveLength(1)
+        expect(scanFailures(seen)).toHaveLength(1)
+        expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [] })
+        await reviewCycle($, 'first', 'a.ts:1 idle.')
+        expect(seen.spawns).toHaveLength(1)
+        await reviewCycle($, MANAGER, 'a.ts:2 idle.')
+        expect(seen.sends).toHaveLength(1)
+        // The prompt rule goes on as the fallback: the live prompt is kept.
+        expect(seen.conversation.standing).toEqual([role(MANAGER)])
+        expect(seen.runs).toHaveLength(1)
+        expect(scanFailures(seen)).toHaveLength(1)
+      })
+    }
   })
 })
 

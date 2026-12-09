@@ -23,7 +23,8 @@ import { guardOf, isLogged, listVerdictOf, openOf, recordOf, reviewStop, stallFa
 import type { Beneath, Reading, StopFacts } from './stop'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
-import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
+import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, readPrompts, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
+import type { Prompt } from './transcript'
 
 const REVIEWER = 'auditor-reviewer'
 // What `/auditor` takes: the command's argument hint, and the usage line it answers an argument it does not take with.
@@ -268,6 +269,13 @@ const withDefaults = (c: Conversation): Conversation => {
 
 // The transcript path an engine event carries, taken when it is there and kept otherwise.
 const withTranscript = (c: Conversation, path: string | undefined): Conversation => (typeof path === 'string' ? { ...c, transcript: path } : c)
+
+// The sources of a session start whose transcript may hold prompts the state does not: a start in a new process, resumed, forked or fresh. A /clear's transcript holds none of the earlier ones, and a compaction keeps the state.
+const SEEDED_STARTS: readonly string[] = ['startup', 'resume', 'fork']
+
+// The conversation with the prompts a transcript held folded into its standing quotes, oldest first as the live path folds each when it arrives (`keep`); as it was where the scan read none or failed.
+const withPrompts = (c: Conversation, prompts: readonly Prompt[] | undefined): Conversation =>
+  prompts === undefined ? c : { ...c, standing: prompts.reduce((quotes, p) => keep(quotes, p.text, p.length), c.standing) }
 
 // The conversation is one state value; every change is one compare-and-set on it.
 const readConversation = async ($: Pick<Scope, 'state'>): Promise<Conversation> => {
@@ -1572,14 +1580,16 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // The session's start carries its transcript path, which a /clear renews; the lookup tool reads it from state. A /clear's start also writes the conversation its session end carried (`carried`), in place of the state's.
+  // The session's start carries its transcript path, which a /clear renews; the lookup tool reads it from state. A /clear's start also writes the conversation its session end carried (`carried`), in place of the state's. A start in a new process (`SEEDED_STARTS`) also reads the prompts the user submitted before it from that transcript into the standing quotes, once.
   on('classic.SessionStart', async ($, e, next) => {
     // Every start takes what the end set aside and empties it, before the change, whose callback may run more than once with the same conversation: a hand-over is used at most once, a failed change's included. Only a /clear's start hands it in.
     const handed = e.source === 'clear' ? carried : undefined
     carried = undefined
+    // The scan is awaited here, before the change, whose callback is synchronous. No prompt arrives while a start's hook runs, so what it reads needs no merge with the quotes the live path keeps. A scan that fails is recorded by `readPrompts`, and the start goes on without the prompts.
+    const prompts = SEEDED_STARTS.includes(e.source) && e.transcript_path ? await readPrompts($, e.transcript_path) : undefined
     try {
       // A carried conversation is written whole, with this start's transcript path and nothing taken from the state: at this point the state cannot tell a write the new conversation made from a pre-/clear write built on the defaults, so none of its fields is trusted. With none carried the state's conversation is written, as at any start. The carried choice is not checked against the choices: it is the conversation's own choice of moments ago, which it would have kept unchecked had it not cleared, as `takeChoice` keeps a held one. A rule added there for a held choice belongs here too.
-      await change($, c => withTranscript(handed ?? c, e.transcript_path))
+      await change($, c => withPrompts(withTranscript(handed ?? c, e.transcript_path), prompts))
     } catch (err) {
       recordFailed($, 'session start', err)
     }

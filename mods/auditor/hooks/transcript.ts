@@ -1,7 +1,7 @@
-// The reviewers' lookup into the session transcript, and the read of a reviewer's own transcript for the error its turn ended on. The lookup's parts are pure and its host commands run in register.ts; the read of the reviewer's transcript (`readFault`) makes the engine's own file calls itself, bounded.
-import type { CoreEngineInterface } from 'claude-code'
+// The reviewers' lookup into the session transcript, the read of a reviewer's own transcript for the error its turn ended on, and the read-back of the user's prompts when a session starts. The lookup's parts are pure and its host commands run in register.ts; the read of the reviewer's transcript (`readFault`) makes the engine's own file calls itself, bounded, and the read-back (`readPrompts`) runs its one host command itself.
+import type { CoreEngineInterface, ProcessRunResult } from 'claude-code'
 import type { Fault } from '../types/index'
-import { recordFailed, within } from './boundary'
+import { PLUGIN, recordFailed, within } from './boundary'
 import { PAGE_BYTES, clip, entryBlock, markedWindow } from './record'
 
 // The longest search term, in characters: it is one argument of a host command, and a longer one is not a detail to look up.
@@ -297,4 +297,120 @@ export async function readFault($: Pick<CoreEngineInterface, 'fs' | 'clock' | 'u
     if (found !== undefined) return found
   }
   return NO_FAULT
+}
+
+// The user's prompts, read back from the session transcript when a session starts in a new process, so that the standing quotes (`keep`, in standing.ts) hold what the user told the worker before it. The scan only reads and matches nothing: which prompt holds a quote is decided in the one place that knows the trigger phrases.
+
+// How many characters of a prompt the scan prints, from its start: a trigger phrase past them is missed, as a prompt that long is a paste. The prompt's own length is printed beside its text, so the cut marks of a quote count from the whole prompt, as a prompt submitted live gives them.
+export const PROMPT_CHARS = 8_000
+// How long the scan may run before the engine kills it, and the start goes on without the prompts: the scan reads the whole file, which is a long time against `within`'s second.
+export const SCAN_TIMEOUT_MS = 15_000
+// How many characters of a failed scan's stderr a log line keeps: the first, then the count cut.
+const SCAN_STDERR_CHARS = 300
+
+// Prints each prompt the user submitted to the session, newest first: its length in characters, a tab, and its first PROMPT_CHARS characters as a JSON string. A prompt is the text of a user row, or of the attachment of a queued command, whose origin is a user kind (as the search labels a row USER); a row marked meta, a compaction summary, and a text that opens with a slash command's or a local command's record are not. The newest comes first so that, were the engine to cut the output, it would drop the oldest prompts; nothing is printed before the file is read through. A path with no file prints nothing and exits 0, as a session whose transcript is not written yet has no prompts.
+const PROMPTS_SCRIPT = `use strict; use warnings;
+use JSON::PP;
+my ($file) = @ARGV;
+exit 0 unless -e $file;
+my $json = JSON::PP->new->allow_nonref;
+open(my $fh, '<:encoding(UTF-8)', $file) or die "cannot open\\n";
+binmode(STDOUT, ':encoding(UTF-8)');
+
+sub text_of { my ($v) = @_; return defined $v && !ref $v ? $v : '' }
+sub is_record { my ($v) = @_; return ref $v eq 'HASH' }
+sub is_true { my ($v) = @_; return ref $v && JSON::PP::is_bool($v) && $v ? 1 : 0 }
+sub is_user { my ($origin) = @_; return is_record($origin) && grep({ $_ eq text_of($origin->{kind}) } qw(${USER_KINDS.join(' ')})) ? 1 : 0 }
+sub prompt_text {
+  my ($content) = @_;
+  return text_of($content) unless ref $content eq 'ARRAY';
+  return join("\\n", map { text_of($_->{text}) } grep { is_record($_) && text_of($_->{type}) eq 'text' } @$content);
+}
+sub prompt_of {
+  my ($row) = @_;
+  my $type = text_of($row->{type});
+  if ($type eq 'user') {
+    return '' unless is_user($row->{origin}) && !is_true($row->{isMeta}) && !is_true($row->{isCompactSummary});
+    return prompt_text(is_record($row->{message}) ? $row->{message}{content} : undef);
+  }
+  my $attachment = $row->{attachment};
+  return '' unless $type eq 'attachment' && is_record($attachment) && text_of($attachment->{type}) eq 'queued_command';
+  return '' unless is_user($attachment->{origin}) && !is_true($attachment->{isMeta});
+  return prompt_text($attachment->{prompt});
+}
+my @prompts;
+while (defined(my $line = <$fh>)) {
+  next unless $line =~ /"kind":"(?:${USER_KINDS.join('|')})"/;
+  my $row = eval { $json->decode($line) };
+  next unless is_record($row);
+  my $text = prompt_of($row);
+  next if $text eq '' || $text =~ /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-caveat|bash-input|bash-stdout|bash-stderr)>/;
+  push @prompts, join("\\t", length($text), $json->encode(substr($text, 0, ${PROMPT_CHARS})));
+}
+print "$_\\n" for reverse @prompts;
+`
+
+// The file reaches perl as an argument of its own, so no shell reads it, and as bytes, so a name that is not ASCII reaches open as it is.
+export const promptsCommand = (file: string): string[] => ['perl', '-e', PROMPTS_SCRIPT, '--', file]
+
+// One prompt the scan read: its text, which is no more than the first PROMPT_CHARS characters of the prompt, and the length in characters of the prompt it was cut from.
+export type Prompt = { text: string; length: number }
+
+// One row of the scan's output: the prompt's length, a tab and its text as a JSON string. A row that does not read is null.
+const promptOf = (row: string): Prompt | null => {
+  const tab = row.indexOf('\t')
+  const length = tab < 0 ? '' : row.slice(0, tab)
+  if (!/^\d+$/.test(length)) return null
+  let text: unknown
+  try {
+    text = JSON.parse(row.slice(tab + 1))
+  } catch {
+    return null
+  }
+  return typeof text === 'string' ? { text, length: Number(length) } : null
+}
+
+// The scan's output as prompts, oldest first, since the script prints the newest first; null where a row does not read, or the output is not whole. Output the engine cut (`cut`) ends in part of a row, which is dropped: the rows before it are the newest prompts.
+export const parsePrompts = (stdout: string, cut: boolean): Prompt[] | null => {
+  const rows = stdout.split('\n')
+  if (rows.pop() !== '' && !cut) return null
+  const prompts: Prompt[] = []
+  for (const row of rows) {
+    const prompt = promptOf(row)
+    if (prompt === null) return null
+    prompts.push(prompt)
+  }
+  return prompts.reverse()
+}
+
+// The clock's reading, or undefined where the read failed or did not answer in time, which `within` records: the scan's time is a figure of the log, and a clock that fails must not cost the start its prompts.
+async function readClock($: Pick<CoreEngineInterface, 'clock' | 'ui'>): Promise<number | undefined> {
+  return (await within($, 'transcript scan clock read', () => $.clock.now()))?.value
+}
+
+// The user's prompts in the session transcript at `path`, oldest first, from one host command given SCAN_TIMEOUT_MS to read the file through. Undefined where the scan failed: the engine refused the command, could not start it or killed it at its time, or the command exited with a status or printed output that does not read. That is recorded and never retried, so the start goes on without the prompts and the prompt rule is the fallback. No file, or no prompt in it, is an empty list and no failure. Output the engine cut gives the newest prompts and is logged. A debug line says how many prompts were read and how long it took.
+export async function readPrompts($: Pick<CoreEngineInterface, 'process' | 'clock' | 'ui'>, path: string): Promise<Prompt[] | undefined> {
+  const began = await readClock($)
+  let run: ProcessRunResult
+  try {
+    run = await $.process.run(promptsCommand(path), { timeoutMs: SCAN_TIMEOUT_MS })
+  } catch (err) {
+    recordFailed($, 'transcript prompt scan', err)
+    return undefined
+  }
+  if (run.exitCode !== 0) {
+    const said = run.stderr.trim()
+    recordFailed($, 'transcript prompt scan', new Error(`exit status ${run.exitCode}${said === '' ? '' : `: ${clip(said, SCAN_STDERR_CHARS)}`}`))
+    return undefined
+  }
+  const prompts = parsePrompts(run.stdout, run.isStdoutTruncated)
+  if (prompts === null) {
+    recordFailed($, 'transcript prompt scan', new Error('output that does not read'))
+    return undefined
+  }
+  if (run.isStdoutTruncated) $.ui.log(`${PLUGIN}: the transcript scan's output was cut by the engine, so its oldest prompts are missing`, { to: 'debug' })
+  const ended = await readClock($)
+  const count = prompts.length === 1 ? '1 prompt' : `${prompts.length} prompts`
+  $.ui.log(`${PLUGIN}: read back ${count} from the session transcript${began === undefined || ended === undefined ? '' : ` in ${ended - began} ms`}`, { to: 'debug' })
+  return prompts
 }

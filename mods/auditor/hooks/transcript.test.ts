@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { apiErrorLine, fakeEngine, never, settled } from './fakes'
 import { PAGE_BYTES, pageFrom } from './record'
-import { NO_FAULT, TAIL_BYTES, digestBlocks, digestOf, faultIn, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
+import { NO_FAULT, PROMPT_CHARS, SCAN_TIMEOUT_MS, TAIL_BYTES, digestBlocks, digestOf, faultIn, lineCommand, lookupOf, parsePrompts, parseSearch, promptsCommand, readFault, readPrompts, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
 
 describe('searchCommand', () => {
   test('the term reaches perl as its own argument, matched as quoted text, and no shell runs', () => {
@@ -199,6 +199,191 @@ describe('digestBlocks', () => {
   test('a full chunk fills its page to within the 200 bytes kept for framing', () => {
     const blocks = digestBlocks('😀'.repeat(16_000))
     for (let n = 1; n < blocks.length; n++) expect(PAGE_BYTES - bytes(pageFrom(TITLE, blocks, n)?.text ?? '')).toBeLessThan(200)
+  })
+})
+
+describe('promptsCommand', () => {
+  const script = (): string => promptsCommand('/t.jsonl')[2] ?? ''
+
+  test('the file reaches perl as its own argument, and no shell runs', () => {
+    const argv = promptsCommand('/t.jsonl')
+    expect(argv[0]).toBe('perl')
+    expect(argv.slice(-2)).toEqual(['--', '/t.jsonl'])
+    expect(argv).not.toContain('sh')
+  })
+
+  test('a path with no file prints nothing and exits 0, before the script opens a file', () => {
+    expect(script()).toContain('exit 0 unless -e $file;')
+    expect(script().indexOf('exit 0 unless -e $file;')).toBeLessThan(script().indexOf('open(my $fh'))
+  })
+
+  test('a line that holds no user kind is skipped before it is decoded', () => {
+    const skip = 'next unless $line =~ /"kind":"(?:human|composer|bridge|sdk)"/;'
+    expect(script()).toContain(skip)
+    expect(script().indexOf(skip)).toBeLessThan(script().indexOf('$json->decode($line)'))
+  })
+
+  test('the user kinds are the ones the search labels USER', () => {
+    const kinds = 'qw(human composer bridge sdk)'
+    expect(searchCommand('/t.jsonl', 'x')[3]).toContain(kinds)
+    expect(script()).toContain(kinds)
+  })
+
+  test('a prompt is the text of a user row, by the origin the row carries, which is a string or the text blocks of an array', () => {
+    expect(script()).toContain("if ($type eq 'user') {")
+    expect(script()).toContain("return '' unless is_user($row->{origin})")
+    expect(script()).toContain('return prompt_text(is_record($row->{message}) ? $row->{message}{content} : undef);')
+    expect(script()).toContain(`return join("\\n", map { text_of($_->{text}) } grep { is_record($_) && text_of($_->{type}) eq 'text' } @$content);`)
+  })
+
+  test('a prompt is also the text of the attachment of a queued command, by the origin the attachment carries', () => {
+    expect(script()).toContain("return '' unless $type eq 'attachment' && is_record($attachment) && text_of($attachment->{type}) eq 'queued_command';")
+    expect(script()).toContain("return '' unless is_user($attachment->{origin})")
+    expect(script()).toContain('return prompt_text($attachment->{prompt});')
+  })
+
+  test('a row marked meta, where its type carries the mark, and a compaction summary are left out', () => {
+    expect(script()).toContain("return '' unless is_user($row->{origin}) && !is_true($row->{isMeta}) && !is_true($row->{isCompactSummary});")
+    expect(script()).toContain("return '' unless is_user($attachment->{origin}) && !is_true($attachment->{isMeta});")
+  })
+
+  test('a text that opens with a slash command\'s or a local command\'s record is left out', () => {
+    expect(script()).toContain("next if $text eq '' || $text =~ /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-caveat|bash-input|bash-stdout|bash-stderr)>/;")
+  })
+
+  test('each prompt is printed as its original length and its first 8,000 characters as a JSON string, the newest first', () => {
+    expect(PROMPT_CHARS).toBe(8_000)
+    expect(script()).toContain('push @prompts, join("\\t", length($text), $json->encode(substr($text, 0, 8000)));')
+    expect(script()).toContain('print "$_\\n" for reverse @prompts;')
+  })
+
+  test('the script matches nothing: no trigger phrase of the digest is in it', () => {
+    for (const phrase of ['you are the', 'your role', 'from now on', 'going forward']) expect(script().toLowerCase()).not.toContain(phrase)
+  })
+})
+
+describe('parsePrompts', () => {
+  const row = (length: number, text: string): string => `${length}\t${JSON.stringify(text)}\n`
+
+  test('a row is the prompt\'s original length, a tab and its text as a JSON string; the script prints the newest first and the prompts come back oldest first', () => {
+    expect(parsePrompts(`${row(30, 'third')}${row(12, 'second')}${row(10_000, 'first')}`, false)).toEqual([{ text: 'first', length: 10_000 }, { text: 'second', length: 12 }, { text: 'third', length: 30 }])
+  })
+
+  test('a tab, a newline, a quote and a line separator in a text read back whole', () => {
+    const text = `a\tb\nc "d"${String.fromCharCode(0x2028)}e`
+    expect(parsePrompts(row(Array.from(text).length, text), false)).toEqual([{ text, length: Array.from(text).length }])
+  })
+
+  test('no output is no prompts, cut or not', () => {
+    expect(parsePrompts('', false)).toEqual([])
+    expect(parsePrompts('', true)).toEqual([])
+  })
+
+  test('a row that does not read leaves no output to use: a length that is no whole number, no tab, a text that is no JSON string', () => {
+    for (const bad of ['x\t"a"\n', '-1\t"a"\n', '1.5\t"a"\n', '\t"a"\n', '3 "a"\n', '3\ta\n', '3\t42\n', '3\t"a\n', 'total\t0\n']) expect(parsePrompts(bad, false)).toBeNull()
+    expect(parsePrompts(`${row(1, 'ok')}x\t"a"\n`, false)).toBeNull()
+    expect(parsePrompts(`${row(1, 'ok')}x\t"a"\n`, true)).toBeNull()
+  })
+
+  test('output whose last row has no line end is not whole, unless the engine cut it', () => {
+    const partial = `${row(5, 'newer')}${row(5, 'older').slice(0, -1)}`
+    expect(parsePrompts(partial, false)).toBeNull()
+    expect(parsePrompts(partial, true)).toEqual([{ text: 'newer', length: 5 }])
+  })
+
+  test('output the engine cut keeps its whole rows, the newest, and leaves the part of a row at its end', () => {
+    expect(parsePrompts(`${row(5, 'newest')}${row(5, 'newer')}6\t"ol`, true)).toEqual([{ text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+    expect(parsePrompts(row(5, 'newest'), true)).toEqual([{ text: 'newest', length: 5 }])
+  })
+})
+
+describe('readPrompts', () => {
+  const PATH = '/t/s/0c1d2e3f.jsonl'
+  const row = (length: number, text: string): string => `${length}\t${JSON.stringify(text)}\n`
+  const ran = (stdout: string, over: Record<string, unknown> = {}) => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...over })
+
+  // A fake engine whose host command answers as `answer` says (it may throw), recording each command with its options, and whose clock moves 40 ms at each read.
+  const scanning = (answer: () => unknown) => {
+    const fake = fakeEngine()
+    const runs: { argv: readonly string[]; init: unknown }[] = []
+    fake.$.process = {
+      run: async (argv: readonly string[], init: unknown) => {
+        runs.push({ argv, init })
+        return answer()
+      },
+    }
+    let now = 1000
+    fake.$.clock.now = async () => (now += 40)
+    return { ...fake, runs }
+  }
+  const failures = (fake: { logs: string[] }): string[] => fake.logs.filter(line => line.includes('transcript prompt scan failed'))
+
+  test('the scan is one perl command on the transcript, under a timeout of 15 seconds', async () => {
+    const fake = scanning(() => ran(''))
+    await readPrompts(fake.$, PATH)
+    expect(SCAN_TIMEOUT_MS).toBe(15_000)
+    expect(fake.runs).toEqual([{ argv: promptsCommand(PATH), init: { timeoutMs: 15_000 } }])
+  })
+
+  test('it gives the prompts the script printed, oldest first, with their original lengths, and logs how many and how long the scan took', async () => {
+    const fake = scanning(() => ran(`${row(12, 'newer')}${row(10_000, 'older')}`))
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'older', length: 10_000 }, { text: 'newer', length: 12 }])
+    expect(fake.logs).toEqual(['auditor: read back 2 prompts from the session transcript in 40 ms'])
+  })
+
+  test('no output with exit 0 is no prompts and no failure', async () => {
+    const fake = scanning(() => ran(''))
+    expect(await readPrompts(fake.$, PATH)).toEqual([])
+    expect(failures(fake)).toEqual([])
+    expect(fake.logs).toEqual(['auditor: read back 0 prompts from the session transcript in 40 ms'])
+  })
+
+  test('a command that rejects, as one the engine gave up on at its timeout does, is recorded once and gives none', async () => {
+    const fake = scanning(() => {
+      throw new Error('timed out after 15000 ms')
+    })
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)).toHaveLength(1)
+    expect(failures(fake)[0]).toContain('timed out after 15000 ms')
+  })
+
+  test('a command that exits with a status is recorded with it and with what it wrote to stderr, and its output is not used', async () => {
+    const fake = scanning(() => ran(row(5, 'kept?'), { exitCode: 2, stderr: "Can't locate JSON/PP.pm in @INC\n" }))
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)).toHaveLength(1)
+    expect(failures(fake)[0]).toContain("exit status 2: Can't locate JSON/PP.pm in @INC")
+  })
+
+  test('a command that exits with a status and writes nothing to stderr is recorded with the status alone', async () => {
+    const fake = scanning(() => ran('', { exitCode: 255 }))
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)[0]).toContain('exit status 255')
+    expect(failures(fake)[0]).not.toContain('exit status 255:')
+  })
+
+  test('output that does not read is recorded, and none of it is used', async () => {
+    const fake = scanning(() => ran(`${row(5, 'fine')}total\t0\n`))
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)).toHaveLength(1)
+    expect(failures(fake)[0]).toContain('output that does not read')
+  })
+
+  test('output the engine cut gives its whole rows, the newest prompts, and the cut is logged', async () => {
+    const fake = scanning(() => ran(`${row(5, 'newest')}${row(5, 'newer')}6\t"ol`, { isStdoutTruncated: true }))
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+    expect(failures(fake)).toEqual([])
+    expect(fake.logs.filter(line => line.includes('cut'))).toEqual(["auditor: the transcript scan's output was cut by the engine, so its oldest prompts are missing"])
+  })
+
+  test('a clock that fails costs the scan its time and nothing else: the failure is recorded by the bound and the prompts come back', async () => {
+    const fake = scanning(() => ran(row(5, 'only')))
+    fake.$.clock.now = async () => {
+      throw new Error('clock gone')
+    }
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'only', length: 5 }])
+    expect(fake.logs.filter(line => line.includes('transcript scan clock read failed')).length).toBe(2)
+    expect(fake.logs).toContain('auditor: read back 1 prompt from the session transcript')
+    expect(failures(fake)).toEqual([])
   })
 })
 
