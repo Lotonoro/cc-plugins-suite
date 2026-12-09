@@ -54,7 +54,7 @@ you paste that holds one of the phrases can stand in for your own statement.
 The quotes last for the conversation: `/clear` empties them, a restart of
 Claude Code loses them until a prompt that matches arrives again, and
 `/auditor state` lists them. Before the reviewer raises a finding about who may
-decide something, or about the agent’s role, it checks them.
+make a decision, or about the agent’s role, it checks them.
 
 **A nudge when the TODO list is left open.** If the main agent stops with
 entries still open on its TODO list and nothing in flight to wake it, Auditor

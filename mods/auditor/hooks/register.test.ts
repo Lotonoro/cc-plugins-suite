@@ -8841,9 +8841,14 @@ describe('the prompt on the standing instructions', () => {
   const rule = (): string => REVIEWER_PROMPT.split('\n').find(line => line.startsWith(RULE_START)) ?? ''
   const utf8 = (text: string): number => new TextEncoder().encode(text).length
 
-  test('a finding on who may make a decision, or on the worker\'s role, is checked against the standing instructions, then the transcript, and withheld when found neither way', () => {
+  test('a finding on who may make a decision, or on the worker\'s role, is checked against the standing instructions, then the transcript', () => {
     expect(rule()).toContain('A brief may open with them, quoted from the user\'s prompts to the worker.')
-    expect(rule()).toContain('Where they are silent, search the transcript for the assignment (a distinctive word, not a broad one); found neither way, withhold the finding.')
+    expect(rule()).toContain('Where they are silent, search the transcript for the assignment (a distinctive word, not a broad one).')
+  })
+
+  test('found neither way, the finding is withheld only where it rests on a standing instruction or on a rule written for other sessions, and is otherwise raised plainly, saying the worker\'s role was not found', () => {
+    expect(rule()).toContain('Found neither way, withhold the finding if it rests on a standing instruction or on a rule written for other sessions, and otherwise raise it plainly, saying you did not find the worker\'s role.')
+    expect(rule()).not.toMatch(/withhold the finding\./i)
   })
 
   test('the standing instructions outrank a project rule written for every session, whatever role that rule names', () => {
@@ -8859,8 +8864,8 @@ describe('the prompt on the standing instructions', () => {
     expect(REVIEWER_PROMPT.split(RULE_START).length).toBe(2)
   })
 
-  test('the reviewer\'s instructions stay within 30,987 UTF-8 bytes, since every fresh reviewer reads them whole', () => {
-    expect(utf8(REVIEWER_PROMPT)).toBeLessThanOrEqual(30_987)
+  test('the reviewer\'s instructions stay within 31,123 UTF-8 bytes, since every fresh reviewer reads them whole', () => {
+    expect(utf8(REVIEWER_PROMPT)).toBeLessThanOrEqual(31_123)
   })
 })
 
