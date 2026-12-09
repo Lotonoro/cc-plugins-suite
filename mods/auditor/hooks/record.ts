@@ -70,7 +70,14 @@ const SHIP_NAMES = 'gh pr merge, git push or git merge'
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
 // The words that may open a command ahead of the one it runs: a group, a negation, a keyword of a compound command, or a prefix that runs the rest.
-const COMMAND_PREFIXES: ReadonlySet<string> = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'command', 'builtin', 'exec', 'env', 'nohup', 'sudo'])
+const COMMAND_PREFIXES: ReadonlySet<string> = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'command', 'builtin', 'exec', 'nohup'])
+// The prefixes that take options and operands of their own ahead of the command they run: for each, the options that take the next word as their value when written without `=`, and the operands that follow its options. A shell handed its command as a string (`bash -c "git push"`) and `xargs` are left unread, since a ship marked on text the call never ran misleads the reviewer, where a ship missed only leaves its mark off, and the record only advises.
+const PREFIX_ARGUMENTS: ReadonlyMap<string, { valued: ReadonlySet<string>; operands: number }> = new Map([
+  ['sudo', { valued: new Set(['-u', '--user', '-g', '--group', '-C', '--close-from', '-D', '--chdir', '-p', '--prompt', '-R', '--chroot', '-r', '--role', '-T', '--command-timeout', '-t', '--type', '-U', '--other-user']), operands: 0 }],
+  ['env', { valued: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string', '-P']), operands: 0 }],
+  ['nice', { valued: new Set(['-n', '--adjustment']), operands: 0 }],
+  ['timeout', { valued: new Set(['-k', '--kill-after', '-s', '--signal']), operands: 1 }],
+])
 // The options of git, and of gh, that come before the subcommand and take the next word as their value when written without `=`.
 const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'])
 const GH_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-R', '--repo'])
@@ -231,10 +238,23 @@ const pastOptions = (words: readonly string[], at: number, valued: ReadonlySet<s
   return at
 }
 
-// Whether one command's words ship: `gh pr merge`, or `git push` or `git merge`, once any options before the subcommand are passed, after any environment assignments and command prefixes (`COMMAND_PREFIXES`). A call for usage (`HELP_OPTIONS`), a `git push` that only reports (`PUSH_TRIALS`) and a `git merge` that gives up a merge (`MERGE_STOPS`) ship nothing.
+// The index of the word that opens the command `words` run: past environment assignments, the words of `COMMAND_PREFIXES`, and each prefix of `PREFIX_ARGUMENTS` with its options and operands. `words.length` or more where no command follows.
+const commandAt = (words: readonly string[]): number => {
+  let at = 0
+  while (at < words.length) {
+    const word = words[at] ?? ''
+    const prefix = PREFIX_ARGUMENTS.get(word)
+    if (prefix !== undefined) at = pastOptions(words, at + 1, prefix.valued) + prefix.operands
+    else if (ENV_ASSIGNMENT.test(word) || COMMAND_PREFIXES.has(word)) at++
+    else break
+  }
+  return at
+}
+
+// Whether one command's words ship: `gh pr merge`, or `git push` or `git merge`, once any options before the subcommand are passed, after any environment assignments and command prefixes (`COMMAND_PREFIXES`, `PREFIX_ARGUMENTS`). A call for usage (`HELP_OPTIONS`), a `git push` that only reports (`PUSH_TRIALS`) and a `git merge` that gives up a merge (`MERGE_STOPS`) ship nothing.
 const ships = (words: readonly string[]): boolean => {
-  let at = words.findIndex(word => !ENV_ASSIGNMENT.test(word) && !COMMAND_PREFIXES.has(word))
-  if (at < 0 || words.slice(at + 1).some(word => HELP_OPTIONS.has(word))) return false
+  let at = commandAt(words)
+  if (at >= words.length || words.slice(at + 1).some(word => HELP_OPTIONS.has(word))) return false
   if (words[at] === 'gh') {
     at = pastOptions(words, at + 1, GH_VALUE_OPTIONS)
     return words[at] === 'pr' && words[at + 1] === 'merge'

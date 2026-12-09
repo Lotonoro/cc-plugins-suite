@@ -1310,6 +1310,21 @@ describe('isShip', () => {
     }
   })
 
+  test('the options and operands of sudo, env, nice and timeout are read past, and a value they take is no command', () => {
+    for (const command of ['sudo git push', 'sudo -u deploy git push', 'sudo -E -H -u deploy -g staff git push origin x', 'sudo --user deploy git push', 'sudo --user=deploy git merge main', 'sudo -n -- git push', 'sudo FOO=1 gh pr merge 9', 'env -i git push', 'env -i FOO=1 git push', 'env -u HOME git push', 'env -C repo git push', 'env --unset HOME gh pr merge 9', 'nice git push', 'nice -n 10 git push', 'nice -n -5 gh pr merge 9', 'nice -10 git merge main', 'timeout 60 git push', 'timeout -k 5 60 git push', 'timeout --foreground -s TERM 30s git merge main', 'timeout --signal=KILL 1m gh pr merge 9', 'sudo -u deploy timeout 60 nice -n 5 env -i GIT_TERMINAL_PROMPT=0 git push', 'time sudo -u deploy git push', 'cd repo && timeout 60 git push']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of ['sudo -u git push', 'sudo --user git merge main', 'sudo -g git push', 'env -u git push', 'nice -n 5 echo git push', 'timeout 60 git status', 'timeout 60 echo git push', 'nice -n 10 git push --dry-run', 'sudo -u deploy git push -h', 'timeout 60', 'sudo -u deploy', 'nice -n', 'env -i']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
+  test('a shell handed its command as a string, and xargs, are not read past: a ship named in text the shell only quotes, or built from input, is not found', () => {
+    for (const command of ['bash -c "git push"', "bash -c 'gh pr merge 9'", 'bash -lc "cd repo && git push origin x"', 'sh -c "git merge main"', 'sudo bash -c "git push"', 'xargs git push', 'echo origin | xargs git push', 'echo origin | xargs -n1 git push', 'timeout 60 xargs git push']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
   test('a comment and a here-document body are no commands, and a quote in either opens nothing', () => {
     for (const command of ["# don't push yet\ngit push origin main", "cat > notes.md <<'EOF'\nWe don't push yet\nEOF\ngit push", 'cat <<A <<B\nx\nA\ny\nB\ngit push', 'cat<<EOF\nx\nEOF\ngit push', 'cat <<<"x"\ngit push', 'echo a#b && git push']) {
       expect(isShip(command)).toBe(true)
