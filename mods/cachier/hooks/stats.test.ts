@@ -438,6 +438,15 @@ describe('a response that took no tokens, as the engine writes its own error mes
     expect(two.pauses).toEqual([{ atMs: T + 13 * MIN, gapMs: 13 * MIN }])
   })
 
+  test('an error row within the TTL of the reply before it does not split the pause: the reply 7 min after the first is one pause of 7 min, and a lapse', () => {
+    const { state, events, pauses } = fold(INITIAL_STATS, [first, error(T + 3 * MIN, 'e1'), rewrite(T + 7 * MIN)])
+    expect(state.longCount).toBe(1)
+    expect(state.longGaps).toEqual([7 * MIN])
+    expect(pauses).toEqual([{ atMs: T + 7 * MIN, gapMs: 7 * MIN }])
+    expect(state.misses.lapse.count).toBe(1)
+    expect(events).toEqual([{ atMs: T + 7 * MIN, cause: 'lapse', read: 0, write: 20000, gapMs: 7 * MIN }])
+  })
+
   test('a recount over a transcript holding an error row leaves the state a pass over it leaves', () => {
     const rows = [first, error(T + 10 * MIN, 'e1'), rewrite(T + 12 * MIN)]
     const counted = fold(INITIAL_STATS, rows.slice(0, 2)).state
