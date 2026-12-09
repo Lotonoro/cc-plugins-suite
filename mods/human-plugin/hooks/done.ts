@@ -113,6 +113,10 @@ export const press = (store: Store, id: number, now: number, answer: string | nu
     return it
   })
 
+// The undo of a running window: the answer is gone and the item is open again, the window's agent turns given to it (cancelWindow). An open item, a
+// sent one and one the list lacks are left as they are, so an undo made after its window ended or was undone never opens a window.
+export const undo = (store: Store, id: number): Store => mapItem(store, id, it => (it.state === 'done-waiting' ? cancelWindow(it) : it))
+
 // A reply the human typed in the pane: a done press whose answer is the text. It acts on an open item only, so a reply never cancels
 // a window. The text is one line, so the notice is one too.
 export const reply = (store: Store, id: number, now: number, text: string): Store =>
@@ -128,15 +132,42 @@ export const reopen = (store: Store, id: number): { store: Store; reopened: bool
   return { store: mapItem(store, id, archive), reopened: true }
 }
 
+// Whether the item's window is unchanged: it waits, and the agent has added no turn to it and made no change that asks (items.ts sets `windowChanged`). Only such a window is sent as it
+// stands, so the window's end reopens exactly the waiting items this is false for, a send-now (sendNow) refuses them, and a drawing of the armed control is made only for it.
+export const windowUnchanged = (item: Item): boolean => item.state === 'done-waiting' && item.windowTurns.length === 0 && !item.windowChanged
+
+// The end of the waiting item's window: the item is sent, and the item it sends is returned as sent, for its notice. An agent turn or an update the window took reopens the item
+// here, with the answer archived ahead of those turns: the reply first, the agent's after; `reopened` says whether it did.
+const endWindow = (store: Store, target: Item): { store: Store; sent: Item; reopened: boolean } => {
+  const sent: Item = { ...target, state: 'done-pending', pressedAt: null }
+  const reopened = !windowUnchanged(target)
+  return { store: mapItem(store, target.id, () => (reopened ? archive(sent) : sent)), sent, reopened }
+}
+
 // The window of press `token` has passed. It sends only if that press is still the open window: a cancelled item sends nothing, and a second
-// expiry of the same press finds it already sent. The item it sends is returned as sent, for its notice. An agent turn or an update the window took
-// reopens the item here, with the answer archived ahead of those turns: the reply first, the agent's after; `reopened` says whether it did.
+// expiry of the same press finds it already sent.
 export const expire = (store: Store, id: number, token: number): { store: Store; sent: Item | null; reopened: boolean } => {
   const target = store.items.find(it => it.id === id)
   if (target === undefined || target.state !== 'done-waiting' || target.pressedAt !== token) return { store, sent: null, reopened: false }
-  const sent: Item = { ...target, state: 'done-pending', pressedAt: null }
-  const reopened = sent.windowTurns.length > 0 || sent.windowChanged
-  return { store: mapItem(store, id, () => (reopened ? archive(sent) : sent)), sent, reopened }
+  return endWindow(store, target)
+}
+
+// The shortest time after a window's press that a second press may end it. The engine hands the mod one press of a double click (two clicks within 500 ms), and a press made by the keyboard
+// is not told from one made by a click, so a second press inside the guard is read as a double click and refused. It is 10 ms under the engine's 500: one pair the engine delivered at
+// 500 ms read 499 on the mod's clock, and a guard of 500 would have refused it.
+export const SEND_NOW_GUARD_MS = 490
+
+// What a send-now did: the window ended, the item sent exactly as the window's own end would (the item it sends is returned, for its notice, with the token of the press whose window it
+// was), or the press refused with the list left as it was (the same list).
+export type SendNow = { kind: 'sent'; store: Store; sent: Item; token: number } | { kind: 'refused'; store: Store }
+
+// A press that ends the item's window at once, at `now`: the window's own end for its own token (endWindow), so the item is sent and the tick that later finds that press sent sends
+// nothing. Only an unchanged window is ended (windowUnchanged), and only once the guard has passed since its press; any other item, one the list lacks included, is refused.
+export const sendNow = (store: Store, id: number, now: number): SendNow => {
+  const target = store.items.find(it => it.id === id)
+  if (target === undefined || !windowUnchanged(target) || target.pressedAt === null || now - target.pressedAt < SEND_NOW_GUARD_MS) return { kind: 'refused', store }
+  const ended = endWindow(store, target)
+  return { kind: 'sent', store: ended.store, sent: ended.sent, token: target.pressedAt }
 }
 
 // A form an answer takes, as `/todo <n> <form>` names it (commands.ts parses it): done, yes or no, a decision's option by its number, or a

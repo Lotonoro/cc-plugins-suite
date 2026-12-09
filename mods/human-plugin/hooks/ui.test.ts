@@ -1,10 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 import { displayColumns } from './columns'
 import { act, listText, normalizeItem, parseInput } from './items'
-import { answerOf, doneNotice, expire, press, reply, type Form } from './done'
+import { answerOf, doneNotice, expire, press, reply, undo, type Form } from './done'
 import { backlogTail, bandDraws, cutToColumns, foldCount, headerLines, rowLayout, wrapText } from './layout'
 import { liveStamp, stampChange } from './stamp'
-import { backlogPane, backlogRows, backlogStamps, band, claudeColumn, drawnStamps, pane, paneRows, rowTexts, toolLine, type Handlers, type Table, type View } from './ui'
+import { backlogPane, backlogRows, backlogStamps, band, claudeColumn, drawnStamps, pane, paneRows, ringKey, rowTexts, toolLine, type Handlers, type Table, type View } from './ui'
 import { GLYPH, etaTail } from './todo'
 import type { Item, Store, TodoItem, Turn } from '../types'
 
@@ -18,7 +18,7 @@ const table = {
 } as unknown as Table
 // The same table with the `Input` a terminal or desktop surface has: the mobile table above has none.
 const withInput = { ...table, Input: (p: Record<string, unknown>) => ({ type: 'Input', ...p }) } as unknown as Table
-const handlers: Handlers = { pick: () => {}, done: () => {}, more: () => {}, reply: () => {}, copy: () => {}, backlog: () => {}, stamp: () => {} }
+const handlers: Handlers = { pick: () => {}, done: () => {}, sendNow: () => {}, undo: () => {}, more: () => {}, reply: () => {}, copy: () => {}, backlog: () => {}, stamp: () => {} }
 const submit = (field: Node | undefined, text: string): void => (field?.onSubmit as (value: string, e: unknown) => void)(text, {})
 const view = (): View => ({ maxRows: 50, now: 0, windowMs: 5000 })
 
@@ -139,7 +139,9 @@ test('the fixed labels beside text that can wrap do not shrink: the header chip,
   const answerRow = nodes(pane(table, handlers, { items: [decision], next: 2, term: null }, { ...view(), selected: 1 }), 'Box').find(box => box.key === 'answer-row-1-0')
   expect((answerRow?.children as Node[])[0]).toMatchObject({ type: 'Box', flexShrink: 0 })
   const waiting = band(table, handlers, { items: [{ ...item, state: 'done-waiting', pressedAt: 0, options: [], answer: null }], next: 2, term: null }, { maxRows: 50, now: 2000, windowMs: 5000 })
-  expect(holder(waiting, 'done-1')).toMatchObject({ flexShrink: 0 })
+  expect(holder(waiting, 'undo-1')).toMatchObject({ flexShrink: 0 })
+  // The armed control's pressed button holds its label's width and never shrinks either.
+  expect(holder(waiting, 'done-1')).toMatchObject({ width: 3, flexShrink: 0 })
 })
 
 const at = (id: number, blocking: boolean): Item => ({ ...item, id, blocking, detail: '', note: null, options: [], answer: null })
@@ -228,16 +230,24 @@ test('a yes/no question\'s marks are plain and bare in the pane, as the band\'s 
 test('a yes/no answer pressed draws its answer and the undo countdown in place of both marks', () => {
   const waiting = yesNo({ state: 'done-waiting', pressedAt: 0, answer: 'no' })
   const tree = band(table, handlers, { items: [waiting], next: 2, term: null }, { maxRows: 50, now: 2000, windowMs: 5000 })
-  expect(buttonKeys(tree)).toEqual(['title-1', 'done-1'])
-  expect(nodes(tree, 'Button').find(b => b.key === 'done-1')?.label).toBe('[↶ 3s]')
-  expect(texts(tree).join('')).toContain('✗ no ')
-  expect(texts(tree).join('')).not.toContain('✓ no ')
+  expect(buttonKeys(tree)).toEqual(['title-1', 'no-1', 'undo-1'])
+  expect(nodes(tree, 'Button').find(b => b.key === 'undo-1')?.label).toBe('[↶ 3s]')
+  expect(texts(tree).join('')).toContain('[✗]')
+  expect(texts(tree).join('')).not.toContain('[✓]')
 })
 
 test('a yes/no answer pressed yes draws a check in its undo window, and a no a cross', () => {
-  const yes = band(table, handlers, { items: [yesNo({ state: 'done-waiting', pressedAt: 0, answer: 'yes' })], next: 2, term: null }, { maxRows: 50, now: 2000, windowMs: 5000 })
-  expect(texts(yes).join('')).toContain('✓ yes ')
-  expect(texts(yes).join('')).not.toContain('✗')
+  const armed = (answer: string) => band(table, handlers, { items: [yesNo({ state: 'done-waiting', pressedAt: 0, answer })], next: 2, term: null }, { maxRows: 50, now: 2000, windowMs: 5000 })
+  expect(texts(armed('yes')).join('')).toContain('[✓]')
+  expect(texts(armed('yes')).join('')).not.toContain('✗')
+  expect(texts(armed('no')).join('')).toContain('[✗]')
+  expect(texts(armed('no')).join('')).not.toContain('✓')
+  // A window the agent has added a turn to draws the pressed answer as it always did, the mark pressed and its answer, beside the undo button alone.
+  const changed = (answer: string) =>
+    band(table, handlers, { items: [yesNo({ state: 'done-waiting', pressedAt: 0, answer, windowTurns: [{ speaker: 'agent', words: 'Noted.' }] })], next: 2, term: null }, { maxRows: 50, now: 2000, windowMs: 5000 })
+  expect(texts(changed('yes')).join('')).toContain('✓ yes ')
+  expect(texts(changed('no')).join('')).toContain('✗ no ')
+  expect(buttonKeys(changed('no'))).toEqual(['title-1', 'undo-1'])
 })
 
 test('the header is a chip filled in warning while a blocking item is open, and in permission otherwise; the count is plain', () => {
@@ -512,12 +522,22 @@ test('an answer pressed draws its label with the countdown, and the band\'s chec
 // The band's buttons in the order the focus ring walks them.
 const buttonKeys = (tree: unknown): string[] => nodes(tree, 'Button').map(b => String(b.key))
 
-test('an item whose undo window has ended keeps its button, so the window ending moves no other button in the focus ring', () => {
-  const buttons = (state: Item['state']): string[] => {
-    const one: Item = { ...at(1, true), state, pressedAt: state === 'done-waiting' ? 0 : null }
+test('an item whose undo window has ended keeps the keys its armed row drew, so the window ending moves no other button in the focus ring', () => {
+  const buttons = (state: Item['state'], over: Partial<Item> = {}): string[] => {
+    const one: Item = { ...at(1, true), ...over, state, pressedAt: state === 'done-waiting' ? 0 : null }
     return buttonKeys(band(table, handlers, { items: [one, at(2, true)], next: 3, term: null }, view()))
   }
+  // The armed row of a to-do is its button under the open key and its undo button under a key of its own, and the sent row keeps both.
+  expect(buttons('done-waiting')).toEqual(['title-1', 'done-1', 'undo-1', 'title-2', 'done-2'])
   expect(buttons('done-pending')).toEqual(buttons('done-waiting'))
+  // A yes/no's armed row has the mark pressed, and the sent row the same: the other mark's key goes at the press, as the open row's second mark does.
+  for (const answer of ['yes', 'no']) {
+    expect(buttons('done-waiting', { yesno: true, answer })).toEqual(['title-1', `${answer}-1`, 'undo-1', 'title-2', 'done-2'])
+    expect(buttons('done-pending', { yesno: true, answer })).toEqual(buttons('done-waiting', { yesno: true, answer }))
+  }
+  // A row that is not armed (a reply, a window the agent changed) draws the undo alone while the window runs and keeps it when it ends; the sent row adds the mark's key before it.
+  expect(buttons('done-waiting', { answer: 'Use sqlite', replied: true })).toEqual(['title-1', 'undo-1', 'title-2', 'done-2'])
+  expect(buttons('done-pending', { answer: 'Use sqlite', replied: true })).toEqual(['title-1', 'done-1', 'undo-1', 'title-2', 'done-2'])
 })
 
 test('the pane asks for the shown item alone: a short item is its header, control, reply field and detail line', () => {
@@ -556,20 +576,23 @@ test('the done button draws its label as written in the pane: plain, so the term
 
 test('the undo button in the pane is plain too: its countdown reads [↶ 3s] as written', () => {
   const waiting: Item = { ...at(1, true), state: 'done-waiting', pressedAt: 0 }
-  const undo = nodes(pane(table, handlers, { items: [waiting], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 }), 'Button').find(b => b.key === 'done-1')
-  expect(undo).toMatchObject({ plain: true, label: '[↶ 3s]' })
-  expect(undo?.variant).toBeUndefined()
+  const undoButton = nodes(pane(table, handlers, { items: [waiting], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 }), 'Button').find(b => b.key === 'undo-1')
+  expect(undoButton).toMatchObject({ plain: true, label: '[↶ 3s]' })
+  expect(undoButton?.variant).toBeUndefined()
 })
 
-// The box that holds the item's done button, the one that carries the button's background.
-const holderOf = (tree: unknown): Node | undefined => nodes(tree, 'Box').find(box => (box.children ?? []).some(c => (c as Node).key === 'done-1'))
+// The box that holds the item's button under `key` (its done button by default), the one that carries the button's background.
+const holderOf = (tree: unknown, key = 'done-1'): Node | undefined => nodes(tree, 'Box').find(box => (box.children ?? []).some(c => (c as Node).key === key))
 
 test('the pane\'s done buttons sit bare, as the band\'s do', () => {
   const one = { items: [at(1, true)], next: 2, term: null }
   expect(holderOf(pane(table, handlers, one, view()))?.backgroundColor).toBeUndefined()
   expect(holderOf(band(table, handlers, one, view()))?.backgroundColor).toBeUndefined()
   const waiting: Item = { ...at(1, true), state: 'done-waiting', pressedAt: 0 }
-  expect(holderOf(pane(table, handlers, { items: [waiting], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 }))?.backgroundColor).toBeUndefined()
+  const waitingPane = pane(table, handlers, { items: [waiting], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 })
+  expect(holderOf(waitingPane, 'undo-1')).toBeDefined()
+  expect(holderOf(waitingPane, 'undo-1')?.backgroundColor).toBeUndefined()
+  expect(holderOf(band(table, handlers, { items: [waiting], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 }), 'done-1')?.backgroundColor).toBeUndefined()
 })
 
 test('a list reply counts its items, not its lines: two items with multi-line details are listed 2 open', () => {
@@ -683,7 +706,7 @@ test('a reply in its undo window draws its text as a check, not a cross even on 
   const tree = pane(table, handlers, { items: [replied], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 })
   expect(texts(tree).join('')).toContain('✓ replied: no')
   expect(texts(tree).join('')).not.toContain('✗')
-  expect(nodes(tree, 'Button').map(b => [b.key, b.label])).toEqual([['done-1', '[↶ 3s]']])
+  expect(nodes(tree, 'Button').map(b => [b.key, b.label])).toEqual([['undo-1', '[↶ 3s]']])
 })
 
 test('the band\'s reply check names no reply text: a 200-character reply draws ✓ replied alone, and the pane draws it whole', () => {
@@ -696,13 +719,15 @@ test('the band\'s reply check names no reply text: a 200-character reply draws �
   expect(texts(paneTree).join('')).toContain(long)
 })
 
-test('the undo button of a running window calls done with no answer, which is what cancels it', () => {
-  const calls: [number, string | null][] = []
-  const h: Handlers = { ...handlers, done: (id, answer) => calls.push([id, answer]) }
+test('the undo button of a running window calls the undo handler', () => {
+  const undone: number[] = []
+  const answered: [number, string | null][] = []
+  const h: Handlers = { ...handlers, undo: id => void undone.push(id), done: (id, answer) => void answered.push([id, answer]) }
   const waiting = { ...item, state: 'done-waiting' as const, pressedAt: 0, answer: 'Use sqlite' }
   const tree = pane(table, h, { items: [waiting], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 })
-  ;(nodes(tree, 'Button').find(b => b.key === 'done-1')?.onPress as () => void)()
-  expect(calls).toEqual([[1, null]])
+  ;(nodes(tree, 'Button').find(b => b.key === 'undo-1')?.onPress as () => void)()
+  expect(undone).toEqual([1])
+  expect(answered).toEqual([])
 })
 
 test('the header counts the open items, and the sent ones by their own count: an item in its undo window is in neither', () => {
@@ -766,9 +791,11 @@ test('a sent reply is drawn as the newest turn, just above its ✓ sent', () => 
   const sent: Item = { ...item, detail: '', note: null, state: 'done-pending', answer: 'Use sqlite', replied: true, thread: [{ speaker: 'agent', words: 'Which store?' }] }
   const tree = pane(withInput, handlers, { items: [sent], next: 2, term: null }, view())
   const kids = (tree as Node).children as Node[]
-  expect(kids.slice(-2).map(k => k.key ?? k.type)).toEqual(['turn-1-1', 'done-1'])
+  // The sent mark is one control row of two inert buttons, the check under the key the reply's pressed control stood on and `sent` under the undo's.
+  expect(kids.slice(-2).map(k => k.key ?? k.type)).toEqual(['turn-1-1', 'Box'])
   expect(texts(kids.at(-2)).join('')).toBe('you: Use sqlite')
-  expect(nodes(tree, 'Button').find(b => b.key === 'done-1')?.label).toBe('✓ sent')
+  expect(nodes(kids.at(-1), 'Button').map(b => [b.key, b.label, b.dimColor])).toEqual([['done-1', '✓', true], ['undo-1', 'sent', true]])
+  expect(shown(kids.at(-1))).toBe('✓ sent')
 })
 
 test('a reply in its undo window is drawn as the newest turn above its controls, with the agent turn it took after it', () => {
@@ -777,7 +804,7 @@ test('a reply in its undo window is drawn as the newest turn above its controls,
   expect(kids.length).toBe(4)
   expect(texts(kids[1]).join('')).toBe('you: Use sqlite')
   expect(nodes(kids[2], 'Markdown').map(m => m.text)).toEqual(['Noted.'])
-  expect(nodes(kids[3], 'Button').map(b => b.key)).toEqual(['done-1'])
+  expect(nodes(kids[3], 'Button').map(b => b.key)).toEqual(['undo-1'])
 })
 
 test('an agent turn with fenced blocks is drawn as a brief: a copy button under each block copies exactly its lines', () => {
@@ -1468,11 +1495,11 @@ test('a human list of exactly maxRows lines beside a column taller than maxRows 
   expect(nodes(whole, 'Button').some(b => b.key === 'band-more')).toBe(false)
 })
 
-// What a subtree shows: its text and its buttons' labels, in drawing order.
+// What a subtree shows: its text and its buttons' labels, in drawing order. A button with no label (the armed one) shows the text it holds.
 const shown = (node: unknown): string => {
   if (typeof node === 'string') return node
   const n = node as Node
-  return n.type === 'Button' ? String(n.label) : (n.children ?? []).map(shown).join('')
+  return n.type === 'Button' && n.label !== undefined ? String(n.label) : (n.children ?? []).map(shown).join('')
 }
 
 // A human list as the band draws it, with the columns its rows are laid out in: beside the Claude column, in a box of `list` columns that keeps one
@@ -1494,6 +1521,12 @@ const humanList = (store: Store, list: number, where: Where, maxRows = 1000, ope
 const U3 = '[↶ 3s]'
 const saidControl = (answer: string, mark = '✓') => ({ before: `${mark} `, answer, after: answer === '' ? U3 : ` ${U3}` })
 const REPLIED_CONTROL = { before: '✓ replied ', answer: '', after: U3 }
+// The armed forms of a pressed button beside its undo button, which the row reserves its control column for: the open control's text, then the undo button after a space; a yes/no's
+// two marks each have the other's cells blank (a mark and its space, 4 columns), so the undo button starts on one column whichever mark was pressed.
+const ARMED_PLAIN = { before: '[✓]', answer: '', after: ` ${U3}` }
+const ARMED_YES = { before: '[✓]    ', answer: '', after: ` ${U3}` }
+const ARMED_NO = { before: '    [✗]', answer: '', after: ` ${U3}` }
+const armedLabelled = (label: string) => ({ before: '[✓ ', answer: label, after: `] ${U3}` })
 
 test('the row\'s texts are built once for the drawing and the layout: the id, the title on one line and a decision\'s marker, the open control around its answer, and each way a press can say its answer', () => {
   expect(rowTexts(at(12, false), 3000)).toEqual({
@@ -1501,18 +1534,18 @@ test('the row\'s texts are built once for the drawing and the layout: the id, th
     title: 'Pick a db',
     marker: '',
     open: { before: '[✓]', answer: '', after: '' },
-    pressed: [saidControl(''), REPLIED_CONTROL],
+    pressed: [saidControl(''), REPLIED_CONTROL, ARMED_PLAIN],
     squeezed: `✓ ${U3}`,
     sent: '✓ sent',
   })
   expect(rowTexts({ ...at(12, false), unread: true }, 3000).prefix).toBe('• #12 ')
   expect(rowTexts({ ...at(1, false), doneLabel: 'Go with sqlite' }, 3000)).toMatchObject({
     open: { before: '[✓ ', answer: 'Go with sqlite', after: ']' },
-    pressed: [saidControl('Go with sqlite'), REPLIED_CONTROL, saidControl('')],
+    pressed: [saidControl('Go with sqlite'), REPLIED_CONTROL, saidControl(''), armedLabelled('Go with sqlite')],
   })
   expect(rowTexts({ ...at(1, false), yesno: true }, 3000)).toMatchObject({
     open: { before: '[✓] [✗]', answer: '', after: '' },
-    pressed: [saidControl('yes'), saidControl('no', '✗'), REPLIED_CONTROL, saidControl('')],
+    pressed: [saidControl('yes'), saidControl('no', '✗'), REPLIED_CONTROL, saidControl(''), ARMED_YES, ARMED_NO],
   })
   const options = [{ label: 'Use sqlite', description: '', recommended: false }, { label: 'Use postgres', description: '', recommended: true }]
   expect(rowTexts({ ...at(1, false), options }, 3000)).toMatchObject({
@@ -1525,6 +1558,7 @@ test('the row\'s texts are built once for the drawing and the layout: the id, th
   expect(rowTexts({ ...at(1, false), title: 'Ask the owner \n  then the one' }, 3000).title).toBe('Ask the owner then the one')
   // The undo button at its widest, the first second of the window: the seconds it starts from.
   expect(rowTexts(at(1, false), 12000).pressed[0]?.after).toBe('[↶ 12s]')
+  expect(rowTexts(at(1, false), 12000).pressed.at(-1)?.after).toBe(' [↶ 12s]')
   expect(rowTexts(at(1, false), 12000).squeezed).toBe('✓ [↶ 12s]')
   expect(rowTexts(at(1, false), 2500).squeezed).toBe('✓ [↶ 3s]')
   expect(rowTexts(at(1, false), 0).squeezed).toBe('✓ [↶ 0s]')
@@ -1545,23 +1579,49 @@ const UNDO = '[↶ 5s]'
 const waiting = (answer: string | null, replied = false): Partial<Item> => ({ state: 'done-waiting', pressedAt: 0, answer, replied })
 const SENT: Partial<Item> = { state: 'done-pending', answer: 'Use it', replied: true }
 const cutA = (text: string, columns: number): string => (text.length <= columns ? text : `${text.slice(0, columns - 1)}…`)
-type KindState = { name: string; over: Partial<Item>; answer: string | null; text: (answer: number, squeezed: boolean) => string }
+// `keys`: the keys of the control cell's buttons in drawing order, for the row's id, `squeezed` where the row is at the third rung. `armed`: the label of the pressed button of an armed
+// state, its one green bold Text, at the answer width the row's rung gives; a state that is not armed has none, and an armed one is drawn as its row's squeezed pressed text at the third rung.
+type KindState = {
+  name: string
+  over: Partial<Item>
+  answer: string | null
+  text: (answer: number, squeezed: boolean) => string
+  keys: (id: number, squeezed: boolean) => string[]
+  armed?: (answer: number) => string
+}
 type Kind = { name: string; base: Partial<Item>; states: KindState[] }
-const replyState = (mark = '✓'): KindState => ({ name: 'pressed with a reply', over: waiting('Not yet', true), answer: null, text: (_, squeezed) => (squeezed ? `${mark} ${UNDO}` : `✓ replied ${UNDO}`) })
-const sentState: KindState = { name: 'sent', over: SENT, answer: null, text: () => '✓ sent' }
+const keyed =
+  (...templates: string[]) =>
+  (id: number): string[] =>
+    templates.map(template => template.replace('#', String(id)))
+const replyState = (mark = '✓'): KindState => ({ name: 'pressed with a reply', over: waiting('Not yet', true), answer: null, text: (_, squeezed) => (squeezed ? `${mark} ${UNDO}` : `✓ replied ${UNDO}`), keys: keyed('undo-#') })
+const sentState: KindState = { name: 'sent', over: SENT, answer: null, text: () => '✓ sent', keys: keyed('done-#', 'undo-#') }
 const answered = (name: string, answer: string, mark = '✓'): KindState => ({
   name,
   over: waiting(answer),
   answer,
   text: (k, squeezed) => (squeezed ? `${mark} ${UNDO}` : `${mark} ${cutA(answer, k)} ${UNDO}`),
+  keys: keyed('undo-#'),
+})
+// The cells a yes/no's other mark takes while one mark is armed: the other mark and the space between them.
+const BLANK_MARK = '    '
+// A pressed to-do, labelled to-do or yes/no in a row at the first two rungs: the pressed button, which keeps its key and shows its label as a Text, then the undo button after a space;
+// the other mark of a yes/no is blank cells before the pressed mark (a no) or after it (a yes). At the third rung it is the squeezed pressed text, its undo button alone.
+const armedState = (name: string, over: Partial<Item>, answer: string | null, armed: (answer: number) => string, key: string, mark = '✓', blank: 'before' | 'after' | 'none' = 'none'): KindState => ({
+  name,
+  over,
+  answer,
+  armed,
+  text: (k, squeezed) => (squeezed ? `${mark} ${UNDO}` : `${blank === 'before' ? BLANK_MARK : ''}${armed(k)}${blank === 'after' ? BLANK_MARK : ''} ${UNDO}`),
+  keys: (id, squeezed) => (squeezed ? [`undo-${id}`] : [key.replace('#', String(id)), `undo-${id}`]),
 })
 const KINDS: Kind[] = [
   {
     name: 'a plain to-do',
     base: {},
     states: [
-      { name: 'open', over: {}, answer: null, text: () => '[✓]' },
-      { name: 'pressed with none', over: waiting(null), answer: null, text: () => `✓ ${UNDO}` },
+      { name: 'open', over: {}, answer: null, text: () => '[✓]', keys: keyed('done-#') },
+      armedState('pressed with none', waiting(null), null, () => '[✓]', 'done-#'),
       replyState(),
       sentState,
     ],
@@ -1569,15 +1629,20 @@ const KINDS: Kind[] = [
   {
     name: 'a labelled to-do',
     base: { doneLabel: LABEL },
-    states: [{ name: 'open', over: {}, answer: null, text: k => `[✓ ${cutA(LABEL, k)}]` }, answered('pressed with its label', LABEL), replyState(), sentState],
+    states: [
+      { name: 'open', over: {}, answer: null, text: k => `[✓ ${cutA(LABEL, k)}]`, keys: keyed('done-#') },
+      armedState('pressed with its label', waiting(LABEL), LABEL, k => `[✓ ${cutA(LABEL, k)}]`, 'done-#'),
+      replyState(),
+      sentState,
+    ],
   },
   {
     name: 'a yes/no',
     base: { yesno: true },
     states: [
-      { name: 'open', over: {}, answer: null, text: () => '[✓] [✗]' },
-      answered('pressed yes', 'yes'),
-      answered('pressed no', 'no', '✗'),
+      { name: 'open', over: {}, answer: null, text: () => '[✓] [✗]', keys: keyed('yes-#', 'no-#') },
+      armedState('pressed yes', waiting('yes'), null, () => '[✓]', 'yes-#', '✓', 'after'),
+      armedState('pressed no', waiting('no'), null, () => '[✗]', 'no-#', '✗', 'before'),
       { ...replyState(), over: waiting('no', true) },
       sentState,
     ],
@@ -1585,12 +1650,12 @@ const KINDS: Kind[] = [
   {
     name: 'a decision',
     base: { options: choicesOf(OPTION) },
-    states: [{ name: 'open', over: {}, answer: null, text: () => '' }, answered('pressed with an option', OPTION), replyState(), sentState],
+    states: [{ name: 'open', over: {}, answer: null, text: () => '', keys: keyed() }, answered('pressed with an option', OPTION), replyState(), sentState],
   },
   {
     name: 'a decision with an option of 150 columns',
     base: { options: choicesOf(LONG_OPTION) },
-    states: [{ name: 'open', over: {}, answer: null, text: () => '' }, answered('pressed with the long option', LONG_OPTION), replyState(), sentState],
+    states: [{ name: 'open', over: {}, answer: null, text: () => '', keys: keyed() }, answered('pressed with the long option', LONG_OPTION), replyState(), sentState],
   },
 ]
 
@@ -1607,9 +1672,10 @@ const cellsOf = (left: Node, id: number): Node[] => rowOf(left, id).children as 
 
 // One kind of control in one state, drawn as a row of a list whose rows are laid out in `layoutWidth` columns: one row of three cells, none under another;
 // the prefix; the title's label in a box that shrinks, the title cut by hand to the room the prefix and the control cell leave it; the control cell of the
-// layout's width with the state's control at its start, a pressed answer in a box of the layout's answer width holding the answer cut by hand to it; and no
-// Button in the list holding a Text. It returns the title's label and the control cell's width, which every state of a kind shares. `squeezed`: the row is in a
-// squeezed list, which starts its ladder at the third rung: every pressed control is its mark and undo button, with no box for an answer.
+// layout's width with the state's control at its start, a pressed answer in a box of the layout's answer width holding the answer cut by hand to it; the buttons the
+// state draws under the keys it draws them under; and no Button in the list holding a Text but the pressed button of an armed state, which holds the one green bold Text
+// that is its label, set never to wrap, in a box as wide as the label. It returns the title's label and the control cell's width, which every state of a kind shares.
+// `squeezed`: the row is in a squeezed list, which starts its ladder at the third rung: every pressed control is its mark and undo button, with no box for an answer.
 const checkRow = (left: Node, layoutWidth: number, row: Item, state: KindState, digits: number, where: string, squeezed = false): { label: string; width: number } => {
   const id = row.id
   const laid = rowLayout(rowTexts(row, view().windowMs), layoutWidth, squeezed)
@@ -1648,9 +1714,34 @@ const checkRow = (left: Node, layoutWidth: number, row: Item, state: KindState, 
     expect(shown(controlCell), where).toBe(` ${want}`)
     expect(displayColumns(shown(controlCell)), where).toBeLessThanOrEqual(Number(controlCell.width))
   }
+  // The buttons of the control cell, by key, in drawing order.
+  expect(
+    nodes(controlCell, 'Button').map(button => button.key),
+    where,
+  ).toEqual(state.keys(id, laid.rung === 3))
+  if (state.text(laid.answer, laid.rung === 3) === '✓ sent') {
+    expect(
+      nodes(controlCell, 'Button').map(button => [button.label, button.plain, button.dimColor, typeof button.onPress]),
+      where,
+    ).toEqual([['✓', true, true, 'function'], ['sent', true, true, 'function']])
+  }
   // A pressed answer sits in a box of the row's answer width, or its own width when that is smaller, and is cut to it. A squeezed pressed control has no box
-  // and no answer text.
-  if (state.answer !== null && laid.rung !== 3) {
+  // and no answer text. An armed state's one box is its pressed button's, as wide as the label.
+  const armed = state.armed !== undefined && laid.rung !== 3
+  if (armed) {
+    const text = state.armed?.(laid.answer) as string
+    const boxes = nodes(controlCell, 'Box').filter(box => box !== controlCell && box.width !== undefined)
+    expect(boxes, where).toHaveLength(1)
+    expect(boxes[0], where).toMatchObject({ width: displayColumns(text), flexShrink: 0 })
+    expect(boxes[0]?.children, where).toEqual([nodes(controlCell, 'Button')[0]])
+    const pressed = nodes(controlCell, 'Button')[0] as Node
+    expect(pressed, where).toMatchObject({ plain: true })
+    expect(pressed.label, where).toBeUndefined()
+    expect(pressed.children, where).toHaveLength(1)
+    const label = (pressed.children as Node[])[0] as Node
+    expect(label, where).toMatchObject({ type: 'Text', color: 'green', bold: true, wrap: 'truncate-end' })
+    expect(shown(label), where).toBe(text)
+  } else if (state.answer !== null && laid.rung !== 3) {
     const boxes = nodes(controlCell, 'Box').filter(box => box !== controlCell && box.width !== undefined)
     expect(boxes, where).toHaveLength(1)
     expect(boxes[0], where).toMatchObject({ width: Math.min(state.answer.length, laid.answer), flexShrink: 0 })
@@ -1659,7 +1750,9 @@ const checkRow = (left: Node, layoutWidth: number, row: Item, state: KindState, 
     expect(nodes(controlCell, 'Box').filter(box => box !== controlCell && box.width !== undefined), where).toEqual([])
     expect(shown(controlCell), where).not.toContain(state.answer)
   }
-  for (const button of nodes(left, 'Button')) expect(nodes(button, 'Text'), `${where}: a button holding a text`).toEqual([])
+  // No button holds a text but an armed state's pressed button.
+  const holders = nodes(left, 'Button').filter(button => nodes(button, 'Text').length > 0)
+  expect(holders.map(button => button.key), `${where}: the buttons holding a text`).toEqual(armed ? [state.keys(id, false)[0]] : [])
   return { label, width: Number(controlCell.width) }
 }
 
@@ -1832,18 +1925,26 @@ test('a title that fits its room is drawn whole, and the control follows it one 
 
 test('pressing the control of a to-do whose label is cut passes the whole label on, and the undo of its pressed control undoes', () => {
   const calls: [number, string | null][] = []
-  const press: Handlers = { ...handlers, done: (id, answer) => void calls.push([id, answer]) }
+  const sentNow: number[] = []
+  const undone: number[] = []
+  const press: Handlers = { ...handlers, done: (id, answer) => void calls.push([id, answer]), sendNow: id => void sentNow.push(id), undo: id => void undone.push(id) }
   const labelled: Item = { ...at(1, false), doneLabel: LABEL }
   const columns = 38
   const open = band(table, press, { items: [labelled], next: 2, term: null }, { ...view(), claude: { items: [], columns } })
   const control = nodes(open, 'Button').find(b => b.key === 'done-1')
-  // The id takes 5 and the title keeps 10 of the 38 columns, so the control column is 23 columns at most: the label is cut to 13 columns.
-  expect(control?.label).toBe('[✓ Go with sqli…]')
+  // The id takes 5 and the title keeps 10 of the 38 columns, so the control column is 23 columns at most: the armed control, the widest state, is the label and 11 columns
+  // more, so the label is cut to 11 columns.
+  expect(control?.label).toBe('[✓ Go with sq…]')
   ;(control?.onPress as () => void)()
   const pressed = band(table, press, { items: [{ ...labelled, ...waiting(LABEL) }], next: 2, term: null }, { ...view(), claude: { items: [], columns } })
-  expect(shown(cellsOf(pressed as Node, 1)[2])).toBe(' ✓ Go with sqli… [↶ 5s]')
+  expect(shown(cellsOf(pressed as Node, 1)[2])).toBe(' [✓ Go with sq…] [↶ 5s]')
+  expect(nodes(pressed, 'Button').map(b => b.key)).toEqual(['title-1', 'done-1', 'undo-1'])
+  // The armed button sends now; the undo button undoes; neither is the done handler's press.
   ;(nodes(pressed, 'Button').find(b => b.key === 'done-1')?.onPress as () => void)()
-  expect(calls).toEqual([[1, LABEL], [1, null]])
+  ;(nodes(pressed, 'Button').find(b => b.key === 'undo-1')?.onPress as () => void)()
+  expect(calls).toEqual([[1, LABEL]])
+  expect(sentNow).toEqual([1])
+  expect(undone).toEqual([1])
 })
 
 test('a squeezed pressed control is its mark and its undo button, for a yes/no\'s no a cross: `✓ [↶ 5s]` and `✗ [↶ 5s]` in a full-width list of 25, whatever the answer, a reply included', () => {
@@ -1860,7 +1961,262 @@ test('a squeezed pressed control is its mark and its undo button, for a yes/no\'
     expect(shown(cellsOf(left, 1)[2]), name).toBe(` ${control}`)
     const cell = cellsOf(left, 1)[2] as Node
     expect(nodes(cell, 'Box').filter(box => box !== cell && box.width !== undefined), name).toEqual([])
+    // The list is not squeezed, but its row is at the third rung: today's pressed text with the undo button under its own key, and no armed button holding a text.
+    expect(nodes(cell, 'Button').map(b => b.key), name).toEqual(['undo-1'])
+    expect(nodes(left, 'Button').filter(b => nodes(b, 'Text').length > 0), name).toEqual([])
   }
+})
+
+// The display column the button under `key` starts on in a drawn subtree: the columns of everything drawn before it, a text and a button's label alike.
+const columnOf = (root: unknown, key: string): number => {
+  let columns = 0
+  let found = -1
+  const walk = (node: unknown): void => {
+    if (found >= 0) return
+    if (typeof node === 'string') {
+      columns += displayColumns(node)
+      return
+    }
+    const n = node as Node
+    if (n.type === 'Button' && n.key === key) {
+      found = columns
+      return
+    }
+    if (n.type === 'Button' && n.label !== undefined) {
+      columns += displayColumns(String(n.label))
+      return
+    }
+    for (const child of n.children ?? []) walk(child)
+  }
+  walk(root)
+  return found
+}
+
+// The kinds that draw an armed control while their window is unchanged, each pressed: the item's fields, the key the pressed button keeps, which is its open key, the keys that
+// must not be drawn, and the label it shows.
+const ARMED: { name: string; over: Partial<Item>; key: string; absent: string[]; label: string }[] = [
+  { name: 'a plain to-do', over: waiting(null), key: 'done-1', absent: ['yes-1', 'no-1'], label: '[✓]' },
+  { name: 'a labelled to-do', over: { doneLabel: LABEL, ...waiting(LABEL) }, key: 'done-1', absent: ['yes-1', 'no-1'], label: `[✓ ${LABEL}]` },
+  { name: 'a yes/no pressed yes', over: { yesno: true, ...waiting('yes') }, key: 'yes-1', absent: ['no-1', 'done-1'], label: '[✓]' },
+  { name: 'a yes/no pressed no', over: { yesno: true, ...waiting('no') }, key: 'no-1', absent: ['yes-1', 'done-1'], label: '[✗]' },
+]
+
+test('an armed control is the pressed button under its open key, its label one green bold text that never wraps, then the undo button under its own key: the first sends now and the second undoes', () => {
+  const calls: string[] = []
+  const press: Handlers = { ...handlers, done: id => void calls.push(`done ${id}`), sendNow: id => void calls.push(`send now ${id}`), undo: id => void calls.push(`undo ${id}`) }
+  const undoColumns = new Map<string, number>()
+  for (const kind of ARMED) {
+    const tree = band(table, press, { items: [{ ...at(1, false), ...kind.over }], next: 2, term: null }, { ...view(), claude: { items: [], columns: 120 } })
+    const cell = cellsOf(tree as Node, 1)[2] as Node
+    const buttons = nodes(cell, 'Button')
+    expect(buttons.map(b => b.key), kind.name).toEqual([kind.key, 'undo-1'])
+    const [pressed, undoButton] = buttons as [Node, Node]
+    // The pressed button: plain, with no label of its own and one text child, in a box of the label's width that does not shrink.
+    expect(pressed, kind.name).toMatchObject({ type: 'Button', plain: true })
+    expect(pressed.label, kind.name).toBeUndefined()
+    expect(pressed.children, kind.name).toEqual([{ type: 'Text', color: 'green', bold: true, wrap: 'truncate-end', children: [kind.label] }])
+    expect(
+      nodes(cell, 'Box').find(box => (box.children ?? []).includes(pressed)),
+      kind.name,
+    ).toMatchObject({ width: displayColumns(kind.label), flexShrink: 0, children: [pressed] })
+    // The undo button is after it, and keeps its width.
+    expect(undoButton, kind.name).toMatchObject({ plain: true, label: '[↶ 5s]' })
+    expect(nodes(cell, 'Box').find(box => (box.children ?? []).includes(undoButton)), kind.name).toMatchObject({ flexShrink: 0 })
+    // No button is drawn under a mark the row does not have.
+    for (const key of kind.absent) expect(buttonKeys(tree).includes(key), `${kind.name}: ${key}`).toBe(false)
+    ;(pressed.onPress as () => void)()
+    ;(undoButton.onPress as () => void)()
+    expect(calls, kind.name).toEqual(['send now 1', 'undo 1'])
+    calls.length = 0
+    undoColumns.set(kind.name, columnOf(cell, 'undo-1'))
+  }
+  // The undo button starts on one column whichever mark of a yes/no was pressed: the leading space, the two marks' cells, the other's blank, and a space.
+  expect(undoColumns.get('a yes/no pressed yes')).toBe(1 + 3 + 4 + 1)
+  expect(undoColumns.get('a yes/no pressed no')).toBe(1 + 4 + 3 + 1)
+  expect(undoColumns.get('a plain to-do')).toBe(1 + 3 + 1)
+  expect(undoColumns.get('a labelled to-do')).toBe(1 + displayColumns(`[✓ ${LABEL}]`) + 1)
+})
+
+test('no button holds a text in the band or the pane but an armed control\'s pressed button, which holds exactly one, in the one style: in every kind and state, at every width and in the pane', () => {
+  for (const kind of KINDS) {
+    for (const state of kind.states) {
+      const alone: Store = { items: [{ ...at(1, false), ...kind.base, ...state.over }], next: 2, term: null }
+      const trees: [string, unknown, boolean][] = [
+        ['the band with no width', band(table, handlers, alone, view()), true],
+        ['the band at 120 columns', band(table, handlers, alone, { ...view(), claude: { items: [], columns: 120 } }), true],
+        ['the band at 25 columns, the third rung', band(table, handlers, alone, { ...view(), claude: { items: [], columns: 25 } }), false],
+        ['the pane', pane(table, handlers, alone, { ...view(), selected: 1 }), false],
+        ['the pane with an input', pane(withInput, handlers, alone, { ...view(), selected: 1 }), false],
+      ]
+      for (const [where, tree, mayBeArmed] of trees) {
+        const name = `${kind.name}, ${state.name}, ${where}`
+        const holders = nodes(tree, 'Button').filter(b => nodes(b, 'Text').length > 0)
+        expect(
+          holders.map(b => b.key),
+          name,
+        ).toEqual(mayBeArmed && state.armed !== undefined ? [state.keys(1, false)[0]] : [])
+        for (const holder of holders) {
+          expect(holder.children, name).toHaveLength(1)
+          expect(holder.children?.[0], name).toMatchObject({ type: 'Text', color: 'green', bold: true, wrap: 'truncate-end' })
+        }
+      }
+    }
+  }
+})
+
+test('a row\'s title is cut to the same text open, armed, changed, sent and undone, in every kind and at widths of 40, 64, 80 and 120, alone and beside the Claude column', () => {
+  const noted: Turn[] = [{ speaker: 'agent', words: 'Noted.' }]
+  const kinds: [string, Partial<Item>, string | null][] = [
+    ['a plain to-do', {}, null],
+    ['a labelled to-do', { doneLabel: LABEL }, LABEL],
+    ['a yes/no pressed yes', { yesno: true }, 'yes'],
+    ['a yes/no pressed no', { yesno: true }, 'no'],
+    ['a decision', { options: choicesOf(OPTION) }, OPTION],
+  ]
+  for (const [name, base, answer] of kinds) {
+    const open: Item = { ...at(1, false), ...base, title: LONGER }
+    const asStore = (one: Item): Store => ({ items: [one], next: 2, term: null })
+    const states: [string, Item][] = [
+      ['open', open],
+      ['armed', { ...open, ...waiting(answer) }],
+      ['changed by an agent turn', { ...open, ...waiting(answer), windowTurns: noted }],
+      ['changed by an update', { ...open, ...waiting(answer), windowChanged: true }],
+      ['sent', { ...open, state: 'done-pending', answer, pressedAt: null }],
+      ['undone', undo(press(asStore(open), 1, 0, answer), 1).items[0] as Item],
+    ]
+    expect(states[5]?.[1], `${name}: an undone item is the open one`).toEqual(open)
+    for (const columns of [40, 64, 80, 120]) {
+      for (const todo of [[], queue(1)]) {
+        const titles = new Set(
+          states.map(([, one]) => {
+            const tree = drawn(asStore(one), todo, columns)
+            return String(nodes(tree, 'Button').find(b => b.key === 'title-1')?.label)
+          }),
+        )
+        expect(titles.size, `${name}, ${columns} columns, ${todo.length === 0 ? 'alone' : 'beside the column'}: ${[...titles].join(' | ')}`).toBe(1)
+      }
+    }
+  }
+})
+
+test('a changed window, a reply, a pressed decision and a row at the third rung in a list that is not squeezed draw today\'s pressed control: its undo button under `undo-<id>` and no armed button', () => {
+  const noted: Turn[] = [{ speaker: 'agent', words: 'Noted.' }]
+  const rows: [string, Item, string][] = [
+    ['a to-do whose window took an agent turn', { ...at(1, false), ...waiting(null), windowTurns: noted }, `✓ ${UNDO}`],
+    ['a labelled to-do whose window an update changed', { ...at(1, false), doneLabel: LABEL, ...waiting(LABEL), windowChanged: true }, `✓ ${LABEL} ${UNDO}`],
+    ['a yes/no pressed no whose window took an agent turn', yesNo({ id: 1, blocking: false, ...waiting('no'), windowTurns: noted }), `✗ no ${UNDO}`],
+    ['a reply', { ...at(1, false), ...waiting('Not yet', true) }, `✓ replied ${UNDO}`],
+    ['a yes/no replied to', yesNo({ id: 1, blocking: false, ...waiting('no', true) }), `✓ replied ${UNDO}`],
+    ['a decision pressed with an option', { ...at(1, false), options: choicesOf(OPTION), ...waiting(OPTION) }, `✓ ${OPTION} ${UNDO}`],
+  ]
+  for (const [name, row, text] of rows) {
+    const one: Store = { items: [row], next: 2, term: null }
+    for (const [where, tree] of [
+      ['a band with no width', band(table, handlers, one, view())],
+      ['a band of 120', drawn(one, [], 120)],
+    ] as [string, Node][]) {
+      const cell = cellsOf(tree, 1)[2] as Node
+      expect(shown(cell), `${name}, ${where}`).toBe(` ${text}`)
+      expect(nodes(cell, 'Button').map(b => b.key), `${name}, ${where}`).toEqual(['undo-1'])
+      expect(nodes(tree, 'Button').filter(b => nodes(b, 'Text').length > 0), `${name}, ${where}`).toEqual([])
+    }
+  }
+  // The row is at the third rung in a list of 25 that is not squeezed: a plain to-do, a labelled one and a yes/no's yes and no each draw the squeezed text.
+  for (const [name, over, mark] of [
+    ['a plain to-do', waiting(null), '✓'],
+    ['a labelled to-do', { doneLabel: LABEL, ...waiting(LABEL) }, '✓'],
+    ['a yes', { yesno: true, ...waiting('yes') }, '✓'],
+    ['a no', { yesno: true, ...waiting('no') }, '✗'],
+  ] as [string, Partial<Item>, string][]) {
+    const left = drawn({ items: [{ ...at(1, false), ...over }], next: 2, term: null }, [], 25)
+    const cell = cellsOf(left, 1)[2] as Node
+    expect(shown(cell), name).toBe(` ${mark} ${UNDO}`)
+    expect(nodes(cell, 'Button').map(b => b.key), name).toEqual(['undo-1'])
+    expect(nodes(left, 'Button').filter(b => nodes(b, 'Text').length > 0), name).toEqual([])
+  }
+})
+
+test('a sent row is two inert dim buttons, a check under the key its pressed row\'s control had and `sent` under the undo\'s: a yes or a no under its mark, every other item under `done-<id>`, a reply included, and the keys its pressed row drew are all kept', () => {
+  const rows: [string, Partial<Item>, string][] = [
+    ['a yes', { yesno: true, answer: 'yes' }, 'yes-1'],
+    ['a no', { yesno: true, answer: 'no' }, 'no-1'],
+    ['a to-do', { answer: null }, 'done-1'],
+    ['a labelled to-do', { doneLabel: LABEL, answer: LABEL }, 'done-1'],
+    ['a labelled to-do whose label reads yes', { doneLabel: 'yes', answer: 'yes' }, 'done-1'],
+    ['a yes/no replied to with yes', { yesno: true, answer: 'yes', replied: true }, 'done-1'],
+    ['a yes/no replied to with no', { yesno: true, answer: 'no', replied: true }, 'done-1'],
+    ['a to-do replied to', { answer: 'Use sqlite', replied: true }, 'done-1'],
+    ['a decision', { options: choicesOf(OPTION), answer: OPTION }, 'done-1'],
+  ]
+  const calls: string[] = []
+  const press: Handlers = {
+    pick: () => void calls.push('pick'),
+    done: () => void calls.push('done'),
+    sendNow: () => void calls.push('send now'),
+    undo: () => void calls.push('undo'),
+    more: () => void calls.push('more'),
+    reply: () => void calls.push('reply'),
+    copy: () => void calls.push('copy'),
+    backlog: () => void calls.push('backlog'),
+    stamp: () => void calls.push('stamp'),
+  }
+  for (const [name, over, mark] of rows) {
+    const sent: Item = { ...at(1, false), ...over, state: 'done-pending', pressedAt: null }
+    const pressed: Item = { ...sent, state: 'done-waiting', pressedAt: 0 }
+    const store: Store = { items: [sent], next: 2, term: null }
+    const draws: [string, Node][] = [
+      ['a band with no width', band(table, press, store, view()) as Node],
+      ['a band of 120', band(table, press, store, { ...view(), claude: { items: [], columns: 120 } }) as Node],
+      ['a band of 25', band(table, press, store, { ...view(), claude: { items: [], columns: 25 } }) as Node],
+    ]
+    for (const [where, tree] of draws) {
+      const cell = cellsOf(tree, 1)[2] as Node
+      const buttons = nodes(cell, 'Button')
+      expect(buttons.map(b => [b.key, b.label, b.plain, b.dimColor]), `${name}, ${where}`).toEqual([[mark, '✓', true, true], ['undo-1', 'sent', true, true]])
+      expect(shown(cell), `${name}, ${where}`).toBe(' ✓ sent')
+      // Inert: pressing either calls no handler.
+      for (const button of buttons) (button.onPress as () => void)()
+      expect(calls, `${name}, ${where}`).toEqual([])
+    }
+    // Every key its pressed row drew is a key of the sent row.
+    for (const [where, build] of [
+      ['a band with no width', (one: Item) => band(table, press, { items: [one], next: 2, term: null }, view())],
+      ['a band of 120', (one: Item) => band(table, press, { items: [one], next: 2, term: null }, { ...view(), claude: { items: [], columns: 120 } })],
+      ['a band of 25', (one: Item) => band(table, press, { items: [one], next: 2, term: null }, { ...view(), claude: { items: [], columns: 25 } })],
+    ] as [string, (one: Item) => unknown][]) {
+      for (const key of buttonKeys(build(pressed))) expect(buttonKeys(build(sent)), `${name}, ${where}: ${key}`).toContain(key)
+    }
+    // The pane draws the sent item with the same two buttons in one row, and asks for the rows it draws.
+    const paneTree = pane(withInput, press, store, { ...view(), selected: 1 }) as Node
+    const control = (paneTree.children as Node[]).at(-1) as Node
+    expect(nodes(control, 'Button').map(b => [b.key, b.label, b.plain, b.dimColor]), `${name}, the pane`).toEqual([[mark, '✓', true, true], ['undo-1', 'sent', true, true]])
+    expect(shown(control), `${name}, the pane`).toBe('✓ sent')
+    expect(paneRows(sent), `${name}, the pane`).toBe(drawnRows(paneTree))
+  }
+})
+
+test('the key a band undo puts the ring on is read from the item as it stood in its window: a yes/no\'s mark pressed, a yes/no replied to takes its first mark whatever it was replied, and a to-do takes its button whatever its label or reply reads; a decision and the pane give none', () => {
+  const target = (over: Partial<Item>, site: 'band' | 'pane' = 'band'): string | null => ringKey({ ...at(1, false), ...over }, site, 'undo')
+  expect(target({ yesno: true, ...waiting('no') })).toBe('no-1')
+  expect(target({ yesno: true, ...waiting('yes') })).toBe('yes-1')
+  expect(target({ yesno: true, ...waiting('no', true) })).toBe('yes-1')
+  expect(target({ yesno: true, ...waiting('yes', true) })).toBe('yes-1')
+  expect(target(waiting(null))).toBe('done-1')
+  expect(target({ doneLabel: LABEL, ...waiting(LABEL) })).toBe('done-1')
+  expect(target({ doneLabel: 'yes', ...waiting('yes') })).toBe('done-1')
+  expect(target({ doneLabel: 'no', ...waiting('no') })).toBe('done-1')
+  expect(target(waiting('yes', true))).toBe('done-1')
+  expect(target(waiting('Use sqlite', true))).toBe('done-1')
+  // A window an agent turn or an update changed reopens to the same control.
+  expect(target({ yesno: true, ...waiting('no'), windowTurns: [{ speaker: 'agent', words: 'Noted.' }] })).toBe('no-1')
+  expect(target({ ...waiting(null), windowChanged: true })).toBe('done-1')
+  // The id is the item's.
+  expect(ringKey({ ...at(14, false), yesno: true, ...waiting('no') }, 'band', 'undo')).toBe('no-14')
+  // A decision's answers are in the pane alone, and the pane has no role here.
+  expect(target({ options: choicesOf(OPTION), ...waiting(OPTION) })).toBeNull()
+  expect(target({ options: choicesOf(OPTION), ...waiting('Use mysql', true) })).toBeNull()
+  expect(target(waiting(null), 'pane')).toBeNull()
+  expect(target({ yesno: true, ...waiting('no') }, 'pane')).toBeNull()
 })
 
 test('the summary row is cut at the list\'s layout width with an ellipsis, on its warning fill, and a press on it still opens the first folded item', () => {
@@ -1914,7 +2270,7 @@ test('every row is one line, so a list folds by its rows and not by their text: 
 })
 
 test('pressing a control, undoing it and letting its window end leave the same rows folded and the same control cell, at every maxRows', () => {
-  const rowsFolded = (state: Partial<Item>, maxRows: number): string => {
+  const rowsFolded = (state: Partial<Item>, maxRows: number): { keys: string[]; folded: string } => {
     const items = Array.from({ length: 8 }, (_, k) => ({
       ...at(k + 1, false),
       title: 'Second to-do with a labelled control and a long title too',
@@ -1922,16 +2278,22 @@ test('pressing a control, undoing it and letting its window end leave the same r
       ...(k === 2 ? state : {}),
     }))
     const left = columnsOf(drawn({ items, next: 9, term: null }, queue(1), 105, maxRows))[0] as Node
-    // The keys of what is drawn, the summary's label (it says how many are folded), and the width of every control cell.
+    // The keys of what is drawn; the summary's label (it says how many are folded) and the width of every control cell are the rows folded and the cells.
     const cellWidths = nodes(left, 'Box').filter(b => String(b.key).startsWith('item-')).map(row => (row.children as Node[])[2]?.width)
-    return JSON.stringify([nodes(left, 'Button').map(b => b.key), nodes(left, 'Button').filter(b => b.key === 'band-more').map(b => b.label), cellWidths])
+    return { keys: nodes(left, 'Button').map(b => String(b.key)), folded: JSON.stringify([nodes(left, 'Button').filter(b => b.key === 'band-more').map(b => b.label), cellWidths]) }
   }
+  // The pressed row and the sent row draw the undo button's key after the pressed button's (#3's, in the row of the item pressed): that is the one key they add.
+  const withUndo = (keys: string[]): string[] => keys.flatMap(key => (key === 'done-3' ? [key, 'undo-3'] : [key]))
   let folds = 0
   for (let maxRows = 3; maxRows <= 40; maxRows++) {
     const open = rowsFolded({}, maxRows)
-    expect(rowsFolded({ state: 'done-waiting', pressedAt: 0, answer: 'Approve the migration ok' }, maxRows), `pressed, maxRows ${maxRows}`).toBe(open)
-    expect(rowsFolded({ state: 'done-pending', answer: 'Approve the migration ok' }, maxRows), `sent, maxRows ${maxRows}`).toBe(open)
-    if (open.includes('band-more')) folds++
+    const pressed = rowsFolded({ state: 'done-waiting', pressedAt: 0, answer: 'Approve the migration ok' }, maxRows)
+    const sent = rowsFolded({ state: 'done-pending', answer: 'Approve the migration ok' }, maxRows)
+    expect(pressed.folded, `pressed, maxRows ${maxRows}`).toBe(open.folded)
+    expect(sent.folded, `sent, maxRows ${maxRows}`).toBe(open.folded)
+    expect(pressed.keys, `pressed, maxRows ${maxRows}`).toEqual(withUndo(open.keys))
+    expect(sent.keys, `sent, maxRows ${maxRows}`).toEqual(withUndo(open.keys))
+    if (open.keys.includes('band-more')) folds++
   }
   // The sweep crosses rows folded and rows whole: the header and 8 one-line rows fit from a maxRows of 9, so 3 to 8 fold.
   expect(folds).toBe(6)
@@ -1948,7 +2310,8 @@ test('in the pane an item\'s pressed control is drawn as the band has always dra
     for (const tree of trees) {
       expect(nodes(tree, 'Text').some(text => texts(text).join('') === words), name).toBe(true)
       expect(nodes(tree, 'Box').filter(box => box.width !== undefined), name).toEqual([])
-      expect(nodes(tree, 'Button').find(b => b.key === 'done-1')?.label, name).toBe('[↶ 5s]')
+      expect(nodes(tree, 'Button').find(b => b.key === 'undo-1')?.label, name).toBe('[↶ 5s]')
+      expect(nodes(tree, 'Button').some(b => b.key === 'done-1'), name).toBe(false)
     }
     for (const tree of trees) sameTree(tree, trees[0], name)
   }
@@ -1972,8 +2335,8 @@ test('in the list of 70 beside the column that a live capture drew, each row is 
   const left = columnsOf(drawn(CAPTURED, [...flight(2), ...queue(3)], 102))[0] as Node
   expect(left).toMatchObject({ width: 70, paddingRight: 1 })
   // The id and the unread mark take 5. #1, #3 and #4 have a control column of 17 (the reply's `✓ replied [↶ 5s]` and the space), leaving their titles 47; #2's
-  // label of 24 columns makes it 34 (`✓ Approve the migration ok [↶ 5s]` and the space), leaving 30.
-  const want: [number, number, number][] = [[1, 17, 47], [2, 34, 30], [3, 17, 47], [4, 17, 47]]
+  // label of 24 columns makes it 36 (its armed control `[✓ Approve the migration ok] [↶ 5s]` and the space), leaving 28.
+  const want: [number, number, number][] = [[1, 17, 47], [2, 36, 28], [3, 17, 47], [4, 17, 47]]
   for (const [id, control, room] of want) {
     const [prefix, title, controlCell] = cellsOf(left, id) as [Node, Node, Node]
     expect(displayColumns(shown(prefix)), `#${id}`).toBe(5)
@@ -1982,7 +2345,7 @@ test('in the list of 70 beside the column that a live capture drew, each row is 
     expect(5 + room + control, `#${id}`).toBe(69)
   }
   expect(shown(cellsOf(left, 1)[1])).toBe('Review the deliberately long wrapping title of…')
-  expect(shown(cellsOf(left, 2)[1])).toBe('Second to-do with a labelled …')
+  expect(shown(cellsOf(left, 2)[1])).toBe('Second to-do with a labelle…')
   expect(shown(cellsOf(left, 3)[1])).toBe('Is the third item a yes or no question that wr…')
   expect(shown(cellsOf(left, 4)[1])).toBe('Pick a decision with options that wraps as… […]')
   expect(shown(cellsOf(left, 2)[2])).toBe(' [✓ Approve the migration ok]')
@@ -2154,18 +2517,25 @@ test('a list drawn alone that is narrower than its chip folds as the squeezed li
 })
 
 test('beside the dock, pressing a plain to-do\'s control, undoing it and letting its window end each leave the same human rows folded and the same control cells, at every maxRows', () => {
-  const rowsFolded = (state: Partial<Item>, maxRows: number): string => {
+  const rowsFolded = (state: Partial<Item>, maxRows: number): { keys: string[]; folded: string } => {
     const items = Array.from({ length: 8 }, (_, k) => ({ ...at(k + 1, false), title: 'A to-do whose title is longer than the list beside the column', ...(k === 2 ? state : {}) }))
     const left = columnsOf(docked({ items, next: 9, term: null }, queue(1), 52, maxRows))[0] as Node
     const cellWidths = nodes(left, 'Box').filter(b => String(b.key).startsWith('item-')).map(row => (row.children as Node[])[2]?.width)
-    return JSON.stringify([nodes(left, 'Button').map(b => b.key), nodes(left, 'Button').filter(b => b.key === 'band-more').map(b => b.label), cellWidths])
+    return { keys: nodes(left, 'Button').map(b => String(b.key)), folded: JSON.stringify([nodes(left, 'Button').filter(b => b.key === 'band-more').map(b => b.label), cellWidths]) }
   }
+  // The list is squeezed, so the pressed row is at the third rung: its pressed control is the undo button alone, under its own key where the open control's was, and the sent row
+  // keeps both keys.
+  const swapped = (keys: string[], to: string[]): string[] => keys.flatMap(key => (key === 'done-3' ? to : [key]))
   let folds = 0
   for (let maxRows = 1; maxRows <= 40; maxRows++) {
     const open = rowsFolded({}, maxRows)
-    expect(rowsFolded({ state: 'done-waiting', pressedAt: 0, answer: null }, maxRows), `pressed, maxRows ${maxRows}`).toBe(open)
-    expect(rowsFolded({ state: 'done-pending', answer: null }, maxRows), `sent, maxRows ${maxRows}`).toBe(open)
-    if (open.includes('band-more')) folds++
+    const pressed = rowsFolded({ state: 'done-waiting', pressedAt: 0, answer: null }, maxRows)
+    const sent = rowsFolded({ state: 'done-pending', answer: null }, maxRows)
+    expect(pressed.folded, `pressed, maxRows ${maxRows}`).toBe(open.folded)
+    expect(sent.folded, `sent, maxRows ${maxRows}`).toBe(open.folded)
+    expect(pressed.keys, `pressed, maxRows ${maxRows}`).toEqual(swapped(open.keys, ['undo-3']))
+    expect(sent.keys, `sent, maxRows ${maxRows}`).toEqual(swapped(open.keys, ['done-3', 'undo-3']))
+    if (open.keys.includes('band-more')) folds++
   }
   // The sweep crosses rows folded and rows whole: the squeezed header's two lines and the 8 rows fit from a maxRows of 10; from 2 to 9 they fold into the
   // summary row, and at 1 the chip draws alone with no row at all, so no summary either.
@@ -2186,6 +2556,8 @@ test('with the 3-second window and the id #12, beside the column a plain to-do a
       // A decision's title keeps its marker whole after the cut once the room holds it.
       expect(shown(title).endsWith(over.options === undefined || room < 5 ? '…' : '… […]'), where).toBe(true)
       expect([control.width, shown(control)], where).toEqual([9, ' ✓ [↶ 3s]'])
+      // A squeezed row draws today's pressed text, its undo button under its own key and no armed button.
+      expect(nodes(control, 'Button').map(b => b.key), where).toEqual(['undo-12'])
     }
   }
   // Twelve such rows at maxRows 10 are the header's two lines, seven rows and the summary, whatever their titles.
@@ -2218,7 +2590,11 @@ test('in a squeezed list of 20 a title with a word longer than the list, a title
   expect(nodes(more, 'Text')).toEqual([])
 })
 
-test('beside the dock, below 96 columns the human list is squeezed and from 96 it is not: a pressed labelled to-do\'s and yes/no\'s control shows its mark and undo at 95 and its answer text at 96, under a header that is the squeezed one at 95 and the usual one at 96', () => {
+// A yes/no's armed control as it is drawn: the pressed mark, the other mark's cells blank (the mark and the space between the two, 4 columns), a space, then the undo button.
+const ARMED_YES_TEXT = `[✓]${' '.repeat(4)} ${UNDO}`
+const ARMED_LABELLED_TEXT = `[✓ ${LABEL}] ${UNDO}`
+
+test('beside the dock, below 96 columns the human list is squeezed and from 96 it is not: a pressed labelled to-do\'s and yes/no\'s control shows its mark and undo at 95 and its armed control at 96, under a header that is the squeezed one at 95 and the usual one at 96', () => {
   const labelled: Item = { ...at(1, false), doneLabel: LABEL, ...waiting(LABEL) }
   const yes = yesNo({ id: 2, blocking: false, ...waiting('yes') })
   const store: Store = { items: [labelled, yes], next: 3, term: null }
@@ -2229,17 +2605,21 @@ test('beside the dock, below 96 columns the human list is squeezed and from 96 i
   expect(control(95, 2)).toBe(` ✓ ${UNDO}`)
   expect(((left(95).children as Node[])[0] as Node).flexDirection).toBe('column')
   expect(left(96)).toMatchObject({ width: 64 })
-  expect(control(96, 1)).toBe(` ✓ ${LABEL} ${UNDO}`)
-  expect(control(96, 2)).toBe(` ✓ yes ${UNDO}`)
+  expect(control(96, 1)).toBe(` ${ARMED_LABELLED_TEXT}`)
+  expect(control(96, 2)).toBe(` ${ARMED_YES_TEXT}`)
   expect(((left(96).children as Node[])[0] as Node).flexDirection).toBeUndefined()
+  // The squeezed list has the undo button alone under its key, and the list that is not squeezed the pressed button under the open key and the undo button after it.
+  expect(nodes(cellsOf(left(95), 1).slice(-1)[0], 'Button').map(b => b.key)).toEqual(['undo-1'])
+  expect(nodes(cellsOf(left(96), 1).slice(-1)[0], 'Button').map(b => b.key)).toEqual(['done-1', 'undo-1'])
+  expect(nodes(cellsOf(left(96), 2).slice(-1)[0], 'Button').map(b => b.key)).toEqual(['yes-2', 'undo-2'])
 })
 
-test('with the pane not docked a band of 120 draws a pressed labelled to-do\'s control and a yes/no\'s with their answer text', () => {
+test('with the pane not docked a band of 120 draws a pressed labelled to-do\'s control and a yes/no\'s as the armed controls', () => {
   const labelled: Item = { ...at(1, false), doneLabel: LABEL, ...waiting(LABEL) }
   const yes = yesNo({ id: 2, blocking: false, ...waiting('yes') })
   const left = columnsOf(drawn({ items: [labelled, yes], next: 3, term: null }, queue(1), 120))[0] as Node
-  expect(shown(cellsOf(left, 1).slice(-1)[0])).toBe(` ✓ ${LABEL} ${UNDO}`)
-  expect(shown(cellsOf(left, 2).slice(-1)[0])).toBe(` ✓ yes ${UNDO}`)
+  expect(shown(cellsOf(left, 1).slice(-1)[0])).toBe(` ${ARMED_LABELLED_TEXT}`)
+  expect(shown(cellsOf(left, 2).slice(-1)[0])).toBe(` ${ARMED_YES_TEXT}`)
 })
 
 test('a human list with no Claude items is never squeezed, docked or not, at any width: its rows keep the ladder from the first rung, and a reply reads `✓ replied`', () => {
@@ -2281,6 +2661,8 @@ test('a press on the counts and on +N queued runs the one handler for the Claude
   const press: Handlers = {
     pick: () => void calls.push('pick'),
     done: () => void calls.push('done'),
+    sendNow: () => void calls.push('send now'),
+    undo: () => void calls.push('undo'),
     more: () => void calls.push('more'),
     reply: () => void calls.push('reply'),
     copy: () => void calls.push('copy'),

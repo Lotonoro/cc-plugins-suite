@@ -20,7 +20,7 @@ import { correctionText, newlyRestated, restatedIds } from './restatement'
 import { askListCurrent, enter } from './deliver'
 import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, markRead, openItem, paneDocked, personClosed, pickBacklog, pickItem, seated, setDrawn, setDrawnTodo, shownSelection, showItem, syncPane } from './pane'
 import { endPushes, pushAnswer } from './push'
-import { pressAnswer, pressDone, pressReply, rearmWindows, stopTicker } from './windows'
+import { pressAnswer, pressDone, pressReply, pressSendNow, pressUndo, rearmWindows, stopTicker, type Seat } from './windows'
 import { isRestoring, restored, resetRebuild, setForkedTranscript, startForkRestore, startRestore } from './rebuild'
 import { emptyList, inBackground, readList, rewriteList, updateList } from './shared'
 import { endWalk, observeAsked, walk, walkDo } from './walk'
@@ -143,10 +143,17 @@ const copyText = async ($: EngineInterface, text: string, surface: UiCopyArgs['s
   $.ui.toast(r.isCopied ? 'copied' : `not copied: ${r.reason}`)
 }
 
-const handlers = ($: EngineInterface, windowMs: number): Handlers => ({
+// The seat of every draw the pane makes, the backlog's and the item's: the pane is one site, which the engine knows by its own id.
+const PANE_SEAT: Seat = { site: 'pane', id: PANE }
+
+// One handler set for each draw, naming the site the draw is made in (`seat`) to the writes that place the ring: the band's draw gives its own, the id the engine handed its hook, and the pane's
+// draws give PANE_SEAT.
+const handlers = ($: EngineInterface, windowMs: number, seat: Seat): Handlers => ({
   pick: id => inBackground($, pickItem($, id)),
   backlog: () => inBackground($, pickBacklog($)),
   done: (id, answer) => inBackground($, pressDone($, id, answer, windowMs)),
+  sendNow: id => inBackground($, pressSendNow($, id, windowMs)),
+  undo: id => inBackground($, pressUndo($, id, windowMs, seat)),
   reply: (id, text) => inBackground($, pressReply($, id, text, windowMs)),
   more: id => inBackground($, showItem($, id)),
   copy: (text, surface) => inBackground($, copyText($, text, surface)),
@@ -537,7 +544,7 @@ export const wireHooks = (on: On, windowMs: number, backlogNudge = true): void =
       openItem: openItem(),
       claude: { items: todo, columns: e.props.bodyColumns, isDocked: paneDocked(e.surface), name, stamp: await readTodoStamp($) },
     }
-    const tree = band($.ui.resolve(e), handlers($, windowMs), store, view)
+    const tree = band($.ui.resolve(e), handlers($, windowMs, { site: 'band', id: e.requestId }), store, view)
     // The draw asks for a redraw at the next change of each stamp it drew whole, the human list's and the Claude column's, from the time it read (refresh.ts); a band that drew none asks for nothing.
     const changes = drawnStamps(store, view)
     if (changes.length > 0) askRefresh($, Math.min(...changes), view.now)
@@ -558,7 +565,7 @@ export const wireHooks = (on: On, windowMs: number, backlogNudge = true): void =
       const stamp = await readTodoStamp($)
       const now = await $.clock.now()
       const stamped = stamp === undefined ? undefined : { stamp, now }
-      const tree = backlogPane($.ui.resolve(e), handlers($, windowMs), todo, e.props.bodyColumns, name, stamped)
+      const tree = backlogPane($.ui.resolve(e), handlers($, windowMs, PANE_SEAT), todo, e.props.bodyColumns, name, stamped)
       const changes = backlogStamps(stamped, e.props.bodyColumns)
       if (changes.length > 0) askRefresh($, Math.min(...changes), now)
       return tree
@@ -566,7 +573,7 @@ export const wireHooks = (on: On, windowMs: number, backlogNudge = true): void =
     const view: View = { maxRows: 0, now: await $.clock.now(), windowMs, selected }
     const store = await readList($)
     setDrawn(store.items)
-    return pane($.ui.resolve(e), handlers($, windowMs), store, view)
+    return pane($.ui.resolve(e), handlers($, windowMs, PANE_SEAT), store, view)
   })
 }
 
