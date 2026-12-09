@@ -205,6 +205,55 @@ from the repository root.
   beside the earlier one as `0003-2.json`, then `0003-3.json`, and so on, so no
   log overwrites another. `/clear` starts a new transcript and resets the
   reviewer’s memory.
+- **See which Stop a review covers.** With the plugin’s `log` option on, a
+  review whose brief carries the agent’s last message also logs the Stop that
+  message came from: when it happened (`stop_at`, null where the clock could
+  not be read), whether it followed a continuation (`stop_continued`), what the
+  Stop hooks beneath Auditor’s answered (`stop_beneath`: `rejected`,
+  `blocked`, `stopped`, or the number of context entries they gave), the
+  verdict (`stop_verdict`, below), the entries open on the TODO list by state
+  (`stop_todo_queued` and `stop_todo_in_flight`), the human-plugin items marked
+  blocking that their owner does not read as done, ten at most, each by number
+  and creation time and with no title (`stop_blocking`, a list of `id` and
+  `created_at`, with how many there are in all in `stop_blocking_total`), and
+  whether the Stop before it in the same turn sent the nudge
+  (`stop_follows_ping`). A human-plugin item stores no time of being marked
+  blocking, so `created_at` is the time it was created. A list that could not
+  be read, or whose value is of a shape Auditor does not know, gives null for
+  its keys. `stop_verdict` is the first condition that held at the Stop, in
+  this order:
+
+  | Value | What held |
+  | --- | --- |
+  | `stall fact withheld: asked the user`, `stall fact withheld: nudge already out`, `stall fact withheld: broadcast`, `stall fact withheld: agent list unread`, `stall fact withheld: task lists omitted` | What is in flight to wake the agent was not known: its last step was a question to you, a nudge or a stall note was already out since your last prompt, its turn sent a broadcast, the agent list could not be read, or the Stop left out a task list |
+  | `something in flight` | A task or a scheduled wake-up will wake the agent |
+  | `continuation` | The Stop followed a continuation |
+  | `beneath rejected`, `beneath blocked`, `beneath stopped` | The Stop hooks beneath Auditor’s rejected, blocked the Stop, or stopped the session |
+  | `nudge committed` | The prompt’s one nudge was already out or about to be |
+  | `list read failed: TODO list`, `list read failed: human list` | The list could not be read |
+  | `list shape unknown: TODO list`, `list shape unknown: human list` | The list held a value of a shape Auditor does not know |
+  | `withheld: open blocking item` | A human-plugin item may be open and blocking |
+  | `no TODO entry open` | The TODO list holds no open entry |
+  | `pinged` | The nudge went out |
+  | `write refused: epoch moved`, `write refused: nudge committed` | The nudge was decided and the write that sends it was refused: Auditor was switched off or on, or a nudge was committed, in between |
+
+  A review whose brief covers no Stop logs null for every `stop_` key and gives
+  the reason in `no_stop`: `slice short of the newest entry`, for a slice that
+  ends before the newest entry; `settle while the turn ran`, for a review that
+  went out while the agent’s turn was running; or `no live record`, for a last
+  message that no record covers. A record lasts from its Stop until the next
+  turn starts, the toggle is switched, `/clear` is run or an aborted turn
+  ends, and the next Stop replaces it. A Stop that your own prompt arrived
+  during, one whose prompt count could not be read, and one with Auditor off
+  leave none. A review open across an upgrade logs null for the `stop_` keys
+  and for `no_stop`.
+
+  A review whose brief says that nothing will wake the agent (`nothing_wakes`
+  is true) also logs that brief (`brief`), without your standing instructions
+  and the reviewer’s notes, cut to its last 8,192 bytes behind a mark that
+  counts the characters cut. The brief carries the agent’s last message, so
+  with `log` on a review’s file then holds worker text. Every other review logs
+  `brief` as null.
 - **See why no review went out.** With the plugin’s `log` option on, Auditor
   also appends to `~/.claude/auditor/<session id>/events.jsonl`, one JSON
   object per line, so a session that stops reviewing leaves the sequence that

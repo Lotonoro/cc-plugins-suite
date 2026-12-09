@@ -9,7 +9,7 @@
     "log": {
       "type": "boolean",
       "title": "Review log",
-      "description": "Write one JSON file per review to this session's auditor log directory.",
+      "description": "Write one JSON file per review to this session's auditor log directory. A file can hold worker text: the brief of a review sent when nothing will wake the worker, with the worker's last message.",
       "default": false
     }
   },
