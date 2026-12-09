@@ -1,10 +1,10 @@
-// The session's measured history: the cache misses, and what each earlier pause saved or wasted. Pure: the reader supplies the
+// The session's measured history: the cache misses, the cache use and the newest reply, and what each earlier pause saved or wasted. Pure: the reader supplies the
 // main-thread responses and the price list, and register.ts keeps the state. Each count keeps its tokens by kind and its
 // dollars at the price when it was counted, so the pane can show either unit.
-import type { CacheView, Cause, PendingPause, Spend, StatCount, StatsState, Tally, TallyState } from '../types'
+import type { CacheUse, CacheView, Cause, LastReply, PendingPause, Spend, StatCount, StatsState, Tally, TallyState } from '../types'
 import { labelled } from './countdown'
 import { raiseNote, tallyOf } from './keepalive'
-import { addSpend, dollars, figureOf, NO_SPEND, rewriteOf, spendOf, TTL_MS, writeReadRatio, writtenOf, type Money, type PriceList } from './prices'
+import { addSpend, dollars, figureOf, kTokens, NO_KINDS, NO_SPEND, readOf, rewriteOf, spendOf, TTL_MS, writeReadRatio, writtenOf, type Money, type PriceList } from './prices'
 import { percentileOf } from './rank'
 import type { Line } from './sections'
 import type { History, Response } from './transcript'
@@ -26,6 +26,8 @@ export const INITIAL_STATS: StatsState = {
   longCount: 0,
   maxMs: 0,
   longGaps: [],
+  use: { uncached: NO_SPEND, read: NO_SPEND, written: NO_SPEND },
+  lastReply: null,
 }
 
 // The gaps a p90 and a mean are taken over: the last this many long pauses.
@@ -50,21 +52,21 @@ export const pendingFor = (pause: Tally, view: CacheView, promptMs: number): Pen
 const add = (c: StatCount, spend: Spend): StatCount => ({ count: c.count + 1, spend: addSpend(c.spend, spend) })
 
 // The cause of a miss, or null when the response is not one. A miss is a response whose write is most of its context and
-// whose read is at most half the previous response's context: the cache was rewritten, not read. The first response of a
+// whose read is at most half the previous reply's context: the cache was rewritten, not read. The first reply of a
 // transcript has no previous one to compare with, so it is never a miss. A cold mark in the gap explains the rewrite whatever
 // the gap, so it is tested first. Past that, a gap longer than the TTL is a lapse, and any other gap is unexplained.
 const missCause = (s: StatsState, r: Response, total: number): Cause | null => {
   const prev = s.lastAtMs
   if (prev === null || s.lastTotal === null) return null
   if (!(r.write > 0 && r.write * 2 >= total && r.read * 2 <= s.lastTotal)) return null
-  // A response consumes the marks at or before it, so the marks left are all after the previous response.
+  // A reply consumes the marks at or before it, so the marks left are all after the previous reply.
   if (s.coldSince.some((m) => m <= r.timestampMs)) return 'cold'
   const ttl = s.lastTtlMs ?? r.ttlMs
   if (ttl !== null && r.timestampMs - prev > ttl) return 'lapse'
   return 'unexplained'
 }
 
-// The first response at or after the prompt that ended a pause classifies it. A lapse miss means the pings ran out before the
+// The first response that took tokens, at or after the prompt that ended a pause, classifies it. A lapse miss means the pings ran out before the
 // user returned: a wasted pause. Another miss has another cause (a model switch, compaction or clear, or an edit of the
 // context), so the pause is not classified. With no miss, a prompt after the cache's expiry without the pings means they saved
 // a full-context write, priced as the write of the response's context at the pause's TTL; a prompt before it means the
@@ -80,10 +82,10 @@ const classify = (s: StatsState, p: PendingPause, miss: Cause | null, avoided: S
 }
 
 // One miss, as its debug line records it: the response's time, its cause, its read and write, and the gap since the previous
-// response. No field is named `tokens`: the engine redacts that key name.
+// reply. No field is named `tokens`: the engine redacts that key name.
 export type MissEvent = { atMs: number; cause: Cause; read: number; write: number; gapMs: number }
 
-// A pause longer than the TTL: its gap, from one response's time to the next. The TTL is the one the previous response showed.
+// A pause longer than the TTL: its gap, from one reply's time to the next. The TTL is the one the previous reply showed.
 export type LongPauseEvent = { atMs: number; gapMs: number }
 
 // A response's write as it was billed, at its own model and speed, the tier picked by its whole prompt.
@@ -96,11 +98,28 @@ const avoidedSpend = (list: PriceList, r: Response, total: number, ttlMs: number
   return spendOf(list, r.model, r.speed, kinds, total)
 }
 
+// The session's cache use and newest reply once the response is counted into them. Each part is priced at the response's own model and speed, the tier picked by its whole prompt, as its write is.
+const cacheUseAfter = (s: StatsState, r: Response, list: PriceList, total: number, written: Spend, miss: Cause | null): Pick<StatsState, 'use' | 'lastReply'> => {
+  return {
+    use: {
+      uncached: addSpend(s.use.uncached, spendOf(list, r.model, r.speed, { ...NO_KINDS, input: r.input }, total)),
+      read: addSpend(s.use.read, spendOf(list, r.model, r.speed, { ...NO_KINDS, read: r.read }, total)),
+      written: addSpend(s.use.written, written),
+    },
+    lastReply: { split: { input: r.input, read: r.read, write5m: r.write5m, write1h: r.write1h }, miss: miss === null ? null : { cause: miss, spend: written } },
+  }
+}
+
 const foldOne = (s: StatsState, r: Response, list: PriceList): { state: StatsState; event: MissEvent | null; pause: LongPauseEvent | null } => {
   const total = r.input + r.read + r.write
+  // A response that took no tokens, as the engine writes its own error message, is no reply: it used no cache, so it adds nothing to the cache use, leaves the newest reply as it was, passes no cold mark,
+  // counts no miss or pause and classifies no pending pause, and the reply before it stays the one the next reply is judged against.
+  if (total === 0) return { state: s, event: null, pause: null }
   const miss = missCause(s, r, total)
+  // The response's write as it was billed: a miss's rewrite, which its cause's count takes and the newest reply keeps, and the written part of the cache use.
+  const written = writeSpend(list, r, total)
   let next: StatsState = { ...s, coldSince: s.coldSince.filter((m) => m > r.timestampMs) }
-  if (miss !== null) next = { ...next, misses: { ...next.misses, [miss]: add(next.misses[miss], writeSpend(list, r, total)) } }
+  if (miss !== null) next = { ...next, misses: { ...next.misses, [miss]: add(next.misses[miss], written) } }
   if (next.pending !== null && r.timestampMs >= next.pending.promptMs) {
     next = classify(next, next.pending, miss, avoidedSpend(list, r, total, next.pending.ttlMs))
   }
@@ -108,14 +127,14 @@ const foldOne = (s: StatsState, r: Response, list: PriceList): { state: StatsSta
   const ttl = s.lastTtlMs ?? r.ttlMs
   const pause = gap !== null && ttl !== null && gap > ttl ? { atMs: r.timestampMs, gapMs: gap } : null
   const longs = pause === null ? {} : { longCount: s.longCount + 1, maxMs: Math.max(s.maxMs, pause.gapMs), longGaps: [...s.longGaps, pause.gapMs].slice(-LONG_GAPS_KEPT) }
-  const state = { ...next, ...longs, lastAtMs: r.timestampMs, lastTotal: total, lastTtlMs: r.ttlMs ?? next.lastTtlMs }
+  const state = { ...next, ...longs, ...cacheUseAfter(next, r, list, total, written, miss), lastAtMs: r.timestampMs, lastTotal: total, lastTtlMs: r.ttlMs ?? next.lastTtlMs }
   const event = miss !== null && s.lastAtMs !== null ? { atMs: r.timestampMs, cause: miss, read: r.read, write: r.write, gapMs: r.timestampMs - s.lastAtMs } : null
   return { state, event, pause }
 }
 
-// The counts after a pass's responses, and the misses to log. Only responses newer than the newest one already counted are
+// The counts after a pass's responses, and the misses to log. Only responses newer than the newest reply already counted are
 // folded, so a recount re-reads the file and counts nothing twice. It keeps what the counts already hold: the pause outcomes,
-// and each old miss's cause, which the cold marks that gave it cannot be read again. The cursor moves to the newest response,
+// each old miss's cause, which the cold marks that gave it cannot be read again, and the cache use and the newest reply. The cursor moves to the newest response,
 // so the next pass stops there. Each response is priced from `list` as it is folded.
 export const foldStatsEvents = (
   s: StatsState,
@@ -189,15 +208,48 @@ const pauseParts = (t: TallyState, s: StatsState, money: Money): Line[] => {
   return parts
 }
 
-// The misses by cause, in one line; empty with none.
+// The misses by cause, each with its count and what its rewrites cost, in one line; empty with none.
 const missParts = (s: StatsState, money: Money): Line[] => {
   const misses = missTotal(s)
   if (misses.count === 0) return []
   const causes = CAUSES.filter((c) => s.misses[c].count > 0)
-    .map((c) => `${CAUSE_WORD[c]} ${s.misses[c].count}`)
+    .map((c) => `${CAUSE_WORD[c]} ${s.misses[c].count} ${rewriteOf(s.misses[c].spend, money.unit)}`)
     .join(', ')
   return [labelled('misses:', ` ${misses.count} (${causes}) · ${rewriteOf(misses.spend, money.unit)} rewritten`)]
 }
+
+// The share of input-side tokens the cache served, in whole percent.
+const fromCache = (read: number, total: number): string => `${Math.round((100 * read) / total)}% from cache`
+
+// The newest reply's row: the share of its input read from the cache and what it wrote, with its uncached input last when it had any. A reply the fold counted as a miss opens with
+// the miss and its cause, in the misses row's names, and gives its rewrite's cost after the written figure; in tokens, or with no price, the written figure is the rewrite and no other cost is given.
+const lastReplyRow = (last: LastReply, money: Money): Line => {
+  const { split, miss } = last
+  const written = split.write5m + split.write1h
+  const parts = [
+    ...(miss === null ? [] : [`miss, ${CAUSE_WORD[miss.cause]}`]),
+    fromCache(split.read, split.input + split.read + written),
+    writtenOf(written),
+    ...(miss !== null && money.unit === 'dollars' && miss.spend.usd !== null ? [dollars(miss.spend.usd)] : []),
+    ...(split.input > 0 ? [`${kTokens(split.input)} uncached`] : []),
+  ]
+  return labelled('last reply:', ` ${parts.join(' · ')}`)
+}
+
+// The session's cache use: the share of its input-side tokens the cache served, then what the reads, the writes and the uncached input cost, or, in tokens or with a part that has no price, the
+// tokens of each kind.
+const useRow = (use: CacheUse, money: Money): Line => {
+  const { uncached, read, written } = use
+  const writes = written.write5m + written.write1h
+  const share = fromCache(read.read, uncached.input + read.read + writes)
+  if (money.unit === 'dollars' && uncached.usd !== null && read.usd !== null && written.usd !== null) {
+    return labelled('cache use:', ` ${share} · ${dollars(uncached.usd + read.usd + written.usd)} (read ${dollars(read.usd)} · written ${dollars(written.usd)} · uncached ${dollars(uncached.usd)})`)
+  }
+  return labelled('cache use:', ` ${share} · ${readOf(read.read)} · ${writtenOf(writes)} · ${kTokens(uncached.input)} uncached`)
+}
+
+// The rows This session opens with, the newest reply and the cache use; none before a reply.
+const useParts = (s: StatsState, money: Money): Line[] => (s.lastReply === null ? [] : [lastReplyRow(s.lastReply, money), useRow(s.use, money)])
 
 // The long pauses, the overlap with lapse misses, and the hint for the larger kind of waste.
 const tailParts = (s: StatsState): Line[] => {
@@ -218,9 +270,10 @@ const tailParts = (s: StatsState): Line[] => {
   return parts
 }
 
-// The rundown the Keepalive section carries (the pauses, then the long pauses and the notes) and the one the Advice section carries (the
-// misses by cause), each as lines.
-export const rundownSections = (t: TallyState, s: StatsState, money: Money): { keepalive: Line[]; advice: Line[] } => ({
+// The rundown the Keepalive section carries (the pauses, then the long pauses and the notes), the rows the This session section opens with (the newest reply and the cache use) and the one
+// the Advice section carries (the misses by cause), each as lines.
+export const rundownSections = (t: TallyState, s: StatsState, money: Money): { keepalive: Line[]; use: Line[]; advice: Line[] } => ({
   keepalive: [...pauseParts(t, s, money), ...tailParts(s)],
+  use: useParts(s, money),
   advice: missParts(s, money),
 })

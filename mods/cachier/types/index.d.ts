@@ -58,14 +58,19 @@ export type PriceCue = 'reading' | 'landed' | 'failed'
 
 // The counts of one kind: the pings or misses, and what they spent.
 export type StatCount = { count: number; spend: Spend }
-// The cause a cache miss is given: the gap since the last response passed the TTL, a cold mark fell in the gap, or neither.
+// The cause a cache miss is given: the gap since the last response that took tokens passed the TTL, a cold mark fell in the gap, or neither.
 export type Cause = 'lapse' | 'cold' | 'unexplained'
-// A pause that a user prompt ended, awaiting the first main-thread response after the prompt that classifies it: its ping
-// spend, the last transcript touch and the TTL in force then, and the prompt's time.
+// The session's cache use: what the main-thread replies' input-side tokens went through, each part as tokens and as dollars at the price in force when its reply was
+// counted. `uncached` is the input no cache served, `read` what the cache served, and `written` the writes, under both TTLs.
+export type CacheUse = { uncached: Spend; read: Spend; written: Spend }
+// The newest main-thread reply: its tokens by kind, and, when it was counted as a miss, the miss's cause and what its rewrite cost, the spend its cause's count took.
+export type LastReply = { split: Kinds; miss: { cause: Cause; spend: Spend } | null }
+// A pause that a user prompt ended, awaiting the first main-thread response that took tokens after the prompt, which classifies
+// it: its ping spend, the last transcript touch and the TTL in force then, and the prompt's time.
 export type PendingPause = { spend: Spend; touchMs: number; ttlMs: number; promptMs: number }
 // The session's measured history, kept from the transcript's responses and the mod's own cold marks and pauses.
-// `cursor` is the newest response counted; `last*` describe the newest response, for the next one's miss test; `coldSince`
-// are the cold marks not yet passed by a response; `overlap` counts the ran-out pauses whose miss is also a lapse miss.
+// `cursor` is the newest response counted, one that took no tokens included; `lastAtMs`, `lastTotal` and `lastTtlMs` describe the newest response that took tokens, for the next one's miss test; `coldSince`
+// are the cold marks not yet passed by a response that took tokens; `overlap` counts the ran-out pauses whose miss is also a lapse miss.
 export type StatsState = {
   // The transcript these counts are of: a learn for another path starts them again, and the same path keeps them.
   transcript: string | null
@@ -85,6 +90,9 @@ export type StatsState = {
   longCount: number
   maxMs: number
   longGaps: number[]
+  // Every reply that took tokens is counted into `use`, and the newest is `lastReply`, null before the first.
+  use: CacheUse
+  lastReply: LastReply | null
 }
 
 // What forks cost, as reported by each fork's usage: the pings sent, and what they read and wrote.

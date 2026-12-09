@@ -70,6 +70,15 @@ const SAMPLE = {
     longCount: 1,
     maxMs: 1,
     longGaps: [1],
+    use: {
+      uncached: { input: 1, read: 1, write5m: 1, write1h: 1, usd: 1, why: 'w' },
+      read: { input: 1, read: 1, write5m: 1, write1h: 1, usd: 1, why: 'w' },
+      written: { input: 1, read: 1, write5m: 1, write1h: 1, usd: 1, why: 'w' },
+    },
+    lastReply: {
+      split: { input: 1, read: 1, write5m: 1, write1h: 1 },
+      miss: { cause: 'lapse', spend: { input: 1, read: 1, write5m: 1, write1h: 1, usd: 1, why: 'w' } },
+    },
   },
   unit: 'dollars',
   cue: 'reading',
@@ -106,7 +115,7 @@ const fingerprint = () => fnv(shapeOf({ sample: SAMPLE, views: VIEWS, defaults: 
 // and 8 kept the details' first line in the stored hint as its warmth, and dropped the history sentences, the unit notes, the marker and the bar from it,
 // and 9 dropped the keepalive generation from the stored hint, which nothing read, and 10 kept in keepalive's state whether its cost was stated,
 // and 11 gave keepalive a run id that only an enable advances, so a run's cost is stated once for that run, and 12 dropped
-// keepalive's record of a cost shown (its disclosed and stated flags and the run id), with the gate that held a refresh until then, and 13 added the output tokens of the reply the view's prefix comes from, and 14 added the price read's cue, and 15 dropped from the stored hint the pane's text (the warmth and break-even lines, the paused reason, and the cost's and offer's explanation and figures), which the pane's draw gathers itself, and 16 gave keepalive a governor, who decides its on or off state: none, auto, or a manual toggle that took over.
+// keepalive's record of a cost shown (its disclosed and stated flags and the run id), with the gate that held a refresh until then, and 13 added the output tokens of the reply the view's prefix comes from, and 14 added the price read's cue, and 15 dropped from the stored hint the pane's text (the warmth and break-even lines, the paused reason, and the cost's and offer's explanation and figures), which the pane's draw gathers itself, and 16 gave keepalive a governor, who decides its on or off state: none, auto, or a manual toggle that took over, and 17 gave the stats the session's cache use (its uncached, read and written tokens, each with its dollars) and the newest reply (its tokens by kind, and its miss's cause and rewrite when it was one).
 const SHAPES: Record<number, string> = {
   2: 'd13a40b8',
   3: 'ce6161ac',
@@ -123,6 +132,7 @@ const SHAPES: Record<number, string> = {
   14: 'bc521d0f',
   15: '49fd577c',
   16: 'f902a3b8',
+  17: 'fb99cb11',
 }
 
 describe('the state shape: a change to a state type moves STATE_SHAPE', () => {

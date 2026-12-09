@@ -103,9 +103,14 @@ from the repository root.
 - **Read the Cache line.** The pane and `/cachier status` say whether the cache
   is warm, expired or reset. A reset names its cause: `reset by model switch`,
   `reset by compaction` or `reset by /clear`.
+- **Read the last reply and the cache use.** This session opens with how much
+  of your last reply came from the cache and how much it wrote, with the cause
+  and the rewrite's cost when it missed, then the session's cache use: its share
+  from the cache, and what reads, writes and uncached input cost.
 - **Read the advice.** Open the pane or run `/cachier status` to see session
-  totals, cache misses, and any recommended setup. Message timestamps give you a
-  quick sense of how long each phase took.
+  totals, cache misses with what each cause cost to rewrite, and any
+  recommended setup. Message timestamps give you a quick sense of how long each
+  phase took.
 - **Control refreshes.** Click the pie to toggle keepalive for this session. Run
   `/cachier keepalive on <lead_s> [count]` to choose how early to refresh and
   optionally pin a refresh count. Use `/cachier keepalive off` to stop it or
