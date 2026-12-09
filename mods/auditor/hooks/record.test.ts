@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Conversation } from '../types/index'
 import { QUIET } from './notes'
-import { BACKLOG_MARK, budgetOf, bytesOfEntries, clip, droppedLines, droppedOf, EDITED_PATHS_CAP, editedLines, ENTRY_BYTES, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markBlock, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, RECORD_CHARS, rangeOf, readWindow, recordTitle, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BACKLOG_MARK, BRIEF_COPY_BYTES, budgetOf, bytesOfEntries, clip, droppedLines, droppedOf, EDITED_PATHS_CAP, editedLines, ENTRY_BYTES, entryBlock, GAP_LINE_CHARS, GAP_LINES_CAP, gapsOf, isShip, isUserKind, keptTail, keptTailBytes, LAST_MESSAGE_CHARS, liveTitle, markBlock, markedLive, markedWindow, PAGE_BYTES, pageFrom, pageOf, promptEntry, RECORD_CHARS, rangeOf, readWindow, recordTitle, SHIP_ENTRIES_CAP, shipLines, SINCE_MARK, SLICE_BYTES, sliceOf, splitPages, toolLine, windowOf, withEntriesFirst, withEntry, withGapLines } from './record'
 
 describe('clip', () => {
   test('text within the bound is returned as it is, with no marker', () => {
@@ -829,6 +829,118 @@ describe('keptTail', () => {
   test('a bound that is not a whole number has the room its whole part has, and the count the mark states is whole', () => {
     for (const source of ['x'.repeat(100), `${'x'.repeat(100)} …+4 characters after`]) {
       for (const max of [24.5, 24.9, 25.5, 60.5, 60.99]) expect(heldAndCounted(source, max)).toBe(keptTail(source, Math.floor(max)))
+    }
+  })
+})
+
+describe('keptTailBytes', () => {
+  const bytes = (text: string): number => new TextEncoder().encode(text).length
+  const MAX = BRIEF_COPY_BYTES
+  const text = (length: number): string => 'h'.repeat(length - 100) + 't'.repeat(100)
+  // `source` of plain characters kept to the bound: exactly `max` bytes, the end of `source`, and a mark that counts the characters it cut.
+  const filledAndCounted = (length: number): void => {
+    const kept = keptTailBytes(text(length), MAX)
+    const mark = /^…\+(\d+) characters before /.exec(kept)
+    expect(bytes(kept)).toBe(MAX)
+    expect(kept.endsWith('t'.repeat(100))).toBe(true)
+    expect(Number(mark?.[1]) + Array.from(kept.slice(mark?.[0].length)).length).toBe(length)
+  }
+  // `source` kept to `max` bytes or fewer: the mark before the window counts the characters the cut took, no mark after it counts anything, and the window is the end of `source`.
+  const heldAndCounted = (source: string, max: number): string => {
+    const kept = keptTailBytes(source, max)
+    const { before, window, after } = readWindow(kept)
+    expect(bytes(kept)).toBeLessThanOrEqual(max)
+    expect(after).toBe(0)
+    expect(source.endsWith(window)).toBe(true)
+    expect(before + Array.from(window).length).toBe(Array.from(source).length)
+    return kept
+  }
+  // `source` held and counted as `heldAndCounted` has it, with the longest tail that fits: the tail one code point longer, behind the mark that counts what it cuts, would be over `max`.
+  const longestHeld = (source: string, max: number): void => {
+    const { before } = readWindow(heldAndCounted(source, max))
+    expect(bytes(markedWindow(before - 1, Array.from(source).slice(before - 1).join(''), 0))).toBeGreaterThan(max)
+  }
+  // The first length of `text` whose longest kept tail states a count of `digits + 1` digits: the longest tail the bound holds behind a count of `digits` digits, and 10^digits cut before it.
+  const gainsDigitAt = (digits: number): number => MAX - bytes(markedWindow(10 ** digits - 1, '', 0)) + 10 ** digits
+
+  test('the brief copy a review keeps is held to 8,192 bytes', () => {
+    expect(BRIEF_COPY_BYTES).toBe(8_192)
+  })
+
+  test('a text within the bound is returned as it is, whatever it ends in, one of exactly the bound included', () => {
+    expect(keptTailBytes('abc', 3)).toBe('abc')
+    expect(keptTailBytes('', MAX)).toBe('')
+    expect(keptTailBytes('x'.repeat(MAX), MAX)).toBe('x'.repeat(MAX))
+    expect(keptTailBytes('😀'.repeat(MAX / 4), MAX)).toBe('😀'.repeat(MAX / 4))
+  })
+
+  test('a text one byte over the bound is cut', () => {
+    const kept = keptTailBytes('x'.repeat(MAX + 1), MAX)
+    expect(kept.startsWith('…+')).toBe(true)
+    expect(bytes(kept)).toBe(MAX)
+  })
+
+  test('a longer text keeps its last characters behind a mark that counts those cut, and is exactly the bound long', () => {
+    for (const length of [MAX + 1, 8_300, 50_000, 1_500_000]) filledAndCounted(length)
+  })
+
+  test('the bound holds exactly where the count the mark states gains a digit', () => {
+    // The lengths either side of each boundary: a count of six digits wants a text of a million characters, so two only.
+    for (const [digits, reach] of [[2, 5], [3, 5], [4, 5], [5, 5], [6, 2]] as const) {
+      const at = gainsDigitAt(digits)
+      for (let length = at - reach; length <= at + reach; length++) filledAndCounted(length)
+    }
+  })
+
+  test('a text already cut to the bound is kept as it is, so a second cut changes nothing', () => {
+    const kept = keptTailBytes(text(1_500_000), MAX)
+    expect(keptTailBytes(kept, MAX)).toBe(kept)
+  })
+
+  test('a character of two, three or four bytes is kept whole or not at all, the count is of characters, and the bound leaves less than a character unused', () => {
+    for (const unit of ['é', '€', '😀', 'aé€😀']) {
+      const source = unit.repeat(10_000)
+      longestHeld(source, MAX)
+      const kept = keptTailBytes(source, MAX)
+      expect(kept.includes('�')).toBe(false)
+      expect(bytes(kept)).toBeGreaterThan(MAX - 4)
+    }
+  })
+
+  test('a tail that ends as a cut mark does is held to the bound too, the mark it carries after counted in it', () => {
+    const kept = heldAndCounted(`${'a'.repeat(MAX)} …+3 characters after`, MAX)
+    expect(kept).toBe(`…+71 characters before ${'a'.repeat(8_121)} …+3 characters after …+0 characters after`)
+    expect(bytes(kept)).toBe(MAX)
+  })
+
+  test('a tail that starts as a cut mark does is held to the bound, its words no mark before it', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(8_143)}`, MAX)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(8_143)}`)
+    expect(bytes(kept)).toBe(MAX)
+  })
+
+  test('a tail that starts and ends as cut marks do is held to the bound, both its marks words only', () => {
+    const kept = heldAndCounted(`${'h'.repeat(50)}…+4 characters before ${'z'.repeat(8_097)} …+3 characters after`, MAX)
+    expect(kept).toBe(`…+50 characters before …+4 characters before ${'z'.repeat(8_097)} …+3 characters after …+0 characters after`)
+    expect(bytes(kept)).toBe(MAX)
+  })
+
+  test('a tail whose words read as no mark is cut with the mark\'s ellipsis counted as the three bytes it takes', () => {
+    expect(keptTailBytes('0123456789'.repeat(10), 40)).toBe('…+85 characters before 567890123456789')
+  })
+
+  test('a bound too small for the mark to leave much of the tail is held for a tail of any kind', () => {
+    for (const source of [`${'x'.repeat(100)} …+4 characters after`, `${'x'.repeat(50)}…+4 characters before ${'y'.repeat(15)}`, 'x'.repeat(200), '😀'.repeat(100)]) heldAndCounted(source, 60)
+  })
+
+  test('a bound that leaves room for the mark keeps the longest tail that fits, whatever bytes its characters take and however the tail ends', () => {
+    const sources = (unit: string, length: number): string[] => [unit.repeat(length), `${unit.repeat(length)} …+4 characters after`, `${unit.repeat(length)} …+123 characters after`]
+    for (let max = 30; max <= 90; max++) for (const unit of ['x', 'é', '€', '😀', 'aé€😀']) for (const length of [99, 100, 101, 150]) for (const source of sources(unit, length)) longestHeld(source, max)
+  })
+
+  test('a bound with no room for even the mark that counts every character as cut keeps nothing, and so does one that is no number', () => {
+    for (const source of ['x'.repeat(100), '😀'.repeat(100), `${'x'.repeat(100)} …+4 characters after`]) {
+      for (const max of [0, 20, -1, -Infinity, NaN]) expect(keptTailBytes(source, max)).toBe('')
     }
   })
 })

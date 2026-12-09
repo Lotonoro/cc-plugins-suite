@@ -3,8 +3,9 @@ import { LOOKUP_TIMEOUT_MS, lineCommand, searchCommand } from './transcript'
 import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, REVIEW_ENDED, printMemory, renderMemory } from './memory'
 import { followUpText } from './notes'
 import { pingText } from './ping'
-import { droppedOf, ENTRY_BYTES, markBlock } from './record'
+import { BRIEF_COPY_BYTES, droppedOf, ENTRY_BYTES, keptTailBytes, markBlock } from './record'
 import { learn } from './reviewer'
+import { renderStanding } from './standing'
 import type { MemoryEntry } from '../types/index'
 import { REVIEWER_PROMPT } from './prompt'
 import { CATALOG_IDS, CATALOG_NAMES, apiErrorLine, catalogFile, fakeEngine } from './fakes'
@@ -35,6 +36,8 @@ const isEvents = (path: string): boolean => path.endsWith('/events.jsonl')
 // The files written so far but the events file, which is written at every attempt whose verdict changes.
 const logWrites = (seen: { writes: { path: string }[] }): { path: string }[] => seen.writes.filter(w => !isEvents(w.path))
 const TEN_MINUTES = 10 * 60 * 1000
+// The clock reads a Stop makes before its dispatch's while the log option and the auditor are on: its own, for the record of the Stop. A test that sets the clock for the reading its Stop's dispatch decides on sets it this many ticks short, and a test that fails or holds a read by its place in the run counts them in.
+const STOP_READS = 1
 // Where the engine keeps its model catalog, under the test's home.
 const CATALOG_DIR = '/home/test/.claude/cache/model-catalog'
 
@@ -1825,7 +1828,8 @@ describe('auditor', () => {
     expect(seen.conversation.record.blocks.at(-1)).toContain('TOOL Agent(')
   })
 
-  test('two dispatch paths past their first check brief the reviewer once', ON, async ($, on) => {
+  // With the log option off a Stop's one clock read is its dispatch's, so the hold below catches both dispatch paths at it; with the log option on each Stop would be held at its own read first, before its dispatch has made its first check.
+  test('two dispatch paths past their first check brief the reviewer once', { options: { log: false } }, async ($, on) => {
     const seen = engine(on)
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
@@ -2810,6 +2814,9 @@ describe('the ping at a stop', () => {
   }
   const switchOff = ($: any) => $.command.run({ command: 'auditor', args: 'off' } as any)
   const switchOn = ($: any) => $.command.run({ command: 'auditor', args: 'on' } as any)
+  // The keys of human-plugin's state the plugin read, sorted: both lists, once each, or none.
+  const BOTH_LISTS = ['list', 'todo']
+  const listsRead = (seen: { humanReads: string[] }) => [...seen.humanReads].sort()
 
   test('a stop of the user\'s turn with entries open on the TODO list and nothing in flight returns the ping as the last context entry, and dispatches no review', ON, async ($, on) => {
     const seen = engine(on, { human: { todo: OPEN } })
@@ -2820,7 +2827,7 @@ describe('the ping at a stop', () => {
     expect(PINGED).toContain('"Fix the parser" (in_flight), "Update the config" (queued)')
     expect(seen.spawns).toEqual([])
     expect(seen.conversation).toMatchObject({ nudged: true, wake: null, lastMessage: 'Done.', transcript: '/tmp/w.jsonl' })
-    expect([...seen.humanReads].sort()).toEqual(['list', 'todo'])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(debugLines(seen, 'pinged the worker')).toEqual(['auditor: pinged the worker: nothing in flight to wake it; TODO entries open: 2'])
   })
 
@@ -2869,7 +2876,7 @@ describe('the ping at a stop', () => {
     const seen = engine(on, { human: { todo: OPEN } })
     await $.prompt.submit(COMPOSER('fix the parser'))
     expect(await stopped($, { ...QUIET_STOP, stop_hook_active: true })).toEqual({})
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation.nudged).toBe(false)
     expect(seen.spawns.length).toBe(1)
   })
@@ -2884,7 +2891,7 @@ describe('the ping at a stop', () => {
       await $.prompt.submit(COMPOSER('pick one'))
       await $.tool.call(call as any)
       expect(await stopped($)).toEqual({})
-      expect(seen.humanReads).toEqual([])
+      expect(listsRead(seen)).toEqual(BOTH_LISTS)
       expect(seen.conversation.nudged).toBe(false)
       expect(seen.spawns.length).toBe(1)
       expect(seen.spawns[0].prompt).not.toContain('wake the worker')
@@ -2900,7 +2907,7 @@ describe('the ping at a stop', () => {
       const seen = engine(on, { human: { todo: OPEN }, agents: [...agents] })
       await $.prompt.submit(COMPOSER('fix the parser'))
       expect(await stopped($, input)).toEqual({})
-      expect(seen.humanReads).toEqual([])
+      expect(listsRead(seen)).toEqual(BOTH_LISTS)
       expect(seen.conversation.nudged).toBe(false)
       expect(seen.spawns[0].prompt).toContain('Will wake the worker:')
     })
@@ -2915,13 +2922,14 @@ describe('the ping at a stop', () => {
       const seen = engine(on, { human: { todo: OPEN }, ...opts })
       await $.prompt.submit(COMPOSER('fix the parser'))
       expect(await stopped($, input)).toEqual({})
-      expect(seen.humanReads).toEqual([])
+      expect(listsRead(seen)).toEqual(BOTH_LISTS)
       expect(seen.spawns.length).toBe(1)
       expect(seen.spawns[0].prompt).not.toContain('wake the worker')
     })
   }
 
   const UNKNOWN_TODO = 'auditor: no ping: human-plugin\'s "todo" holds a value of a shape the ping does not know'
+  const UNKNOWN_LIST = 'auditor: no ping: human-plugin\'s "list" holds a value of a shape the ping does not know'
   for (const [why, todo, named] of [
     ['empty', [], false],
     ['absent', undefined, false],
@@ -3019,7 +3027,7 @@ describe('the ping at a stop', () => {
     seen.conversationReadFailsAt = seen.conversationReads + 1
     expect(await $.classic.Stop(QUIET_STOP)).toEqual({})
     expect(debugLines(seen, 'prompt count read failed').length).toBe(1)
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation).toMatchObject({ nudged: false, wake: null })
     expect(seen.spawns.length).toBe(1)
     expect(seen.spawns[0].prompt).not.toContain('wake the worker')
@@ -3035,7 +3043,8 @@ describe('the ping at a stop', () => {
     await mainTurnEnd($)
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(await stopped($)).toEqual({})
-    expect(seen.humanReads.length).toBe(2)
+    // Each of the three stops read both lists.
+    expect(seen.humanReads.length).toBe(6)
   })
 
   test('the user\'s next own prompt re-arms the ping', ON, async ($, on) => {
@@ -3071,7 +3080,7 @@ describe('the ping at a stop', () => {
     const reads = seen.humanReads.length
     expect(await stopped($)).toEqual({})
     expect(toMain(seen)).toEqual([FRAMED(1, STALL_NOTE)])
-    expect(seen.humanReads.length).toBe(reads)
+    expect(seen.humanReads.length).toBe(reads + 2)
   })
 
   test('a stall note held for the user\'s next prompt withholds the ping', ON, async ($, on) => {
@@ -3084,7 +3093,7 @@ describe('the ping at a stop', () => {
     seen.human.todo = OPEN
     const reads = seen.humanReads.length
     expect(await stopped($)).toEqual({})
-    expect(seen.humanReads.length).toBe(reads)
+    expect(seen.humanReads.length).toBe(reads + 2)
   })
 
   test('a stall note admitted with its send in flight withholds the ping, and once delivered it is the prompt\'s one nudge', ON, async ($, on) => {
@@ -3107,7 +3116,8 @@ describe('the ping at a stop', () => {
     await $.turn.complete(TURN_END('ag1', 'Sent.'))
     expect(await stopped($)).toEqual({})
     expect(toMain(seen)).toEqual([FRAMED(1, STALL_NOTE)])
-    expect(seen.humanReads.length).toBe(reads)
+    // Each of the two stops read both lists.
+    expect(seen.humanReads.length).toBe(reads + 4)
   })
 
   test('a stall note admitted for a review dispatched before the user\'s last prompt, its send in flight, does not withhold the ping', ON, async ($, on) => {
@@ -3230,7 +3240,7 @@ describe('the ping at a stop', () => {
     const seen = engine(on, { human: { todo: OPEN }, beneath: () => ({ block: 'keep going' }) })
     await $.prompt.submit(COMPOSER('fix the parser'))
     expect(await stopped($)).toEqual({ block: 'keep going' })
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation.nudged).toBe(false)
     expect(seen.spawns.length).toBe(1)
     expect(seen.spawns[0].prompt).toContain(NOTHING_WAKES)
@@ -3240,7 +3250,7 @@ describe('the ping at a stop', () => {
     const seen = engine(on, { human: { todo: OPEN }, beneath: () => ({ preventContinuation: true, stopReason: 'done for the day' }) })
     await $.prompt.submit(COMPOSER('fix the parser'))
     expect(await stopped($)).toEqual({ preventContinuation: true, stopReason: 'done for the day' })
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation.nudged).toBe(false)
     expect(seen.spawns.length).toBe(1)
     expect(seen.spawns[0].prompt).toContain(NOTHING_WAKES)
@@ -3263,7 +3273,7 @@ describe('the ping at a stop', () => {
       caught = err
     }
     expect(String(caught)).toContain('no implementation for classic.Stop')
-    expect(seen.humanReads).toEqual([])
+    expect(listsRead(seen)).toEqual(BOTH_LISTS)
     expect(seen.conversation).toMatchObject({ nudged: false, lastMessage: 'Done.' })
     expect(seen.spawns.length).toBe(1)
   })
@@ -3379,6 +3389,40 @@ describe('the ping at a stop', () => {
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(1, 'USER: fix the parser', 'ASSISTANT: working', 'USER: and the config too'))
   })
 
+  // A stall note of a review dispatched since the user's last prompt, admitted while the ping's write is held, is the prompt's one nudge: the write is refused by its own name. With the note's send in flight its slot holds the nudge; once delivered the stall guard is set, and the stall fact the write lands on names a nudge already out, which the write's own check of the nudge is to refuse by its own name too.
+  for (const [what, delivered] of [
+    ['admitted with its send in flight', false],
+    ['delivered', true],
+  ] as const) {
+    test(`a stall note ${what} between the decision and the write: no ping, and the Stop's record holds write refused: nudge committed`, ON, async ($, on) => {
+      const sending = gate()
+      const sendReached = gate()
+      const armed = { on: false }
+      const landed = gate()
+      const writeReached = gate()
+      const seen = engine(on, { ...(delivered ? {} : { noteHold: { until: sending.until, reached: sendReached.open } }), holdWrite: { when: () => armed.on, until: landed.until, reached: writeReached.open } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await $.classic.Stop(QUIET_STOP)
+      await mainTurnEnd($)
+      seen.human.todo = OPEN
+      await step($, 'working')
+      armed.on = true
+      const stopping = $.classic.Stop(QUIET_STOP)
+      await writeReached.until
+      const note = noteSent($, STALL_NOTE)
+      if (delivered) expect(await note).toEqual({ isDelivered: true })
+      else await sendReached.until
+      expect(seen.conversation.nudged).toBe(delivered)
+      landed.open()
+      expect(await stopping).toEqual({})
+      expect(seen.conversation.lastStop).toMatchObject({ verdict: 'write refused: nudge committed', todo: { queued: 1, inFlight: 1 } })
+      expect(seen.conversation.record.blocks.join('')).not.toContain('PROMPT (plugin)')
+      sending.open()
+      expect(await note).toEqual({ isDelivered: true })
+      expect(toMain(seen)).toEqual([FRAMED(1, STALL_NOTE)])
+    })
+  }
+
   test('a stall note from a review already open when the ping goes out is refused at the gate, with the reason telling the reviewer a nudge went out', ON, async ($, on) => {
     const seen = engine(on)
     await $.prompt.submit(COMPOSER('fix the parser'))
@@ -3466,6 +3510,110 @@ describe('the ping at a stop', () => {
     expect(seen.spawns.length).toBe(1)
     expect(seen.conversation.review).toMatchObject({ number: 2 })
   })
+
+  // The Stops the ping's guards judge, run with the log option on and off: what the worker does and the engine it runs in, what the Stop answers, whether every guard before the lists passes (`passes`), the debug lines about the lists it writes, and the verdict the Stop's record holds with the log option on (`verdict`; none where no log carries it).
+  type GuardCase = { why: string; opts?: ($: any) => Opts; act: ($: any, seen: ReturnType<typeof engine>) => Promise<unknown>; result: unknown; passes: boolean; verdict?: string; lines?: string[]; off?: boolean }
+  const PINGS = { additionalContext: [PINGED] }
+  const submitted = ($: any) => $.prompt.submit(COMPOSER('fix the parser'))
+  // A Stop after the user's prompt, with `input` as the Stop's own facts.
+  const afterPrompt = (input: Record<string, unknown> = QUIET_STOP) => async ($: any) => {
+    await submitted($)
+    return stopped($, input)
+  }
+  // The Stop of a turn whose last tool call is `call`.
+  const afterCall = (call: Record<string, unknown>) => async ($: any) => {
+    await submitted($)
+    await $.tool.call(call as any)
+    return stopped($)
+  }
+  const GUARDS: GuardCase[] = [
+    { why: 'every guard passes: the worker is pinged', act: afterPrompt(), result: PINGS, passes: true, verdict: 'pinged' },
+    { why: 'a stop that follows a continuation', act: afterPrompt({ ...QUIET_STOP, stop_hook_active: true }), result: {}, passes: false, verdict: 'continuation' },
+    { why: 'a stop whose last tool call asked the user', act: afterCall({ tool: 'AskUserQuestion', questions: [] }), result: {}, passes: false, verdict: 'stall fact withheld: asked the user' },
+    { why: 'a stop whose main loop sent a broadcast', act: afterCall({ tool: 'SendMessage', to: '*', message: 'Stop for the day.' }), result: {}, passes: false, verdict: 'stall fact withheld: broadcast' },
+    { why: 'a background task in flight', act: afterPrompt({ ...stop, background_tasks: [SHELL], session_crons: [] }), result: {}, passes: false, verdict: 'something in flight' },
+    { why: 'a scheduled wake-up in flight', act: afterPrompt({ ...stop, background_tasks: [], session_crons: [CRON] }), result: {}, passes: false, verdict: 'something in flight' },
+    { why: 'a working agent', opts: () => ({ agents: [WORKING_SUB] }), act: afterPrompt(), result: {}, passes: false, verdict: 'something in flight' },
+    { why: 'a stop that omits its task list', act: afterPrompt({ ...stop, session_crons: [] }), result: {}, passes: false, verdict: 'stall fact withheld: task lists omitted' },
+    { why: 'a stop whose agent list cannot be read', opts: () => ({ listFails: true }), act: afterPrompt(), result: {}, passes: false, verdict: 'stall fact withheld: agent list unread' },
+    { why: 'a block from the hooks beneath', opts: () => ({ beneath: () => ({ block: 'keep going' }) }), act: afterPrompt(), result: { block: 'keep going' }, passes: false, verdict: 'beneath blocked' },
+    { why: 'a stop of the session by the hooks beneath', opts: () => ({ beneath: () => ({ preventContinuation: true }) }), act: afterPrompt(), result: { preventContinuation: true }, passes: false, verdict: 'beneath stopped' },
+    {
+      why: 'hooks beneath that reject',
+      opts: () => ({
+        beneath: () => {
+          throw new Error('beneath failed')
+        },
+      }),
+      act: async $ => {
+        await submitted($)
+        return stopped($).catch(() => 'rejected')
+      },
+      result: 'rejected',
+      passes: false,
+      verdict: 'beneath rejected',
+    },
+    // The guards before the lists judge what the Stop's start showed, since the engine answers every `get` of one dispatch from one moment: a prompt a hook beneath lets in is not seen there, and the lists are read as at any Stop that may ping. The ping's write lands on the state as it stands and refuses it with a verdict no log carries, and that prompt keeps the Stop from being the worker's latest event, so its record is not stored either.
+    { why: 'the user\'s own prompt arriving while the hooks beneath run', opts: $ => ({ beneath: typing($) }), act: afterPrompt(), result: {}, passes: true },
+    // The same moment shows the Stop's guards no question put to the user while the hooks beneath run, but the ping's write lands on the state as it stands and refuses it, as it does a message that wakes an agent.
+    {
+      why: 'a question put to the user while the hooks beneath run',
+      opts: $ => ({
+        beneath: async () => {
+          await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as any)
+          return {}
+        },
+      }),
+      act: afterPrompt(),
+      result: {},
+      passes: true,
+      verdict: 'stall fact withheld: asked the user',
+    },
+    {
+      why: 'a prompt count that cannot be read',
+      act: async ($, seen) => {
+        await submitted($)
+        await step($, 'working')
+        seen.conversationReadFailsAt = seen.conversationReads + 1
+        return $.classic.Stop(QUIET_STOP)
+      },
+      result: {},
+      passes: false,
+    },
+    { why: 'the prompt\'s one nudge already out', opts: () => ({ stateSeed: { dispatches: 0, nudged: true } }), act: ($: any) => $.classic.Stop(QUIET_STOP), result: {}, passes: false, verdict: 'stall fact withheld: nudge already out' },
+    { why: 'a TODO list with no entry', opts: () => ({ human: { todo: [] } }), act: afterPrompt(), result: {}, passes: true, verdict: 'no TODO entry open', lines: [] },
+    { why: 'a TODO list of a shape not known', opts: () => ({ human: { todo: 'oops' } }), act: afterPrompt(), result: {}, passes: true, verdict: 'list shape unknown: TODO list', lines: [UNKNOWN_TODO] },
+    { why: 'an open blocking item', opts: () => ({ human: { todo: OPEN, list: listing(item()) } }), act: afterPrompt(), result: {}, passes: true, verdict: 'withheld: open blocking item', lines: [BLOCKING] },
+    { why: 'a human list that cannot be read', opts: () => ({ humanReadFails: 'list' }), act: afterPrompt(), result: {}, passes: true, verdict: 'list read failed: human list', lines: [] },
+    { why: 'a TODO list that cannot be read', opts: () => ({ humanReadFails: 'todo' }), act: afterPrompt(), result: {}, passes: true, verdict: 'list read failed: TODO list', lines: [] },
+    { why: 'a human list of a shape not known', opts: () => ({ human: { todo: OPEN, list: 'oops' } }), act: afterPrompt(), result: {}, passes: true, verdict: 'list shape unknown: human list', lines: [UNKNOWN_LIST] },
+    { why: 'a stop that follows a continuation, with lists of a shape not known', opts: () => ({ human: { todo: 'oops', list: 'oops' } }), act: afterPrompt({ ...QUIET_STOP, stop_hook_active: true }), result: {}, passes: false, verdict: 'continuation', lines: [] },
+    {
+      why: 'the auditor off',
+      act: async $ => {
+        await switchOff($)
+        return afterPrompt()($)
+      },
+      result: {},
+      passes: false,
+      off: true,
+    },
+  ]
+  for (const [variant, options, reads, recorded] of [
+    ['with the log option on', ON, (c: GuardCase) => (c.off === true ? 0 : 2), (c: GuardCase) => c.verdict],
+    ['with the log option off', { options: { log: false } }, (c: GuardCase) => (c.passes ? 2 : 0), () => undefined],
+  ] as const) {
+    for (const c of GUARDS) {
+      test(`${variant}, ${c.why}: the ping goes out on the same stops, the lists are read ${reads(c) === 0 ? 'by none' : 'by both reads'}, and the Stop's record holds ${recorded(c) ?? 'no verdict'}`, options, async ($, on) => {
+        const seen = engine(on, { human: { todo: OPEN }, ...c.opts?.($) })
+        expect(await c.act($, seen)).toEqual(c.result)
+        expect(listsRead(seen)).toEqual(reads(c) === 0 ? [] : BOTH_LISTS)
+        expect(debugLines(seen, 'pinged the worker').length).toBe(c.result === PINGS ? 1 : 0)
+        if (c.lines !== undefined) expect(debugLines(seen, 'no ping: human-plugin')).toEqual(c.lines)
+        expect(seen.conversation.lastStop?.verdict).toBe(recorded(c))
+      })
+    }
+  }
 })
 
 describe('the entries tool', () => {
@@ -6263,8 +6411,8 @@ describe('reviewer rotation', () => {
   })
 
   test('a retiring settle whose dispatch throws still makes one stop of the retired id', ON, async ($, on) => {
-    // The clock reads, in order: the dispatch at the first Stop, the dispatch at the worker's turn end, then the settle's turn end, the third.
-    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], clockFailsAt: 3 })
+    // The clock reads, in order: the first Stop's own, the dispatch at that Stop, the dispatch at the worker's turn end, then the settle's turn end, the last.
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], clockFailsAt: 3 + STOP_READS })
     await $.prompt.submit(COMPOSER('first'))
     await $.classic.Stop(stop)
     await $.tool.call({ tool: 'Read', file_path: 'a.ts' } as any)
@@ -7186,7 +7334,7 @@ describe('rc regression tests', () => {
         spawnsInFlight: [{ brief: 'a brief', epoch: 0, number: 1, startedAt: 1000, id: 'ag1', model: 'm' }],
       },
     })
-    seen.clock = 1000 + TEN_MINUTES + 1
+    seen.clock = 1000 + TEN_MINUTES + 1 - STOP_READS
     await workerTurn($, 'Second.')
     await drained()
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
@@ -7204,7 +7352,7 @@ describe('rc regression tests', () => {
         spawnsInFlight: [{ brief: 'a brief', epoch: 0, number: 1, startedAt: 1000, id: 'ag1', model: 'm' }],
       },
     })
-    seen.clock = 1000 + TEN_MINUTES
+    seen.clock = 1000 + TEN_MINUTES - STOP_READS
     await workerTurn($, 'Second.')
     await drained()
     expect(seen.stops).toEqual([])
@@ -11502,6 +11650,461 @@ describe('the fields of the review log that audit the brief', () => {
 })
 
 
+// What a review's log records of the worker's Stop its brief covers and of the Stop's guard verdict, and, for a review whose brief says nothing will wake the worker, of the brief itself.
+describe('the stop a review\'s log records', () => {
+  const OPEN: { title: string; state: 'queued' | 'in_flight' }[] = [{ title: 'Fix the parser', state: 'in_flight' }, { title: 'Update the config', state: 'queued' }]
+  const PINGED = pingText(OPEN)
+  const CREATED = 1_700_000_000_123
+  // An item of human-plugin's human list as its owner stores one, and the store holding the items given.
+  const item = (over: Record<string, unknown> = {}) => ({ id: 3, title: 'Pick one', blocking: true, state: 'open', pressedAt: null, createdAt: CREATED, ...over })
+  const listing = (...items: unknown[]) => ({ items, next: 10, term: null })
+  const SHELL = { id: 'sh1', type: 'shell', status: 'running', description: 'npm test' }
+  // The Stop after the continuation a ping caused: `stop_hook_active` set, the worker's reply its last message.
+  const CONTINUED = { ...QUIET_STOP, stop_hook_active: true, last_assistant_message: 'Carried on.' }
+  const bytes = (text: string): number => new TextEncoder().encode(text).length
+  // The worker's reply and its Stop, with nothing in flight unless `input` says otherwise: what the Stop answers.
+  const stopped = async ($: any, input: Record<string, unknown> = QUIET_STOP) => {
+    await step($, 'working')
+    return $.classic.Stop(input)
+  }
+  // The worker answers the ping and stops again.
+  const continued = async ($: any) => {
+    await step($, 'carrying on')
+    return $.classic.Stop(CONTINUED)
+  }
+  // A hook beneath that lets the user's own prompt in the first time it runs.
+  const typing = ($: any) => {
+    let typed = false
+    return async () => {
+      if (!typed) {
+        typed = true
+        await $.prompt.submit(COMPOSER('and the config too'))
+      }
+      return {}
+    }
+  }
+  const switchOff = ($: any) => $.command.run({ command: 'auditor', args: 'off' } as any)
+  const switchOn = ($: any) => $.command.run({ command: 'auditor', args: 'on' } as any)
+  // The log keys of a review that covers no stop.
+  const NO_STOP_KEYS = { stop_at: null, stop_continued: null, stop_beneath: null, stop_verdict: null, stop_todo_queued: null, stop_todo_in_flight: null, stop_blocking: null, stop_blocking_total: null, stop_follows_ping: null }
+
+  describe('what a review covers', () => {
+    test('a review logs the Stop\'s time, whether it followed a continuation, what the hooks beneath answered, its verdict, the TODO entries open by state and the blocking items by number and creation time, and no title', ON, async ($, on) => {
+      const todo = [{ title: 'one', state: 'queued' }, { title: 'two', state: 'in_flight' }, { title: 'three', state: 'queued' }]
+      const seen = engine(on, { human: { todo, list: listing(item({ id: 220, title: 'Decide the schema' })) }, beneath: () => ({ additionalContext: ['first', 'second'] }) })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await step($, 'working')
+      // The Stop's first clock read is its time.
+      const before = seen.clock
+      await $.classic.Stop(QUIET_STOP)
+      const record = seen.conversation.review.stop
+      expect(record).toEqual({ at: before, continued: false, beneath: 2, verdict: 'withheld: open blocking item', todo: { queued: 2, inFlight: 1 }, blocking: { items: [[220, CREATED]], total: 1 }, followsPing: false })
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      const log = logOf(seen, LOG_1)
+      expect(log).toMatchObject({
+        stop_at: before,
+        stop_continued: false,
+        stop_beneath: 2,
+        stop_verdict: 'withheld: open blocking item',
+        stop_todo_queued: 2,
+        stop_todo_in_flight: 1,
+        stop_blocking: [{ id: 220, created_at: CREATED }],
+        stop_blocking_total: 1,
+        stop_follows_ping: false,
+        no_stop: null,
+      })
+      expect(log.stop_at).toBeLessThan(log.dispatched_at)
+      expect(seen.files[LOG_1]).not.toContain('Decide the schema')
+    })
+
+    test('a Stop with an open blocking item the worker did not mention, as in review 220, logs the item, when it was created and the verdict that withheld the ping', ON, async ($, on) => {
+      const seen = engine(on, { human: { todo: OPEN, list: listing(item({ id: 220, createdAt: 1_700_000_000_000, title: 'Review the migration' }), item({ id: 221, blocking: false })) } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      expect(await stopped($)).toEqual({})
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ stop_verdict: 'withheld: open blocking item', stop_blocking: [{ id: 220, created_at: 1_700_000_000_000 }], stop_blocking_total: 1, stop_todo_queued: 1, stop_todo_in_flight: 1 })
+      expect(seen.files[LOG_1]).not.toContain('Review the migration')
+    })
+
+    test('a TODO list of a shape not known gives no counts, and the human list keeps its own', ON, async ($, on) => {
+      const seen = engine(on, { human: { todo: 'oops', list: listing(item({ id: 5 })) } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ stop_verdict: 'list shape unknown: TODO list', stop_todo_queued: null, stop_todo_in_flight: null, stop_blocking: [{ id: 5, created_at: CREATED }], stop_blocking_total: 1 })
+    })
+
+    test('a human list that cannot be read gives no items, and the TODO list keeps its own counts', ON, async ($, on) => {
+      const seen = engine(on, { human: { todo: OPEN }, humanReadFails: 'list' })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ stop_verdict: 'list read failed: human list', stop_todo_queued: 1, stop_todo_in_flight: 1, stop_blocking: null, stop_blocking_total: null })
+    })
+
+    test('a Stop that a guard settles waits for a list read that never answers for the one-second bound alone, and its record keeps the verdict with the TODO entries unread', ON, async ($, on) => {
+      const held = gate()
+      const reached = gate()
+      const seen = engine(on, { human: { todo: OPEN }, humanReadHold: { key: 'todo', until: held.until, reached: reached.open } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await step($, 'working')
+      const before = seen.timers.length
+      let done = false
+      const stopping = $.classic.Stop({ ...QUIET_STOP, background_tasks: [SHELL] }).then((answer: unknown) => {
+        done = true
+        return answer
+      })
+      await reached.until
+      await drained()
+      // The guard has settled the verdict, and the Stop waits at the read all the same, for the bound.
+      expect(done).toBe(false)
+      const bounds = seen.timers.slice(before).filter(timer => timer.ms === 1000)
+      expect(bounds.length > 0).toBe(true)
+      for (const bound of bounds) bound.fire()
+      expect(await stopping).toEqual({})
+      expect(seen.conversation.review.stop).toMatchObject({ verdict: 'something in flight', todo: null })
+      expect(seen.spawns.length).toBe(1)
+      // Its answer, when it comes, changes nothing, and the one line is the read's own: no line says why the lists withheld a ping the guard had withheld.
+      held.open()
+      await drained()
+      expect(seen.conversation.review.stop).toMatchObject({ verdict: 'something in flight', todo: null })
+      expect(debugLines(seen, 'read of human-plugin').length).toBe(1)
+      expect(debugLines(seen, 'no ping')).toEqual([])
+    })
+
+    for (const [what, beneath, recorded] of [
+      ['no context entry', () => ({}), 0],
+      ['two context entries', () => ({ additionalContext: ['first', 'second'] }), 2],
+      ['a block', () => ({ block: 'keep going' }), 'blocked'],
+      ['a stop of the session', () => ({ preventContinuation: true, stopReason: 'done for the day' }), 'stopped'],
+      [
+        'a rejection',
+        () => {
+          throw new Error('beneath failed')
+        },
+        'rejected',
+      ],
+    ] as const) {
+      test(`the hooks beneath's answer, ${what}, is recorded as ${JSON.stringify(recorded)}`, ON, async ($, on) => {
+        const seen = engine(on, { beneath })
+        await $.prompt.submit(COMPOSER('fix the parser'))
+        await stopped($).catch(() => 'rejected')
+        expect(seen.conversation.review.stop.beneath).toBe(recorded)
+        await turnEnded($, 'ag1', 'Nothing to note.')
+        expect(logOf(seen, LOG_1).stop_beneath).toBe(recorded)
+      })
+    }
+
+    test('a ping whose write is refused records the refusal as the Stop\'s verdict', ON, async ($, on) => {
+      const armed = { on: false }
+      const landed = gate()
+      const reached = gate()
+      const seen = engine(on, { human: { todo: OPEN }, holdWrite: { when: () => armed.on, until: landed.until, reached: reached.open } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await step($, 'working')
+      armed.on = true
+      const stopping = $.classic.Stop(QUIET_STOP)
+      await reached.until
+      await switchOff($)
+      await switchOn($)
+      landed.open()
+      expect(await stopping).toEqual({})
+      expect(seen.conversation.lastStop).toMatchObject({ verdict: 'write refused: epoch moved', todo: { queued: 1, inFlight: 1 } })
+    })
+
+    for (const [what, options, off, reads] of [
+      ['with the log option off', { options: { log: false } }, false, 1],
+      ['with the auditor off', ON, true, 1],
+    ] as const) {
+      test(`${what}, a Stop makes no clock read but its dispatch's`, options, async ($, on) => {
+        const seen = engine(on)
+        if (off) await switchOff($)
+        await $.prompt.submit(COMPOSER('fix the parser'))
+        await step($, 'working')
+        const before = seen.clockCalls
+        await $.classic.Stop(QUIET_STOP)
+        expect(seen.clockCalls - before).toBe(reads)
+        expect(seen.conversation.lastStop).toBeUndefined()
+      })
+    }
+
+    test('a Stop whose clock read fails records its time as null, and the failure is logged once', ON, async ($, on) => {
+      const opts: Opts = {}
+      const seen = engine(on, opts)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await step($, 'working')
+      opts.clockFailsAt = seen.clockCalls + 1
+      await $.classic.Stop(QUIET_STOP)
+      expect(seen.conversation.lastStop).toMatchObject({ at: null, verdict: 'no TODO entry open' })
+      expect(debugLines(seen, 'Stop clock read failed').length).toBe(1)
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ stop_at: null, stop_verdict: 'no TODO entry open', no_stop: null })
+    })
+
+    test('a review dropped by a switch off logs the stop and the brief it carried', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      const record = seen.conversation.review.stop
+      await switchOff($)
+      expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', stop_at: record.at, stop_verdict: 'no TODO entry open', no_stop: null })
+      expect(logOf(seen, LOG_1).brief).toContain('Worker last message:\nDone.')
+    })
+  })
+
+  describe('the Stop a brief covers, by the record\'s lifetime', () => {
+    test('a pinged Stop keeps its record, and the Stop of the continued turn overwrites it and logs that it followed a ping', ON, async ($, on) => {
+      const seen = engine(on, { human: { todo: OPEN } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      expect(await stopped($)).toEqual({ additionalContext: [PINGED] })
+      expect(seen.conversation.lastStop).toMatchObject({ continued: false, verdict: 'pinged', todo: { queued: 1, inFlight: 1 }, followsPing: false })
+      expect(seen.spawns).toEqual([])
+      expect(await continued($)).toEqual({})
+      expect(seen.conversation.lastStop).toMatchObject({ continued: true, verdict: 'stall fact withheld: nudge already out', todo: { queued: 1, inFlight: 1 }, followsPing: true })
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ stop_continued: true, stop_verdict: 'stall fact withheld: nudge already out', stop_follows_ping: true, no_stop: null, nothing_wakes: false, brief: null })
+    })
+
+    test('of two Stops in one turn, the review dispatched after the second logs the second\'s record, and the review the first dispatched keeps its own', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($, { ...QUIET_STOP, last_assistant_message: 'First.' })
+      const first = seen.conversation.lastStop
+      expect(first).toMatchObject({ continued: false, verdict: 'no TODO entry open' })
+      expect(seen.conversation.review.stop).toEqual(first)
+      await continued($)
+      expect(seen.conversation.lastStop).toMatchObject({ continued: true, verdict: 'continuation' })
+      expect(seen.conversation.review.stop).toEqual(first)
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      await mainTurnEnd($)
+      expect(seen.conversation.review).toMatchObject({ number: 2, stop: { continued: true, verdict: 'continuation' } })
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ stop_continued: false, stop_verdict: 'no TODO entry open', stop_follows_ping: false })
+      expect(logOf(seen, LOG_2)).toMatchObject({ stop_continued: true, stop_verdict: 'continuation', stop_follows_ping: false })
+    })
+
+    test('the last slice dispatched at the settle after a Stop covers that Stop\'s record, and the slice before it covers none', ON, async ($, on) => {
+      const seen = engine(on)
+      await recordPrompts($, 1, 6, 12_000)
+      await $.classic.Stop({ ...QUIET_STOP, last_assistant_message: 'All finished.' })
+      const record = seen.conversation.lastStop
+      expect(record).toMatchObject({ verdict: 'no TODO entry open' })
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(seen.conversation.review).toMatchObject({ number: 2, nothingWakes: true, stop: record })
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(logOf(seen, LOG_1)).toMatchObject({ ...NO_STOP_KEYS, no_stop: 'slice short of the newest entry', brief: null })
+      expect(logOf(seen, LOG_2)).toMatchObject({ stop_verdict: 'no TODO entry open', stop_at: record.at, no_stop: null })
+      expect(logOf(seen, LOG_2).brief).toContain('Worker last message:\nAll finished.')
+    })
+
+    for (const [what, prompt] of [
+      ['the user\'s own prompt', COMPOSER('and the config too')],
+      ['another prompt', HELPER],
+      ['a background task\'s notification', BG_NOTICE],
+    ] as const) {
+      test(`a turn that ${what} starts leaves no record, and the review that took it keeps its copy`, ON, async ($, on) => {
+        const seen = engine(on)
+        await $.prompt.submit(COMPOSER('fix the parser'))
+        await stopped($)
+        const record = seen.conversation.lastStop
+        expect(record).toMatchObject({ verdict: 'no TODO entry open' })
+        await $.prompt.submit(prompt)
+        expect(seen.conversation.lastStop).toBeUndefined()
+        expect(seen.conversation.review.stop).toEqual(record)
+      })
+    }
+
+    test('an aborted turn\'s end leaves no record, as it leaves no stall fact', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      expect(seen.conversation.lastStop).toMatchObject({ verdict: 'no TODO entry open' })
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' } as any)
+      expect(seen.conversation.lastStop).toBeUndefined()
+      expect(seen.conversation.wake).toBeNull()
+    })
+
+    test('a turn end that is not aborted leaves the record', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($, { ...QUIET_STOP, background_tasks: [SHELL] })
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      await mainTurnEnd($)
+      expect(seen.conversation.lastStop).toMatchObject({ verdict: 'something in flight' })
+    })
+
+    test('the switch of the toggle leaves no record, and a Stop while the auditor is off stores none', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      expect(seen.conversation.lastStop).toBeDefined()
+      await switchOff($)
+      expect(seen.conversation.lastStop).toBeUndefined()
+      await $.prompt.submit(COMPOSER('and the config too'))
+      await stopped($)
+      expect(seen.conversation.lastStop).toBeUndefined()
+      await switchOn($)
+      expect(seen.conversation.lastStop).toBeUndefined()
+    })
+
+    test('a /clear leaves no record', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      expect(seen.conversation.lastStop).toBeDefined()
+      await cleared($, seen)
+      expect(seen.conversation.lastStop).toBeUndefined()
+    })
+
+    test('a Stop the user\'s own prompt arrived during stores no record, and its review logs that no live record covers its last message', ON, async ($, on) => {
+      const seen = engine(on, { beneath: typing($) })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      expect(seen.conversation.lastStop).toBeUndefined()
+      expect(seen.conversation.review).toMatchObject({ number: 1, noStop: 'no live record' })
+      expect(seen.conversation.review.stop).toBeUndefined()
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ ...NO_STOP_KEYS, no_stop: 'no live record', brief: null })
+    })
+
+    test('a Stop whose prompt count cannot be read stores no record, and its review logs that no live record covers its last message', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await step($, 'working')
+      seen.conversationReadFailsAt = seen.conversationReads + 1
+      await $.classic.Stop(QUIET_STOP)
+      expect(seen.conversation.lastStop).toBeUndefined()
+      expect(seen.conversation.review).toMatchObject({ number: 1, noStop: 'no live record' })
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ ...NO_STOP_KEYS, no_stop: 'no live record', brief: null })
+    })
+
+    test('a state stored with the facts of a Stop and no record, as after a reload across the upgrade, logs none: its review says no live record', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: { dispatches: 0, midTurn: true, stopped: true, lastMessage: 'Done.', wake: { tasks: [], crons: 0 }, record: { blocks: ['[1] USER: fix the parser\n\n'] } } })
+      await mainTurnEnd($)
+      expect(seen.conversation.review).toMatchObject({ number: 1, nothingWakes: true, noStop: 'no live record' })
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      expect(logOf(seen, LOG_1)).toMatchObject({ ...NO_STOP_KEYS, no_stop: 'no live record' })
+      expect(logOf(seen, LOG_1).brief).toContain('Worker last message:\nDone.')
+    })
+  })
+
+  describe('a brief that carries no stop', () => {
+    test('a slice that stops short of the record\'s newest entry logs that reason, and no stop', ON, async ($, on) => {
+      const seen = engine(on)
+      await recordPrompts($, 1, 9, 12_000)
+      await $.classic.Stop(QUIET_STOP)
+      expect(seen.conversation.review).toMatchObject({ number: 1, noStop: 'slice short of the newest entry' })
+      expect(seen.conversation.review.stop).toBeUndefined()
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(logOf(seen, LOG_1)).toMatchObject({ ...NO_STOP_KEYS, no_stop: 'slice short of the newest entry', nothing_wakes: false, brief: null })
+    })
+
+    test('a settle that dispatches while the worker\'s turn runs logs that reason, and no stop', ON, async ($, on) => {
+      const seen = engine(on)
+      await recordPrompts($, 1, 6, 12_000)
+      await $.classic.Stop({ ...QUIET_STOP, last_assistant_message: 'All finished.' })
+      await mainTurnEnd($)
+      await $.prompt.submit(COMPOSER('and the tests too'))
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(seen.conversation.review).toMatchObject({ number: 2, noStop: 'settle while the turn ran' })
+      await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+      expect(logOf(seen, LOG_2)).toMatchObject({ ...NO_STOP_KEYS, no_stop: 'settle while the turn ran', nothing_wakes: false, brief: null })
+    })
+  })
+
+  describe('the brief', () => {
+    const MANAGER = 'You are the manager of acme.'
+    const RULE = 'From now on, run the tests before every commit.'
+    const standing = [{ role: true, text: MANAGER }, { role: false, text: RULE }]
+    const memory = [{ number: 4, text: 'a.ts:4 first.' }]
+    // A conversation as an earlier build stored it: no open review, no reviewer, a record to dispatch, after six reviews, with `more` stored beside.
+    const stored = (more: object = {}) => ({ dispatches: 6, reviewerIds: [], record: { blocks: ['[1] USER: x\n\n'] }, lastMessage: 'Done.', ...more })
+
+    test('a review whose brief says nothing will wake the worker logs the brief it was sent less the standing instructions and the memory', ON, async ($, on) => {
+      const seen = engine(on, { stateSeed: stored({ memory, standing }) })
+      await $.classic.Stop(QUIET_STOP)
+      const sent = seen.spawns[0].prompt
+      const blocks = `${renderStanding(standing)}\n\n${renderMemory(memory)}\n\n`
+      expect(sent.startsWith(blocks)).toBe(true)
+      expect(seen.conversation.review.brief).toBe(sent.slice(blocks.length))
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      const log = logOf(seen, `${DIR}/0007.json`)
+      expect(log.brief).toBe(sent.slice(blocks.length))
+      expect(log.brief.split('\n')[0]).toBe('The worker finished a turn.')
+      expect(log.brief).toContain('Worker last message:\nDone.')
+      expect(log.brief).not.toContain(MANAGER)
+      expect(log.brief).not.toContain('a.ts:4 first.')
+    })
+
+    test('a brief of more than 8,192 bytes is logged as its last bytes behind the cut mark, and no character is split', ON, async ($, on) => {
+      const seen = engine(on)
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($, { ...QUIET_STOP, last_assistant_message: 'é'.repeat(15_000) })
+      const sent = seen.spawns[0].prompt
+      expect(bytes(sent)).toBeGreaterThan(30_000)
+      await turnEnded($, 'ag1', 'Nothing to note.')
+      const log = logOf(seen, LOG_1)
+      const { brief } = log
+      // The cut copy may hold none of the lines before the worker's message, but its file says which review it is and that its brief said nothing will wake the worker.
+      expect(log).toMatchObject({ number: 1, nothing_wakes: true })
+      const mark = /^…\+(\d+) characters before /.exec(brief)
+      const tail = brief.slice(mark?.[0].length)
+      expect(bytes(brief)).toBeLessThanOrEqual(BRIEF_COPY_BYTES)
+      expect(bytes(brief)).toBeGreaterThan(BRIEF_COPY_BYTES - 2)
+      expect(brief.includes('�')).toBe(false)
+      expect(sent.endsWith(tail)).toBe(true)
+      expect(Number(mark?.[1]) + Array.from(tail).length).toBe(Array.from(sent).length)
+      expect(brief).toBe(keptTailBytes(sent, BRIEF_COPY_BYTES))
+    })
+
+    for (const [what, input, verdict] of [
+      ['names what will wake it', { ...QUIET_STOP, background_tasks: [SHELL] }, 'something in flight'],
+      ['says nothing of waking it', stop, 'stall fact withheld: task lists omitted'],
+    ] as const) {
+      test(`a review whose brief ${what} logs no brief, and still its stop`, ON, async ($, on) => {
+        const seen = engine(on)
+        await $.prompt.submit(COMPOSER('fix the parser'))
+        await stopped($, input)
+        expect(seen.conversation.review.brief).toBeUndefined()
+        await turnEnded($, 'ag1', 'Nothing to note.')
+        expect(logOf(seen, LOG_1)).toMatchObject({ nothing_wakes: false, brief: null, stop_verdict: verdict, no_stop: null })
+      })
+    }
+  })
+
+  describe('the state it adds', () => {
+    test('a worker last message of 1 MB grows the stored conversation and its open review by at most 9,216 bytes over what the same Stop stored before', ON, async ($, on) => {
+      const blocking = Array.from({ length: 12 }, (_, i) => item({ id: 100 + i }))
+      const seen = engine(on, { human: { todo: OPEN, list: listing(...blocking) } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($, { ...QUIET_STOP, last_assistant_message: 'x'.repeat(1_000_000) })
+      const now = seen.conversation
+      const before = JSON.stringify({ ...now, lastStop: undefined, review: { ...now.review, stop: undefined, noStop: undefined, brief: undefined } })
+      const growth = bytes(JSON.stringify(now)) - bytes(before)
+      expect(growth).toBeGreaterThan(BRIEF_COPY_BYTES)
+      expect(growth).toBeLessThanOrEqual(9_216)
+      expect(bytes(now.review.brief)).toBeLessThanOrEqual(BRIEF_COPY_BYTES)
+      expect(bytes(JSON.stringify(now.lastStop)) + bytes(JSON.stringify(now.review.stop))).toBeLessThanOrEqual(1_024)
+      expect(now.review.stop.blocking.total).toBe(12)
+      expect(now.review.stop.blocking.items.length).toBe(10)
+    })
+
+    test('with the log option off, the conversation holds no record and no review holds a stop, a reason or a brief copy', async ($, on) => {
+      const seen = engine(on, { human: { todo: OPEN, list: listing(item()) } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await stopped($)
+      expect(seen.conversation.review).toMatchObject({ number: 1, nothingWakes: true })
+      expect(seen.conversation.lastStop).toBeUndefined()
+      for (const key of ['stop', 'noStop', 'brief']) expect(seen.conversation.review[key]).toBeUndefined()
+      await $.classic.Stop({ ...QUIET_STOP, stop_hook_active: true })
+      expect(seen.conversation.lastStop).toBeUndefined()
+      const text = JSON.stringify(seen.conversation)
+      for (const key of ['lastStop', 'stop', 'noStop', 'brief', 'followsPing']) expect(text).not.toContain(`"${key}":`)
+    })
+  })
+})
+
 // What a review's log and the debug log say of the reviewer turn ends that arrived while the review was open and closed nothing.
 describe('the reviewer turn ends that closed no review', () => {
   const FORMER = 'former reviewer'
@@ -13179,7 +13782,7 @@ describe('the record of a review that lapses', () => {
   const NOT_LAPSED = { lapse_detected_at: null, lapse_age_ms: null, lapse_held_id: null, lapse_held_status: null, lapse_unknown_spawns: null, lapse_unknown_spawns_total: null }
   // A reviewer as the agent list shows one this plugin spawned.
   const listedReviewer = (id: string, status = 'running') => ({ id, name: 'auditor-reviewer', type: 'auditor:reviewer', status, description: 'auditor review', spawnedBy: 'auditor' })
-  // Review 1 is dispatched to the spawned reviewer ag1, and the clock then stands `age` milliseconds after its dispatch, so the next reading is the lapse decision's.
+  // Review 1 is dispatched to the spawned reviewer ag1, and the clock then stands `age` milliseconds after its dispatch, so the next reading is the lapse decision's, or the Stop's own where a Stop comes first (`STOP_READS`).
   const stuck = async ($: any, on: any, opts: Opts = {}, age = TEN_MINUTES + 1) => {
     const seen = engine(on, { reviewerIds: ['ag1', 'ag2'], ...opts })
     await $.prompt.submit(COMPOSER('first'))
@@ -13199,7 +13802,7 @@ describe('the record of a review that lapses', () => {
   }
 
   test('a never-finished lapse logs when it was detected and the age its review really had, and the next review is dispatched at that same reading', ON, async ($, on) => {
-    const seen = await stuck($, on, shows(listedReviewer('ag1')))
+    const seen = await stuck($, on, shows(listedReviewer('ag1')), TEN_MINUTES + 1 - STOP_READS)
     await nextTurn($)
     await turnEnded($, 'ag2', 'Nothing to note.')
     const lapsed = logOf(seen, LOG_1)
@@ -13229,7 +13832,7 @@ describe('the record of a review that lapses', () => {
     await $.prompt.submit(COMPOSER('fix'))
     const stopping = $.classic.Stop(stop)
     await held.reached
-    seen.clock = seen.conversation.review.dispatchedAt + TEN_MINUTES + 1
+    seen.clock = seen.conversation.review.dispatchedAt + TEN_MINUTES + 1 - STOP_READS
     await $.prompt.submit(HELPER)
     await $.classic.Stop(stop)
     const lapsed = logOf(seen, LOG_1)
@@ -13309,7 +13912,7 @@ describe('the record of a review that lapses', () => {
   })
 
   test('a lapse whose list holds an entry its facts cannot be read from still logs the review as failed, with the age and the held reviewer and the list unread, stops the reviewer and dispatches the next brief, and writes one line for the record that failed', ON, async ($, on) => {
-    const seen = await stuck($, on, { listAnswerWhen: { when: c => c?.failing === 'no finish', agents: [null, listedReviewer('ag9')] } })
+    const seen = await stuck($, on, { listAnswerWhen: { when: c => c?.failing === 'no finish', agents: [null, listedReviewer('ag9')] } }, TEN_MINUTES + 1 - STOP_READS)
     await nextTurn($)
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: REASON, lapse_age_ms: 600_001, lapse_held_id: 'ag1', lapse_held_status: 'unread', lapse_unknown_spawns: null, lapse_unknown_spawns_total: null })
     expect(logOf(seen, LOG_1).lapse_detected_at).toBe(seen.conversation.review.dispatchedAt)
@@ -13330,7 +13933,7 @@ describe('the record of a review that lapses', () => {
       ...shows(listedReviewer('ag1', 'idle'), listedReviewer('ag9')),
       stateSeed: { dispatches: 1, reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], review: { number: 1, record: ['USER: x'], dispatchedAt: 1, nothingWakes: false, briefTo: 'stored', briefedId: 'ag1', unmatched: { former: 1, letGo: 0, last: null } } },
     })
-    seen.clock = 1 + TEN_MINUTES + 1
+    seen.clock = 1 + TEN_MINUTES + 1 - STOP_READS
     await nextTurn($)
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: REASON, lapse_age_ms: 600_001, lapse_held_id: 'ag1', lapse_held_status: 'idle', lapse_unknown_spawns_total: 1 })
     expect(logOf(seen, LOG_1).lapse_unknown_spawns).toEqual([{ agent_id: 'ag9', status: 'running' }])

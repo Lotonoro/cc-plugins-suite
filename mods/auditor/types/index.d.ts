@@ -34,6 +34,12 @@ export type OpenReview = {
   unmatched?: Unmatched
   // Where the reviewer's reading of this review stopped, which a compaction of the reviewer names in its instructions so that its summary keeps it. Absent means no page of either list has been served, as in a state stored before the field existed. It lives as long as the review does.
   place?: Place
+  // The stop record of the worker's Stop that the review's brief covers, copied from the conversation's at the dispatch (`reviewStop` in stop.ts), so a later Stop's record cannot replace it. Absent where the brief covers no stop (`noStop` says why), where the `log` option was off, and in a review stored before the field existed.
+  stop?: StopRecord
+  // Why the brief covers no stop, where it covers none and the `log` option is on. Absent where `stop` is set, and in a review stored before the field existed.
+  noStop?: NoStop
+  // A copy of the brief the review was sent, which the review's log writes: less its standing-instructions and memory blocks, and cut to its last `BRIEF_COPY_BYTES` UTF-8 bytes behind the mark that counts the characters cut (`keptTailBytes` in record.ts). It holds the worker's last message, so it is worker text. Kept only for a review whose brief says nothing will wake the worker (`nothingWakes`) and only while the `log` option is on; absent for any other review, and in a review stored before the field existed.
+  brief?: string
 }
 
 // The `from` of the page after the last one the entries tool served the review, by list, as a number the entries were recorded under: `record`, the review's slice, and `live`, the backlog and the entries recorded since. A list the tool has served no page of is absent. It is the last page served that counts, not the furthest: a page read again moves it back.
@@ -71,6 +77,51 @@ export type GapLine = { review: number; line: string; more?: number }
 
 // A stall fact: what is in flight at the worker's Stop that will wake it. Each is spelled `type "description"`: a working agent or a teammate the worker messaged, from the agent list, then Stop's other tasks; the reviewer's own agents are left out.
 export type Wake = { tasks: string[]; crons: number }
+
+// Why a Stop's stall fact is withheld, in the order `stallFact` in stop.ts checks them: the turn's last tool call asked the user, a nudge is already out, the turn's main loop sent a broadcast (`"*"`), the agent list could not be read, or the Stop omitted one of its task lists.
+export type StallWithheld = 'asked the user' | 'nudge already out' | 'broadcast' | 'agent list unread' | 'task lists omitted'
+
+// The values of a Stop's guard verdict that a log can hold, each a key a census counts by: the first guard that held (`guardOf` and `listVerdictOf` in stop.ts), or, for a Stop whose decision was to ping, the refusal of the write that followed (`refusalOf`).
+export type LoggedVerdict =
+  | `stall fact withheld: ${StallWithheld}`
+  | 'something in flight'
+  | 'continuation'
+  | 'beneath rejected'
+  | 'beneath blocked'
+  | 'beneath stopped'
+  | 'nudge committed'
+  | 'list read failed: TODO list'
+  | 'list read failed: human list'
+  | 'list shape unknown: TODO list'
+  | 'list shape unknown: human list'
+  | 'withheld: open blocking item'
+  | 'no TODO entry open'
+  | 'pinged'
+  | 'write refused: epoch moved'
+  | 'write refused: nudge committed'
+
+// A Stop's guard verdict: a logged value, or one of the three no log carries, since nothing is recorded where they hold: the auditor off, the user's own prompt arrived while the Stop's hooks beneath ran, and the prompt count unreadable at the Stop's start.
+export type StopVerdict = LoggedVerdict | 'auditor off' | 'stall fact withheld: user prompt arrived' | 'stall fact withheld: prompt count unreadable'
+
+// An item of the human list that may be an open blocking one, as a stop record names it: the owner's number and the time it was created, each null where the store gave none that is a finite number. No title is kept. A human item stores no time of being marked blocking, so the creation time is the nearest it gives.
+export type Blocker = [id: number | null, createdAt: number | null]
+
+// The items of the human list that may be open and blocking: the first ten in the order stored, and how many there are in all.
+export type Blocking = { items: Blocker[]; total: number }
+
+// What a review's log keeps of the worker's Stop, which holds no text of the worker's or of any item or entry (`recordOf` in stop.ts). `at`: the clock's time of the Stop, null where it could not be read. `continued`: the Stop followed a continuation (`stop_hook_active`). `beneath`: what the hooks beneath answered, a word for a rejection, a block and a stop of the session, else the count of context entries they gave. `verdict`: the Stop's guard verdict. `todo`: the TODO entries open, by state, null where the list could not be read or its shape is not known. `blocking`: the items that may be open and blocking, null likewise for the human list. `followsPing`: the Stop before it, in the same turn, pinged the worker.
+export type StopRecord = {
+  at: number | null
+  continued: boolean
+  beneath: 'rejected' | 'blocked' | 'stopped' | number
+  verdict: LoggedVerdict
+  todo: { queued: number; inFlight: number } | null
+  blocking: Blocking | null
+  followsPing: boolean
+}
+
+// Why a review's brief covers no Stop: its slice stopped short of the newest entry, a settle dispatched it while the worker's turn was running, or it carries a last message that no live record covers (an aborted turn's, a turn start between the Stop's write and the dispatch, a review open across the upgrade).
+export type NoStop = 'slice short of the newest entry' | 'settle while the turn ran' | 'no live record'
 
 // One entry of the handoff doc: the body of a note delivered or held for the worker, clipped to 2,000 characters, keyed by the number of the review that gave it. Review numbers never repeat and a review gives at most one note, so the number names its entry. The plugin adds an entry, in flight; the reviewer only settles or removes one, through its memory tool. `touched` is the number of the review that last touched it, the one that settled it last; absent means its key. An entry is in flight or settled: absent `kind` means in flight, as in an entry stored before kinds existed. A settled entry holds the reviewer's reason for settling it, `why`, the worker's counter and where it is.
 export type MemoryEntry = { number: number; text: string; touched?: number } & ({ kind?: 'in flight' } | { kind: 'settled'; why: string })
@@ -175,6 +226,8 @@ export type Conversation = {
   turnStart: TurnStart | null
   // The stall fact the worker's latest Stop gave, which the brief states. Null when the guards withheld it, a Stop omitted a list, the agent list was unread, the user's own prompt arrived while the Stop's hooks beneath ran, a ping went out at the Stop, or an aborted turn cleared it: a turn whose main loop sent a broadcast gets no stall verdict.
   wake: Wake | null
+  // The record of the worker's latest Stop (`StopRecord`), kept while the `log` option and the auditor are on, so that the review whose brief covers that Stop copies it (`reviewStop` in stop.ts). It is written in the Stop's own state change and only where that Stop is still the worker's latest event, as the stall fact is: not when the user's own prompt arrived while the hooks beneath ran, nor when the prompt count could not be read. The next Stop overwrites it, and the next prompt the worker takes in, an aborted turn's end, a switch of the toggle and a /clear drop it. Absent otherwise, and in a state stored before the field existed.
+  lastStop?: StopRecord
   // Whether the worker's latest main-loop tool call asked the user: AskUserQuestion, or a human_items add. A subagent's call leaves it as it was. Reset at each worker turn end.
   lastAsked: boolean
   // The addresses the worker's main-loop SendMessage calls named in this turn: a message wakes its recipient whatever its status. A broadcast (`"*"`) names no agent, so a turn that sent one gets no stall verdict. Reset at each worker turn end.
@@ -206,8 +259,8 @@ export type Conversation = {
 }
 
 // What a ping reads of human-plugin's state, which that plugin owns and writes: only the fields it reads, as human-plugin's own types/index.d.ts declares them (its `Store` and `TodoItem`). The values are checked where they are read, since the owner may move its format.
-// An item of the human list: `blocking` marks one the agent's remaining work waits on, and `state` and `pressedAt` say whether the user has marked it done.
-export type HumanItem = { id: number; blocking: boolean; state: 'open' | 'done-waiting' | 'done-pending'; pressedAt: number | null }
+// An item of the human list: `blocking` marks one the agent's remaining work waits on, `state` and `pressedAt` say whether the user has marked it done, and `createdAt` is when it was filed.
+export type HumanItem = { id: number; blocking: boolean; state: 'open' | 'done-waiting' | 'done-pending'; pressedAt: number | null; createdAt: number }
 // An entry of the agent's own TODO list.
 export type TodoEntry = { title: string; state: 'queued' | 'in_flight' }
 

@@ -1,4 +1,6 @@
-// A hand-made engine for the tests of the modules that take `$` as an argument (`boundary.ts`, `store.ts`, `catalog.ts`): the nouns a test gives, the debug log and the timers its calls leave. The test engine cannot make a hook's call reject or hang, so these tests call the module with this object. The model catalog fixture at the end and the reviewer transcript's API-error line are shared with the register tests, and `catalogfile.ts` holds the engine's own catalog file.
+import type { Conversation, OpenReview } from '../types/index'
+
+// A hand-made engine for the tests of the modules that take `$` as an argument (`boundary.ts`, `store.ts`, `catalog.ts`): the nouns a test gives, the debug log and the timers its calls leave. The test engine cannot make a hook's call reject or hang, so these tests call the module with this object. The model catalog fixture at the end and the reviewer transcript's API-error line are shared with the register tests, and `catalogfile.ts` holds the engine's own catalog file. The conversation a Stop is judged on and the review open on it are shared by the tests of `ping.ts` and `stop.ts`.
 
 export type FakeTimer = { ms: number; fire: () => void; cancelled: boolean }
 export type Fake = { $: any; logs: string[]; timers: FakeTimer[] }
@@ -87,6 +89,13 @@ export const apiErrorLine = (over: { error?: string; apiError?: string; text?: s
 export const settled = async (): Promise<void> => {
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
 }
+
+// The conversation a Stop is judged on: the auditor on, the user's fourth own prompt the latest, no nudge and no review open, in a turn the user started with one entry recorded.
+export const standing = (over: Partial<Conversation> = {}): Conversation =>
+  ({ off: false, epoch: 2, prompts: 4, nudged: false, dispatchesAtPrompt: 0, review: undefined, turnStart: 'user', wake: { tasks: [], crons: 0 }, lastMessage: 'Done.', record: { blocks: ['[1] USER: fix the parser\n\n'] }, ...over }) as unknown as Conversation
+
+// A review open with the note slot as given, numbered 3.
+export const reviewing = (note?: string): OpenReview => ({ number: 3, record: [], dispatchedAt: 1, nothingWakes: true, ...(note === undefined ? {} : { note }) })
 
 // The ids of the engine's model catalog cache as it was read once: 13, in the picker's order, which are the `id` of each model of `catalog.config.models` in the file `catalogfile.ts` holds.
 export const CATALOG_IDS: readonly string[] = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-haiku-4-5-20251001', 'claude-sonnet-5', 'claude-opus-5', 'claude-fable-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6']

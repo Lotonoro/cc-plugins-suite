@@ -1,51 +1,15 @@
 import { describe, expect, test } from 'claude-code/testing'
-import type { Conversation, OpenReview, TodoEntry } from '../types/index'
+import type { Conversation, TodoEntry } from '../types/index'
 import { BOUND_MS } from './boundary'
-import { fakeEngine, never, settled } from './fakes'
+import { fakeEngine, never, reviewing, settled, standing } from './fakes'
 import { admitSend, committedNudge, readSend } from './notes'
-import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
-import type { Stopped } from './ping'
-
-// The conversation a ping is decided on: the auditor on, the user's fourth own prompt the latest, no nudge and no review open, in a turn the user started with one entry recorded.
-const standing = (over: Partial<Conversation> = {}): Conversation =>
-  ({ off: false, epoch: 2, prompts: 4, nudged: false, dispatchesAtPrompt: 0, review: undefined, turnStart: 'user', wake: { tasks: [], crons: 0 }, lastMessage: 'Done.', record: { blocks: ['[1] USER: fix the parser\n\n'] }, ...over }) as unknown as Conversation
-
-// A review open with the note slot as given, numbered 3.
-const reviewing = (note?: string): OpenReview => ({ number: 3, record: [], dispatchedAt: 1, nothingWakes: true, ...(note === undefined ? {} : { note }) })
+import { linesOf, pingText, readLists, readingOf, withPing, withText } from './ping'
+import type { Stopped } from './stop'
 
 // A Stop that began at the user's fourth prompt, whose hooks beneath gave nothing and with nothing in flight.
-const STOPPED: Stopped = { active: false, beneath: {}, nothingWakes: true, started: 4 }
+const STOPPED: Stopped = { active: false, beneath: {}, stall: { tasks: [], crons: 0 }, started: 4 }
 
 const ENTRY = (title: string, state: TodoEntry['state'] = 'queued'): TodoEntry => ({ title, state })
-
-describe('mayPing', () => {
-  test('a Stop whose guards all pass may ping', () => {
-    expect(mayPing(standing(), STOPPED)).toBe(true)
-  })
-
-  test('each guard that fails stops it', () => {
-    const cases: [string, Conversation, Stopped][] = [
-      ['the auditor is off', standing({ off: true }), STOPPED],
-      ['the Stop follows a continuation (stop_hook_active)', standing(), { ...STOPPED, active: true }],
-      ['a hook beneath blocked', standing(), { ...STOPPED, beneath: { block: 'go on' } }],
-      ['a hook beneath blocked with an empty reason', standing(), { ...STOPPED, beneath: { block: '' } }],
-      ['a hook beneath stopped the session', standing(), { ...STOPPED, beneath: { preventContinuation: true } }],
-      ['the hooks beneath did not answer', standing(), { ...STOPPED, beneath: undefined }],
-      ['something in flight will wake the worker, or the stall fact is withheld or unknown', standing(), { ...STOPPED, nothingWakes: false }],
-      ['the prompt count at the Stop\'s start is unknown', standing(), { ...STOPPED, started: undefined }],
-      ['the user\'s own prompt arrived during the Stop', standing({ prompts: 5 }), STOPPED],
-      ['the stall guard is set', standing({ nudged: true }), STOPPED],
-      ['a stall note of a review dispatched since the user\'s prompt is admitted and not yet booked', standing({ dispatchesAtPrompt: 2, review: reviewing('Stalled: x.') }), STOPPED],
-    ]
-    for (const [why, c, s] of cases) expect([why, mayPing(c, s)]).toEqual([why, false])
-  })
-
-  test('entries the hooks beneath returned, a note that is not a stall note and an older review\'s stall note do not stop it', () => {
-    expect(mayPing(standing(), { ...STOPPED, beneath: { additionalContext: ['one', 'two'] } })).toBe(true)
-    expect(mayPing(standing({ review: reviewing('a.ts:4 swallows it.') }), STOPPED)).toBe(true)
-    expect(mayPing(standing({ dispatchesAtPrompt: 3, review: reviewing('Stalled: x.') }), STOPPED)).toBe(true)
-  })
-})
 
 describe('withPing', () => {
   const PING = { text: 'auditor: you stopped with 1 open entry.', epoch: 2, stopped: STOPPED }
@@ -69,24 +33,24 @@ describe('withPing', () => {
     expect(withPing(standing({ turnStart: null }), PING).next.turnStart).toBeNull()
   })
 
-  test('the write checks again what can have moved since the decision, and changes nothing where it has', () => {
-    const cases: [string, Conversation][] = [
-      ['the auditor was turned off', standing({ off: true })],
-      ['the epoch moved', standing({ epoch: 3 })],
-      ['the prompt count moved', standing({ prompts: 5 })],
-      ['the guard was set', standing({ nudged: true })],
-      ['a stall note was admitted', standing({ review: reviewing('Stalled: x.') })],
+  test('the write checks again what can have moved since the decision, and changes nothing where it has, naming the refusal', () => {
+    const cases: [string, Conversation, string][] = [
+      ['the auditor was turned off', standing({ off: true }), 'auditor off'],
+      ['the epoch moved', standing({ epoch: 3 }), 'write refused: epoch moved'],
+      ['the prompt count moved', standing({ prompts: 5 }), 'stall fact withheld: user prompt arrived'],
+      ['the guard was set', standing({ nudged: true }), 'write refused: nudge committed'],
+      ['a stall note was admitted', standing({ review: reviewing('Stalled: x.') }), 'write refused: nudge committed'],
     ]
-    for (const [why, c] of cases) {
+    for (const [why, c, refusal] of cases) {
       const written = withPing(c, PING)
-      expect([why, written.pinged, written.next === c]).toEqual([why, false, true])
+      expect([why, written.pinged, written.next === c, written.pinged ? undefined : written.refusal]).toEqual([why, false, true, refusal])
     }
   })
 
   test('the stall fact the write rests on is the one given, so a worker with something in flight is not pinged', () => {
     const c = standing()
-    const written = withPing(c, { ...PING, stopped: { ...STOPPED, nothingWakes: false } })
-    expect([written.pinged, written.next === c]).toEqual([false, true])
+    const written = withPing(c, { ...PING, stopped: { ...STOPPED, stall: { tasks: ['subagent "Find the bug"'], crons: 0 } } })
+    expect([written.pinged, written.next === c, written.pinged ? undefined : written.refusal]).toEqual([false, true, 'something in flight'])
   })
 
   test('a ping and a stall note admitted at the same moment: whichever lands first, exactly one of the two takes effect', () => {
@@ -173,19 +137,27 @@ describe('pingText', () => {
   })
 })
 
-describe('readingOf', () => {
-  const ITEM = (over: Record<string, unknown> = {}) => ({ id: 3, blocking: true, state: 'open', pressedAt: null, ...over })
-  const TODO = [ENTRY('Fix the parser', 'in_flight'), ENTRY('Update the config')]
-  const WHAT = (list: unknown, todo: unknown = TODO) => readingOf({ todo, list })
+// A read that answered with `value`, as `readLists` gives it, and one that did not.
+const answered = (value: unknown) => ({ ok: true as const, value })
+const FAILED = { ok: false as const }
 
-  test('readable entries and a human list with no blocking item give the entries to name, and no line', () => {
-    expect(WHAT({ items: [ITEM({ blocking: false })] })).toEqual({ entries: TODO, lines: [] })
+describe('readingOf', () => {
+  // An item as human-plugin stores one, with the creation time it keeps (`createdAt`).
+  const ITEM = (over: Record<string, unknown> = {}) => ({ id: 3, title: 'Pick one', blocking: true, state: 'open', pressedAt: null, createdAt: 1700, ...over })
+  const TODO = [ENTRY('Fix the parser', 'in_flight'), ENTRY('Update the config')]
+  const NONE = { items: [], total: 0 }
+  const WHAT = (list: unknown, todo: unknown = TODO) => readingOf({ todo: answered(todo), list: answered(list) })
+  const BLOCKING_LINE = (names: string) => `auditor: no ping: human-plugin's human list holds an item that may be an open blocking one: ${names}`
+  const UNKNOWN_LINE = (key: string) => `auditor: no ping: human-plugin's "${key}" holds a value of a shape the ping does not know`
+
+  test('readable entries and a human list with no blocking item give the entries and no blocking item, and no line', () => {
+    const reading = WHAT({ items: [ITEM({ blocking: false })] })
+    expect(reading).toEqual({ todo: TODO, blocking: NONE })
+    expect(linesOf(reading)).toEqual([])
   })
 
   test('a human list never written reads as the empty store: nothing blocks', () => {
-    expect(WHAT(undefined)).toEqual({ entries: TODO, lines: [] })
-    expect(WHAT(null)).toEqual({ entries: TODO, lines: [] })
-    expect(WHAT({ items: [] })).toEqual({ entries: TODO, lines: [] })
+    for (const list of [undefined, null, { items: [] }]) expect(WHAT(list)).toEqual({ todo: TODO, blocking: NONE })
   })
 
   // human-plugin's `items.ts` (`normalizeItem`) reads the item states `open`, `done-waiting` and `done-pending`; a missing or unknown state is open, `blocking` counts only when exactly true, and a `done-waiting` item with no finite press time is open again. This pins that table as of the read; it does not follow the owner if the owner moves it.
@@ -201,67 +173,110 @@ describe('readingOf', () => {
       ['done-waiting with a press time that is not finite', ITEM({ state: 'done-waiting', pressedAt: Number.POSITIVE_INFINITY })],
     ]
     for (const [why, item] of blocking) {
-      const read = WHAT({ items: [item] })
-      expect([why, read.entries, read.lines.length]).toEqual([why, [], 1])
-      expect(read.lines[0]).toBe("auditor: no ping: human-plugin's human list holds an item that may be an open blocking one: #3")
+      const reading = WHAT({ items: [item] })
+      expect([why, reading.blocking, linesOf(reading)]).toEqual([why, { items: [[3, 1700]], total: 1 }, [BLOCKING_LINE('#3')]])
     }
   })
 
   test('a blocking item human-plugin reads as done does not withhold it', () => {
-    expect(WHAT({ items: [ITEM({ state: 'done-pending' })] })).toEqual({ entries: TODO, lines: [] })
-    expect(WHAT({ items: [ITEM({ state: 'done-waiting', pressedAt: 1700 })] })).toEqual({ entries: TODO, lines: [] })
-    expect(WHAT({ items: [ITEM({ state: 'done-waiting', pressedAt: 0 })] })).toEqual({ entries: TODO, lines: [] })
-  })
-
-  test('an item that is not blocking, or whose blocking is not exactly true, does not withhold it', () => {
-    for (const blocking of [false, undefined, 'true', 1, null]) expect(WHAT({ items: [ITEM({ blocking })] })).toEqual({ entries: TODO, lines: [] })
-  })
-
-  test('an item human-plugin would drop for lacking an id still counts, and is named as one with no id', () => {
-    const read = WHAT({ items: [(({ id: _i, ...rest }) => rest)(ITEM())] })
-    expect(read.entries).toEqual([])
-    expect(read.lines).toEqual(["auditor: no ping: human-plugin's human list holds an item that may be an open blocking one: (no id)"])
-  })
-
-  test('every such item is named, in the order stored, in the one line', () => {
-    const read = WHAT({ items: [ITEM({ id: 5 }), ITEM({ id: 2, blocking: false }), ITEM({ id: 9, state: 'archived' }), ITEM({ id: 4, state: 'done-pending' })] })
-    expect(read.lines).toEqual(["auditor: no ping: human-plugin's human list holds an item that may be an open blocking one: #5, #9"])
-  })
-
-  test('an entry in the list that is not an item, among items, is set aside', () => {
-    expect(WHAT({ items: [null, 7, 'x', [], ITEM({ blocking: false })] })).toEqual({ entries: TODO, lines: [] })
-  })
-
-  test('a human list of a shape the owner does not write gives no ping and a line naming the key', () => {
-    for (const list of ['items', 7, true, [ITEM()], {}, { items: 'open' }, { items: { 0: ITEM() } }]) {
-      const read = WHAT(list)
-      expect([JSON.stringify(list), read.entries, read.lines]).toEqual([JSON.stringify(list), [], ['auditor: no ping: human-plugin\'s "list" holds a value of a shape the ping does not know']])
+    for (const item of [ITEM({ state: 'done-pending' }), ITEM({ state: 'done-waiting', pressedAt: 1700 }), ITEM({ state: 'done-waiting', pressedAt: 0 })]) {
+      const reading = WHAT({ items: [item] })
+      expect(reading).toEqual({ todo: TODO, blocking: NONE })
+      expect(linesOf(reading)).toEqual([])
     }
   })
 
-  test('an absent or empty TODO list gives no ping and no line: there is nothing to name', () => {
-    for (const todo of [undefined, null, []]) expect(readingOf({ todo, list: undefined })).toEqual({ entries: [], lines: [] })
+  test('an item that is not blocking, or whose blocking is not exactly true, does not withhold it', () => {
+    for (const blocking of [false, undefined, 'true', 1, null]) expect(WHAT({ items: [ITEM({ blocking })] })).toEqual({ todo: TODO, blocking: NONE })
   })
 
-  test('a TODO list of a shape the owner does not write, or whose entries none is readable, gives no ping and a line naming the key', () => {
+  test('an item human-plugin would drop for lacking an id still counts, and is named as one with no id', () => {
+    const reading = WHAT({ items: [(({ id: _i, ...rest }) => rest)(ITEM())] })
+    expect(reading.blocking).toEqual({ items: [[null, 1700]], total: 1 })
+    expect(linesOf(reading)).toEqual([BLOCKING_LINE('(no id)')])
+  })
+
+  test('every such item is named by its number and creation time, in the order stored, and in the one line', () => {
+    const reading = WHAT({ items: [ITEM({ id: 5, createdAt: 50 }), ITEM({ id: 2, blocking: false }), ITEM({ id: 9, state: 'archived', createdAt: 90 }), ITEM({ id: 4, state: 'done-pending' })] })
+    expect(reading.blocking).toEqual({ items: [[5, 50], [9, 90]], total: 2 })
+    expect(linesOf(reading)).toEqual([BLOCKING_LINE('#5, #9')])
+  })
+
+  test('twelve such items name ten, with a total of twelve, and the line says how many more there are', () => {
+    const items = Array.from({ length: 12 }, (_, i) => ITEM({ id: i + 1, createdAt: 100 + i }))
+    const reading = WHAT({ items })
+    expect(reading.blocking).toEqual({ items: Array.from({ length: 10 }, (_, i) => [i + 1, 100 + i]), total: 12 })
+    expect(linesOf(reading)).toEqual([BLOCKING_LINE('#1, #2, #3, #4, #5, #6, #7, #8, #9, #10, and 2 more')])
+    expect(WHAT({ items: items.slice(0, 10) }).blocking).toEqual({ items: Array.from({ length: 10 }, (_, i) => [i + 1, 100 + i]), total: 10 })
+    expect(linesOf(WHAT({ items: items.slice(0, 10) }))).toEqual([BLOCKING_LINE('#1, #2, #3, #4, #5, #6, #7, #8, #9, #10')])
+  })
+
+  test('a number or creation time the store gives that is not a finite number is kept as null, and a time of 0 is a time', () => {
+    const items = [
+      ITEM({ id: 'three', createdAt: 'yesterday' }),
+      ITEM({ id: Number.NaN, createdAt: Number.POSITIVE_INFINITY }),
+      ITEM({ id: 7, createdAt: undefined }),
+      ITEM({ id: 8, createdAt: null }),
+      ITEM({ id: 9, createdAt: 0 }),
+    ]
+    const reading = WHAT({ items })
+    expect(reading.blocking).toEqual({ items: [[null, null], [null, null], [7, null], [8, null], [9, 0]], total: 5 })
+    expect(linesOf(reading)).toEqual([BLOCKING_LINE('(no id), (no id), #7, #8, #9')])
+  })
+
+  test('no item\'s title is kept', () => {
+    const reading = WHAT({ items: [ITEM({ title: 'A title that must not be kept' })] })
+    expect(JSON.stringify(reading)).not.toContain('must not be kept')
+    expect(linesOf(reading).join('\n')).not.toContain('must not be kept')
+  })
+
+  test('an entry in the list that is not an item, among items, is set aside', () => {
+    expect(WHAT({ items: [null, 7, 'x', [], ITEM({ blocking: false })] })).toEqual({ todo: TODO, blocking: NONE })
+  })
+
+  test('a human list of a shape the owner does not write is of a shape not known, and a line names the key', () => {
+    for (const list of ['items', 7, true, [ITEM()], {}, { items: 'open' }, { items: { 0: ITEM() } }]) {
+      const reading = WHAT(list)
+      expect([JSON.stringify(list), reading.blocking, linesOf(reading)]).toEqual([JSON.stringify(list), 'unknown', [UNKNOWN_LINE('list')]])
+    }
+  })
+
+  test('an absent or empty TODO list holds no entry and gives no line: there is nothing to name', () => {
+    for (const todo of [undefined, null, []]) {
+      const reading = readingOf({ todo: answered(todo), list: answered(undefined) })
+      expect(reading).toEqual({ todo: [], blocking: NONE })
+      expect(linesOf(reading)).toEqual([])
+    }
+  })
+
+  test('a TODO list of a shape the owner does not write, or whose entries none is readable, is of a shape not known, and a line names the key', () => {
     const unknown = ['one', 7, true, { 0: ENTRY('a') }, [null], [7, 'x'], [{ title: 'a', state: 'done' }], [{ title: 7, state: 'queued' }], [{ state: 'queued' }]]
     for (const todo of unknown) {
-      const read = WHAT(undefined, todo)
-      expect([JSON.stringify(todo), read.entries, read.lines]).toEqual([JSON.stringify(todo), [], ['auditor: no ping: human-plugin\'s "todo" holds a value of a shape the ping does not know']])
+      const reading = WHAT(undefined, todo)
+      expect([JSON.stringify(todo), reading.todo, linesOf(reading)]).toEqual([JSON.stringify(todo), 'unknown', [UNKNOWN_LINE('todo')]])
     }
   })
 
   test('a TODO entry is read as its owner reads it: one whose title is not text or whose state is neither queued nor in flight is skipped, and the rest stand', () => {
     const todo = [ENTRY('a'), { title: 'done one', state: 'done' }, { title: 7, state: 'queued' }, null, { title: 'b', state: 'in_flight', eta: '5m' }]
-    expect(WHAT({ items: [] }, todo).entries).toEqual([ENTRY('a'), { title: 'b', state: 'in_flight' }])
+    expect(WHAT({ items: [] }, todo).todo).toEqual([ENTRY('a'), { title: 'b', state: 'in_flight' }])
   })
 
   test('both shapes unknown, or an unknown shape beside a blocking item, write one line each', () => {
-    expect(WHAT('x', 'y').lines).toEqual([
-      'auditor: no ping: human-plugin\'s "todo" holds a value of a shape the ping does not know',
-      'auditor: no ping: human-plugin\'s "list" holds a value of a shape the ping does not know',
-    ])
-    expect(WHAT({ items: [ITEM()] }, 'y').lines.length).toBe(2)
+    expect(linesOf(WHAT('x', 'y'))).toEqual([UNKNOWN_LINE('todo'), UNKNOWN_LINE('list')])
+    expect(linesOf(WHAT({ items: [ITEM()] }, 'y'))).toEqual([UNKNOWN_LINE('todo'), BLOCKING_LINE('#3')])
+  })
+
+  test('a read that failed is its own value, and the other list is read as it would be', () => {
+    expect(readingOf({ todo: FAILED, list: answered({ items: [ITEM()] }) })).toEqual({ todo: 'failed', blocking: { items: [[3, 1700]], total: 1 } })
+    expect(readingOf({ todo: answered(TODO), list: FAILED })).toEqual({ todo: TODO, blocking: 'failed' })
+    expect(readingOf({ todo: FAILED, list: FAILED })).toEqual({ todo: 'failed', blocking: 'failed' })
+  })
+
+  test('a failed read writes no line, whatever the other list holds: its failure is recorded where it failed, and the ping is withheld on it', () => {
+    expect(linesOf(readingOf({ todo: FAILED, list: answered({ items: [ITEM()] }) }))).toEqual([])
+    expect(linesOf(readingOf({ todo: answered('oops'), list: FAILED }))).toEqual([])
+    expect(linesOf(readingOf({ todo: FAILED, list: answered('oops') }))).toEqual([])
   })
 })
 
@@ -275,38 +290,38 @@ describe('readLists', () => {
   test('it reads human-plugin\'s TODO list and human list, by their plugin and key, and gives both as stored', async () => {
     const held = stateOf({ todo: [ENTRY('a')], list: { items: [] } })
     const { $, logs } = fakeEngine({ state: held.state })
-    expect(await readLists($)).toEqual({ todo: [ENTRY('a')], list: { items: [] } })
+    expect(await readLists($)).toEqual({ todo: answered([ENTRY('a')]), list: answered({ items: [] }) })
     expect(held.refs).toEqual([{ plugin: 'human-plugin', key: 'todo' }, { plugin: 'human-plugin', key: 'list' }])
     expect(logs).toEqual([])
   })
 
   test('a key never written reads as no value, which is an answer', async () => {
     const { $ } = fakeEngine({ state: stateOf({}).state })
-    expect(await readLists($)).toEqual({ todo: undefined, list: undefined })
+    expect(await readLists($)).toEqual({ todo: answered(undefined), list: answered(undefined) })
   })
 
-  test('a read that rejects gives no lists, and one line names it', async () => {
+  test('a read that rejects is a failed read, and one line names it; the other read is kept as it answered', async () => {
     const { $, logs } = fakeEngine({ state: { get: (ref: { key: string }) => (ref.key === 'list' ? Promise.reject(new Error('state unreadable')) : Promise.resolve({ value: [ENTRY('a')], version: 1 })) } })
-    expect(await readLists($)).toBeUndefined()
+    expect(await readLists($)).toEqual({ todo: answered([ENTRY('a')]), list: FAILED })
     expect(logs).toHaveLength(1)
     expect(logs[0]?.startsWith('auditor: read of human-plugin\'s "list" state failed: Error: state unreadable')).toBe(true)
   })
 
-  test('each read that fails is named, whichever it is', async () => {
+  test('each read that fails is named, whichever it is, and each is a failed read on its own', async () => {
     const { $, logs } = fakeEngine({ state: { get: () => Promise.reject(new Error('down')) } })
-    expect(await readLists($)).toBeUndefined()
+    expect(await readLists($)).toEqual({ todo: FAILED, list: FAILED })
     expect(logs).toHaveLength(2)
     expect(logs[0]).toContain('human-plugin\'s "todo" state failed')
     expect(logs[1]).toContain('human-plugin\'s "list" state failed')
   })
 
-  test('a read that does not answer within the bound gives no lists, and one line names it as late', async () => {
+  test('a read that does not answer within the bound is a failed read, and one line names it as late; the other read is kept', async () => {
     const { $, logs, timers } = fakeEngine({ state: { get: (ref: { key: string }) => (ref.key === 'todo' ? never() : Promise.resolve({ value: undefined, version: 0 })) } })
     const reading = readLists($)
     await settled()
     expect(timers.map(t => t.ms)).toEqual([BOUND_MS, BOUND_MS])
     timers[0]?.fire()
-    expect(await reading).toBeUndefined()
+    expect(await reading).toEqual({ todo: FAILED, list: answered(undefined) })
     expect(logs).toHaveLength(1)
     expect(logs[0]?.startsWith(`auditor: read of human-plugin's "todo" state failed: Error: no answer within ${BOUND_MS} ms`)).toBe(true)
   })

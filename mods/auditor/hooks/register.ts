@@ -1,6 +1,6 @@
 import type { AgentInfo, AgentSpawnResult, CoreEngineInterface, ProcessRunResult, Register, Timer, TurnRefusal, TurnUsage } from 'claude-code'
 import { update } from 'claude-code'
-import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, Silence, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
+import type { BriefTo, Conversation, FailCause, Fault, GapLine, OpenReview, PendingNote, ReviewUsage, Silence, StopVerdict, TurnEnd, TurnRecord, TurnStart, Wake } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { readChoices } from './catalog'
 import { attemptOf, causeOf, errorLine, failedLine, failingToTell, heldSinceOf, heldToTell, printGate, silentAt, verdictOf, withDispatched, withFailure, withHeldTurnEnd, withoutFailure, withSilenceSeen, withTold } from './gate'
@@ -11,15 +11,16 @@ import { answerOf, buttonOf, footerWordsOf, modelAnswerOf, modelFiguresOf, silen
 import type { Figures } from './button'
 import { MAIN, admitSend, committedNudge, countsForPrompt, decideRefusal, endClassOf, followUpText, frameNote, isStoppedRefusal, marksOf, readSend, settleOutcome } from './notes'
 import type { Decided, Outcome, Refusal, Sent, Verdict } from './notes'
-import { mayPing, pingText, readLists, readingOf, withPing, withText } from './ping'
-import type { Beneath } from './ping'
+import { linesOf, pingText, readLists, readingOf, withPing, withText } from './ping'
 import { REVIEWER_PROMPT } from './prompt'
-import { budgetOf, clip, droppedLines, editedLines, isUserKind, keptTail, LAST_MESSAGE_CHARS, liveTitle, markedLive, pageFrom, pageOf, promptEntry, rangeOf, recordTitle, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
+import { BRIEF_COPY_BYTES, budgetOf, clip, droppedLines, editedLines, isUserKind, keptTail, keptTailBytes, LAST_MESSAGE_CHARS, liveTitle, markedLive, pageFrom, pageOf, promptEntry, rangeOf, recordTitle, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
-import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, WORKING, withTurnEnd } from './reviewer'
+import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
 import type { Counted, Identity, IdleTimer, LapseListFacts, Limits, Release, ReviewModels, UnmatchedReason } from './reviewer'
 import { keep, printStanding, renderStanding } from './standing'
+import { guardOf, isLogged, listVerdictOf, openOf, recordOf, reviewStop, stallFact, wakeOf, wakesNothing, withheld } from './stop'
+import type { Beneath, Reading, StopFacts } from './stop'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
 import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
@@ -93,10 +94,10 @@ type Plan = { number: number; brief: string; send: string | undefined; epoch: nu
 
 const fresh = (): Conversation => ({ dispatches: 0, off: false, epoch: 0, midTurn: false, stopped: false, pendingNotes: [], interrupted: false, lastMessage: '', transcript: null, record: EMPTY_RECORD, subagents: {}, briefsInFlight: [], turnStart: null, attempts: 0, heldTurnEnds: 0, reviewerIds: [], reviewerNames: [], reviewerContext: 0, memory: [], standing: [], reviewerModels: {}, spawnsInFlight: [], wake: null, lastAsked: false, messaged: [], nudged: false, dispatchesAtPrompt: 0, prompts: 0, spent: 0, unpriced: [], reviews: 0, notes: 0, gapLines: [] })
 
-// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark, the time of the latest dispatch, the count of held turn ends and the mark that the held gate's silence was told (`heldTold`; on also clears a failing run's, `withoutFailure`), so a silence after a switch is told again. The user's standing instructions (`standing`) stay through either switch: what the user told the worker does not depend on what the reviewer saw. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
+// The toggle, by the footer button or `/auditor`. Off stops the auditor at once: the open review is dropped with its note slot, the held notes are dropped and the reviewer is let go (`letGo`; `toggle` releases it), so the gate refuses every reviewer send from then on; a note let through before the switch may still arrive. Its ids still mark its traffic and rows, and its late turn end matches no reviewer. On starts an empty record, an empty memory and a fresh run, so no entry from the off period or before it is briefed, no memory entry about work the reviewer never saw is briefed either, a failure before it no longer holds the reviewer back, and an interrupt mark from before it holds no note refused for another reason. Either empties the tally (`purged`) and the gap lines kept from earlier records, so off shows no figures and on starts them from zero, and clears the stall guard and the stopped mark, the stop record (`lastStop`), the time of the latest dispatch, the count of held turn ends and the mark that the held gate's silence was told (`heldTold`; on also clears a failing run's, `withoutFailure`), so a silence after a switch is told again. The user's standing instructions (`standing`) stay through either switch: what the user told the worker does not depend on what the reviewer saw. A switch moves the epoch (`epoch`); setting the state it already has changes nothing.
 const switched = (c: Conversation, off: boolean): Release => {
   if (c.off === off) return { next: c, released: undefined }
-  const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, dispatchesAtPrompt: c.dispatches, gapLines: [], lastDispatchAt: undefined, heldTurnEnds: 0, heldTold: undefined }
+  const moved = { ...c, epoch: c.epoch + 1, nudged: false, stopped: false, lastStop: undefined, dispatchesAtPrompt: c.dispatches, gapLines: [], lastDispatchAt: undefined, heldTurnEnds: 0, heldTold: undefined }
   if (!off) return { next: { ...withoutFailure(purged(moved)), off: false, record: EMPTY_RECORD, memory: [], interrupted: false }, released: undefined }
   const { next, released } = letGo(moved, 'switch off', moved.reviewer?.id)
   return { next: { ...purged(next), off: true, review: undefined, pendingNotes: [] }, released }
@@ -336,6 +337,19 @@ const logReview = async ($: Scope, sessionId: string, log: boolean, closed: Clos
       lapse_held_status: lapse?.heldStatus ?? null,
       lapse_unknown_spawns: lapse?.unknown?.map(spawn => ({ agent_id: spawn.agentId, status: spawn.status })) ?? null,
       lapse_unknown_spawns_total: lapse?.unknownTotal ?? null,
+      // The worker's Stop the review's brief covers (`StopRecord`): its time (null where the clock could not be read), whether it followed a continuation, what the hooks beneath answered (`rejected`, `blocked`, `stopped`, or the count of context entries they gave), its guard verdict, the TODO entries open by state, the human list's items that may be open and blocking, each by number and creation time and no title (ten at most, then their total), and whether the Stop before it, in the same turn, pinged the worker. All null where the brief covers no Stop, and `no_stop` then says why; both are null for a review stored before they existed. A list that could not be read, or is of a shape not known, gives null for its keys.
+      stop_at: review.stop?.at ?? null,
+      stop_continued: review.stop?.continued ?? null,
+      stop_beneath: review.stop?.beneath ?? null,
+      stop_verdict: review.stop?.verdict ?? null,
+      stop_todo_queued: review.stop?.todo?.queued ?? null,
+      stop_todo_in_flight: review.stop?.todo?.inFlight ?? null,
+      stop_blocking: review.stop?.blocking?.items.map(([id, createdAt]) => ({ id, created_at: createdAt })) ?? null,
+      stop_blocking_total: review.stop?.blocking?.total ?? null,
+      stop_follows_ping: review.stop?.followsPing ?? null,
+      no_stop: review.noStop ?? null,
+      // The brief a nothing-wakes review was sent, less its standing instructions and its memory, cut to its last 8,192 bytes: worker text. Null for any other review.
+      brief: review.brief ?? null,
     }
     await $.fs.write(await freeLogPath($, await sessionDir($, sessionId), review.number), JSON.stringify(body))
   } catch (err) {
@@ -861,30 +875,6 @@ const followUp = async ($: Scope, log: boolean, agentId: string, done: Finished,
   await settle($, log, agentId, done, dispatched, true)
 }
 
-// A guard withholds the stall fact: the turn's last tool call asked the user; a stall note on a review dispatched since the user's last prompt was delivered, or a ping went out (either sets the guard); or the turn's main loop sent a broadcast (`"*"`), which names no listed agent, so the agent list cannot say what it wakes.
-const withheld = (c: Conversation): boolean => c.lastAsked || c.nudged || c.messaged.includes('*')
-
-// A SendMessage may address a listed name with its ` [ref]` appended, so the suffix is set aside before matching.
-const addressedBy = (a: AgentInfo, to: string): boolean => {
-  const bare = to.replace(/ \[[^\]]*\]$/, '')
-  return a.name === bare || a.teammateId === bare || a.id === bare
-}
-
-// The stall fact at the worker's Stop: what is in flight that will wake it. The agents are the subagents and teammates the agent list shows working, plus any the worker messaged this turn whatever their status, the reviewer's own left out; Stop's tasks count only when they are neither (a shell, a monitor, ...). Null when a guard withholds it, or when the agent list is unread. A Stop that omits either list is unknown, not empty, so it is withheld too.
-type StopFacts = { background_tasks?: { id: string; type: string; description: string }[]; session_crons?: readonly unknown[] }
-const stallFact = (c: Conversation, e: StopFacts, listed: AgentInfo[] | undefined): Wake | null => {
-  if (withheld(c)) return null
-  const { background_tasks: running, session_crons: crons } = e
-  if (running === undefined || crons === undefined || listed === undefined) return null
-  const agents = listed.filter(a => !isReviewerEntry(IDENTITY, c, a) && (WORKING.includes(a.status) || c.messaged.some(to => addressedBy(a, to))))
-  // An agent's task is set aside by its id as well as its label: a task carries its agent's id, and a label the engine spells another way must not count an idle agent.
-  const tasks = running.filter(t => t.type !== 'teammate' && t.type !== 'subagent' && !listed.some(a => a.id === t.id))
-  return { tasks: [...agents.map(a => `${a.teammateId === undefined ? 'subagent' : 'teammate'} "${a.description}"`), ...tasks.map(t => `${t.type} "${t.description}"`)], crons: crons.length }
-}
-
-// Nothing is in flight to wake the worker: no task and no scheduled wake-up. The brief's line and the review's record of it both read this.
-const wakesNothing = (wake: Wake | null): boolean => wake !== null && wake.tasks.length === 0 && wake.crons === 0
-
 // The line that says what will wake the worker: nothing, or what is in flight. No line when the stall fact is withheld.
 const wakeLines = (wake: Wake | null): string[] => {
   if (wake === null) return []
@@ -1026,7 +1016,12 @@ const dispatchAt = async ($: Scope, log: boolean, sessionId: string, now: number
     const { memory, aged, evicted } = bounded(d.memory, number)
     planned.bound = { aged, evicted }
     planned.plan = { number, brief: briefOf(number, slice, rest.length, stop, renderStanding(d.standing), renderMemory(memory), d.gapLines), send: d.reviewer?.id, epoch: d.epoch, at: now }
-    return { ...withDispatched(d, now), ...attempt?.kept, memory, dispatches: number, review: blankReview(number, now, slice, stop !== undefined && wakesNothing(stop.wake), rest.length), record: { blocks: rest } }
+    const nothingWakes = stop !== undefined && wakesNothing(stop.wake)
+    // With the log option on, the review takes the record of the worker's Stop its brief covers, or says why it covers none (`reviewStop`), and a review that says nothing will wake the worker also keeps a copy of its brief less its standing instructions and its memory, cut to its last bytes: worker text, for the log alone.
+    const logged: Pick<OpenReview, 'stop' | 'noStop' | 'brief'> = log
+      ? { ...reviewStop(d.lastStop, { carries: stop !== undefined, short: rest.length > 0 }), ...(nothingWakes ? { brief: keptTailBytes(briefOf(number, slice, rest.length, stop, '', '', d.gapLines), BRIEF_COPY_BYTES) } : {}) }
+      : {}
+    return { ...withDispatched(d, now), ...attempt?.kept, memory, dispatches: number, review: { ...blankReview(number, now, slice, nothingWakes, rest.length), ...logged }, record: { blocks: rest } }
   })
   const { plan, lapsed, bound, told } = planned
   // The silence the change began is told once it has landed, before the lapse's diagnostics wait on the engine.
@@ -1086,29 +1081,48 @@ const promptsCounted = async ($: Pick<Scope, 'state' | 'ui'>): Promise<number | 
 
 // What the worker's Stop does once the hooks beneath have answered (`beneath`, undefined where they rejected; `started`: the prompts counted when the Stop began). It stores the last message, the transcript path, the stall fact and that the worker has stopped (`stopped`), and then either pings the worker (`ping.ts`) or dispatches the review. Resolves to the ping's text when one goes out, and dispatches nothing then: the worker answers the ping in the turn it continues, and that turn's end dispatches one review covering the stop and the reply. It rejects nothing: a failure is logged and the Stop goes on.
 // The stall fact is stored withheld when the user's own prompt arrived while the hooks beneath ran: the review dispatched here is numbered above the dispatch count that prompt marked, so a note it sent on the fact would spend the new prompt's nudge on the old prompt's stop. The worker is not marked stopped then either, since that prompt began a turn that has not stopped, nor where the prompt count could not be read, which leaves the stop unverified.
-// The agent list is read before the state change, and only when the auditor is on and no guard withholds the fact. The two lists of human-plugin's state are read last, and only when the Stop could ping on what its start showed; the decision itself is made in the state change, on the state it lands on.
+// The agent list is read before the state change, and only when the auditor is on and no guard withholds the fact. The Stop's guard verdict (`stop.ts`) is judged on what the Stop's start showed: the guards before the lists decide first, and the two lists of human-plugin's state are read last, where none of them holds and, with the `log` option on, at every Stop the auditor is on for, so the log can say what they held. The ping is written in the state change, which checks again what can have moved. With the log option on and the auditor on, the same change keeps the Stop's record (`recordOf`) for the review whose brief covers it (`lastStop`), where the Stop is still the worker's latest event, as the stall fact is, and leaves none otherwise: the next Stop replaces it, and the next turn the worker takes in, an aborted turn's end, a switch of the toggle and a /clear drop it.
 const atStop = async ($: Scope, log: boolean, e: StopInput, beneath: Beneath | undefined, started: number | undefined): Promise<string | undefined> => {
   let text: string | undefined
   await atTurnEnd($, async () => {
     const prior = await readConversation($)
     const listed = prior.off || withheld(prior) ? undefined : await listAgents($)
-    const stopped = { active: e.stop_hook_active, beneath, nothingWakes: wakesNothing(stallFact(prior, e, listed)), started }
-    const lists = mayPing(prior, stopped) ? await readLists($) : undefined
-    const reading = lists === undefined ? undefined : readingOf(lists)
-    for (const line of reading?.lines ?? []) $.ui.log(line, { to: 'debug' })
-    const ping = reading === undefined || reading.entries.length === 0 ? undefined : { text: pingText(reading.entries), epoch: prior.epoch, count: reading.entries.length }
+    const stopped = { active: e.stop_hook_active, beneath, stall: stallFact(IDENTITY, prior, e, listed), started }
+    const readBoth = async (): Promise<Reading> => readingOf(await readLists($))
+    const held = guardOf(prior, stopped)
+    // The Stop keeps a record of itself while the log option and the auditor are on. Its time is read beside the lists, so the Stop waits for the slower of the reads and no longer; a read that fails gives no time.
+    const logged = log && !prior.off
+    const timed = logged ? readNow($, 'Stop clock read') : undefined
+    let verdict: StopVerdict
+    let reading: Reading | undefined
+    if (held === undefined) {
+      reading = await readBoth()
+      verdict = listVerdictOf(reading)
+      // The debug lines say why the lists withheld the ping, so a Stop the lists were read at for the log alone writes none.
+      for (const line of linesOf(reading)) $.ui.log(line, { to: 'debug' })
+    } else {
+      verdict = held
+      reading = logged ? await readBoth() : undefined
+    }
+    const at = await timed
+    const open = reading === undefined ? [] : openOf(reading)
+    const ping = verdict === 'pinged' ? { text: pingText(open), epoch: prior.epoch, count: open.length } : undefined
     const got = { pinged: false }
     // The change may run again, so the cut of a long message is made once, before it.
     const lastMessage = keptTail(e.last_assistant_message ?? '', LAST_MESSAGE_CHARS)
     const before = await change($, c => {
       got.pinged = false
       const latest = started !== undefined && c.prompts === started
-      const wake = latest ? stallFact(c, e, listed) : null
+      const fact = stallFact(IDENTITY, c, e, listed)
+      const wake = latest ? wakeOf(fact) : null
       const stored = withTranscript({ ...c, lastMessage, wake, stopped: latest }, e.transcript_path)
-      if (ping === undefined) return stored
-      const written = withPing(stored, { text: ping.text, epoch: ping.epoch, stopped: { ...stopped, nothingWakes: wakesNothing(wake) } })
-      got.pinged = written.pinged
-      return written.next
+      // The write judges the stall fact of the conversation it lands on, so a question put to the user or a message sent, a broadcast included, since the decision refuses it. A nudge already out stays the decision's fact, which the write's own check of the nudge refuses by its own name.
+      const written = ping === undefined ? undefined : withPing(stored, { text: ping.text, epoch: ping.epoch, stopped: { ...stopped, stall: fact === 'nudge already out' ? stopped.stall : fact } })
+      got.pinged = written?.pinged === true
+      // The Stop's verdict is the decision's, or the refusal of the ping's write where it was refused. Its record replaces the one before it, which a Stop that keeps none clears.
+      const final = written === undefined ? verdict : written.pinged ? 'pinged' : written.refusal
+      const record = logged && latest && !c.off && isLogged(final) ? recordOf({ at: at ?? null, active: e.stop_hook_active, beneath, verdict: final, reading, followsPing: c.lastStop?.verdict === 'pinged' }) : undefined
+      return { ...(written === undefined ? stored : written.next), lastStop: record }
     })
     const sent = got.pinged ? ping : undefined
     text = sent?.text
@@ -1754,8 +1768,8 @@ export const register: Register = (on, options) => {
       return result
     }
     try {
-      // The prompt entered, so the worker is mid-turn until its turn ends, and has not stopped in it; a note's peer prompt too. A plugin's own submission reaches this hook too. The user's own prompt ends the stall guard and is counted (`prompts`), which a Stop whose hooks beneath were still running reads; one that took the held notes, whether or not any were waiting, clears the interrupt mark. The user's own prompt that is no slash command is kept by what it says of the worker's role or what stands for the session (`standing`), whether or not the auditor is on.
-      await change($, c => ({ ...c, midTurn: true, stopped: false, turnStart: turnStartOf(c, e), ...(isUserKind(e.origin.kind) ? { nudged: false, dispatchesAtPrompt: c.dispatches, prompts: c.prompts + 1 } : {}), ...(carries ? { standing: keep(c.standing, result.text) } : {}), ...(took ? { interrupted: false } : {}) }))
+      // The prompt entered, so the worker is mid-turn until its turn ends, and has not stopped in it, so no Stop's record stands until its own Stop; a note's peer prompt too. A plugin's own submission reaches this hook too. The user's own prompt ends the stall guard and is counted (`prompts`), which a Stop whose hooks beneath were still running reads; one that took the held notes, whether or not any were waiting, clears the interrupt mark. The user's own prompt that is no slash command is kept by what it says of the worker's role or what stands for the session (`standing`), whether or not the auditor is on.
+      await change($, c => ({ ...c, midTurn: true, stopped: false, lastStop: undefined, turnStart: turnStartOf(c, e), ...(isUserKind(e.origin.kind) ? { nudged: false, dispatchesAtPrompt: c.dispatches, prompts: c.prompts + 1 } : {}), ...(carries ? { standing: keep(c.standing, result.text) } : {}), ...(took ? { interrupted: false } : {}) }))
       await appendEntry($, promptEntry(e.origin.kind, result.text))
       // The notes enter the record as the plugin's own prompt, so the reviewer sees what it already said.
       if (held.length > 0) await appendEntry($, promptEntry('plugin', notesText))
@@ -1922,8 +1936,8 @@ export const register: Register = (on, options) => {
         const last = e.answer !== '' ? keptTail(e.answer, LAST_MESSAGE_CHARS) : e.isAborted ? NONE_INTERRUPTED : null
         // The Esc's time, read before the change, whose callback is synchronous: the held gate counts its silence from it where it came after the latest dispatch (`silenceSince`). A read that fails leaves the Esc untimed, and never the mark unset.
         const escAt = e.isAborted ? await readNow($, 'Esc clock read') : undefined
-        // An aborted turn has no Stop, so its end clears the stall fact the last Stop left and sets the interrupt mark with the Esc's time; where the mark already holds the gate, the time stays the first Esc's, since the gate has been held from it (a turn that no prompt of the user's started, such as a background task's notice, can end aborted with the mark set). Every turn end resets the last-tool-call guard and the addresses messaged in the turn.
-        await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, interrupted: true, interruptedAt: c.interrupted ? c.interruptedAt : escAt } : {}), ...(last === null ? {} : { lastMessage: last }) }))
+        // An aborted turn has no Stop, so its end clears the stall fact and the stop record the last Stop left and sets the interrupt mark with the Esc's time; where the mark already holds the gate, the time stays the first Esc's, since the gate has been held from it (a turn that no prompt of the user's started, such as a background task's notice, can end aborted with the mark set). Every turn end resets the last-tool-call guard and the addresses messaged in the turn.
+        await change($, c => ({ ...c, midTurn: false, lastAsked: false, messaged: [], ...(e.isAborted ? { wake: null, lastStop: undefined, interrupted: true, interruptedAt: c.interrupted ? c.interruptedAt : escAt } : {}), ...(last === null ? {} : { lastMessage: last }) }))
         if (e.isAborted) await appendEntry($, INTERRUPTED)
         // Stop and this turn end both dispatch: a turn with no Stop, or a reviewer settling between Stop and this end, is dispatched nowhere else. An aborted turn's end dispatches nothing, since it has just set the interrupt mark (`verdictOf`).
         await atTurnEnd($, () => dispatchAtTurnEnd($, log, 'turn end'))
