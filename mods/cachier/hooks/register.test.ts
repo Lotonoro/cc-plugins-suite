@@ -9656,17 +9656,23 @@ describe('the This session section: the session figures, opened by its last repl
   })
 
   test('a keepalive refresh adds nothing to the last reply or the cache use', async ($, on) => {
-    const clock = await startedWorld($, on)
+    const doc: any = opusCached()
+    const clock = await startedWorld($, on, doc)
     expect(sectionLines(await commandText($, 'status'), 'This session')?.slice(0, 2)).toEqual([FIRST_REPLY, FIRST_USE])
     await toggle($, 'keepalive on 60 2')
     await mainStep($)
     await turnEnd($)
     await clock.advance(240500)
     await clock.advance(1000)
-    // The refresh read 18,551 tokens from the cache: counted as a reply, it would show as a share read.
     const rows = sectionLines(await commandText($, 'status'), 'This session')
     expect(rows?.[2]).toMatch(/^session: 1 refresh/)
     expect(rows?.slice(0, 2)).toEqual([FIRST_REPLY, FIRST_USE])
+    // A row a side thread logs, as a refresh's reply would be, reads 18,551 tokens from the cache: counted as a main-thread reply, it would show as a share read.
+    doc.text += lines([assistant({ uuid: 's1', parent: 'a1', ts: iso(clock.now()), read: 18551, msg: 'ms1', sidechain: true, model: 'claude-opus-5-5', speed: 'standard' })])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(1000)
+    expect(sectionLines(await commandText($, 'status'), 'This session')?.slice(0, 2)).toEqual([FIRST_REPLY, FIRST_USE])
   })
 
   test('a counted reply with no price puts the cache use in tokens by kind, and the answer says why, in dollars', async ($, on) => {
