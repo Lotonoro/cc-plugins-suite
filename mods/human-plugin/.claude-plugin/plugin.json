@@ -5,5 +5,13 @@
   },
   "version": "0.0.1",
   "description": "A to-do list for the user, kept by the agent: each ask the agent has of the human is filed as an item, pinned above the prompt until the human marks it done.",
+  "userConfig": {
+    "backlog_nudge": {
+      "type": "boolean",
+      "title": "Send the agent to its backlog",
+      "description": "When the agent empties its own to-do list, the plugin asks it to check this setup's backlog, wherever your CLAUDE.md or memory says it is, and carry on with work it can do without you. The ask is skipped while a request marked blocking is open. Off: the agent is not asked.",
+      "default": true
+    }
+  },
   "types": "./types/index.d.ts"
 }

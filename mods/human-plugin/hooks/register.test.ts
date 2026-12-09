@@ -5,6 +5,7 @@ import { release } from './deliver'
 import { EMPTY, TOOL, act, normalizeStore } from './items'
 import { LIST_QUESTION, LIST_QUESTION_POINTER, LIST_TOASTS, NO_ETA, TODO_TOOL, fillTodo, readTodo } from './todo'
 import { REMINDER_TEXT } from './reminder'
+import { NUDGE_TEXT } from './nudge'
 import { TODO_SPEC, TOOL_SPEC } from './steering'
 import { paneRows } from './ui'
 import { correctionText } from './restatement'
@@ -3518,7 +3519,7 @@ test('a call with an empty array empties the list, and one with no array leaves 
   const before = values.todo
   expect(await runTodo(hooks, env, {})).toEqual({ result: 'Agent TODO: 1 in flight, 1 queued\n- queued: Queued first (ETA: no ETA)\n- in_flight: Running (ETA: no ETA)' })
   expect(values.todo).toEqual(before)
-  expect(await runTodo(hooks, env, { entries: [] })).toEqual({ result: 'Agent TODO: 0 in flight, 0 queued' })
+  expect(await runTodo(hooks, env, { entries: [] })).toEqual({ result: `Agent TODO: 0 in flight, 0 queued\n\n${NUDGE_TEXT}` })
   expect(values.todo).toEqual([])
   expect(await runTodo(hooks, env, {})).toEqual({ result: 'Agent TODO: 0 in flight, 0 queued' })
 })
