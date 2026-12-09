@@ -594,7 +594,7 @@ const resetKeepalive = async ($: Dollar): Promise<void> => {
 
 // The shape of the values this code keeps in the session's state. Bump it with any change to a value's shape in
 // types/index.d.ts: a reload under a new shape resets what the old one wrote, and one under the same shape keeps it.
-export const STATE_SHAPE = 16
+export const STATE_SHAPE = 17
 
 // The cue's writes, one after another, so a read's `started` never lands over its own end; and the timer that clears a cue that has ended.
 let cueWrites: Promise<void> = Promise.resolve()
@@ -1147,9 +1147,9 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
         ...rundown.keepalive,
       ].filter((line) => line !== ''),
     },
-    // This session repeats the Keepalive section's refreshes line and balance, and the Advice section's misses line, word for word. Before the
-    // first refresh the refreshes line is the fallback here, this section's own.
-    session: [refreshes === '' ? noRefreshesLine() : refreshes, balance, ...rundown.advice].filter((line) => line !== ''),
+    // This session opens with the newest reply and the cache use, then repeats the Keepalive section's refreshes line and balance, and the Advice
+    // section's misses line, word for word. Before the first refresh the refreshes line is the fallback here, this section's own.
+    session: [...rundown.use, refreshes === '' ? noRefreshesLine() : refreshes, balance, ...rundown.advice].filter((line) => line !== ''),
     advice: [...best, ...ttlLineNow(held, view, money, best.length > 0), ...rundown.advice, ...unitNotes(money, view, rebuildSpend, tally, stats)],
     settings: settingsOf(raw, run, kept, tally, view, money, nowMs),
   }
@@ -1205,7 +1205,7 @@ const unitNotes = (money: Money, view: CacheView, rebuild: Spend | null, tally: 
       : [`${money.ttl} write ≈ ${Math.round(ratio)} reads (${money.model})`]
   }
   const ping = view.kind === 'known' ? spendOf(money.list, view.model, view.speed, { ...NO_KINDS, read: view.promptTokens }) : null
-  const spends: (Spend | null)[] = [ping, rebuild, tally.session.spend, stats.misses.lapse.spend, stats.misses.cold.spend, stats.misses.unexplained.spend, stats.saved.spend, stats.saved.avoided, stats.ranOut.spend, stats.notNeeded.spend]
+  const spends: (Spend | null)[] = [ping, rebuild, tally.session.spend, stats.misses.lapse.spend, stats.misses.cold.spend, stats.misses.unexplained.spend, stats.saved.spend, stats.saved.avoided, stats.ranOut.spend, stats.notNeeded.spend, stats.use.uncached, stats.use.read, stats.use.written]
   const whys = new Set(spends.flatMap((sp) => (sp !== null && sp.usd === null && sp.why !== null ? [sp.why] : [])))
   return [...whys].map((why) => labelled('in tokens:', ` ${why}`))
 }

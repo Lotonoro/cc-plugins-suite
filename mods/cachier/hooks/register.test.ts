@@ -3911,10 +3911,15 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await turnEnd($)
     await clock.advance(1000)
     const drawn = JSON.stringify(await m.drawn()) + (await drawnPane($))
-    expect(await toggle($, 'status')).toContain('misses: 1 (lapse 1) · ~20k tokens rewritten')
+    expect(await toggle($, 'status')).toContain('misses: 1 (lapse 1 ~20k tokens) · ~20k tokens rewritten')
+    // The reply has no price: the newest reply is named a lapse miss, with no dollar amount, and the answer says why.
+    const reply = 'last reply: miss, lapse · 0% from cache · ~20k written · <1k uncached'
+    expect(await toggle($, 'status')).toContain(reply)
+    expect(await toggle($, 'status')).toContain('in tokens: no price for an unnamed model')
     // Off, the line names no refresh figure; the pane's Keepalive section states it is off, and its Cache section the miss.
     expect(await hintOf(m)).not.toContain('refresh')
-    expect(await drawnPane($)).toContain('misses: 1 (lapse 1) · ~20k tokens rewritten')
+    expect(await drawnPane($)).toContain('misses: 1 (lapse 1 ~20k tokens) · ~20k tokens rewritten')
+    expect(await drawnPane($)).toContain(reply)
     expect(drawn).toContain('Keepalive  off')
     await m.unmount()
     expect(lastStatus(rec)).toBeUndefined()
@@ -3935,7 +3940,8 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, 'status')).toContain('misses: 1 (switch/compaction 1) · ~20k tokens rewritten')
+    expect(await toggle($, 'status')).toContain('misses: 1 (switch/compaction 1 ~20k tokens) · ~20k tokens rewritten')
+    expect(await toggle($, 'status')).toContain('last reply: miss, switch/compaction · 0% from cache · ~20k written · <1k uncached')
     const misses = debugOf(rec, 'cachier miss')
     expect(misses.map((m: any) => m.cause)).toEqual(['cold'])
     expect(Object.keys(misses[0])).not.toContain('tokens')
@@ -3972,7 +3978,8 @@ describe('the low-key UI: the footer line, the click, the gutter, and what the s
     await turnEnd($)
     await clock.advance(1000)
     const status = await toggle($, 'status')
-    expect(status).toContain('misses: 1 (switch/compaction 1)')
+    expect(status).toContain('misses: 1 (switch/compaction 1 ~40k tokens)')
+    expect(status).toContain('last reply: miss, switch/compaction · 0% from cache · ~40k written · <1k uncached')
     expect(status).not.toContain('ran out')
     expect(status).not.toContain('earlier:')
   })
@@ -4855,7 +4862,7 @@ describe('the details pane draws the sections /cachier status answers with, buil
     expect(mislabelled(tree)).toEqual([])
     // The labels taken out of `rest` are drawn dim: the pie line's, the figures' of an offer, the learned rest's, the session fallback's, the tokens note's and each setting's name.
     const labels = drawnLabels(tree)
-    expect(labels.map(([label]) => label)).toEqual(['pie:', 'refresh', 'if cold:', 'rest:', 'session:', 'in tokens:', 'TTL:', 'lead:', 'refreshes/pause:', 'start mode:', 'unit:', 'night stop:'])
+    expect(labels.map(([label]) => label)).toEqual(['pie:', 'refresh', 'if cold:', 'rest:', 'last reply:', 'cache use:', 'session:', 'in tokens:', 'TTL:', 'lead:', 'refreshes/pause:', 'start mode:', 'unit:', 'night stop:'])
     for (const [, props] of labels) expect(props).toEqual({ dimColor: true })
     await pane.unmount()
   })
@@ -5493,7 +5500,7 @@ describe('long pauses: the debug line, and the pane ping count from the lead in 
     await mainStep($)
     await turnEnd($)
     await clock.advance(1000)
-    expect(await toggle($, 'status')).toContain('misses: 1 (lapse 1)')
+    expect(await toggle($, 'status')).toContain('misses: 1 (lapse 1 ~20k tokens)')
     // The switch to the new path: its reset is refused, so the path is unlearned and the alarm says so.
     refuse = true
     await $.classic.PostModelSwitch({ from_model: 'a', to_model: 'b', requested_model: 'b', source: 'command', prompt_cache_warm: true, cache_ttl: '5m', context_tokens: 1, estimated_cache_write_usd: 0, pricing: 'catalog', transcript_path: PATH2 } as any)
@@ -6122,7 +6129,7 @@ describe('the cost unit: dollars at list prices, or tokens, as the cost_unit opt
     await clock.settle()
     expect(rec.fetches).toEqual([])
     // The fold's write is priced at the stored $10 per million, not the built-in $5: 20,000 tokens cost $0.20.
-    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1) · $0.20 rewritten')
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1 $0.20) · $0.20 rewritten')
   })
 
   test('an unreadable price record prices the first fold at the built-in table and logs why', { options: { keepalive_lead_s: 15, keepalive_count: 3 } }, async ($, on) => {
@@ -6145,7 +6152,7 @@ describe('the cost unit: dollars at list prices, or tokens, as the cost_unit opt
     await clock.settle()
     expect(rec.fetches).toEqual([])
     expect(rec.logs.join('\n')).toContain('read refused')
-    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1) · $0.10 rewritten')
+    expect((await commandText($, 'status')).replace(/\n\s*/g, ' ')).toContain('misses: 1 (lapse 1 $0.10) · $0.10 rewritten')
   })
 })
 
@@ -6235,6 +6242,67 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
     expect([values.get('tally'), values.get('stats'), values.get('judged'), values.get('hint'), values.get('view')]).toEqual([tally, stats, judged, hint, view])
     expect([values.get('touch'), values.get('cold')]).toEqual([123, { reason: 'cleared', atMs: 100 }])
     expect(values.get('keepalive')).toMatchObject({ config: { leadMs: 15000, count: 3 }, generation: 8 })
+  })
+
+  test("a reload under the same shape keeps the session's cache use and its newest reply, a miss with it", async () => {
+    const stats = {
+      ...INITIAL_STATS,
+      transcript: '/t.jsonl',
+      cursor: 'a9',
+      use: {
+        uncached: { input: 24, read: 0, write5m: 0, write1h: 0, usd: 0.000096, why: null },
+        read: { input: 0, read: 101000, write5m: 0, write1h: 0, usd: 0.0202, why: null },
+        written: { input: 0, read: 0, write5m: 53000, write1h: 0, usd: 0.265, why: null },
+      },
+      lastReply: { split: { input: 8, read: 0, write5m: 20000, write1h: 0 }, miss: { cause: 'lapse', spend: { input: 0, read: 0, write5m: 20000, write1h: 0, usd: 0.1, why: null } } },
+    }
+    const values = new Map<string, unknown>([
+      ['shape', STATE_SHAPE],
+      ['transcript', '/t.jsonl'],
+      ['stats', stats],
+      ['keepalive', { ...INITIAL_KEEPALIVE }],
+    ])
+    const fake = {
+      state: {
+        get: async (k: { key: string }) => ({ value: values.get(k.key), version: 1 }),
+        set: async (k: { key: string }, value: unknown) => {
+          values.set(k.key, value)
+          return { isSet: true }
+        },
+      },
+    } as any
+    await restoreState(fake)
+    expect(values.get('stats')).toEqual(stats)
+  })
+
+  test("a reload from the build before the session's cache use starts the stats, tallies and judged net over, with no use and no newest reply, and drops the live touch and cold mark", async () => {
+    // The stats that build left: the misses and the counters, and no use or newest reply.
+    const before = { transcript: '/t.jsonl', cursor: 'a9', lastAtMs: T0, lastTotal: 18559, lastTtlMs: 300000, misses: { ...INITIAL_STATS.misses, lapse: { count: 2, spend: { input: 0, read: 0, write5m: 40000, write1h: 0, usd: 0.2, why: null } } } }
+    const values = new Map<string, unknown>([
+      ['shape', STATE_SHAPE - 1],
+      ['transcript', '/t.jsonl'],
+      ['tally', { pause: { pings: 1, spend: { input: 0, read: 19000, write5m: 0, write1h: 0, usd: 0.004, why: null } }, session: { pings: 3, spend: { input: 0, read: 57000, write5m: 0, write1h: 0, usd: 0.011, why: null } }, raisedMs: null, epoch: 4 }],
+      ['stats', before],
+      ['judged', { netUsd: 0.42, pauses: 3 }],
+      ['keepalive', { ...INITIAL_KEEPALIVE, config: { leadMs: 15000, count: 3 }, pauseEpoch: 4 }],
+      ['touch', 123],
+      ['cold', { reason: 'cleared', atMs: 100 }],
+    ])
+    const fake = {
+      state: {
+        get: async (k: { key: string }) => ({ value: values.get(k.key), version: 1 }),
+        set: async (k: { key: string }, value: unknown) => {
+          values.set(k.key, value)
+          return { isSet: true }
+        },
+      },
+    } as any
+    expect(await restoreState(fake)).toBe('/t.jsonl')
+    expect(values.get('stats')).toEqual(INITIAL_STATS)
+    expect(values.get('tally')).toMatchObject({ session: { pings: 0 }, epoch: 4 })
+    expect(values.get('judged')).toEqual({ netUsd: 0, pauses: 0 })
+    expect([values.get('touch'), values.get('cold')]).toEqual([null, null])
+    expect(values.get('shape')).toBe(STATE_SHAPE)
   })
 
   // A reload's module holds no path, so the path restoreState hands back is learned again: the live touch and cold mark the state
@@ -9525,11 +9593,24 @@ const sectionLines = (text: string, title: string): string[] | undefined => {
   }
   return body
 }
-const MISSES = 'misses: 1 (lapse 1) · $0.10 rewritten'
+const MISSES = 'misses: 1 (lapse 1 $0.10) · $0.10 rewritten'
+// The two rows an `opusCached()` session opens This session with: its one reply is Opus 5.5 writing 18,551 tokens at the 5 m TTL, beside the 8 uncached tokens the fixture gives
+// every reply. The cache use is given in dollars, and in tokens.
+const FIRST_REPLY = 'last reply: 0% from cache · ~19k written · <1k uncached'
+const FIRST_USE = 'cache use: 0% from cache · $0.09 (read $0.00 · written $0.09 · uncached <$0.001)'
+const FIRST_USE_TOKENS = 'cache use: 0% from cache · 0 read · ~19k written · <1k uncached'
+// The two rows `withMiss` leaves This session opening with: its two replies are the first one above and a second that wrote 20,000 tokens, the second the last reply, a lapse miss whose
+// rewrite is the $0.10 the misses row holds, and the use both. A session that counts the second reply alone, as a new transcript's first read does, words it as a hit: the first reply
+// of a transcript is never a miss.
+const MISS_REPLY = 'last reply: miss, lapse · 0% from cache · ~20k written · $0.10 · <1k uncached'
+const MISS_REPLY_TOKENS = 'last reply: miss, lapse · 0% from cache · ~20k written · <1k uncached'
+const MISS_USE = 'cache use: 0% from cache · $0.19 (read $0.00 · written $0.19 · uncached <$0.001)'
+const MISS_USE_TOKENS = 'cache use: 0% from cache · 0 read · ~39k written · <1k uncached'
+const LONE_REPLY = 'last reply: 0% from cache · ~20k written · <1k uncached'
+const LONE_USE = 'cache use: 0% from cache · $0.10 (read $0.00 · written $0.10 · uncached <$0.001)'
 // A session on PATH whose keepalive sends one refresh and is then turned off; the pause is judged on the prompt that ends it, and the reply
 // after the lapse counts a miss.
-const withMiss = async ($: any, on: any, replyMs = T0 + 600000) => {
-  const doc: any = opusCached()
+const withMiss = async ($: any, on: any, replyMs = T0 + 600000, doc: any = opusCached()) => {
   kaWorld(on, doc)
   const clock = mock.clock(on, { now: T0 })
   await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
@@ -9548,14 +9629,61 @@ const withMiss = async ($: any, on: any, replyMs = T0 + 600000) => {
   return clock
 }
 
-describe('the This session section: the session figures, copied from the Keepalive and Advice sections under a heading of its own', () => {
-  test('at a fresh session start it reads that no refresh has been sent, after Keepalive, and Keepalive has no session line', async ($, on) => {
+describe('the This session section: the session figures, opened by its last reply and cache use and copied from the Keepalive and Advice sections under a heading of its own', () => {
+  test('at a fresh session start it opens with the last reply and the cache use, reads that no refresh has been sent, after Keepalive, and Keepalive has no session line', async ($, on) => {
     await startedWorld($, on)
     const text = await commandText($, 'status')
     expect(headingsOf(text)).toEqual(['Cache', 'Keepalive  off', 'This session', 'Settings'])
-    expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet'])
+    expect(sectionLines(text, 'This session')).toEqual([FIRST_REPLY, FIRST_USE, 'session: no refreshes yet'])
     expect(sectionLines(text, 'Keepalive')?.some((line) => line.startsWith('session:'))).toBe(false)
     expect(await drawnPane($)).toContain('session: no refreshes yet')
+  })
+
+  test('after a reply that read 97% of its input from the cache and wrote 4k tokens, the last reply is the first row of the section in the answer and the pane, with no miss words, and the cache use counts both replies', async ($, on) => {
+    const doc: any = opusCached()
+    const clock = await startedWorld($, on, doc)
+    await clock.advance(59000)
+    doc.text += lines([assistant({ uuid: 'a2', parent: 'a1', ts: iso(clock.now()), read: 140000, write: 4000, tags: { five: 4000, one: 0 }, msg: 'm2', model: 'claude-opus-5-5', speed: 'standard' })])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(1000)
+    const reply = 'last reply: 97% from cache · ~4k written · <1k uncached'
+    expect(sectionLines(await commandText($, 'status'), 'This session')?.slice(0, 2)).toEqual([
+      reply,
+      'cache use: 86% from cache · $0.14 (read $0.028 · written $0.11 · uncached <$0.001)',
+    ])
+    expect(await drawnPane($)).toContain(reply)
+  })
+
+  test('a keepalive refresh adds nothing to the last reply or the cache use', async ($, on) => {
+    const clock = await startedWorld($, on)
+    expect(sectionLines(await commandText($, 'status'), 'This session')?.slice(0, 2)).toEqual([FIRST_REPLY, FIRST_USE])
+    await toggle($, 'keepalive on 60 2')
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(240500)
+    await clock.advance(1000)
+    // The refresh read 18,551 tokens from the cache: counted as a reply, it would show as a share read.
+    const rows = sectionLines(await commandText($, 'status'), 'This session')
+    expect(rows?.[2]).toMatch(/^session: 1 refresh/)
+    expect(rows?.slice(0, 2)).toEqual([FIRST_REPLY, FIRST_USE])
+  })
+
+  test('a counted reply with no price puts the cache use in tokens by kind, and the answer says why, in dollars', async ($, on) => {
+    const doc: any = { text: lines([user({ uuid: 'u1', parent: null, ts: iso(T0) }), assistant({ uuid: 'a1', parent: 'u1', ts: iso(T0), write: 18551, tags: FIVE, model: 'claude-nonesuch-1', speed: 'standard' })]) }
+    const clock = await startedWorld($, on, doc)
+    await clock.advance(59000)
+    // The newest reply is priced, so the one reason to give is the first reply's.
+    doc.text += lines([assistant({ uuid: 'a2', parent: 'a1', ts: iso(clock.now()), read: 140000, write: 4000, tags: { five: 4000, one: 0 }, msg: 'm2', model: 'claude-opus-5-5', speed: 'standard' })])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(1000)
+    const text = await commandText($, 'status')
+    expect(sectionLines(text, 'This session')?.slice(0, 2)).toEqual([
+      'last reply: 97% from cache · ~4k written · <1k uncached',
+      'cache use: 86% from cache · ~140k read · ~23k written · <1k uncached',
+    ])
+    expect(sectionLines(text, 'Advice')).toContain('in tokens: no price for claude-nonesuch-1')
   })
 
   test('after one refresh read in tokens, its first line is the Keepalive section\'s session line, and Keepalive still carries that line once', { options: { cost_unit: 'tokens' } }, async ($, on) => {
@@ -9567,7 +9695,7 @@ describe('the This session section: the session figures, copied from the Keepali
     await clock.advance(1000)
     const text = await commandText($, 'status')
     const session = 'session: 1 refresh · ~19k read'
-    expect(sectionLines(text, 'This session')?.[0]).toBe(session)
+    expect(sectionLines(text, 'This session')?.[2]).toBe(session)
     expect(sectionLines(text, 'Keepalive')?.filter((line) => line === session)).toHaveLength(1)
   })
 
@@ -9581,7 +9709,7 @@ describe('the This session section: the session figures, copied from the Keepali
     const text = await commandText($, 'status')
     expect(text).toContain('unit: dollars (cost_unit)')
     const session = 'session: 1 refresh · ~19k read'
-    expect(sectionLines(text, 'This session')?.[0]).toBe(session)
+    expect(sectionLines(text, 'This session')?.[2]).toBe(session)
     expect(sectionLines(text, 'Keepalive')).toContain(session)
   })
 
@@ -9594,7 +9722,7 @@ describe('the This session section: the session figures, copied from the Keepali
     await clock.advance(240000)
     const text = await commandText($, 'status')
     const session = 'session: 2 refreshes · $0.007'
-    expect(sectionLines(text, 'This session')?.[0]).toBe(session)
+    expect(sectionLines(text, 'This session')?.[2]).toBe(session)
     expect(sectionLines(text, 'Keepalive')).toContain(session)
   })
 
@@ -9605,7 +9733,7 @@ describe('the This session section: the session figures, copied from the Keepali
     const text = await commandText($, 'status')
     const pointer = 'balance vs other setting: $ only, set cost_unit to dollars in /config (1 pause)'
     expect(sectionLines(text, 'Keepalive')).toContain(pointer)
-    expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet', pointer])
+    expect(sectionLines(text, 'This session')).toEqual([FIRST_REPLY, FIRST_USE_TOKENS, 'session: no refreshes yet', pointer])
   })
 
   test('once a miss is counted, its last line is the Advice section\'s misses line, the same text', async ($, on) => {
@@ -9620,7 +9748,31 @@ describe('the This session section: the session figures, copied from the Keepali
     await clock.advance(1000)
     const text = await commandText($, 'status')
     expect(sectionLines(text, 'Advice')).toContain(MISSES)
-    expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet', MISSES])
+    expect(sectionLines(text, 'This session')).toEqual([MISS_REPLY, MISS_USE, 'session: no refreshes yet', MISSES])
+  })
+
+  test('a reply after the miss that is no miss: the last reply reads as a hit, with no miss words and no cost, and the miss stays on the misses row', async ($, on) => {
+    const doc: any = opusCached()
+    const clock = await withMiss($, on, T0 + 600000, doc)
+    expect(sectionLines(await commandText($, 'status'), 'This session')?.[0]).toBe(MISS_REPLY)
+    doc.text += lines([assistant({ uuid: 'a3', parent: 'a2', ts: iso(clock.now()), read: 20000, write: 2000, tags: { five: 2000, one: 0 }, msg: 'm3', model: 'claude-opus-5-5', speed: 'standard' })])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(1000)
+    const rows = sectionLines(await commandText($, 'status'), 'This session')
+    expect(rows?.slice(0, 2)).toEqual([
+      'last reply: 91% from cache · ~2k written · <1k uncached',
+      'cache use: 33% from cache · $0.21 (read $0.004 · written $0.20 · uncached <$0.001)',
+    ])
+    expect(rows?.at(-1)).toBe(MISSES)
+  })
+
+  test('read in tokens, a newest reply that missed names its cause and gives its rewrite as the written figure alone: no dollar amount in the two rows', { options: { cost_unit: 'tokens' } }, async ($, on) => {
+    await withMiss($, on)
+    const rows = sectionLines(await commandText($, 'status'), 'This session')
+    expect(rows?.slice(0, 2)).toEqual([MISS_REPLY_TOKENS, MISS_USE_TOKENS])
+    expect(rows).toContain('misses: 1 (lapse 1 ~20k tokens) · ~20k tokens rewritten')
+    expect(rows?.slice(0, 2).join('\n')).not.toContain('$')
   })
 
   test('a /clear starts the refreshes and the balance over, and a compaction keeps them', async ($, on) => {
@@ -9634,8 +9786,8 @@ describe('the This session section: the session figures, copied from the Keepali
     await userPrompt($)
     await clock.advance(1000)
     const before = sectionLines(await commandText($, 'status'), 'This session')
-    expect(before?.[0]).toBe('session: 2 refreshes · $0.007')
-    expect(before?.[1]).toMatch(/^balance vs other setting/)
+    expect(before?.[2]).toBe('session: 2 refreshes · $0.007')
+    expect(before?.[3]).toMatch(/^balance vs other setting/)
     await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
     await $.classic.SessionStart({ source: 'compact', transcript_path: PATH })
     await clock.advance(1000)
@@ -9643,32 +9795,37 @@ describe('the This session section: the session figures, copied from the Keepali
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.advance(1000)
     const cleared = sectionLines(await commandText($, 'status'), 'This session')
-    expect(cleared?.[0]).toBe('session: no refreshes yet')
+    expect(cleared?.[2]).toBe('session: no refreshes yet')
     expect(cleared?.some((line) => line.startsWith('Over '))).toBe(false)
   })
 
-  test('a resume of the same transcript starts the refreshes and the balance over, and keeps the misses the section ends with', async ($, on) => {
+  test('a resume of the same transcript starts the refreshes and the balance over, and keeps the last reply, the cache use and the misses, which are the transcript\'s', async ($, on) => {
     const clock = await withMiss($, on)
     const before = sectionLines(await commandText($, 'status'), 'This session')
-    expect(before?.[0]).toBe('session: 1 refresh · $0.004')
-    expect(before?.[2]).toBe(MISSES)
+    expect(before).toHaveLength(5)
+    expect(before?.[2]).toBe('session: 1 refresh · $0.004')
+    expect(before?.[4]).toBe(MISSES)
     await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
     await clock.advance(1000)
     const after = await commandText($, 'status')
-    expect(sectionLines(after, 'This session')).toEqual(['session: no refreshes yet', MISSES])
+    expect(sectionLines(after, 'This session')).toEqual([MISS_REPLY, MISS_USE, 'session: no refreshes yet', MISSES])
     expect(sectionLines(after, 'Advice')).toContain(MISSES)
     expect(sectionLines(after, 'Keepalive')?.some((line) => line.startsWith('Over '))).toBe(false)
   })
 
-  test('a session start on another transcript: neither the section nor Advice has the misses line', async ($, on) => {
-    const clock = await withMiss($, on)
-    expect(await commandText($, 'status')).toContain(MISSES)
-    await $.classic.SessionStart({ source: 'resume', transcript_path: '/other/session.jsonl' })
-    await clock.advance(1000)
-    const text = await commandText($, 'status')
-    expect(sectionLines(text, 'This session')).toEqual(['session: no refreshes yet'])
-    expect(text).not.toContain('misses:')
-  })
+  // The new transcript's first read counts the newest reply the file holds, as any first read does; this fake serves the one document to every path.
+  for (const source of ['resume', 'clear']) {
+    test(`a ${source} onto another transcript starts the last reply, the cache use and the misses over: neither the section nor Advice has the misses line`, async ($, on) => {
+      const clock = await withMiss($, on)
+      expect(await commandText($, 'status')).toContain(MISSES)
+      await $.classic.SessionStart({ source, transcript_path: '/other/session.jsonl' } as any)
+      await clock.advance(1000)
+      const text = await commandText($, 'status')
+      // Only the reply that wrote 20,000 tokens is counted, where the session held it and the first reply: $0.10, not $0.19, and no miss, as it is the transcript's first.
+      expect(sectionLines(text, 'This session')).toEqual([LONE_REPLY, LONE_USE, 'session: no refreshes yet'])
+      expect(text).not.toContain('misses:')
+    })
+  }
 
   test('the section is shown with keepalive off, on and paused', async ($, on) => {
     const clock = await startedWorld($, on)
@@ -9677,7 +9834,7 @@ describe('the This session section: the session figures, copied from the Keepali
       await clock.advance(1000)
       const text = await commandText($, 'status')
       expect(headingsOf(text)).toContain('This session')
-      expect(sectionLines(text, 'This session')?.[0]).toMatch(/^session: /)
+      expect(sectionLines(text, 'This session')?.[2]).toMatch(/^session: /)
     }
   })
 
@@ -9695,7 +9852,7 @@ describe('the This session section: the session figures, copied from the Keepali
     const text = await commandText($, 'status')
     expect(headingsOf(text)).toContain('Keepalive  stopped')
     expect(headingsOf(text)).toContain('This session')
-    expect(sectionLines(text, 'This session')?.[0]).toMatch(/^session: /)
+    expect(sectionLines(text, 'This session')?.[2]).toMatch(/^session: /)
   })
 
   test('the section is shown with no cache to count from', async ($, on) => {
@@ -9738,6 +9895,10 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · $0.09 (read $0.00 ·',
+        '    written $0.09 · uncached <$0.001)',
         '  session: no refreshes yet',
         '',
         'Settings',
@@ -9778,6 +9939,10 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · $0.09 (read $0.00 ·',
+        '    written $0.09 · uncached <$0.001)',
         '  session: no refreshes yet',
         '',
         'Settings',
@@ -9818,6 +9983,10 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · $0.09 (read $0.00 ·',
+        '    written $0.09 · uncached <$0.001)',
         '  session: no refreshes yet',
         '',
         'Settings',
@@ -9857,6 +10026,10 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · $0.09 (read $0.00 ·',
+        '    written $0.09 · uncached <$0.001)',
         '  session: no refreshes yet',
         '',
         'Settings',
@@ -9896,6 +10069,10 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · 0 read · ~19k',
+        '    written · <1k uncached',
         '  session: no refreshes yet',
         '',
         'Advice',
@@ -9962,6 +10139,8 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
           '  rest: 0 of 7 seen',
           '',
           'This session',
+          '  last reply: 0% from cache · ~19k written · <1k uncached',
+          '  cache use: 0% from cache · 0 read · ~19k written · <1k uncached',
           '  session: no refreshes yet',
           '',
           'Advice',
@@ -10033,11 +10212,15 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '    6:00',
         '',
         'This session',
+        '  last reply: miss, lapse · 0% from cache · ~20k',
+        '    written · $0.20 · <1k uncached',
+        '  cache use: 0% from cache · $0.20 (read $0.00 ·',
+        '    written $0.20 · uncached <$0.001)',
         '  session: no refreshes yet',
-        '  misses: 1 (lapse 1) · $0.20 rewritten',
+        '  misses: 1 (lapse 1 $0.20) · $0.20 rewritten',
         '',
         'Advice',
-        '  misses: 1 (lapse 1) · $0.20 rewritten',
+        '  misses: 1 (lapse 1 $0.20) · $0.20 rewritten',
         '',
         'Settings',
         '  TTL: 5m (last response) · set',
@@ -10075,7 +10258,14 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · 0 read · ~19k',
+        '    written · <1k uncached',
         '  session: no refreshes yet',
+        '',
+        'Advice',
+        '  in tokens: no price for an unnamed model',
         '',
         'Settings',
         '  TTL: 5m (last response) · set',
@@ -10118,6 +10308,10 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · $0.09 (read $0.00 ·',
+        '    written $0.09 · uncached <$0.001)',
         '  session: no refreshes yet',
         '',
         'Settings',
@@ -10150,6 +10344,10 @@ describe('the status answer is whole: the text its sections lay out, for fixed s
         '  rest: 0 of 7 seen',
         '',
         'This session',
+        '  last reply: 0% from cache · ~19k written · <1k',
+        '    uncached',
+        '  cache use: 0% from cache · 0 read · ~19k',
+        '    written · <1k uncached',
         '  session: no refreshes yet',
         '',
         'Settings',
@@ -11503,7 +11701,7 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     expect(sectionLines(await commandText($, 'status'), 'Advice')?.filter((row) => row === 'in tokens: no price for claude-nonesuch-1')).toHaveLength(1)
   })
 
-  test('after /clear over a known stored view with no price: the Cache line names /clear with no pie glyph and no figure, and there is no reason line', async ($, on) => {
+  test("after /clear over a known stored view with no price: the Cache line names /clear with no pie glyph and no figure, and the one reason line is the cache use's", async ($, on) => {
     kaWorld(on, stored({ model: 'claude-nonesuch-1' }))
     const clock = mock.clock(on, { now: T0 + 1000 })
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
@@ -11512,7 +11710,9 @@ describe("the rebuild figure under a cold mark: priced at the model that last wr
     await clock.advance(1000)
     const answer = await commandText($, 'status')
     expect(answer.startsWith('Cache\n  reset by /clear\n\nKeepalive')).toBe(true)
-    expect(answer).not.toContain('in tokens:')
+    // The Cache line draws no figure to explain; the reply this path counted has no price, so its cache use is in tokens and the answer says why, once.
+    expect(answer.split('in tokens:').length).toBe(2)
+    expect(sectionLines(answer, 'Advice')).toEqual(['in tokens: no price for claude-nonesuch-1'])
     const rows = await paneRows($)
     expect(rows.slice(0, 3)).toEqual(['Cache', 'reset by /clear', ''])
     expect(rows.join('\n')).not.toMatch(/[○◔◑◕●]/)
@@ -13285,7 +13485,7 @@ describe('the details pane draws each row label dim in the states that show it, 
     { name: 'a run count learned from this hour\'s pauses alone', labels: ['learned (this hour):'], reach: ($, on) => startedWorld($, on, { ...opusCached(), store: HOURLY }) },
     {
       name: 'a session with a judged pause and a history of long, wasted and missed pauses',
-      labels: ['balance vs other setting:', 'earlier:', 'long pauses:', 'misses:', 'session:'],
+      labels: ['last reply:', 'cache use:', 'balance vs other setting:', 'earlier:', 'long pauses:', 'misses:', 'session:'],
       unlabelled: ['most wasted pauses ran out: pauses outlast refreshes'],
       reach: ($, on) => withMiss($, on, T0 + 601000),
     },
