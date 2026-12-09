@@ -70,7 +70,14 @@ const SHIP_NAMES = 'gh pr merge, git push or git merge'
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
 // The words that may open a command ahead of the one it runs: a group, a negation, a keyword of a compound command, or a prefix that runs the rest.
-const COMMAND_PREFIXES: ReadonlySet<string> = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'command', 'builtin', 'exec', 'env', 'nohup', 'sudo'])
+const COMMAND_PREFIXES: ReadonlySet<string> = new Set(['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'command', 'builtin', 'exec', 'nohup'])
+// The prefixes that take options and operands of their own ahead of the command they run: for each, the options that take the next word as their value when written without `=`, and the operands that follow its options. A shell handed its command as a string (`bash -c "git push"`) and `xargs` are left unread, since a ship marked on text the call never ran misleads the reviewer, where a ship missed only leaves its mark off, and the record only advises.
+const PREFIX_ARGUMENTS: ReadonlyMap<string, { valued: ReadonlySet<string>; operands: number }> = new Map([
+  ['sudo', { valued: new Set(['-u', '--user', '-g', '--group', '-C', '--close-from', '-D', '--chdir', '-p', '--prompt', '-R', '--chroot', '-r', '--role', '-T', '--command-timeout', '-t', '--type', '-U', '--other-user']), operands: 0 }],
+  ['env', { valued: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string', '-P']), operands: 0 }],
+  ['nice', { valued: new Set(['-n', '--adjustment']), operands: 0 }],
+  ['timeout', { valued: new Set(['-k', '--kill-after', '-s', '--signal']), operands: 1 }],
+])
 // The options of git, and of gh, that come before the subcommand and take the next word as their value when written without `=`.
 const GIT_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'])
 const GH_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-R', '--repo'])
@@ -231,10 +238,23 @@ const pastOptions = (words: readonly string[], at: number, valued: ReadonlySet<s
   return at
 }
 
-// Whether one command's words ship: `gh pr merge`, or `git push` or `git merge`, once any options before the subcommand are passed, after any environment assignments and command prefixes (`COMMAND_PREFIXES`). A call for usage (`HELP_OPTIONS`), a `git push` that only reports (`PUSH_TRIALS`) and a `git merge` that gives up a merge (`MERGE_STOPS`) ship nothing.
+// The index of the word that opens the command `words` run: past environment assignments, the words of `COMMAND_PREFIXES`, and each prefix of `PREFIX_ARGUMENTS` with its options and operands. `words.length` or more where no command follows.
+const commandAt = (words: readonly string[]): number => {
+  let at = 0
+  while (at < words.length) {
+    const word = words[at] ?? ''
+    const prefix = PREFIX_ARGUMENTS.get(word)
+    if (prefix !== undefined) at = pastOptions(words, at + 1, prefix.valued) + prefix.operands
+    else if (ENV_ASSIGNMENT.test(word) || COMMAND_PREFIXES.has(word)) at++
+    else break
+  }
+  return at
+}
+
+// Whether one command's words ship: `gh pr merge`, or `git push` or `git merge`, once any options before the subcommand are passed, after any environment assignments and command prefixes (`COMMAND_PREFIXES`, `PREFIX_ARGUMENTS`). A call for usage (`HELP_OPTIONS`), a `git push` that only reports (`PUSH_TRIALS`) and a `git merge` that gives up a merge (`MERGE_STOPS`) ship nothing.
 const ships = (words: readonly string[]): boolean => {
-  let at = words.findIndex(word => !ENV_ASSIGNMENT.test(word) && !COMMAND_PREFIXES.has(word))
-  if (at < 0 || words.slice(at + 1).some(word => HELP_OPTIONS.has(word))) return false
+  let at = commandAt(words)
+  if (at >= words.length || words.slice(at + 1).some(word => HELP_OPTIONS.has(word))) return false
   if (words[at] === 'gh') {
     at = pastOptions(words, at + 1, GH_VALUE_OPTIONS)
     return words[at] === 'pr' && words[at + 1] === 'merge'
@@ -248,8 +268,8 @@ const ships = (words: readonly string[]): boolean => {
 // Whether a shell command ships: one of its commands is a `gh pr merge`, a `git push` or a `git merge`. Its words are read as the shell splits them, so a command that only names a ship inside quotes, as `echo "git push"` or a commit message does, ships nothing, and `git merge-base` is another command.
 export const isShip = (command: string): boolean => commandsOf(command).some(ships)
 
-// What makes a line a gap line: one of these phrases, in any case. They name a check that was refused, held back or left out, the engine's own refusal of a call (`Permission to use … has been denied`) among them; bare `denied`, `skip` or `fallback` would hit code and ordinary prose in every record, and a tally of none skipped (`0 skipped`, `0 tests skipped`, `Skipped: 0`, `skipped=0`, or padded into columns as `Skipped:     0`), which many test runners print on every run, skipped nothing.
-const GAP_PHRASE = /permission denied|was denied|has been denied|not granted|by design|caveat|(?<!\b0\s+(?:tests?\s+)?)skipped(?!\s*[:=]?\s*0\b)|did not cover|didn['’]t cover|not covered|not measured/i
+// What makes a line a gap line: one of these phrases, in any case. They name a check that was refused, held back or left out, the engine's own refusal of a call (`Permission to use … has been denied`) among them; bare `denied`, `skip` or `fallback` would hit code and ordinary prose in every record, and a tally of none skipped (`0 skipped`, `0 tests skipped`, `Skipped: 0`, `skipped=0`, or padded into columns as `Skipped:     0`), which many test runners print on every run, skipped nothing. A count written before the word is its own, whatever follows it (`3 skipped 0 failed`), so a zero before it is none skipped, except where it belongs to another column (`Passed 4 Failed 0 Skipped 2` counts two skipped): the count of a label before it, `passed`, `failed` or `ok`, singly or in a run of them, with a `:` or an `=` between a label and its count or with none, label by label (`Passed 4 Failed 1 Skipped 0`, `Passed: 4 Failed 1 Skipped 0`), unless a count stands ahead of the run, which makes its first label that count's unit (`2 Passed 1 Skipped 0 Failed` counts one skipped, and `Total 5 Passed 4 Skipped 0` is listed); or the number ahead of a word that a `:` or `=` follows, which is a label itself (`Passed: 4 Skipped: 0`). A line listed in error is dismissed by the reviewer, and one missed is never seen. A zero after the word that starts a decimal (`skipped 0.5s`) is no tally. The blanks and the separator after the word are read as `\s*(?:[:=]\s*)?`, not as `\s*[:=]?\s*`, whose two `\s*` backtrack in time that grows with the square of a run of blanks.
+const GAP_PHRASE = /permission denied|was denied|has been denied|not granted|by design|caveat|(?<!(?<!(?<!\d\s*)(?:\b(?:passed|failed|ok)(?:\s*[:=]\s*|\s+)\d+\s+)*\b(?:passed|failed|ok)(?:\s*[:=]\s*|\s+))\b0\s+(?:tests?\s+)?)skipped(?:(?<=\d\s+(?:tests?\s+)?skipped)(?<!(?<!\d\s*)(?:\b(?:passed|failed|ok)(?:\s*[:=]\s*|\s+)\d+\s+)+(?:tests?\s+)?skipped)(?!\s*[:=])|(?!\s*(?:[:=]\s*)?0\b(?!\.\d)))|did not cover|didn['’]t cover|not covered|not measured/i
 
 // The tools whose result is source text, where these words are the code's own: the edit tools, and the reads and searches of files. Their results hold no gap lines.
 const SOURCE_TOOLS: ReadonlySet<string> = new Set([...EDIT_PATH_KEYS.keys(), 'Read', 'Grep', 'Glob'])
@@ -473,11 +493,12 @@ const headOf = (text: string, room: number): string => {
   return new TextDecoder().decode(encoder.encode(text).slice(0, Math.max(0, room - reserve))).replace(/\uFFFD+$/, '')
 }
 
-// The block cut to `room` bytes: its text kept, the characters cut counted, then its blank line.
+// The block cut to `room` bytes: its text kept, the characters cut counted, then its blank line. The empty string where `room` cannot hold even the mark that counts every character as cut: it claims nothing, and holds the bound.
 const clipBlock = (block: string, room: number): string => {
   const text = block.replace(/\n\n$/, '')
   const head = headOf(text, room)
-  return `${head}${cutMark(Array.from(text).length - Array.from(head).length)}\n\n`
+  const clipped = `${head}${cutMark(Array.from(text).length - Array.from(head).length)}\n\n`
+  return bytesOf(clipped) > room ? '' : clipped
 }
 
 // The most UTF-8 bytes of record one review covers, which is what a reviewer kept between reviews has room for (`ROTATE_AT` in register.ts): at most about 20,500 tokens, since the record's text runs 1.95 bytes per token or more.
@@ -658,7 +679,7 @@ export const keptTailBytes = (text: string, max: number): string => {
 // One page: the numbers of its first and last entries, and its text, header first.
 export type Page = { first: number; last: number; text: string }
 
-// Entry blocks in pages of at most `limit` bytes each, header included, every block whole in exactly one page unless it alone exceeds the limit, when it is clipped to fit. The header and the pages name positions, the first block being 1; the numbers the blocks carry are the caller's to give (`pageFrom`).
+// Entry blocks in pages of at most `limit` bytes each, header included, every block whole in exactly one page unless it alone exceeds the limit, when it is clipped to fit (to nothing, under a limit with no room for the cut mark). The header and the pages name positions, the first block being 1; the numbers the blocks carry are the caller's to give (`pageFrom`).
 export const splitPages = (blocks: readonly string[], header: (first: number, last: number) => string, limit: number): Page[] => {
   const pages: Page[] = []
   let first = 1

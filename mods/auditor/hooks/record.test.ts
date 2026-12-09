@@ -1116,6 +1116,14 @@ describe('splitPages', () => {
     expect(rest).toEqual([])
     expect(page?.text).toBe(header(1, 1) + block)
   })
+
+  test('a limit too small for the cut mark keeps nothing of the block, and no page passes its limit', () => {
+    const block = 'é'.repeat(200)
+    // The mark that counts 200 characters and the blank line after it take 21 bytes, and the header 5: a limit of 26 holds the mark alone, and one byte less holds nothing of the block.
+    expect(splitPages([block], header, 26)).toEqual([{ first: 1, last: 1, text: 'E1-1\n …+200 characters\n\n' }])
+    expect(splitPages([block], header, 25)).toEqual([{ first: 1, last: 1, text: 'E1-1\n' }])
+    for (let limit = header(1, 1).length; limit <= 60; limit++) expect(bytes(splitPages([block], header, limit)[0]?.text ?? '')).toBeLessThanOrEqual(limit)
+  })
 })
 
 describe('pageFrom', () => {
@@ -1310,6 +1318,21 @@ describe('isShip', () => {
     }
   })
 
+  test('the options and operands of sudo, env, nice and timeout are read past, and a value they take is no command', () => {
+    for (const command of ['sudo git push', 'sudo -u deploy git push', 'sudo -E -H -u deploy -g staff git push origin x', 'sudo --user deploy git push', 'sudo --user=deploy git merge main', 'sudo -n -- git push', 'sudo FOO=1 gh pr merge 9', 'env -i git push', 'env -i FOO=1 git push', 'env -u HOME git push', 'env -C repo git push', 'env --unset HOME gh pr merge 9', 'nice git push', 'nice -n 10 git push', 'nice -n -5 gh pr merge 9', 'nice -10 git merge main', 'timeout 60 git push', 'timeout -k 5 60 git push', 'timeout --foreground -s TERM 30s git merge main', 'timeout --signal=KILL 1m gh pr merge 9', 'sudo -u deploy timeout 60 nice -n 5 env -i GIT_TERMINAL_PROMPT=0 git push', 'time sudo -u deploy git push', 'cd repo && timeout 60 git push']) {
+      expect(isShip(command)).toBe(true)
+    }
+    for (const command of ['sudo -u git push', 'sudo --user git merge main', 'sudo -g git push', 'env -u git push', 'nice -n 5 echo git push', 'timeout 60 git status', 'timeout 60 echo git push', 'nice -n 10 git push --dry-run', 'sudo -u deploy git push -h', 'timeout 60', 'sudo -u deploy', 'nice -n', 'env -i']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
+  test('a shell handed its command as a string, and xargs, are not read past: a ship named in text the shell only quotes, or built from input, is not found', () => {
+    for (const command of ['bash -c "git push"', "bash -c 'gh pr merge 9'", 'bash -lc "cd repo && git push origin x"', 'sh -c "git merge main"', 'sudo bash -c "git push"', 'xargs git push', 'echo origin | xargs git push', 'echo origin | xargs -n1 git push', 'timeout 60 xargs git push']) {
+      expect(isShip(command)).toBe(false)
+    }
+  })
+
   test('a comment and a here-document body are no commands, and a quote in either opens nothing', () => {
     for (const command of ["# don't push yet\ngit push origin main", "cat > notes.md <<'EOF'\nWe don't push yet\nEOF\ngit push", 'cat <<A <<B\nx\nA\ny\nB\ngit push', 'cat<<EOF\nx\nEOF\ngit push', 'cat <<<"x"\ngit push', 'echo a#b && git push']) {
       expect(isShip(command)).toBe(true)
@@ -1477,6 +1500,89 @@ describe('gapsOf', () => {
   test('a tally of none skipped is not a gap line, and a tally of some is', () => {
     for (const text of ['5 passed, 0 skipped', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 0', 'skipped 0 tests', 'Failed:     0, Passed:    12, Skipped:     0, Total:    12', '0  skipped', 'Executed 12 tests, with 0 tests skipped and 0 failures', 'OK (skipped=0)', 'Skipped : 0']) expect(gapsOf([result(1, text)])).toEqual([])
     for (const text of ['5 passed, 10 skipped', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 2', 'skipped: a', 'with 10 tests skipped', 'OK (skipped=3)']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
+  })
+
+  test('a count written before the word is its own whatever follows it, and a zero after the word is none where a decimal starts', () => {
+    for (const text of ['3 skipped 0 failed', '12 tests skipped 0 failed', '10 skipped 0 failed', 'Passed: 4, 2 skipped 0 failed', 'skipped 0.5s', 'Skipped: 0.25', 'smoke run skipped 0.5 s of silence']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
+    for (const text of ['0 skipped 3 failed', '0 tests skipped 3 failed', 'Skipped: 0.', 'skipped 0, 5 passed']) expect(gapsOf([result(1, text)])).toEqual([])
+  })
+
+  test('a tally of none skipped that follows another column\'s number is none skipped, with or without a colon or an equals sign', () => {
+    for (const text of ['Passed: 4 Skipped: 0 Failed: 0', 'passed 12  skipped=0', 'Passed: 4 tests Skipped : 0']) expect(gapsOf([result(1, text)])).toEqual([])
+    for (const text of ['Passed: 4 Skipped: 2 Failed: 0', 'passed 12  skipped=3']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
+  })
+
+  test('over the tallies of pytest, jest, node test and TAP, and of columns that put the label or the count first, with a colon or an equals sign after every label, after some of them or after none: a line that counts something skipped is a gap line, and one that counts none is not', () => {
+    // The runner or the shape of the line, the line, and whether it is a gap line.
+    const lines: [string, string, boolean][] = [
+      ['pytest', '=========== 1 failed, 2 passed, 3 skipped in 0.12s ===========', true],
+      ['pytest', '====== 2 passed, 1 skipped, 1 warning in 0.34s ======', true],
+      ['pytest', 'SKIPPED [1] tests/test_net.py:12: no network', true],
+      ['jest', 'Tests:       1 skipped, 2 passed, 3 total', true],
+      ['jest', 'Test Suites: 1 skipped, 2 passed, 3 of 4 total', true],
+      ['jest', 'Tests:       0 skipped, 2 passed, 2 total', false],
+      ['node test', 'ℹ skipped 0', false],
+      ['node test', 'ℹ skipped 1', true],
+      ['TAP', '# skipped 0', false],
+      ['TAP', '# skipped 2', true],
+      ['colons', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 0', false],
+      ['colons', 'Passed: 4 Skipped: 0 Failed: 0', false],
+      ['colons', 'Passed: 4 Skipped: 2 Failed: 0', true],
+      ['equals signs', 'passed 12  skipped=0', false],
+      ['equals signs', 'OK (skipped=3)', true],
+      ['labels, no colons', 'Passed 4 Skipped 0 Failed 0', false],
+      ['labels, no colons', 'passed 12  skipped\t0', false],
+      ['labels, no colons', 'ok 5 skipped 0 failed 0', false],
+      ['labels, no colons', 'Failed 1 Skipped 0', false],
+      ['labels, no colons', 'Passed 4 Failed 1 Skipped 0', false],
+      ['labels, no colons', 'Passed 4 Skipped 2 Failed 0', true],
+      ['labels, no colons', 'Passed 4 Failed 1 Skipped 2', true],
+      ['mixed separators', 'Passed: 4 Skipped 0 Failed 0', false],
+      ['mixed separators', 'Passed 4 Skipped: 0 Failed 0', false],
+      ['mixed separators', 'Passed: 4 Skipped 0 Failed: 0', false],
+      ['mixed separators', 'Passed 4 Skipped=0 Failed 0', false],
+      ['mixed separators', 'Passed: 4 Skipped=0', false],
+      ['mixed separators', 'Passed=4 Skipped 0 Failed 0', false],
+      ['mixed separators', 'passed=12 skipped 0', false],
+      ['mixed separators', 'Passed:4 Skipped 0', false],
+      ['mixed separators', 'Passed : 4 Skipped 0', false],
+      ['mixed separators', 'Passed: 4 Failed 1 Skipped 0', false],
+      ['mixed separators', 'Passed 4 Failed: 1 Skipped 0', false],
+      ['mixed separators', 'Passed: 4 Failed: 1 Skipped 0', false],
+      ['mixed separators', 'ok: 5 skipped 0 failed 0', false],
+      ['mixed separators', 'Passed: 4 Skipped 2 Failed 0', true],
+      ['mixed separators', 'Passed 4 Skipped: 2 Failed 0', true],
+      ['mixed separators', 'Passed 4 Skipped=2 Failed 0', true],
+      ['mixed separators', 'Passed=4 Skipped 2 Failed 0', true],
+      ['mixed separators', 'passed=12 skipped 3', true],
+      ['mixed separators', 'Passed: 4 Failed 1 Skipped 2', true],
+      ['mixed separators', 'Passed 4 Failed: 1 Skipped 2', true],
+      ['a zero of another column', 'Passed: 4 Failed: 0 Skipped: 2', true],
+      ['a zero of another column', 'Passed 4 Failed 0 Skipped 2', true],
+      ['a zero of another column', 'Passed: 4 Failed 0 Skipped=2', true],
+      ['a zero of another column', 'Failed: 0 Skipped: 2', true],
+      ['a zero of another column', 'Passed: 4 Failed: 0 Skipped: 0', false],
+      ['a zero of another column', 'Passed 4 Failed 0 Skipped 0', false],
+      ['counts first, no commas', '3 skipped 0 failed', true],
+      ['counts first, no commas', '12 tests skipped 0 failed', true],
+      ['counts first, no commas', '5 passed 3 skipped 0 failed', true],
+      ['counts first, no commas', 'PASS     <100ms  2 Passed   1 Skipped   0 Failed   com.example.FooTest', true],
+      ['counts first, no commas', 'PASS     <100ms  3 Passed   0 Skipped   0 Failed   com.example.FooTest', false],
+      ['decimals', 'skipped 0.5s', true],
+      ['decimals', 'Skipped: 0.25', true],
+    ]
+    for (const [shape, text, gap] of lines) expect({ shape, text, found: gapsOf([result(1, text)]) }).toEqual({ shape, text, found: gap ? [{ entry: 1, line: text }] : [] })
+  })
+
+  test('a chain of label counts that a count precedes, or that starts at a label other than passed, failed or ok, is read as counts before the word, and its line is listed', () => {
+    expect(gapsOf([result(1, 'Total 5 Passed 4 Skipped 0 Failed 1')])).toEqual([{ entry: 1, line: 'Total 5 Passed 4 Skipped 0 Failed 1' }])
+  })
+
+  test('a long run of blanks after the word is read in linear time, whether a separator, a zero or nothing follows the blanks', () => {
+    const blanks = ' '.repeat(100_000)
+    const from = Date.now()
+    for (const tail of ['', `:${blanks}`, 'x', '0']) gapsOf([result(1, `skipped${blanks}${tail}`)])
+    expect(Date.now() - from).toBeLessThan(500)
   })
 
   test('only the lines that hold a phrase are listed, trimmed and in order, each with the number of its entry', () => {
