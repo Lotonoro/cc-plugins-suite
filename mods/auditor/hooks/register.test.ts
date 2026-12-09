@@ -3389,6 +3389,40 @@ describe('the ping at a stop', () => {
     expect(await entriesOf($, { which: 'record' })).toBe(RECORD_OF(1, 'USER: fix the parser', 'ASSISTANT: working', 'USER: and the config too'))
   })
 
+  // A stall note of a review dispatched since the user's last prompt, admitted while the ping's write is held, is the prompt's one nudge: the write is refused by its own name. With the note's send in flight its slot holds the nudge; once delivered the stall guard is set, and the stall fact the write lands on names a nudge already out, which the write's own check of the nudge is to refuse by its own name too.
+  for (const [what, delivered] of [
+    ['admitted with its send in flight', false],
+    ['delivered', true],
+  ] as const) {
+    test(`a stall note ${what} between the decision and the write: no ping, and the Stop's record holds write refused: nudge committed`, ON, async ($, on) => {
+      const sending = gate()
+      const sendReached = gate()
+      const armed = { on: false }
+      const landed = gate()
+      const writeReached = gate()
+      const seen = engine(on, { ...(delivered ? {} : { noteHold: { until: sending.until, reached: sendReached.open } }), holdWrite: { when: () => armed.on, until: landed.until, reached: writeReached.open } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await $.classic.Stop(QUIET_STOP)
+      await mainTurnEnd($)
+      seen.human.todo = OPEN
+      await step($, 'working')
+      armed.on = true
+      const stopping = $.classic.Stop(QUIET_STOP)
+      await writeReached.until
+      const note = noteSent($, STALL_NOTE)
+      if (delivered) expect(await note).toEqual({ isDelivered: true })
+      else await sendReached.until
+      expect(seen.conversation.nudged).toBe(delivered)
+      landed.open()
+      expect(await stopping).toEqual({})
+      expect(seen.conversation.lastStop).toMatchObject({ verdict: 'write refused: nudge committed', todo: { queued: 1, inFlight: 1 } })
+      expect(seen.conversation.record.blocks.join('')).not.toContain('PROMPT (plugin)')
+      sending.open()
+      expect(await note).toEqual({ isDelivered: true })
+      expect(toMain(seen)).toEqual([FRAMED(1, STALL_NOTE)])
+    })
+  }
+
   test('a stall note from a review already open when the ping goes out is refused at the gate, with the reason telling the reviewer a nudge went out', ON, async ($, on) => {
     const seen = engine(on)
     await $.prompt.submit(COMPOSER('fix the parser'))
@@ -11708,6 +11742,36 @@ describe('the stop a review\'s log records', () => {
       expect(logOf(seen, LOG_1)).toMatchObject({ stop_verdict: 'list read failed: human list', stop_todo_queued: 1, stop_todo_in_flight: 1, stop_blocking: null, stop_blocking_total: null })
     })
 
+    test('a Stop that a guard settles waits for a list read that never answers for the one-second bound alone, and its record keeps the verdict with the TODO entries unread', ON, async ($, on) => {
+      const held = gate()
+      const reached = gate()
+      const seen = engine(on, { human: { todo: OPEN }, humanReadHold: { key: 'todo', until: held.until, reached: reached.open } })
+      await $.prompt.submit(COMPOSER('fix the parser'))
+      await step($, 'working')
+      const before = seen.timers.length
+      let done = false
+      const stopping = $.classic.Stop({ ...QUIET_STOP, background_tasks: [SHELL] }).then((answer: unknown) => {
+        done = true
+        return answer
+      })
+      await reached.until
+      await drained()
+      // The guard has settled the verdict, and the Stop waits at the read all the same, for the bound.
+      expect(done).toBe(false)
+      const bounds = seen.timers.slice(before).filter(timer => timer.ms === 1000)
+      expect(bounds.length > 0).toBe(true)
+      for (const bound of bounds) bound.fire()
+      expect(await stopping).toEqual({})
+      expect(seen.conversation.review.stop).toMatchObject({ verdict: 'something in flight', todo: null })
+      expect(seen.spawns.length).toBe(1)
+      // Its answer, when it comes, changes nothing, and the one line is the read's own: no line says why the lists withheld a ping the guard had withheld.
+      held.open()
+      await drained()
+      expect(seen.conversation.review.stop).toMatchObject({ verdict: 'something in flight', todo: null })
+      expect(debugLines(seen, 'read of human-plugin').length).toBe(1)
+      expect(debugLines(seen, 'no ping')).toEqual([])
+    })
+
     for (const [what, beneath, recorded] of [
       ['no context entry', () => ({}), 0],
       ['two context entries', () => ({ additionalContext: ['first', 'second'] }), 2],
@@ -11980,7 +12044,10 @@ describe('the stop a review\'s log records', () => {
       const sent = seen.spawns[0].prompt
       expect(bytes(sent)).toBeGreaterThan(30_000)
       await turnEnded($, 'ag1', 'Nothing to note.')
-      const { brief } = logOf(seen, LOG_1)
+      const log = logOf(seen, LOG_1)
+      const { brief } = log
+      // The cut copy may hold none of the lines before the worker's message, but its file says which review it is and that its brief said nothing will wake the worker.
+      expect(log).toMatchObject({ number: 1, nothing_wakes: true })
       const mark = /^…\+(\d+) characters before /.exec(brief)
       const tail = brief.slice(mark?.[0].length)
       expect(bytes(brief)).toBeLessThanOrEqual(BRIEF_COPY_BYTES)
