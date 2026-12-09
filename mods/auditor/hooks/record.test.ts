@@ -1494,6 +1494,89 @@ describe('gapsOf', () => {
     for (const text of ['5 passed, 10 skipped', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 2', 'skipped: a', 'with 10 tests skipped', 'OK (skipped=3)']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
   })
 
+  test('a count written before the word is its own whatever follows it, and a zero after the word is none where a decimal starts', () => {
+    for (const text of ['3 skipped 0 failed', '12 tests skipped 0 failed', '10 skipped 0 failed', 'Passed: 4, 2 skipped 0 failed', 'skipped 0.5s', 'Skipped: 0.25', 'smoke run skipped 0.5 s of silence']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
+    for (const text of ['0 skipped 3 failed', '0 tests skipped 3 failed', 'Skipped: 0.', 'skipped 0, 5 passed']) expect(gapsOf([result(1, text)])).toEqual([])
+  })
+
+  test('a tally of none skipped that follows another column\'s number is none skipped, with or without a colon or an equals sign', () => {
+    for (const text of ['Passed: 4 Skipped: 0 Failed: 0', 'passed 12  skipped=0', 'Passed: 4 tests Skipped : 0']) expect(gapsOf([result(1, text)])).toEqual([])
+    for (const text of ['Passed: 4 Skipped: 2 Failed: 0', 'passed 12  skipped=3']) expect(gapsOf([result(1, text)])).toEqual([{ entry: 1, line: text }])
+  })
+
+  test('over the tallies of pytest, jest, node test and TAP, and of columns that put the label or the count first, with a colon or an equals sign after every label, after some of them or after none: a line that counts something skipped is a gap line, and one that counts none is not', () => {
+    // The runner or the shape of the line, the line, and whether it is a gap line.
+    const lines: [string, string, boolean][] = [
+      ['pytest', '=========== 1 failed, 2 passed, 3 skipped in 0.12s ===========', true],
+      ['pytest', '====== 2 passed, 1 skipped, 1 warning in 0.34s ======', true],
+      ['pytest', 'SKIPPED [1] tests/test_net.py:12: no network', true],
+      ['jest', 'Tests:       1 skipped, 2 passed, 3 total', true],
+      ['jest', 'Test Suites: 1 skipped, 2 passed, 3 of 4 total', true],
+      ['jest', 'Tests:       0 skipped, 2 passed, 2 total', false],
+      ['node test', 'ℹ skipped 0', false],
+      ['node test', 'ℹ skipped 1', true],
+      ['TAP', '# skipped 0', false],
+      ['TAP', '# skipped 2', true],
+      ['colons', 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 0', false],
+      ['colons', 'Passed: 4 Skipped: 0 Failed: 0', false],
+      ['colons', 'Passed: 4 Skipped: 2 Failed: 0', true],
+      ['equals signs', 'passed 12  skipped=0', false],
+      ['equals signs', 'OK (skipped=3)', true],
+      ['labels, no colons', 'Passed 4 Skipped 0 Failed 0', false],
+      ['labels, no colons', 'passed 12  skipped\t0', false],
+      ['labels, no colons', 'ok 5 skipped 0 failed 0', false],
+      ['labels, no colons', 'Failed 1 Skipped 0', false],
+      ['labels, no colons', 'Passed 4 Failed 1 Skipped 0', false],
+      ['labels, no colons', 'Passed 4 Skipped 2 Failed 0', true],
+      ['labels, no colons', 'Passed 4 Failed 1 Skipped 2', true],
+      ['mixed separators', 'Passed: 4 Skipped 0 Failed 0', false],
+      ['mixed separators', 'Passed 4 Skipped: 0 Failed 0', false],
+      ['mixed separators', 'Passed: 4 Skipped 0 Failed: 0', false],
+      ['mixed separators', 'Passed 4 Skipped=0 Failed 0', false],
+      ['mixed separators', 'Passed: 4 Skipped=0', false],
+      ['mixed separators', 'Passed=4 Skipped 0 Failed 0', false],
+      ['mixed separators', 'passed=12 skipped 0', false],
+      ['mixed separators', 'Passed:4 Skipped 0', false],
+      ['mixed separators', 'Passed : 4 Skipped 0', false],
+      ['mixed separators', 'Passed: 4 Failed 1 Skipped 0', false],
+      ['mixed separators', 'Passed 4 Failed: 1 Skipped 0', false],
+      ['mixed separators', 'Passed: 4 Failed: 1 Skipped 0', false],
+      ['mixed separators', 'ok: 5 skipped 0 failed 0', false],
+      ['mixed separators', 'Passed: 4 Skipped 2 Failed 0', true],
+      ['mixed separators', 'Passed 4 Skipped: 2 Failed 0', true],
+      ['mixed separators', 'Passed 4 Skipped=2 Failed 0', true],
+      ['mixed separators', 'Passed=4 Skipped 2 Failed 0', true],
+      ['mixed separators', 'passed=12 skipped 3', true],
+      ['mixed separators', 'Passed: 4 Failed 1 Skipped 2', true],
+      ['mixed separators', 'Passed 4 Failed: 1 Skipped 2', true],
+      ['a zero of another column', 'Passed: 4 Failed: 0 Skipped: 2', true],
+      ['a zero of another column', 'Passed 4 Failed 0 Skipped 2', true],
+      ['a zero of another column', 'Passed: 4 Failed 0 Skipped=2', true],
+      ['a zero of another column', 'Failed: 0 Skipped: 2', true],
+      ['a zero of another column', 'Passed: 4 Failed: 0 Skipped: 0', false],
+      ['a zero of another column', 'Passed 4 Failed 0 Skipped 0', false],
+      ['counts first, no commas', '3 skipped 0 failed', true],
+      ['counts first, no commas', '12 tests skipped 0 failed', true],
+      ['counts first, no commas', '5 passed 3 skipped 0 failed', true],
+      ['counts first, no commas', 'PASS     <100ms  2 Passed   1 Skipped   0 Failed   com.example.FooTest', true],
+      ['counts first, no commas', 'PASS     <100ms  3 Passed   0 Skipped   0 Failed   com.example.FooTest', false],
+      ['decimals', 'skipped 0.5s', true],
+      ['decimals', 'Skipped: 0.25', true],
+    ]
+    for (const [shape, text, gap] of lines) expect({ shape, text, found: gapsOf([result(1, text)]) }).toEqual({ shape, text, found: gap ? [{ entry: 1, line: text }] : [] })
+  })
+
+  test('a chain of label counts that a count precedes, or that starts at a label other than passed, failed or ok, is read as counts before the word, and its line is listed', () => {
+    expect(gapsOf([result(1, 'Total 5 Passed 4 Skipped 0 Failed 1')])).toEqual([{ entry: 1, line: 'Total 5 Passed 4 Skipped 0 Failed 1' }])
+  })
+
+  test('a long run of blanks after the word is read in linear time, whether a separator, a zero or nothing follows the blanks', () => {
+    const blanks = ' '.repeat(100_000)
+    const from = Date.now()
+    for (const tail of ['', `:${blanks}`, 'x', '0']) gapsOf([result(1, `skipped${blanks}${tail}`)])
+    expect(Date.now() - from).toBeLessThan(500)
+  })
+
   test('only the lines that hold a phrase are listed, trimmed and in order, each with the number of its entry', () => {
     const blocks = [result(2, 'ok\n  step skipped \nfine'), result(5, 'microphone: Permission denied\n\nOK (2 tests)\nby design')]
     expect(gapsOf(blocks)).toEqual([
