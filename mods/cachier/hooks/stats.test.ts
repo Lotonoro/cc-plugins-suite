@@ -377,6 +377,88 @@ describe("the session's cache use: the main thread's replies, counted by what th
   })
 })
 
+// The error message the engine writes itself is a main-thread row that took no tokens: every count 0, no TTL, the model `<synthetic>`.
+describe('a response that took no tokens, as the engine writes its own error message, is no reply: the next reply is judged against the one before it', () => {
+  const error = (atMs: number, id: string): Response => ({ ...resp(atMs, id, 0, 0, null), input: 0, model: '<synthetic>', speed: null })
+  const fold = (s: StatsState, responses: Response[], recount = false) => foldStatsEvents(s, history(responses, recount), OPUS)
+  // The first reply wrote 50,000 tokens at a TTL of 5 min; the rewrite wrote 20,000 and read none.
+  const first = opus(T, 'm1', 0, 50000)
+  const rewrite = (atMs: number) => opus(atMs, 'm2', 0, 20000)
+
+  test('a rewrite after an error row is judged by the reply before the row: a lapse when that reply is older than the TTL, though the row is not', () => {
+    // The row came 10 min after the first reply, and the rewrite 2 min after the row.
+    const { state, events } = fold(INITIAL_STATS, [first, error(T + 10 * MIN, 'e1'), rewrite(T + 12 * MIN)])
+    expect(state.lastReply?.miss).toMatchObject({ cause: 'lapse' })
+    expect(state.misses.lapse).toMatchObject({ count: 1, spend: { write5m: 20000 } })
+    expect(state.misses.cold.count + state.misses.unexplained.count).toBe(0)
+    expect(events).toEqual([{ atMs: T + 12 * MIN, cause: 'lapse', read: 0, write: 20000, gapMs: 12 * MIN }])
+    expect(rundownSections(ZERO_TALLY_TALLY, state, DOLLARS).advice).toEqual(['misses: 1 (lapse 1 $0.10) · $0.10 rewritten'])
+    expect(useRows(ZERO_TALLY_TALLY, state, DOLLARS)[0]).toBe('last reply: miss, lapse · 0% from cache · ~20k written · $0.10 · <1k uncached')
+  })
+
+  test('an error row leaves the time, size and TTL of the reply before it, and moves the cursor to itself', () => {
+    const before = fold(INITIAL_STATS, [first]).state
+    const { state, events, pauses } = fold(before, [error(T + 10 * MIN, 'e1')])
+    expect([state.lastAtMs, state.lastTotal, state.lastTtlMs]).toEqual([T, 50008, TTL])
+    expect(state.cursor).toBe('e1')
+    // The row is no reply: it counts no miss, no long pause and no use of the cache.
+    expect(state).toEqual({ ...before, cursor: 'e1' })
+    expect(events).toEqual([])
+    expect(pauses).toEqual([])
+  })
+
+  test('a cold mark before an error row survives it, and the rewrite after it is a cold miss', () => {
+    const afterError = fold({ ...INITIAL_STATS, coldSince: [T + 3 * MIN] }, [first, error(T + 4 * MIN, 'e1')]).state
+    expect(afterError.coldSince).toEqual([T + 3 * MIN])
+    // The rewrite is 6 min after the first reply, past the TTL: the mark explains it first.
+    const out = fold(afterError, [rewrite(T + 6 * MIN)]).state
+    expect(out.misses.cold).toMatchObject({ count: 1, spend: { write5m: 20000 } })
+    expect(out.misses.lapse.count + out.misses.unexplained.count).toBe(0)
+    expect(out.coldSince).toEqual([])
+  })
+
+  test('an error row before any reply leaves the first reply after it the first of the transcript, which is never a miss', () => {
+    const afterError = fold(INITIAL_STATS, [error(T, 'e1')]).state
+    expect([afterError.lastAtMs, afterError.lastTotal, afterError.lastTtlMs]).toEqual([null, null, null])
+    expect(afterError.cursor).toBe('e1')
+    const out = fold(afterError, [opus(T + MIN, 'm1', 0, 50000)]).state
+    expect(out.misses).toEqual(INITIAL_STATS.misses)
+    expect(out.lastReply?.miss).toBeNull()
+  })
+
+  test('an idle stretch holding error rows is one long pause, from one reply to the next', () => {
+    const one = fold(INITIAL_STATS, [first, error(T + 10 * MIN, 'e1'), rewrite(T + 12 * MIN)])
+    expect(one.state.longCount).toBe(1)
+    expect(one.state.longGaps).toEqual([12 * MIN])
+    expect(one.state.maxMs).toBe(12 * MIN)
+    expect(one.pauses).toEqual([{ atMs: T + 12 * MIN, gapMs: 12 * MIN }])
+    // Each of two rows is more than the TTL after the one before it, and the stretch is still one pause.
+    const two = fold(INITIAL_STATS, [first, error(T + 6 * MIN, 'e1'), error(T + 12 * MIN, 'e2'), rewrite(T + 13 * MIN)])
+    expect(two.state.longGaps).toEqual([13 * MIN])
+    expect(two.pauses).toEqual([{ atMs: T + 13 * MIN, gapMs: 13 * MIN }])
+  })
+
+  test('a recount over a transcript holding an error row leaves the state a pass over it leaves', () => {
+    const rows = [first, error(T + 10 * MIN, 'e1'), rewrite(T + 12 * MIN)]
+    const counted = fold(INITIAL_STATS, rows.slice(0, 2)).state
+    // The pass lost its cursor and walked the whole file: the counted rows come again, the error row among them, and the rewrite is new.
+    const again = fold(counted, rows, true).state
+    expect(again.misses.lapse.count).toBe(1)
+    expect(again).toEqual(fold(INITIAL_STATS, rows).state)
+    // A recount that finds nothing newer than the error row leaves the state as it was.
+    expect(fold(counted, rows.slice(0, 2), true).state).toEqual(counted)
+  })
+
+  test('an error row right after a prompt ends the pause pending before it, as the first response after the prompt does, and leaves the reply before it as the one the next is judged by', () => {
+    const pending = { spend: r(1000), touchMs: T, ttlMs: TTL, promptMs: T + 400000 }
+    const before = fold({ ...INITIAL_STATS, pending }, [first]).state
+    expect(before.pending).toEqual(pending)
+    const out = fold(before, [error(T + 401000, 'e1')]).state
+    expect(out.pending).toBeNull()
+    expect([out.lastAtMs, out.lastTotal, out.lastTtlMs]).toEqual([T, 50008, TTL])
+  })
+})
+
 // The newest reply, when the fold counts it as a miss: the first reply wrote 50,000 tokens, and the second, which rewrote 20,000, is a miss of each cause in turn.
 describe("the newest reply a miss: its cause and its rewrite's spend are held beside its tokens, and the spend is the one its cause's count took", () => {
   const first = opus(T, 'm1', 0, 50000)

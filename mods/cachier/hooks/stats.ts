@@ -52,14 +52,14 @@ export const pendingFor = (pause: Tally, view: CacheView, promptMs: number): Pen
 const add = (c: StatCount, spend: Spend): StatCount => ({ count: c.count + 1, spend: addSpend(c.spend, spend) })
 
 // The cause of a miss, or null when the response is not one. A miss is a response whose write is most of its context and
-// whose read is at most half the previous response's context: the cache was rewritten, not read. The first response of a
+// whose read is at most half the previous reply's context: the cache was rewritten, not read. The first reply of a
 // transcript has no previous one to compare with, so it is never a miss. A cold mark in the gap explains the rewrite whatever
 // the gap, so it is tested first. Past that, a gap longer than the TTL is a lapse, and any other gap is unexplained.
 const missCause = (s: StatsState, r: Response, total: number): Cause | null => {
   const prev = s.lastAtMs
   if (prev === null || s.lastTotal === null) return null
   if (!(r.write > 0 && r.write * 2 >= total && r.read * 2 <= s.lastTotal)) return null
-  // A response consumes the marks at or before it, so the marks left are all after the previous response.
+  // A reply consumes the marks at or before it, so the marks left are all after the previous reply.
   if (s.coldSince.some((m) => m <= r.timestampMs)) return 'cold'
   const ttl = s.lastTtlMs ?? r.ttlMs
   if (ttl !== null && r.timestampMs - prev > ttl) return 'lapse'
@@ -82,10 +82,10 @@ const classify = (s: StatsState, p: PendingPause, miss: Cause | null, avoided: S
 }
 
 // One miss, as its debug line records it: the response's time, its cause, its read and write, and the gap since the previous
-// response. No field is named `tokens`: the engine redacts that key name.
+// reply. No field is named `tokens`: the engine redacts that key name.
 export type MissEvent = { atMs: number; cause: Cause; read: number; write: number; gapMs: number }
 
-// A pause longer than the TTL: its gap, from one response's time to the next. The TTL is the one the previous response showed.
+// A pause longer than the TTL: its gap, from one reply's time to the next. The TTL is the one the previous reply showed.
 export type LongPauseEvent = { atMs: number; gapMs: number }
 
 // A response's write as it was billed, at its own model and speed, the tier picked by its whole prompt.
@@ -98,10 +98,8 @@ const avoidedSpend = (list: PriceList, r: Response, total: number, ttlMs: number
   return spendOf(list, r.model, r.speed, kinds, total)
 }
 
-// The session's cache use and newest reply once the response is counted into them. Each part is priced at the response's own model and speed, the tier picked by its whole prompt, as its
-// write is. A response that took no tokens, as the engine writes its own error message, used no cache: it adds nothing, asks no price and leaves the newest reply as it was.
+// The session's cache use and newest reply once the response is counted into them. Each part is priced at the response's own model and speed, the tier picked by its whole prompt, as its write is.
 const cacheUseAfter = (s: StatsState, r: Response, list: PriceList, total: number, written: Spend, miss: Cause | null): Pick<StatsState, 'use' | 'lastReply'> => {
-  if (total === 0) return { use: s.use, lastReply: s.lastReply }
   return {
     use: {
       uncached: addSpend(s.use.uncached, spendOf(list, r.model, r.speed, { ...NO_KINDS, input: r.input }, total)),
@@ -114,14 +112,18 @@ const cacheUseAfter = (s: StatsState, r: Response, list: PriceList, total: numbe
 
 const foldOne = (s: StatsState, r: Response, list: PriceList): { state: StatsState; event: MissEvent | null; pause: LongPauseEvent | null } => {
   const total = r.input + r.read + r.write
+  // A response that took no tokens, as the engine writes its own error message, is no reply: it used no cache, so it adds nothing to the cache use, leaves the newest reply as it was, passes no cold mark and
+  // counts no miss or pause, and the reply before it stays the one the next reply is judged against. It ends a pending pause, as the first response after the prompt does.
+  const tokenless = total === 0
   const miss = missCause(s, r, total)
   // The response's write as it was billed: a miss's rewrite, which its cause's count takes and the newest reply keeps, and the written part of the cache use.
   const written = writeSpend(list, r, total)
-  let next: StatsState = { ...s, coldSince: s.coldSince.filter((m) => m > r.timestampMs) }
+  let next: StatsState = tokenless ? s : { ...s, coldSince: s.coldSince.filter((m) => m > r.timestampMs) }
   if (miss !== null) next = { ...next, misses: { ...next.misses, [miss]: add(next.misses[miss], written) } }
   if (next.pending !== null && r.timestampMs >= next.pending.promptMs) {
     next = classify(next, next.pending, miss, avoidedSpend(list, r, total, next.pending.ttlMs))
   }
+  if (tokenless) return { state: next, event: null, pause: null }
   const gap = s.lastAtMs === null ? null : r.timestampMs - s.lastAtMs
   const ttl = s.lastTtlMs ?? r.ttlMs
   const pause = gap !== null && ttl !== null && gap > ttl ? { atMs: r.timestampMs, gapMs: gap } : null
@@ -131,7 +133,7 @@ const foldOne = (s: StatsState, r: Response, list: PriceList): { state: StatsSta
   return { state, event, pause }
 }
 
-// The counts after a pass's responses, and the misses to log. Only responses newer than the newest one already counted are
+// The counts after a pass's responses, and the misses to log. Only responses newer than the newest reply already counted are
 // folded, so a recount re-reads the file and counts nothing twice. It keeps what the counts already hold: the pause outcomes,
 // each old miss's cause, which the cold marks that gave it cannot be read again, and the cache use and the newest reply. The cursor moves to the newest response,
 // so the next pass stops there. Each response is priced from `list` as it is folded.
