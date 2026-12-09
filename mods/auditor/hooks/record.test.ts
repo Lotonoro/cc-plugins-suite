@@ -1116,6 +1116,14 @@ describe('splitPages', () => {
     expect(rest).toEqual([])
     expect(page?.text).toBe(header(1, 1) + block)
   })
+
+  test('a limit too small for the cut mark keeps nothing of the block, and no page passes its limit', () => {
+    const block = 'é'.repeat(200)
+    // The mark that counts 200 characters and the blank line after it take 21 bytes, and the header 5: a limit of 26 holds the mark alone, and one byte less holds nothing of the block.
+    expect(splitPages([block], header, 26)).toEqual([{ first: 1, last: 1, text: 'E1-1\n …+200 characters\n\n' }])
+    expect(splitPages([block], header, 25)).toEqual([{ first: 1, last: 1, text: 'E1-1\n' }])
+    for (let limit = header(1, 1).length; limit <= 60; limit++) expect(bytes(splitPages([block], header, limit)[0]?.text ?? '')).toBeLessThanOrEqual(limit)
+  })
 })
 
 describe('pageFrom', () => {

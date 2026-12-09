@@ -493,11 +493,12 @@ const headOf = (text: string, room: number): string => {
   return new TextDecoder().decode(encoder.encode(text).slice(0, Math.max(0, room - reserve))).replace(/\uFFFD+$/, '')
 }
 
-// The block cut to `room` bytes: its text kept, the characters cut counted, then its blank line.
+// The block cut to `room` bytes: its text kept, the characters cut counted, then its blank line. The empty string where `room` cannot hold even the mark that counts every character as cut: it claims nothing, and holds the bound.
 const clipBlock = (block: string, room: number): string => {
   const text = block.replace(/\n\n$/, '')
   const head = headOf(text, room)
-  return `${head}${cutMark(Array.from(text).length - Array.from(head).length)}\n\n`
+  const clipped = `${head}${cutMark(Array.from(text).length - Array.from(head).length)}\n\n`
+  return bytesOf(clipped) > room ? '' : clipped
 }
 
 // The most UTF-8 bytes of record one review covers, which is what a reviewer kept between reviews has room for (`ROTATE_AT` in register.ts): at most about 20,500 tokens, since the record's text runs 1.95 bytes per token or more.
@@ -678,7 +679,7 @@ export const keptTailBytes = (text: string, max: number): string => {
 // One page: the numbers of its first and last entries, and its text, header first.
 export type Page = { first: number; last: number; text: string }
 
-// Entry blocks in pages of at most `limit` bytes each, header included, every block whole in exactly one page unless it alone exceeds the limit, when it is clipped to fit. The header and the pages name positions, the first block being 1; the numbers the blocks carry are the caller's to give (`pageFrom`).
+// Entry blocks in pages of at most `limit` bytes each, header included, every block whole in exactly one page unless it alone exceeds the limit, when it is clipped to fit (to nothing, under a limit with no room for the cut mark). The header and the pages name positions, the first block being 1; the numbers the blocks carry are the caller's to give (`pageFrom`).
 export const splitPages = (blocks: readonly string[], header: (first: number, last: number) => string, limit: number): Page[] => {
   const pages: Page[] = []
   let first = 1
