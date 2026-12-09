@@ -421,6 +421,15 @@ describe('withFailure', () => {
     expect(second.failures).toBe(2)
     expect(withFailure(second, 'engine error', undefined, FAILED_AT + 2 * MINUTE, ['a'.repeat(500)]).failedBytes).toBe(500)
   })
+
+  test('a run of 60 failures counts every one, and keeps the time of the run\'s first failure and of its latest', () => {
+    let c = conversation()
+    for (let failure = 1; failure <= 60; failure++) {
+      const at = FAILED_AT + failure * MINUTE
+      c = withFailure(c, 'engine error', undefined, at, undefined)
+      expect(c).toMatchObject({ failures: failure, failingSince: FAILED_AT + MINUTE, failedAt: at })
+    }
+  })
 })
 
 const HOUR = 60 * MINUTE
