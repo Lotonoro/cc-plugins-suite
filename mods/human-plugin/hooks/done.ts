@@ -103,17 +103,13 @@ export const archive = (item: Item): Item => ({
   windowChanged: false,
 })
 
-// A done press, or the press of an option or of a labelled to-do's ✓ (`answer`, its label). Open starts the undo window (nothing is sent yet) with that
-// answer. Inside the window only the undo press (`answer` null) cancels it: an answer pressed there is a button drawn while the item
-// was open, and changes nothing. A cancelled window's agent turns are given to the item (cancelWindow). A sent item is left as it is.
+// A done press, or the press of an option or of a labelled to-do's ✓ (`answer`, its label). An open item starts the undo window (nothing is sent yet) with that
+// answer; an item in its window or sent is left as it is, whatever the press carries: a button drawn while the item was open can be pressed after it went waiting (a click or an
+// Enter that lands before the redraw), and a press is never what cancels a window (undo is). A bare press that did would undo the answer it was repeating.
 export const press = (store: Store, id: number, now: number, answer: string | null): Store =>
-  mapItem(store, id, it => {
-    if (it.state === 'open') return { ...it, state: 'done-waiting', pressedAt: now, answer }
-    if (it.state === 'done-waiting' && answer === null) return cancelWindow(it)
-    return it
-  })
+  mapItem(store, id, it => (it.state === 'open' ? { ...it, state: 'done-waiting', pressedAt: now, answer } : it))
 
-// The undo of a running window: the answer is gone and the item is open again, the window's agent turns given to it (cancelWindow). An open item, a
+// The undo of a running window, which no other write cancels: the answer is gone and the item is open again, the window's agent turns given to it (cancelWindow). An open item, a
 // sent one and one the list lacks are left as they are, so an undo made after its window ended or was undone never opens a window.
 export const undo = (store: Store, id: number): Store => mapItem(store, id, it => (it.state === 'done-waiting' ? cancelWindow(it) : it))
 

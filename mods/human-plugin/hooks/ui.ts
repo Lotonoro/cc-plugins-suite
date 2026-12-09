@@ -47,11 +47,12 @@ export type Handlers = {
   // A band item's title: opens the pane on the item, or closes the pane when it shows it. The band tells the press nothing of what the pane shows: the press is decided from
   // pane.ts's own records of the pane (pickItem), since a second press can land before the band draws again.
   pick: (id: number) => void
-  // A done press (`answer` null), a labelled to-do's press (`answer`: its label), the press of an option (`answer`: its label), or a yes or no (`answer`: `yes` or `no`).
+  // A done press (`answer` null), a labelled to-do's press (`answer`: its label), the press of an option (`answer`: its label), or a yes or no (`answer`: `yes` or `no`). It opens an item's undo
+  // window; it does nothing to an item that has one.
   done: (id: number, answer: string | null) => void
   // The armed control's pressed button, a second press on a window that is still unchanged: sends the answer at once, unless the press came too soon after the first to be told from a double click.
   sendNow: (id: number) => void
-  // The undo button of a running window: cancels it.
+  // The undo button of a running window: cancels it. Nothing else does.
   undo: (id: number) => void
   // The band's summary row: opens the pane on `id`, the first item the band folds.
   more: (id: number) => void
@@ -274,7 +275,7 @@ const sentControl = (t: Table, item: Item): RenderElement =>
     ],
   })
 
-// The done control: a press on an open item starts the undo window. While it runs the control is the item's pressed words and its undo button, which cancels it; and, for a
+// The done control: a press on an open item starts the undo window. While it runs the control is the item's pressed words and its undo button, the only thing that cancels it; and, for a
 // to-do or a yes/no whose window is unchanged (windowUnchanged), drawn in the band at the first two rungs of its row (the armed control), the pressed button keeps its key and a second press on
 // it sends the answer at once. A decision with options has its answers in the pane only: in the band, answering means opening the item. A yes/no question has its yes and
 // no marks in the band too. Null when there is no control.

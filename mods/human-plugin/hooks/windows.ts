@@ -89,7 +89,7 @@ async function openWindow<T>(
   return outcome
 }
 
-// A done press on an open item opens its undo window; the same press again, inside the window, cancels it.
+// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window.
 export function pressDone($: EngineInterface, id: number, answer: string | null, windowMs: number): Promise<void> {
   return openWindow($, windowMs, String(id), { source: 'done press', back: 0, endsAtOnce: true }, (store, token) => ({
     store: press(store, id, token, answer),
@@ -136,7 +136,7 @@ export async function pressSendNow($: EngineInterface, id: number, windowMs: num
   )
 }
 
-// The undo button of a running window: it cancels it (done.ts: undo), and then, last of the steps after the write, puts the ring on the control the answer came from,
+// The undo button of a running window: it cancels it (done.ts: undo), which no other write does, and then, last of the steps after the write, puts the ring on the control the answer came from,
 // in the site the button was pressed in (`seat`): the item is open again, and the ring on the undo button has lost its element. An undo that finds no window running (it ended, or was undone, since
 // the button was drawn) changes nothing and places no ring.
 export async function pressUndo($: EngineInterface, id: number, windowMs: number, seat: Seat): Promise<void> {

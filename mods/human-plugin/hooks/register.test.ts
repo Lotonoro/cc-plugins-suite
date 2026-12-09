@@ -1415,6 +1415,32 @@ test('an undo button drawn while a window ran and pressed after the item left it
   }
 })
 
+test('the open done button drawn before a press and pressed after the item went waiting leaves the window running, and the window sends once at 3 s', async () => {
+  reset()
+  stopTicker()
+  const { hooks } = wire()
+  const submitted: unknown[] = []
+  const timers: Timer[] = []
+  const { env, values, clock } = memEnv([made(1, { detail: '' })], [], null, submitted, timers)
+  await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+  const open = findButton(await band(hooks, env), 'done-1')
+  open?.onPress()
+  await settle()
+  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'done-waiting', pressedAt: 0 }] })
+  // The press that lands on the pre-press drawing, after the guard: a press on a waiting item, which changes nothing.
+  clock.now = 1200
+  open?.onPress()
+  await settle()
+  expect(values.list).toMatchObject({ items: [{ id: 1, state: 'done-waiting', pressedAt: 0, answer: null }] })
+  await tickAt(timers, clock, 2999)
+  expect(submitted).toEqual([])
+  await tickAt(timers, clock, 3000)
+  expect(submitted).toHaveLength(1)
+  expect((submitted[0] as { text: string }).text.startsWith('#1 is done: Item 1\nThe human marked it done.')).toBe(true)
+  await tickAt(timers, clock, 6000)
+  expect(submitted).toHaveLength(1)
+})
+
 // An undo's ring placement: the answer pressed, then the undo button of the band (whose draw gave its site as `requestId`) or of the pane, and the placements the mod asked for on the way.
 const undoneIn = async (
   item: object,

@@ -75,9 +75,10 @@ test('a done press opens the undo window and sends nothing yet', () => {
   expect(waiting.items[0]?.pressedAt).toBe(1000)
 })
 
-test('a second press inside the window cancels it, and the expiry then sends nothing', () => {
+test('a second press inside the window changes nothing; an undo cancels it, and the expiry then sends nothing', () => {
   const waiting = press(store, 3, 1000, null)
-  const cancelled = press(waiting, 3, 2000, null)
+  expect(press(waiting, 3, 2000, null)).toEqual(waiting)
+  const cancelled = undo(waiting, 3)
   expect(stateOf(cancelled)).toBe('open')
   const expired = expire(cancelled, 3, 1000)
   expect(expired.sent).toBe(null)
@@ -176,6 +177,17 @@ test('send-now refuses a window the agent changed, an open item, a sent item and
     expect(out.store, name).toBe(list)
   }
   expect(sendNow(press(store, 3, 1000, null), 9, 5000).kind).toBe('refused')
+})
+
+test('a press on a waiting item changes nothing, with its own answer, another answer or none; a press on an open item opens its window as before', () => {
+  for (const [name, waiting] of unchangedWindows) {
+    for (const answer of [null, 'Use sqlite', 'Use postgres', 'yes']) expect(press(waiting, 3, 5000, answer), `${name}, ${String(answer)}`).toEqual(waiting)
+  }
+  const sent = expire(press(store, 3, 1000, null), 3, 1000).store
+  for (const answer of [null, 'Use sqlite']) expect(press(sent, 3, 5000, answer), `a sent item, ${String(answer)}`).toEqual(sent)
+  for (const [name, waiting] of changedWindows) expect(press(waiting, 3, 5000, null), name).toEqual(waiting)
+  expect(firstOf(press(store, 3, 1000, 'Use sqlite'))).toMatchObject({ state: 'done-waiting', pressedAt: 1000, answer: 'Use sqlite', replied: false })
+  expect(firstOf(press(store, 3, 1000, null))).toMatchObject({ state: 'done-waiting', pressedAt: 1000, answer: null })
 })
 
 test('an undo cancels a press\'s window and a reply\'s as the null press did, so the item is as it was before the press, and its expiry then sends nothing', () => {
@@ -294,10 +306,12 @@ test('a line break of any kind in a reply is drawn as a space, carriage returns 
   expect(reply(store, 3, 1000, 'a\rb\u2028c\u2029d\r\ne').items[0]?.answer).toBe('a b c d e')
 })
 
-test('an answer press on a running window changes nothing: only the undo press, with no answer, cancels it', () => {
+test('a press on a running window changes nothing, with or without an answer: only the undo cancels it', () => {
   const waiting = press(store, 3, 1000, 'Use postgres')
   expect(press(waiting, 3, 2000, 'Use sqlite')).toEqual(waiting)
-  expect(press(waiting, 3, 2000, null).items[0]).toMatchObject({ state: 'open', answer: null })
+  expect(press(waiting, 3, 2000, 'Use postgres')).toEqual(waiting)
+  expect(press(waiting, 3, 2000, null)).toEqual(waiting)
+  expect(undo(waiting, 3).items[0]).toMatchObject({ state: 'open', answer: null })
 })
 
 const applied = (s: Store, raw: Record<string, unknown>): Store => {
