@@ -66,7 +66,7 @@ const missCause = (s: StatsState, r: Response, total: number): Cause | null => {
   return 'unexplained'
 }
 
-// The first response at or after the prompt that ended a pause classifies it. A lapse miss means the pings ran out before the
+// The first response that took tokens, at or after the prompt that ended a pause, classifies it. A lapse miss means the pings ran out before the
 // user returned: a wasted pause. Another miss has another cause (a model switch, compaction or clear, or an edit of the
 // context), so the pause is not classified. With no miss, a prompt after the cache's expiry without the pings means they saved
 // a full-context write, priced as the write of the response's context at the pause's TTL; a prompt before it means the
@@ -112,18 +112,17 @@ const cacheUseAfter = (s: StatsState, r: Response, list: PriceList, total: numbe
 
 const foldOne = (s: StatsState, r: Response, list: PriceList): { state: StatsState; event: MissEvent | null; pause: LongPauseEvent | null } => {
   const total = r.input + r.read + r.write
-  // A response that took no tokens, as the engine writes its own error message, is no reply: it used no cache, so it adds nothing to the cache use, leaves the newest reply as it was, passes no cold mark and
-  // counts no miss or pause, and the reply before it stays the one the next reply is judged against. It ends a pending pause, as the first response after the prompt does.
-  const tokenless = total === 0
+  // A response that took no tokens, as the engine writes its own error message, is no reply: it used no cache, so it adds nothing to the cache use, leaves the newest reply as it was, passes no cold mark,
+  // counts no miss or pause and classifies no pending pause, and the reply before it stays the one the next reply is judged against.
+  if (total === 0) return { state: s, event: null, pause: null }
   const miss = missCause(s, r, total)
   // The response's write as it was billed: a miss's rewrite, which its cause's count takes and the newest reply keeps, and the written part of the cache use.
   const written = writeSpend(list, r, total)
-  let next: StatsState = tokenless ? s : { ...s, coldSince: s.coldSince.filter((m) => m > r.timestampMs) }
+  let next: StatsState = { ...s, coldSince: s.coldSince.filter((m) => m > r.timestampMs) }
   if (miss !== null) next = { ...next, misses: { ...next.misses, [miss]: add(next.misses[miss], written) } }
   if (next.pending !== null && r.timestampMs >= next.pending.promptMs) {
     next = classify(next, next.pending, miss, avoidedSpend(list, r, total, next.pending.ttlMs))
   }
-  if (tokenless) return { state: next, event: null, pause: null }
   const gap = s.lastAtMs === null ? null : r.timestampMs - s.lastAtMs
   const ttl = s.lastTtlMs ?? r.ttlMs
   const pause = gap !== null && ttl !== null && gap > ttl ? { atMs: r.timestampMs, gapMs: gap } : null

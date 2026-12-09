@@ -1963,7 +1963,7 @@ export const register: Register = (on, options) => {
         const armView = await effectiveView($)
         const armMoney = moneyOf(armView)
         if (await hookWrite($, (k) => rearm(k, k.config === null ? 0 : countNow(k.config.count, armView, armMoney, k.config.leadMs, armMs)))) {
-          // The pause this prompt ends is judged by the first response after it, so its record waits in the stats.
+          // The pause this prompt ends is judged by the first response that took tokens after it, so its record waits in the stats.
           const pause = ((await $.state.get(TALLY)).value ?? INITIAL_TALLY).pause
           const view = (await $.state.get(VIEW)).value ?? NO_CACHE
           const promptMs = await $.clock.now()

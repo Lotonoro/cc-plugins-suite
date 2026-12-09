@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import type { CacheView, Spend, StatCount, StatsState, TallyState } from '../types'
+import type { CacheView, PendingPause, Spend, StatCount, StatsState, TallyState } from '../types'
 import { pieces } from './fixture'
 import { ZERO_TALLY } from './keepalive'
 import { NO_SPEND, PRICES, TOKENS, type Money, type PriceList } from './prices'
@@ -130,7 +130,7 @@ describe('a miss other than a lapse is not the pings running out', () => {
   })
 })
 
-describe('pauses: a pending record is classified by the first response after its prompt', () => {
+describe('pauses: a pending record is classified by the first reply after its prompt', () => {
   const pending = { spend: r(1000), touchMs: T, ttlMs: TTL, promptMs: T + 400000 }
 
   test('a prompt after the cache would have expired, answered from the cache, is saved, with the avoided write as the context', () => {
@@ -458,13 +458,64 @@ describe('a response that took no tokens, as the engine writes its own error mes
     expect(fold(counted, rows.slice(0, 2), true).state).toEqual(counted)
   })
 
-  test('an error row right after a prompt ends the pause pending before it, as the first response after the prompt does, and leaves the reply before it as the one the next is judged by', () => {
-    const pending = { spend: r(1000), touchMs: T, ttlMs: TTL, promptMs: T + 400000 }
-    const before = fold({ ...INITIAL_STATS, pending }, [first]).state
-    expect(before.pending).toEqual(pending)
-    const out = fold(before, [error(T + 401000, 'e1')]).state
-    expect(out.pending).toBeNull()
-    expect([out.lastAtMs, out.lastTotal, out.lastTtlMs]).toEqual([T, 50008, TTL])
+  // The pings of the pause a prompt ended read 38,000 tokens, worth $0.0076. The first reply, at T, last touched the cache, which lasts 5 min. The error row comes 1 s after the prompt and the next reply 2 s after it, each folded in a pass of its own.
+  describe('a pause pending when an error row comes waits for the first reply after it that took tokens', () => {
+    const PINGS: Spend = { ...NO_SPEND, read: 38000, usd: 0.0076 }
+    // A prompt 400 s after the first reply, after the cache would have expired.
+    const late: PendingPause = { spend: PINGS, touchMs: T, ttlMs: TTL, promptMs: T + 400000 }
+    // The state once the first reply and the error row are folded, the pause pending before both.
+    const rowAfter = (pending: PendingPause) => fold(fold({ ...INITIAL_STATS, pending }, [first]).state, [error(pending.promptMs + 1000, 'e1')]).state
+    // A reply read from the cache, 40,000 tokens and none of them written: no miss.
+    const fromCache = (promptMs: number) => opus(promptMs + 2000, 'm2', 39992, 0)
+
+    test('an error row right after the prompt leaves the pause pending, and moves no count and no spend', () => {
+      const waiting = fold({ ...INITIAL_STATS, pending: late }, [first]).state
+      const out = rowAfter(late)
+      expect(out.pending).toEqual(late)
+      expect(out).toEqual({ ...waiting, cursor: 'e1' })
+    })
+
+    test("the reply after it classifies the pause: a prompt after the cache would have expired is saved, the avoided write priced at that reply's model", () => {
+      const out = fold(rowAfter(late), [fromCache(late.promptMs)]).state
+      expect(out.pending).toBeNull()
+      expect(out.saved).toMatchObject({ count: 1, spend: PINGS, avoided: { write5m: 40000, write1h: 0, why: null } })
+      expect(near(out.saved.avoided.usd)).toBe(0.2)
+      expect(out.ranOut.count + out.notNeeded.count).toBe(0)
+      expect(carries(rundownSections(ZERO_TALLY_TALLY, out, DOLLARS).keepalive, 'earlier: 1 saved · refreshes $0.008 · 1 write avoided $0.20 · net $0.19 saved')).toBe(true)
+    })
+
+    test('a prompt before the cache would have expired is wasted and not needed, by the reply after the row', () => {
+      const early: PendingPause = { ...late, promptMs: T + 100000 }
+      const row = rowAfter(early)
+      expect(row.pending).toEqual(early)
+      const out = fold(row, [fromCache(early.promptMs)]).state
+      expect(out.notNeeded).toEqual({ count: 1, spend: PINGS })
+      expect(out.saved.count + out.ranOut.count).toBe(0)
+      expect(out.pending).toBeNull()
+    })
+
+    test('a reply after the row that is a lapse miss makes the pause wasted and ran out, and the lapse is the overlap', () => {
+      const out = fold(rowAfter(late), [rewrite(late.promptMs + 2000)]).state
+      expect(out.ranOut).toEqual({ count: 1, spend: PINGS })
+      expect(out.overlap).toBe(1)
+      expect(out.misses.lapse.count).toBe(1)
+      expect(out.saved.count + out.notNeeded.count).toBe(0)
+      expect(out.pending).toBeNull()
+    })
+
+    test('a prompt that replaces the record before a reply that took tokens leaves the first pause unclassified: only the second is counted', () => {
+      // The second prompt came 10 s after the first, and its pings read 19,000 tokens.
+      const later: PendingPause = { spend: { ...NO_SPEND, read: 19000, usd: 0.0038 }, touchMs: T, ttlMs: TTL, promptMs: T + 410000 }
+      const out = fold({ ...rowAfter(late), pending: later }, [fromCache(later.promptMs)]).state
+      expect(out.saved).toMatchObject({ count: 1, spend: later.spend })
+      expect(out.ranOut.count + out.notNeeded.count).toBe(0)
+      expect(out.pending).toBeNull()
+    })
+
+    test('a prompt whose pause has no record replaces it too: no pause is counted', () => {
+      const out = fold({ ...rowAfter(late), pending: null }, [fromCache(late.promptMs)]).state
+      expect(out.saved.count + out.ranOut.count + out.notNeeded.count).toBe(0)
+    })
   })
 })
 

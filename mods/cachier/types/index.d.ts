@@ -65,8 +65,8 @@ export type Cause = 'lapse' | 'cold' | 'unexplained'
 export type CacheUse = { uncached: Spend; read: Spend; written: Spend }
 // The newest main-thread reply: its tokens by kind, and, when it was counted as a miss, the miss's cause and what its rewrite cost, the spend its cause's count took.
 export type LastReply = { split: Kinds; miss: { cause: Cause; spend: Spend } | null }
-// A pause that a user prompt ended, awaiting the first main-thread response after the prompt that classifies it: its ping
-// spend, the last transcript touch and the TTL in force then, and the prompt's time.
+// A pause that a user prompt ended, awaiting the first main-thread response that took tokens after the prompt, which classifies
+// it: its ping spend, the last transcript touch and the TTL in force then, and the prompt's time.
 export type PendingPause = { spend: Spend; touchMs: number; ttlMs: number; promptMs: number }
 // The session's measured history, kept from the transcript's responses and the mod's own cold marks and pauses.
 // `cursor` is the newest response counted, one that took no tokens included; `lastAtMs`, `lastTotal` and `lastTtlMs` describe the newest response that took tokens, for the next one's miss test; `coldSince`
