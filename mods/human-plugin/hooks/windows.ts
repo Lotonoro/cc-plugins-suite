@@ -89,9 +89,12 @@ async function openWindow<T>(
   return outcome
 }
 
-// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window. Its last step, where a window is running and the pressed
-// row is not drawn armed (`squeezed`: the row is at the third rung), puts the ring on the undo button, since the key the press was made on is drawn no more (ringKey): the armed button keeps that
-// key, so the ring stays, and a zero window leaves no button to put it on. The row is judged from the item as the write left it, so a press that finds a window already running judges that.
+// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window. Its last step, where a window is running, puts the ring
+// where the press leaves the draw it came from (ringKey). Where that draw is not armed (`squeezed`: the band's row is at the third rung; or the window is changed, or it was replied to), the key the press
+// was made on is drawn no more, and the ring goes to the undo button. Where it is armed, the pressed button keeps that key: the band keeps its ring by key across the redraw, so none is placed, and the
+// pane puts the ring on that key. The call runs here, before the engine redraws, and resolves its key against the drawing then current; the pane keeps the ring by its place in the focus order across
+// the redraw, so it holds there because the armed drawing keeps every control at the place it had (ui.ts). A zero window leaves no button to put it on. The draw is judged from the item as the write
+// left it, so a press that finds a window already running judges that.
 export async function pressDone($: EngineInterface, id: number, answer: string | null, windowMs: number, seat: Seat, squeezed: boolean): Promise<void> {
   await openWindow<Item | undefined>(
     $,
