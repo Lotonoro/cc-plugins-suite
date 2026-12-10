@@ -1910,6 +1910,336 @@ describe('a transcript learn that fails is run again by the next hook that carri
   })
 })
 
+// A cache reading belongs to the transcript it was read from. The learn that names another transcript stores `no-cache` over the old one's, a read of the old transcript stores nothing once that
+// learn has run, and a start that carries a path waits for the learn before it applies its mode, so a run does not start under the stop the old transcript's reading gives.
+describe('a change of transcript starts the new one with no cache reading', () => {
+  const OTHER = '/home/test/.claude/projects/p/s2.jsonl'
+  const DEFAULT_ON = { options: { keepalive_lead_s: 60, keepalive_default: 'on' } }
+  const DENIED = 'view-write-denied-3f9a'
+  // The debug lines that carry `reason`: a report is one line holding its error's text.
+  const reported = (rec: { logs: string[] }, reason: string) =>
+    rec.logs
+      .map((l) => JSON.parse(l) as { text: string; to: string })
+      .filter((e) => e.to === 'debug' && e.text.includes(reason)).length
+  // The kinds of the readings written from the `from`th write of the record on, in order.
+  const viewsOf = (seen: { writes: { key: string; value: any }[] }, from = 0): string[] => seen.writes.slice(from).filter((w) => w.key === 'view').map((w) => w.value.kind)
+  // A transcript whose newest reply, a write under a 5-minute cache, was `agoMs` before `nowMs`.
+  const textAt = (nowMs: number, agoMs: number) =>
+    lines([user({ uuid: 'v1', parent: null, ts: iso(nowMs - agoMs) }), assistant({ uuid: 'b1', parent: 'v1', ts: iso(nowMs - agoMs), write: 18551, tags: FIVE })])
+  // The stops that writes of keepalive's state newly record, in order, from the moment `armed` is set: a write that lands carrying the stop already standing, as a learn's bump of the generation
+  // does over the old run's stop, records none. From then on the write of the transcript path waits for `gate` when one is given. A test's `state.set` hook is registered once, so the two are one hook.
+  const stopsWritten = (on: any, gate?: Promise<void>) => {
+    const written = { armed: false, stops: [] as unknown[] }
+    let standing: unknown = null
+    on('state.set', async (_$: any, e: any, next: any) => {
+      if (written.armed && gate !== undefined && e.key === 'transcript') await gate
+      const out = await next(e)
+      if (e.plugin === 'cachier' && e.key === 'keepalive' && out.value?.isSet === true) {
+        const stop = e.value?.stop ?? null
+        if (written.armed && typeof stop === 'string' && stop !== standing) written.stops.push(stop)
+        standing = stop
+      }
+      return out
+    })
+    return written
+  }
+  // A default-on session on PATH whose reading has lapsed across a running turn: the state names PATH and holds that lapsed reading, and the run stands paused by `cache expired`.
+  const lapsedOn = async ($: any, on: any, doc: any) => {
+    kaWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.settle()
+    // A turn runs across the lapse, so the idle gap stays shut and no refresh is sent before the cache expires.
+    await mainStep($)
+    await clock.advance(310000)
+    return clock
+  }
+
+  test('with keepalive_default on, a resume that carries another transcript over a lapsed reading starts keepalive with no stop, and it is on and refreshing once that transcript\'s warm reading lands', DEFAULT_ON, async ($, on) => {
+    const doc: any = cached()
+    const clock = await lapsedOn($, on, doc)
+    doc.text = textAt(clock.now(), 1000)
+    await $.classic.SessionStart({ source: 'resume', transcript_path: OTHER })
+    await clock.advance(1000)
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing')
+  })
+
+  test('with keepalive_default on, a /clear that carries another transcript over a lapsed reading starts on with nothing to count, cleared by /clear: the pie is green beside no count and its hover reads on', DEFAULT_ON, async ($, on) => {
+    const clock = await lapsedOn($, on, cached())
+    await $.classic.SessionStart({ source: 'clear', transcript_path: OTHER } as any)
+    await clock.advance(1000)
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count cleared by /clear · resumes on next reply')
+    const pie = await pieDrawn($)
+    expect(pie.words).toBe('no count')
+    expect(pie.pie).toContain('"color":"success"')
+    expect(pie.drawn).toContain('cache keepalive is on')
+  })
+
+  test('with keepalive_default on, a /clear that carries the transcript the state already names over a lapsed reading starts under a cache expired stop: the pie is green beside no count, its hover reads paused, heading paused', DEFAULT_ON, async ($, on) => {
+    const clock = await lapsedOn($, on, cached())
+    await $.classic.SessionStart({ source: 'clear', transcript_path: PATH } as any)
+    await clock.advance(1000)
+    expect(await toggle($, 'status')).toContain('Keepalive  paused')
+    const pie = await pieDrawn($)
+    expect(pie.words).toBe('no count')
+    expect(pie.pie).toContain('"color":"success"')
+    expect(pie.drawn).toContain('cache keepalive is paused')
+  })
+
+  test('with keepalive_default on, while the new transcript\'s first read is held, a resume over a lapsed reading records no stop in the next 10 seconds, and keepalive reads on, no count', DEFAULT_ON, async ($, on) => {
+    const doc: any = cached()
+    const written = stopsWritten(on)
+    const clock = await lapsedOn($, on, doc)
+    doc.text = textAt(clock.now(), 1000)
+    const { hold, release } = heldRead()
+    doc.hold = hold
+    written.armed = true
+    await $.classic.SessionStart({ source: 'resume', transcript_path: OTHER })
+    await clock.advance(10000)
+    expect(written.stops).toEqual([])
+    expect(await toggle($, 'status')).toContain('Keepalive  on, no count')
+    release()
+    await clock.advance(1000)
+    expect(written.stops).toEqual([])
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing')
+  })
+
+  test('with keepalive_default on, a start held mid-write of the new transcript\'s name by its first handler does not return before the write is released, and no tick records a stop before or after it', DEFAULT_ON, async ($, on) => {
+    const { hold: gate, release } = heldRead()
+    const doc: any = cached()
+    const written = stopsWritten(on, gate)
+    const clock = await lapsedOn($, on, doc)
+    doc.text = textAt(clock.now(), 1000)
+    // Once armed, the write of the transcript path waits for the gate.
+    written.armed = true
+    let returned = false
+    const starting = $.classic.SessionStart({ source: 'resume', transcript_path: OTHER }).then(() => {
+      returned = true
+    })
+    await clock.settle()
+    expect(returned).toBe(false)
+    expect(written.stops).toEqual([])
+    release()
+    await starting
+    await clock.advance(1000)
+    expect(written.stops).toEqual([])
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing')
+  })
+
+  for (const mode of ['off', 'auto'] as const) {
+    test(`with keepalive_default ${mode}, a start that carries another transcript stores no-cache over the old reading before that transcript's reading lands, and that reading after it`, { options: { keepalive_default: mode } }, async ($, on) => {
+      const doc: any = cached()
+      const { seen } = learnWorld(on, doc)
+      const clock = mock.clock(on, { now: T0 })
+      await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+      await clock.settle()
+      expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+      const written = seen.writes.length
+      const { hold, release } = heldRead()
+      doc.hold = hold
+      doc.text = textAt(T0, 7000)
+      await $.classic.SessionStart({ source: 'resume', transcript_path: OTHER })
+      await clock.settle()
+      expect(viewsOf(seen, written)).toEqual(['no-cache'])
+      release()
+      await clock.settle()
+      expect(viewsOf(seen, written)).toEqual(['no-cache', 'known'])
+      expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known', touchMs: T0 - 7000 })
+    })
+  }
+
+  test('a hook other than a start that carries another transcript\'s path stores no-cache until that transcript\'s reading lands', async ($, on) => {
+    const doc: any = cached()
+    const { seen } = learnWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+    const written = seen.writes.length
+    const { hold, release } = heldRead()
+    doc.hold = hold
+    doc.text = textAt(T0, 7000)
+    await toolHook($, OTHER)
+    await clock.settle()
+    expect(viewsOf(seen, written)).toEqual(['no-cache'])
+    release()
+    await clock.settle()
+    expect(viewsOf(seen, written)).toEqual(['no-cache', 'known'])
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known', touchMs: T0 - 7000 })
+  })
+
+  test('a compaction start that carries another transcript\'s path stores no-cache until that transcript\'s reading lands', async ($, on) => {
+    const doc: any = cached()
+    const { seen } = learnWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.settle()
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+    const written = seen.writes.length
+    const { hold, release } = heldRead()
+    doc.hold = hold
+    doc.text = textAt(T0, 7000)
+    await $.classic.SessionStart({ source: 'compact', transcript_path: OTHER })
+    await clock.settle()
+    expect(viewsOf(seen, written)).toEqual(['no-cache'])
+    release()
+    await clock.settle()
+    expect(viewsOf(seen, written)).toEqual(['no-cache', 'known'])
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known', touchMs: T0 - 7000 })
+  })
+
+  test('the first learn of a session stores no-cache before the first reading lands', async ($, on) => {
+    const doc: any = cached()
+    const { seen } = learnWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    const { hold, release } = heldRead()
+    doc.hold = hold
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(viewsOf(seen)).toEqual(['no-cache'])
+    release()
+    await clock.settle()
+    expect(viewsOf(seen)).toEqual(['no-cache', 'known'])
+  })
+
+  test('a read whose name check was answered before the learn of another transcript, and which goes on to its write after that learn, stores no reading and folds nothing: the reading stored next is the new transcript\'s', async ($, on) => {
+    on('classic.PostToolUse', () => ({}))
+    const doc: any = cached()
+    world(on, doc)
+    // The first read waits in its host reads. Once it goes on, the answer to its name check is held after the check is made, so the read stands between that check and its write while the other
+    // transcript is learned. `landed` is each write that took effect, in order.
+    const reading = heldRead()
+    const answer = heldRead()
+    let checking = false
+    let held = false
+    on('state.get', async (_$: any, e: any, next: any) => {
+      const out = await next(e)
+      if (checking && !held && e.plugin === 'cachier' && e.key === 'transcript') {
+        held = true
+        await answer.hold
+      }
+      return out
+    })
+    const landed: { key: string; value: any }[] = []
+    on('state.set', async (_$: any, e: any, next: any) => {
+      const out = await next(e)
+      if (e.plugin === 'cachier' && out.value?.isSet === true) landed.push({ key: e.key, value: e.value })
+      return out
+    })
+    doc.hold = reading.hold
+    const clock = mock.clock(on, { now: T0 })
+    await toolHook($, PATH)
+    await clock.settle()
+    checking = true
+    reading.release()
+    await clock.settle()
+    expect(held).toBe(true)
+    doc.text = textAt(T0, 7000)
+    await toolHook($, OTHER)
+    await clock.settle()
+    expect(landed.filter((w) => w.key === 'transcript').map((w) => w.value)).toEqual([PATH, OTHER])
+    answer.release()
+    await clock.settle()
+    const views = landed.filter((w) => w.key === 'view')
+    expect(views.map((w) => w.value.kind)).toEqual(['no-cache', 'no-cache', 'known'])
+    expect(views[2]?.value.touchMs).toBe(T0 - 7000)
+    // The reset of each transcript's counts, and the new transcript's fold: the old read's fold is not among them.
+    expect(landed.filter((w) => w.key === 'stats')).toHaveLength(3)
+  })
+
+  test('a learn whose write of no-cache is refused is reported once under the transcript learn budget, and the start that carries its path still applies its mode', DEFAULT_ON, async ($, on) => {
+    const { rec, seen } = learnWorld(on, cached())
+    const clock = mock.clock(on, { now: T0 })
+    seen.refuseWrite.set('view', DENIED)
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.settle()
+    expect(reported(rec, DENIED)).toBe(1)
+    expect(await toggle($, 'status')).toContain('Keepalive  on')
+    // The start's own second call of the learn ran its state work again, and its read landed.
+    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: PATH })
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+  })
+
+  test('a learn whose write of no-cache is refused is run again by the next hook that carries its path, which lands the learn\'s stats reset and queues the read', async ($, on) => {
+    const { rec, seen } = learnWorld(on, cached())
+    const clock = mock.clock(on, { now: T0 })
+    seen.refuseWrite.set('view', DENIED)
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(reported(rec, DENIED)).toBe(1)
+    expect(lastWrite(seen, 'stats')).toBeUndefined()
+    expect(lastWrite(seen, 'view')).toBeUndefined()
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: PATH })
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+    expect(reported(rec, DENIED)).toBe(1)
+  })
+
+  test('a read of the old transcript that ends after the learn of another has named it stores no reading and folds nothing', async ($, on) => {
+    const doc: any = cached()
+    const { rec, seen } = learnWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    await toolHook($, PATH)
+    await clock.settle()
+    // The old transcript's second read is held in its host reads while the other transcript is learned.
+    const started = seen.writes.length
+    const runs = rec.runs
+    const { hold, release } = heldRead()
+    doc.hold = hold
+    await $.turn.complete({ answer: 'x', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as any)
+    await clock.settle()
+    expect(rec.runs).toBeGreaterThan(runs)
+    expect(viewsOf(seen, started)).toEqual([])
+    await toolHook($, OTHER)
+    await clock.settle()
+    const written = seen.writes.length
+    release()
+    await clock.settle()
+    const after = seen.writes.slice(written)
+    expect(after.filter((w) => w.key === 'view').map((w) => w.value.kind)).toEqual(['known'])
+    expect(after.filter((w) => w.key === 'stats')).toHaveLength(1)
+  })
+
+  test('with keepalive_default on, a resume that carries a transcript whose own cache has lapsed pauses keepalive by cache expired once its reading lands', DEFAULT_ON, async ($, on) => {
+    const doc: any = cached()
+    const rec = kaWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    expect(await toggle($, 'status')).toContain('Keepalive  on, refreshing')
+    doc.text = textAt(clock.now(), 400000)
+    await $.classic.SessionStart({ source: 'resume', transcript_path: OTHER })
+    await clock.advance(1000)
+    expect(await toggle($, 'status')).toContain('Keepalive  paused cache expired · resumes on next prompt')
+    expect(rec.forks).toEqual([])
+  })
+
+  for (const [what, source, path] of [
+    ['a resume that carries the transcript the state already names', 'resume', PATH],
+    ['a compaction start on the transcript the state already names', 'compact', PATH],
+    ['a start that carries no path', 'resume', undefined],
+  ] as const) {
+    test(`${what} keeps the stored reading, and the countdown is drawn with no new read`, async ($, on) => {
+      const doc: any = cached()
+      const { rec, seen } = learnWorld(on, doc)
+      const clock = mock.clock(on, { now: T0 })
+      await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+      await clock.advance(1000)
+      expect(await hint($)).toBe('4:59')
+      const written = seen.writes.length
+      const runs = rec.runs
+      const { hold } = heldRead()
+      doc.hold = hold
+      await $.classic.SessionStart({ source, ...(path === undefined ? {} : { transcript_path: path }) } as any)
+      await clock.advance(1000)
+      expect(viewsOf(seen, written)).toEqual([])
+      expect(rec.runs).toBe(runs)
+      expect(await hint($)).toBe('4:58')
+    })
+  }
+})
+
 describe('keepalive', () => {
   test('a ping served without the cache stops keepalive in one status clause, and its read and write go to the debug log', async ($, on) => {
     const doc: any = cached()
@@ -6397,6 +6727,38 @@ describe("restoreState: a reload's session.start, over the state an earlier vers
     } as any
     await learnTranscript(fake, '/reload/new.jsonl')
     expect([values.get('transcript'), values.get('touch'), values.get('cold')]).toEqual(['/reload/new.jsonl', null, null])
+  })
+
+  // The reading the state holds is the cache of the transcript the state names: the learn that names another transcript stores `no-cache` over it, and one that names the same transcript leaves it.
+  const KNOWN = { kind: 'known', touchMs: 1, ttlMs: 300000, ttlLabel: '5m', promptTokens: 19000, outputTokens: 0, model: null, speed: null }
+  const learnOver = async (values: Map<string, unknown>, path: string) => {
+    const fake = {
+      state: {
+        get: async (k: { key: string }) => ({ value: values.get(k.key), version: 1 }),
+        set: async (k: { key: string }, value: unknown) => {
+          values.set(k.key, value)
+          return { isSet: true }
+        },
+      },
+      ui: { log: () => {}, status: () => {}, invalidate: () => {} },
+    } as any
+    await learnTranscript(fake, path)
+    return values
+  }
+
+  test('learning a transcript other than the one the state names stores no-cache over the stored reading', async () => {
+    const values = await learnOver(new Map<string, unknown>([['transcript', '/reload/old-reading.jsonl'], ['view', KNOWN]]), '/reload/new-reading.jsonl')
+    expect([values.get('transcript'), values.get('view')]).toEqual(['/reload/new-reading.jsonl', { kind: 'no-cache' }])
+  })
+
+  test('the first learn of a session, with no transcript named, stores no-cache', async () => {
+    const values = await learnOver(new Map<string, unknown>(), '/reload/first-reading.jsonl')
+    expect([values.get('transcript'), values.get('view')]).toEqual(['/reload/first-reading.jsonl', { kind: 'no-cache' }])
+  })
+
+  test('learning again the transcript the state already names keeps its stored reading', async () => {
+    const values = await learnOver(new Map<string, unknown>([['transcript', '/reload/same-reading.jsonl'], ['view', KNOWN]]), '/reload/same-reading.jsonl')
+    expect(values.get('view')).toEqual(KNOWN)
   })
 
   // The state the build before the governor left: keepalive on, the lead and count set, and no governor field at all.
@@ -12596,23 +12958,6 @@ describe('a standing stop leaves the pie green beside reset or no count with kee
     expect(pie.words).toBe('no count')
     expect(pie.pie).toContain('"color":"success"')
     expect(pie.drawn).toContain('cache keepalive is on')
-  })
-
-  test('with keepalive_default on, a /clear over a lapsed cache carrying its session state starts under a cache expired stop: the pie is green beside no count, its hover reads paused, heading paused', { options: { keepalive_lead_s: 60, keepalive_default: 'on' } }, async ($, on) => {
-    kaWorld(on, cached())
-    const clock = mock.clock(on, { now: T0 })
-    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
-    await clock.settle()
-    // A turn runs across the lapse, so the idle gap stays shut and no refresh is sent before the cache expires.
-    await mainStep($)
-    await clock.advance(310000)
-    await $.classic.SessionStart({ source: 'clear', transcript_path: PATH } as any)
-    await clock.advance(1000)
-    expect(await toggle($, 'status')).toContain('Keepalive  paused')
-    const pie = await pieDrawn($)
-    expect(pie.words).toBe('no count')
-    expect(pie.pie).toContain('"color":"success"')
-    expect(pie.drawn).toContain('cache keepalive is paused')
   })
 
   test('a held footer over no reading under a stop has its hover turned from paused to on by the next prompt, with no hint write between, the pie green throughout', async ($, on) => {
