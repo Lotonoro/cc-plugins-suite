@@ -7,7 +7,7 @@ import { raiseNote, tallyOf } from './keepalive'
 import { addSpend, dollars, figureOf, kTokens, NO_KINDS, NO_SPEND, readOf, rewriteOf, spendOf, TTL_MS, writeReadRatio, writtenOf, type Money, type PriceList } from './prices'
 import { percentileOf } from './rank'
 import type { Line } from './sections'
-import type { History, Response } from './transcript'
+import { tookTokens, type History, type Response } from './transcript'
 
 const NONE: StatCount = { count: 0, spend: NO_SPEND }
 export const INITIAL_STATS: StatsState = {
@@ -114,7 +114,7 @@ const foldOne = (s: StatsState, r: Response, list: PriceList): { state: StatsSta
   const total = r.input + r.read + r.write
   // A response that took no tokens, as the engine writes its own error message, is no reply: it used no cache, so it adds nothing to the cache use, leaves the newest reply as it was, passes no cold mark,
   // counts no miss or pause and classifies no pending pause, and the reply before it stays the one the next reply is judged against.
-  if (total === 0) return { state: s, event: null, pause: null }
+  if (!tookTokens(r)) return { state: s, event: null, pause: null }
   const miss = missCause(s, r, total)
   // The response's write as it was billed: a miss's rewrite, which its cause's count takes and the newest reply keeps, and the written part of the cache use.
   const written = writeSpend(list, r, total)
