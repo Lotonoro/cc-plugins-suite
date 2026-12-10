@@ -2575,6 +2575,28 @@ test('the pane\'s reply field, its undo and its copy button are not held back in
   expect(droppedPresses(scene.logs)).toEqual([])
 })
 
+test('the pane\'s send-now on the item the pane was moved to is not held back inside the move guard: a band press arms the item, and the armed control pressed again in the pane, past the send-now guard and inside the move guard, sends it', async () => {
+  for (const [kindName, item, key, inBand] of ANSWERED_KINDS) {
+    if (!inBand) continue
+    const scene = await paneOnFirst(item, 3)
+    const movedAt = await movedByPressAgain(scene, key)
+    scene.clock.now = movedAt + 1
+    findButton(await band(scene.hooks, scene.env), key(2))?.onPress()
+    await settle()
+    expect(itemOf(scene.values, 2), kindName).toMatchObject({ state: 'done-waiting', pressedAt: movedAt + 1 })
+    const armed = await paneTree(scene.hooks, scene.env)
+    const pressedAgainAt = movedAt + 1 + SEND_NOW_GUARD_MS
+    expect(pressedAgainAt - movedAt, kindName).toBeLessThan(MOVE_GUARD_MS)
+    scene.clock.now = pressedAgainAt
+    findButton(armed, key(2))?.onPress()
+    await settle()
+    // The item is sent, and the pane moves on to the next one: the press was not held back.
+    expect(itemOf(scene.values, 2), kindName).toMatchObject({ state: 'done-pending' })
+    expect(scene.values.selection, kindName).toBe(3)
+    expect(droppedPresses(scene.logs), kindName).toEqual([])
+  }
+})
+
 test('a session\'s end clears the move: a press on the item the pane was moved to, made inside the guard of a move the ended session made, opens its window', async () => {
   const scene = await paneOnFirst(id => made(id, { detail: '' }))
   const movedAt = await movedByPressAgain(scene, id => `done-${id}`)
