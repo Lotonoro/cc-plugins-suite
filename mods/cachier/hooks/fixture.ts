@@ -54,6 +54,32 @@ export const assistant = (o: {
     },
   })
 
+// The engine's own error message, as it writes it when a request fails: a main-thread assistant row of a message of its own, the model `<synthetic>`, the `isApiErrorMessage` flag
+// and a usage block whose every count is 0, the TTL tags too, so it took no tokens.
+export const apiError = (o: { uuid: string; parent: string | null; ts: string; msg?: string }): string =>
+  JSON.stringify({
+    type: 'assistant',
+    uuid: o.uuid,
+    parentUuid: o.parent,
+    timestamp: o.ts,
+    isSidechain: false,
+    isApiErrorMessage: true,
+    message: {
+      id: o.msg ?? `msg-${o.uuid}`,
+      role: 'assistant',
+      model: '<synthetic>',
+      content: [{ type: 'text', text: 'API Error' }],
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+        speed: null,
+      },
+    },
+  })
+
 export const user = (o: { uuid: string; parent: string | null; ts: string; pad?: number }): string =>
   JSON.stringify({
     type: 'user',

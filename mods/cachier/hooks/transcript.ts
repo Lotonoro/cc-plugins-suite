@@ -249,6 +249,8 @@ export type Response = {
   model: string | null
   speed: string | null
 }
+// Whether a response took tokens: its input, cache read and cache write sum above 0. The engine's own error message has every count at 0, so it took none and is no reply.
+export const tookTokens = (counts: Pick<Response, 'input' | 'read' | 'write'>): boolean => counts.input + counts.read + counts.write > 0
 // The responses a pass found, oldest first. `recount` is set when the pass did not reach the cursor (it walked the file
 // to its start, or was cut short by a read it could not make), so the caller starts its counts again from these.
 export type History = { responses: Response[]; recount: boolean }
@@ -257,7 +259,8 @@ export type Reading = { view: CacheView; history: History | null }
 // The cache reading from the newest main-thread cache activity, and the responses since `cursor` (the newest message the
 // caller already counted), from the same backward pass. The view stops at the newest row with a write, and the touch and TTL
 // are taken there. Past that stop, the pass only collects history, and only
-// while the cursor has not been reached. With no cursor (a first read) it collects the newest response alone. The touch is
+// while the cursor has not been reached. With no cursor (a first read) it collects the newest response that took tokens
+// alone: a newer row that took none, as the engine's own error message, is no reply. The touch is
 // the time the request that row answered was sent: the row its reply's first block answered, not the time the reply was
 // logged. The TTL is the newest write's tags.
 export const readCache = async (host: Host, path: string, cursor: string | null = null): Promise<Reading> => {
@@ -276,7 +279,7 @@ export const readCache = async (host: Host, path: string, cursor: string | null 
     const messageId = row.messageId
     if (usage !== null && messageId !== null && cursor !== null && messageId === cursor) cursorReached = true
     if (usage !== null && messageId !== null && row.timestampMs !== null && !cursorReached && !seen.has(messageId)) {
-      if (cursor !== null || found.length === 0) {
+      if (cursor !== null || (found.length === 0 && tookTokens(usage))) {
         seen.add(messageId)
         found.push({
           messageId,
@@ -300,14 +303,15 @@ export const readCache = async (host: Host, path: string, cursor: string | null 
       }
     }
     // The view stops at the newest write. Past it, the pass goes on only until the cursor is reached, or, with no cursor,
-    // until the newest response is taken (the stop at the newest write above).
+    // until the newest response that took tokens is taken (the stop at the newest write above).
     return frozen && (cursor === null || cursorReached) ? 'stop' : 'more'
   })
   // After the view's stop, nothing the pass meets can change the view, so the view's walk is the stop.
   const viewWalk: Walk = frozen ? 'stop' : walk
   // A pass that did not reach the cursor walked the file to its start: its responses are the whole history, and the caller
-  // starts its counts again from them. That walk happens once per transcript the cursor no longer finds, and the cursor it
-  // leaves is the newest response, so the next pass stops at once.
+  // starts its counts again from them. That walk happens once per transcript the cursor no longer finds. The cursor it leaves is
+  // the newest response taken, so the next pass stops there: after a first read, the newest response that took tokens, so the
+  // next pass collects a newer error row once.
   const history: History | null = walk === 'unread' && found.length === 0 ? null : { responses: found.reverse(), recount: !cursorReached }
   if (viewWalk === 'unread') return { view: { kind: 'unread' }, history }
   return { view: await readingOf(host, path, touch, ttl, viewWalk), history }

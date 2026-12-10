@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as kitTest } from 'claude-code/testing'
 import type { TestBody, TestOptions, TestRest } from 'claude-code/testing'
 import { LIST } from './command'
-import { assistant, CHUNK_BYTES, drawnLabels, fakeFiles, LABELS, lines, mislabelled, UNLABELLED, user, withoutLabel } from './fixture'
+import { apiError, assistant, CHUNK_BYTES, drawnLabels, fakeFiles, LABELS, lines, mislabelled, UNLABELLED, user, withoutLabel } from './fixture'
 import { HISTORY_BOUND, keyOf } from './history'
 import { INITIAL as INITIAL_KEEPALIVE } from './keepalive'
 import { COMPACT_FLOOR_TOKENS, stepNoticeOf, windowNoticeOf } from './night'
@@ -5443,6 +5443,55 @@ describe('live check 7: a real model switch records a cold miss', () => {
     doc.text += lines([user({ uuid: 'u1', parent: 'u0', ts: iso(T0 - 30000) })])
     await clock.advance(3000)
     expect(rec.runs).toBe(running)
+  })
+})
+
+// The engine writes its own error message as a main-thread row that took no tokens. A first read whose newest row is that message takes the reply before it, so the next reply has a baseline to be judged by.
+describe("a transcript first read while its newest row is the engine's error message", () => {
+  test('a rewrite after the TTL is a lapse miss, judged against the reply before the error row', async ($, on) => {
+    const doc: any = {
+      text: lines([
+        user({ uuid: 'u1', parent: null, ts: iso(T0 - 60000) }),
+        assistant({ uuid: 'a1', parent: 'u1', ts: iso(T0), write: 18551, tags: FIVE, msg: 'm1' }),
+        user({ uuid: 'u2', parent: 'a1', ts: iso(T0 + 60000) }),
+        apiError({ uuid: 'e1', parent: 'u2', ts: iso(T0 + 61000), msg: 'e1' }),
+      ]),
+    }
+    const rec = kaWorld(on, doc)
+    const clock = mock.clock(on, { now: T0 + 360000 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    doc.text += lines([
+      user({ uuid: 'u3', parent: 'e1', ts: iso(T0 + 359000) }),
+      assistant({ uuid: 'a2', parent: 'u3', ts: iso(T0 + 360000), write: 20000, tags: FIVE, msg: 'm2' }),
+    ])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(1000)
+    expect(debugOf(rec, 'cachier miss').map((m: any) => m.cause)).toEqual(['lapse'])
+    expect(await toggle($, 'status')).toContain('last reply: miss, lapse · 0% from cache · ~20k written · <1k uncached')
+  })
+
+  test('a transcript of prompts and error rows alone leaves the stats cursor unset, and the reply that comes later is counted as the session\'s first', async ($, on) => {
+    let stats: any
+    const doc: any = { text: lines([user({ uuid: 'u1', parent: null, ts: iso(T0 - 60000) }), apiError({ uuid: 'e1', parent: 'u1', ts: iso(T0 - 59000), msg: 'e1' })]) }
+    kaWorld(on, doc)
+    on('state.set', (_$: any, e: any, next: any) => {
+      if (e.key === 'stats') stats = e.value
+      return next(e)
+    })
+    const clock = mock.clock(on, { now: T0 + 360000 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    expect(stats).toMatchObject({ transcript: PATH, cursor: null })
+    doc.text += lines([
+      user({ uuid: 'u2', parent: 'e1', ts: iso(T0) }),
+      assistant({ uuid: 'a1', parent: 'u2', ts: iso(T0 + 1000), write: 18551, tags: FIVE, msg: 'm1' }),
+    ])
+    await mainStep($)
+    await turnEnd($)
+    await clock.advance(1000)
+    expect(stats).toMatchObject({ cursor: 'm1', lastAtMs: T0 + 1000 })
   })
 })
 

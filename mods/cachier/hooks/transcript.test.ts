@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { assistant, hostOver, lines, user, CHUNK_BYTES } from './fixture'
+import { apiError, assistant, hostOver, lines, user, CHUNK_BYTES } from './fixture'
 import { CHUNK_BYTES as BLOCK, lookupRows, readCache, walkBackward, type Host, type StampEnding, type Unread, type Visit, type Walk } from './transcript'
 
 const T0 = '2026-10-18T10:00:00.000Z'
@@ -388,7 +388,7 @@ describe('readCache: the same pass also yields the main-thread responses, for th
     expect(history?.responses.map((r) => r.messageId)).toEqual(['m2'])
   })
 
-  test('a first read keeps the newest response alone, even when a read-only reply came after the newest write', async () => {
+  test('a first read keeps the newest response that took tokens alone, even when a read-only reply came after the newest write', async () => {
     const text = lines([
       user({ uuid: 'u1', parent: null, ts: T0 }),
       assistant({ uuid: 'a1', parent: 'u1', ts: T1, write: 18551, tags: FIVE, msg: 'm1' }),
@@ -396,6 +396,69 @@ describe('readCache: the same pass also yields the main-thread responses, for th
     ])
     const { history } = await readCache(hostOver(text), '/t.jsonl', null)
     expect(history?.responses.map((r) => r.messageId)).toEqual(['m2'])
+  })
+
+  test('a first read whose newest row is an error row takes the reply before it, and says the history starts there', async () => {
+    const text = lines([
+      user({ uuid: 'u1', parent: null, ts: T0 }),
+      assistant({ uuid: 'a1', parent: 'u1', ts: T1, write: 18551, tags: FIVE, msg: 'm1' }),
+      user({ uuid: 'u2', parent: 'a1', ts: T2 }),
+      apiError({ uuid: 'e1', parent: 'u2', ts: T2, msg: 'e1' }),
+    ])
+    const { history } = await readCache(hostOver(text), '/t.jsonl', null)
+    expect(history?.recount).toBe(true)
+    expect(history?.responses.map((r) => [r.messageId, r.timestampMs, r.input, r.read, r.write])).toEqual([['m1', ms(T1), 8, 0, 18551]])
+  })
+
+  test('a first read past several error rows after the newest real reply takes that reply alone', async () => {
+    const text = lines([
+      user({ uuid: 'u1', parent: null, ts: T0 }),
+      assistant({ uuid: 'a1', parent: 'u1', ts: T1, write: 18551, tags: FIVE, msg: 'm1' }),
+      apiError({ uuid: 'e1', parent: 'a1', ts: T2, msg: 'e1' }),
+      apiError({ uuid: 'e2', parent: 'e1', ts: T2, msg: 'e2' }),
+      apiError({ uuid: 'e3', parent: 'e2', ts: T2, msg: 'e3' }),
+    ])
+    const { history } = await readCache(hostOver(text), '/t.jsonl', null)
+    expect(history?.responses.map((r) => r.messageId)).toEqual(['m1'])
+  })
+
+  test('a first read of a transcript with error rows and no real reply takes no response, and the view is no cache', async () => {
+    const text = lines([
+      user({ uuid: 'u1', parent: null, ts: T0 }),
+      apiError({ uuid: 'e1', parent: 'u1', ts: T1, msg: 'e1' }),
+      user({ uuid: 'u2', parent: 'e1', ts: T2 }),
+      apiError({ uuid: 'e2', parent: 'u2', ts: T2, msg: 'e2' }),
+    ])
+    expect(await readCache(hostOver(text), '/t.jsonl', null)).toEqual({ view: { kind: 'no-cache' }, history: { responses: [], recount: true } })
+  })
+
+  test('a first read whose newest row is an error row still stops at the newest write and reads no older block', async () => {
+    const text = lines([
+      user({ uuid: 'big', parent: null, ts: T0, pad: CHUNK_BYTES }),
+      user({ uuid: 'u1', parent: null, ts: T0 }),
+      assistant({ uuid: 'a1', parent: 'u1', ts: T1, write: 18551, tags: FIVE, msg: 'm1' }),
+      apiError({ uuid: 'e1', parent: 'a1', ts: T2, msg: 'e1' }),
+    ])
+    const whole = hostOver(text)
+    const reads: string[] = []
+    const counted = { size: whole.size, run: async (argv: readonly string[]) => (reads.push(argv.join(' ')), whole.run(argv)) }
+    const { history } = await readCache(counted, '/t.jsonl', null)
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.some((r) => r.includes('skip=0'))).toBe(false)
+    expect(history?.responses.map((r) => r.messageId)).toEqual(['m1'])
+  })
+
+  test('a read with a cursor returns every response after it, the error rows too, oldest first', async () => {
+    const text = lines([
+      user({ uuid: 'u1', parent: null, ts: T0 }),
+      assistant({ uuid: 'a1', parent: 'u1', ts: T0, write: 18551, tags: FIVE, msg: 'm1' }),
+      apiError({ uuid: 'e1', parent: 'a1', ts: T1, msg: 'e1' }),
+      assistant({ uuid: 'a2', parent: 'e1', ts: T2, read: 18551, write: 10, tags: FIVE, msg: 'm2' }),
+      apiError({ uuid: 'e2', parent: 'a2', ts: T2, msg: 'e2' }),
+    ])
+    const { history } = await readCache(hostOver(text), '/t.jsonl', 'm1')
+    expect(history?.recount).toBe(false)
+    expect(history?.responses.map((r) => [r.messageId, r.input + r.read + r.write])).toEqual([['e1', 0], ['m2', 18569], ['e2', 0]])
   })
 })
 
