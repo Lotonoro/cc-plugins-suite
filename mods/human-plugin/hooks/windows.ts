@@ -54,7 +54,7 @@ const stateNamed = (store: Store, digits: string): Item['state'] | 'missing' => 
 // a command from one window earlier, so its window is due at once and the first tick ends it. A zero window that a press opens ends inside the
 // write (`endsAtOnce`); a command's never does, since its notice is the ticker's to send. Each write leaves a debug line with its time and the
 // state change it made. A write whose outcome says the session's end refused it (`lostSession`) leaves no window to wait for, so it starts no ticker and
-// touches nothing after that line. `after` is the write's own last step, run once the ticker is kept for the windows that still wait: the notice of a window a press ended, the ring an undo
+// touches nothing after that line. `after` is the write's own last step, run once the ticker is kept for the windows that still wait: the notice of a window a press ended, the ring a press or an undo
 // places. What fails after the write, `after` included, is logged, and the write stands.
 async function openWindow<T>(
   $: EngineInterface,
@@ -89,12 +89,28 @@ async function openWindow<T>(
   return outcome
 }
 
-// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window.
-export function pressDone($: EngineInterface, id: number, answer: string | null, windowMs: number): Promise<void> {
-  return openWindow($, windowMs, String(id), { source: 'done press', back: 0, endsAtOnce: true }, (store, token) => ({
-    store: press(store, id, token, answer),
-    outcome: undefined,
-  }))
+// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window. Its last step, where a window is running and the pressed
+// row is not drawn armed (`squeezed`: the row is at the third rung), puts the ring on the undo button, since the key the press was made on is drawn no more (ringKey): the armed button keeps that
+// key, so the ring stays, and a zero window leaves no button to put it on. The row is judged from the item as the write left it, so a press that finds a window already running judges that.
+export async function pressDone($: EngineInterface, id: number, answer: string | null, windowMs: number, seat: Seat, squeezed: boolean): Promise<void> {
+  await openWindow<Item | undefined>(
+    $,
+    windowMs,
+    String(id),
+    {
+      source: 'done press',
+      back: 0,
+      endsAtOnce: true,
+      after: async stood => {
+        const key = windowMs > 0 && stood?.state === 'done-waiting' ? ringKey(stood, seat.site, 'press', squeezed) : null
+        if (key !== null) await placeRing($, seat.id, key)
+      },
+    },
+    (store, token) => {
+      const next = press(store, id, token, answer)
+      return { store: next, outcome: next.items.find(it => it.id === id) }
+    },
+  )
 }
 
 // A reply typed in the pane: the same window as a done press with the text as its answer.

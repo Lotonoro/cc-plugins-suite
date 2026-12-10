@@ -847,8 +847,8 @@ const drawn = async (env: unknown, draw: () => unknown): Promise<unknown> => {
     render.drawing = false
   }
 }
-const band = (hooks: Record<string, Handler>, env: unknown, requestId = BAND_ID) =>
-  drawn(env, () => hooks['ui.render {"component":"AbovePrompt"}']?.(env as never, { requestId, props: { hasSurvey: false, maxRows: 20, bodyColumns: 80 } } as never, next(false) as never))
+const band = (hooks: Record<string, Handler>, env: unknown, requestId = BAND_ID, columns = 80) =>
+  drawn(env, () => hooks['ui.render {"component":"AbovePrompt"}']?.(env as never, { requestId, props: { hasSurvey: false, maxRows: 20, bodyColumns: columns } } as never, next(false) as never))
 const paneTree = (hooks: Record<string, Handler>, env: unknown) =>
   drawn(env, () => hooks['ui.render {"component":"Pane","requestId":"human-items"}']?.(env as never, { props: { bodyColumns: 80 } } as never, next(false) as never))
 
@@ -1497,7 +1497,7 @@ test('an undo pressed in the pane asks for no ring placement: the pane\'s handle
   expect(await undoneIn(made(1, { detail: '' }), repliedIn('Use sqlite'), BAND_ID, 'pane')).toEqual([])
 })
 
-test('a band press, its first and the armed button\'s send-now, places no ring, and a stale undo places none either', async () => {
+test('a band press of a row drawn armed, its first and the armed button\'s send-now, places no ring, and a stale undo places none either', async () => {
   reset()
   stopTicker()
   const { hooks } = wire()
@@ -1527,14 +1527,9 @@ test('a band press, its first and the armed button\'s send-now, places no ring, 
   expect(env.focused).toEqual([{ requestId: BAND_ID, key: 'yes-2' }])
 })
 
-// The mod's own record of what its undo wrote, and what it asked of the ring and the ticker after it, in the order it did: the log's debug lines, the ticker's start, the ring's placement.
-const recordedUndo = async (ring: () => Promise<{ deny?: string }>) => {
-  reset()
-  stopTicker()
-  const { hooks } = wire()
-  const timers: Timer[] = []
-  const { env: plain, values, clock } = memEnv([made(1, { detail: '' }), made(2, { detail: '' })], [], null, [], timers)
-  await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+// `plain` with what the mod asks of the log, the ticker and the ring recorded in the order it asks: `order` holds the log's lines, the ticker's start and the ring's placement, `logs` the lines
+// and whether each went to the debug log. The ring's answer is `ring`'s.
+const recordingRing = (plain: ReturnType<typeof memEnv>['env'], ring: () => Promise<{ deny?: string }>) => {
   const order: string[] = []
   const logs: { text: string; debug: boolean }[] = []
   const env = {
@@ -1552,6 +1547,18 @@ const recordedUndo = async (ring: () => Promise<{ deny?: string }>) => {
       },
     },
   }
+  return { env, order, logs }
+}
+
+// The mod's own record of what its undo wrote, and what it asked of the ring and the ticker after it, in the order it did: the log's debug lines, the ticker's start, the ring's placement.
+const recordedUndo = async (ring: () => Promise<{ deny?: string }>) => {
+  reset()
+  stopTicker()
+  const { hooks } = wire()
+  const timers: Timer[] = []
+  const { env: plain, values, clock } = memEnv([made(1, { detail: '' }), made(2, { detail: '' })], [], null, [], timers)
+  await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+  const { env, order, logs } = recordingRing(plain, ring)
   findButton(await band(hooks, env), 'done-1')?.onPress()
   await settle()
   findButton(await band(hooks, env), 'done-2')?.onPress()
@@ -1586,6 +1593,138 @@ test('a ring placement that fails leaves one "a step after the write failed" lin
   })
   expect(logs.filter(line => !line.debug)).toEqual([{ text: 'human-plugin: undo #1 was written; a step after the write failed: Error: no ring', debug: false }])
   expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'open', pressedAt: null, answer: null })
+})
+
+// A band of this many columns lays a row out at its third rung, the squeezed pressed text, whichever kind of to-do or yes/no it is.
+const NARROW = 25
+// A band press of the open control `key` in a band drawn in `columns` columns, and what the mod then wrote and asked of the ring and the ticker, in the order it did. `redrawn` draws the band again
+// once the press has settled, for the keys the pressed row draws.
+const recordedPress = async (item: object, key: string, columns: number, ring: () => Promise<{ deny?: string }> = async () => ({})) => {
+  reset()
+  stopTicker()
+  const { hooks } = wire()
+  const { env: plain, values } = memEnv([item], [], null, [], [])
+  await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+  const { env, order, logs } = recordingRing(plain, ring)
+  findButton(await band(hooks, env, BAND_ID, columns), key)?.onPress()
+  await settle()
+  const redrawn = async () => await band(hooks, env, BAND_ID, columns)
+  return { order, logs, values, redrawn }
+}
+const PRESSED = 'log human-plugin: done press #1 at 0: open -> done-waiting'
+const PRESS_KINDS: [string, object, string][] = [
+  ['a plain to-do', made(1, { detail: '' }), 'done-1'],
+  ['a labelled to-do', made(1, { detail: '', doneLabel: 'Ship it' }), 'done-1'],
+  ['a yes', made(1, { detail: '', yesno: true }), 'yes-1'],
+  ['a no', made(1, { detail: '', yesno: true }), 'no-1'],
+]
+
+test('a band press of a row drawn at the third rung puts the ring on its undo button, once, last among its steps: after its debug line and the ticker kept for the window it opened', async () => {
+  for (const [name, item, key] of PRESS_KINDS) {
+    const { order, values, redrawn } = await recordedPress(item, key, NARROW)
+    expect(order, name).toEqual([PRESSED, 'ticker', 'focus undo-1 in above-prompt'])
+    expect((values.list as { items: Item[] }).items[0]?.state, name).toBe('done-waiting')
+    // The key the press was made on is drawn no more, and the key the ring is put on is.
+    const tree = await redrawn()
+    expect(findButton(tree, key), name).toBeUndefined()
+    expect(findButton(tree, 'undo-1'), name).toBeDefined()
+  }
+})
+
+test('a band press of a row drawn armed places no ring: the ring stays on the key the press was made on, which the armed button keeps', async () => {
+  for (const [name, item, key] of PRESS_KINDS) {
+    const { order, redrawn } = await recordedPress(item, key, 80)
+    expect(order, name).toEqual([PRESSED, 'ticker'])
+    expect(findButton(await redrawn(), key), name).toBeDefined()
+  }
+})
+
+test('a press on an open button that lands once the item\'s window is running and its row no longer draws the armed button puts the ring on the undo button, whatever changed the row: an agent turn, an update, a reply', async () => {
+  const changes: [string, object, string | null][] = [
+    ['a window an agent turn changed', { windowTurns: [{ speaker: 'agent', words: 'Noted.' }] }, 'undo-1'],
+    ['a window an update changed', { windowChanged: true }, 'undo-1'],
+    ['a reply', { replied: true, answer: 'Not yet' }, 'undo-1'],
+    ['a window nothing changed', {}, null],
+  ]
+  for (const [name, change, key] of changes) {
+    reset()
+    stopTicker()
+    const { hooks } = wire()
+    const { env, values } = memEnv([made(1, { detail: '' })], [], null, [], [])
+    await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    const open = findButton(await band(hooks, env), 'done-1')
+    // The window is running when the press lands: the pressed item is the one the press finds, not the open one the button was drawn on.
+    values.list = { items: [made(1, { detail: '', state: 'done-waiting', pressedAt: 0, answer: null, ...change })], next: 2 }
+    open?.onPress()
+    await settle()
+    expect(env.focused, name).toEqual(key === null ? [] : [{ requestId: BAND_ID, key }])
+  }
+})
+
+test('a ring placement a band press asks for that the site denies leaves one debug line naming the key, the site and the reason, and no other change', async () => {
+  const { logs, values } = await recordedPress(made(1, { detail: '' }), 'done-1', NARROW, async () => ({ deny: 'the prompt holds the keys' }))
+  expect(logs.filter(line => line.text.includes('focus on'))).toEqual([{ text: 'human-plugin: focus on undo-1 in above-prompt denied: the prompt holds the keys', debug: true }])
+  expect(logs.filter(line => !line.debug)).toEqual([])
+  expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'done-waiting', pressedAt: 0 })
+})
+
+test('a ring placement that fails after a band press leaves one "a step after the write failed" line, and the press it followed stands', async () => {
+  const { logs, values } = await recordedPress(made(1, { detail: '' }), 'done-1', NARROW, async () => {
+    throw new Error('no ring')
+  })
+  expect(logs.filter(line => !line.debug)).toEqual([{ text: 'human-plugin: done press #1 was written; a step after the write failed: Error: no ring', debug: false }])
+  expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'done-waiting', pressedAt: 0 })
+})
+
+test('a press that leaves no undo button places no ring: a zero window sends at once, and a press in the pane has no ring target', async () => {
+  reset()
+  stopTicker()
+  const { hooks } = wire()
+  const { env: plain, values } = memEnv([made(1, { detail: '' })], [], null, [], [])
+  await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+  await pressDone(plain as never, 1, null, 0, { site: 'band', id: BAND_ID }, true)
+  expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'done-pending' })
+  expect(plain.focused).toEqual([])
+  for (const [name, item, key] of [
+    ['a to-do', made(1, { detail: '' }), 'done-1'],
+    ['a decision\'s option', made(1, { detail: '', options: [{ label: 'Use sqlite', description: '', recommended: false }, { label: 'Use postgres', description: '', recommended: true }] }), 'answer-1-1'],
+  ] as [string, object, string][]) {
+    reset()
+    stopTicker()
+    const { hooks: paneHooks } = wire()
+    const { env, values: kept } = replyEnv([item], [], 1, [], [])
+    await (paneHooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    findButton(await paneTree(paneHooks, env), key)?.onPress()
+    await settle()
+    expect((kept.list as { items: Item[] }).items[0]?.state, name).toBe('done-waiting')
+    expect(env.focused, name).toEqual([])
+  }
+})
+
+test('an armed button\'s press that lands after the tick has sent the item sends nothing: its write finds the item sent, leaves one refusal line naming done-pending, and no second notice follows', async () => {
+  reset()
+  stopTicker()
+  const { hooks } = wire()
+  const submitted: unknown[] = []
+  const timers: Timer[] = []
+  const { env: plain, values, clock } = memEnv([made(1, { detail: '' })], [], null, submitted, timers)
+  await (hooks['session.end'] as Handler)(plain as never, { reason: 'exit' } as never, next(false) as never)
+  const { env, logs } = recordingRing(plain, async () => ({}))
+  findButton(await band(hooks, env), 'done-1')?.onPress()
+  await settle()
+  // The armed button of the drawing the tick is about to replace: its handler is held while the window ends.
+  const armed = findButton(await band(hooks, env), 'done-1')
+  await tickAt(timers, clock, 3000)
+  expect(submitted).toHaveLength(1)
+  expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'done-pending' })
+  logs.length = 0
+  armed?.onPress()
+  await settle()
+  expect(logs.filter(line => line.text.includes('refused'))).toEqual([{ text: 'human-plugin: send now #1 refused: done-pending', debug: true }])
+  expect(logs.filter(line => !line.debug)).toEqual([])
+  expect(submitted).toHaveLength(1)
+  await tickAt(timers, clock, 6000)
+  expect(submitted).toHaveLength(1)
 })
 
 test('a reply typed in the pane is logged as a reply, a done press as a done press, each with the time it was pressed', async () => {
@@ -1978,7 +2117,7 @@ test('a zero undo window with the pane open on the pressed item moves the pane o
     await settle()
     expect(open, name).toEqual(['human-items'])
     opened.length = 0
-    await pressDone(env as never, 1, null, 0)
+    await pressDone(env as never, 1, null, 0, { site: 'band', id: BAND_ID }, false)
     // Inside the press: the pane has been asked to move on, or to close, and the notice is submitted.
     if (moved === null) expect(open, name).toEqual([])
     else expect(opened, name).toEqual([{ id: 'human-items', rows: paneRows((values.list as { items: Item[] }).items.find(it => it.id === moved)) }])
@@ -3336,7 +3475,7 @@ test('a send that fails once a zero undo window has ended a press is logged as a
   const logs: string[] = []
   const { env, values } = memEnv([made(1, { detail: '' })], [], null)
   const refused = { ...env, prompt: { submit: async () => { throw new Error('prompt refused') } }, ui: { ...env.ui, log: (text: string) => void logs.push(text) } }
-  await pressDone(refused as never, 1, null, 0)
+  await pressDone(refused as never, 1, null, 0, { site: 'band', id: BAND_ID }, false)
   expect(logs.filter(line => line.includes('prompt refused'))).toEqual(['human-plugin: done press #1 was written; a step after the write failed: Error: prompt refused'])
   expect(values.list).toMatchObject({ items: [{ id: 1, state: 'done-pending' }] })
 })

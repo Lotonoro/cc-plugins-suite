@@ -151,7 +151,7 @@ const PANE_SEAT: Seat = { site: 'pane', id: PANE }
 const handlers = ($: EngineInterface, windowMs: number, seat: Seat): Handlers => ({
   pick: id => inBackground($, pickItem($, id)),
   backlog: () => inBackground($, pickBacklog($)),
-  done: (id, answer) => inBackground($, pressDone($, id, answer, windowMs)),
+  done: (id, answer, squeezed) => inBackground($, pressDone($, id, answer, windowMs, seat, squeezed === true)),
   sendNow: id => inBackground($, pressSendNow($, id, windowMs)),
   undo: id => inBackground($, pressUndo($, id, windowMs, seat)),
   reply: (id, text) => inBackground($, pressReply($, id, text, windowMs)),

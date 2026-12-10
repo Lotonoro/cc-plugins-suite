@@ -2219,6 +2219,62 @@ test('the key a band undo puts the ring on is read from the item as it stood in 
   expect(target({ yesno: true, ...waiting('no') }, 'pane')).toBeNull()
 })
 
+test('the key a band press puts the ring on is the undo button where the pressed row draws no armed button, and none where it does: a row at the third rung, a window that took an agent turn or an update, a reply; a decision and the pane give none', () => {
+  const target = (over: Partial<Item>, squeezed = false, site: 'band' | 'pane' = 'band'): string | null => ringKey({ ...at(1, false), ...over }, site, 'press', squeezed)
+  // A row drawn armed keeps the key the press was made on: the ring is already on it.
+  expect(target(waiting(null))).toBeNull()
+  expect(target({ doneLabel: LABEL, ...waiting(LABEL) })).toBeNull()
+  expect(target({ yesno: true, ...waiting('yes') })).toBeNull()
+  expect(target({ yesno: true, ...waiting('no') })).toBeNull()
+  // A row at the third rung draws the squeezed pressed text, so the key the press was made on is drawn no more.
+  expect(target(waiting(null), true)).toBe('undo-1')
+  expect(target({ doneLabel: LABEL, ...waiting(LABEL) }, true)).toBe('undo-1')
+  expect(target({ yesno: true, ...waiting('yes') }, true)).toBe('undo-1')
+  expect(target({ yesno: true, ...waiting('no') }, true)).toBe('undo-1')
+  // A window the agent took a turn in or an update changed, and a reply, draw today's pressed control at any rung.
+  expect(target({ ...waiting(null), windowTurns: [{ speaker: 'agent', words: 'Noted.' }] })).toBe('undo-1')
+  expect(target({ yesno: true, ...waiting('no'), windowChanged: true })).toBe('undo-1')
+  expect(target(waiting('Not yet', true))).toBe('undo-1')
+  expect(target({ yesno: true, ...waiting('no', true) })).toBe('undo-1')
+  // The id is the item's.
+  expect(ringKey({ ...at(14, false), ...waiting(null) }, 'band', 'press', true)).toBe('undo-14')
+  // A decision's answers are in the pane alone, and the pane has no press role.
+  expect(target({ options: choicesOf(OPTION), ...waiting(OPTION) }, true)).toBeNull()
+  expect(target({ options: choicesOf(OPTION), ...waiting(OPTION) })).toBeNull()
+  expect(target(waiting(null), true, 'pane')).toBeNull()
+  expect(target({ yesno: true, ...waiting('no') }, true, 'pane')).toBeNull()
+})
+
+test('an open button tells its press whether its row is at the third rung, and the key the ring is then put on is one the pressed row draws: the undo button at the third rung, the pressed button\'s own key where the row is armed', () => {
+  const asked: (boolean | undefined)[] = []
+  const press: Handlers = { ...handlers, done: (_id, _answer, squeezed) => void asked.push(squeezed) }
+  const kinds: [string, Partial<Item>, string | null, string][] = [
+    ['a plain to-do', {}, null, 'done-1'],
+    ['a labelled to-do', { doneLabel: LABEL }, LABEL, 'done-1'],
+    ['a yes', { yesno: true }, 'yes', 'yes-1'],
+    ['a no', { yesno: true }, 'no', 'no-1'],
+  ]
+  for (const [name, base, answer, key] of kinds) {
+    for (const [columns, squeezed] of [[120, false], [25, true]] as const) {
+      const where = `${name} at ${columns} columns`
+      const open: Item = { ...at(1, false), ...base }
+      const asStore = (one: Item): Store => ({ items: [one], next: 2, term: null })
+      const openTree = band(table, press, asStore(open), { ...view(), claude: { items: [], columns } })
+      const button = nodes(openTree, 'Button').find(b => b.key === key)
+      ;(button?.onPress as () => void)()
+      expect(asked, where).toEqual([squeezed])
+      asked.length = 0
+      const pressed: Item = { ...open, ...waiting(answer) }
+      const ring = ringKey(pressed, 'band', 'press', squeezed)
+      const keys = buttonKeys(band(table, handlers, asStore(pressed), { ...view(), claude: { items: [], columns } }))
+      expect(ring, where).toBe(squeezed ? 'undo-1' : null)
+      // The key the ring ends on is drawn: the one the press was made on, kept by the armed button, or the undo button.
+      expect(keys.includes(ring ?? key), where).toBe(true)
+      expect(keys.includes(key), where).toBe(!squeezed)
+    }
+  }
+})
+
 test('the summary row is cut at the list\'s layout width with an ellipsis, on its warning fill, and a press on it still opens the first folded item', () => {
   const opened: number[] = []
   const press: Handlers = { ...handlers, more: id => void opened.push(id) }
