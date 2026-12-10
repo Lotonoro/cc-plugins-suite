@@ -214,7 +214,7 @@ export type Control = { before: string; answer: string; after: string }
 
 // The texts a band row is drawn from, as ui.ts's builder makes them, for the layout to measure and cut: the unread mark and the id before the title (`prefix`),
 // the one-line title and the decision's marker after it, and the row's control in each state it reaches. `open` is the open control, empty for a row that draws
-// none (a decision's answers are in the pane); `pressed` is the pressed control for each answer it can say, the undo button at its widest; `squeezed` is the
+// none (a decision's answers are in the pane); `pressed` is the pressed control for each answer it can say, then the armed controls of the item's kind, the undo button at its widest; `squeezed` is the
 // pressed control with no answer, `✓ [↶ 3s]`; `sent` is the control once the press is sent.
 export type RowTexts = { prefix: string; title: string; marker: string; open: Control; pressed: readonly Control[]; squeezed: string; sent: string }
 

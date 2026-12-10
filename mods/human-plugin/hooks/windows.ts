@@ -2,10 +2,11 @@ import type { EngineInterface } from 'claude-code'
 import type { Item, Store } from '../types'
 import { COMMAND } from './commands'
 import { send } from './deliver'
-import { answerOf, answerShown, expire, isNumbered, press, reply, type AnswerOutcome, type Form, type GuardedOutcome } from './done'
+import { answerOf, answerShown, expire, isNumbered, press, reply, sendNow, undo, type AnswerOutcome, type Form, type GuardedOutcome, type SendNow } from './done'
 import { followSent } from './pane'
 import { pushBlocking } from './push'
 import { inBackground, readList, updateList } from './shared'
+import { ringKey, type Site } from './ui'
 
 // The tick's period, which a walk's release (walk.ts) waits after the walk's end too.
 export const TICK_MS = 1000
@@ -53,12 +54,13 @@ const stateNamed = (store: Store, digits: string): Item['state'] | 'missing' => 
 // a command from one window earlier, so its window is due at once and the first tick ends it. A zero window that a press opens ends inside the
 // write (`endsAtOnce`); a command's never does, since its notice is the ticker's to send. Each write leaves a debug line with its time and the
 // state change it made. A write whose outcome says the session's end refused it (`lostSession`) leaves no window to wait for, so it starts no ticker and
-// touches nothing after that line. What fails after the write is logged, and the write stands.
+// touches nothing after that line. `after` is the write's own last step, run once the ticker is kept for the windows that still wait: the notice of a window a press ended, the ring a press or an undo
+// places. What fails after the write, `after` included, is logged, and the write stands.
 async function openWindow<T>(
   $: EngineInterface,
   windowMs: number,
   digits: string,
-  { source, back, endsAtOnce, lostSession }: { source: string; back: number; endsAtOnce: boolean; lostSession?: (outcome: T) => boolean },
+  { source, back, endsAtOnce, lostSession, after }: { source: string; back: number; endsAtOnce: boolean; lostSession?: (outcome: T) => boolean; after?: (outcome: T) => Promise<void> },
   change: (store: Store, token: number) => { store: Store; outcome: T },
 ): Promise<T> {
   const token = (await $.clock.now()) - back
@@ -80,18 +82,35 @@ async function openWindow<T>(
     } else {
       keepTicker($, written, windowMs)
     }
+    await after?.(outcome)
   } catch (err) {
     $.ui.log(`human-plugin: ${source} #${digits} was written; a step after the write failed: ${String(err)}`)
   }
   return outcome
 }
 
-// A done press on an open item opens its undo window; the same press again, inside the window, cancels it.
-export function pressDone($: EngineInterface, id: number, answer: string | null, windowMs: number): Promise<void> {
-  return openWindow($, windowMs, String(id), { source: 'done press', back: 0, endsAtOnce: true }, (store, token) => ({
-    store: press(store, id, token, answer),
-    outcome: undefined,
-  }))
+// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window. Its last step, where a window is running and the pressed
+// row is not drawn armed (`squeezed`: the row is at the third rung), puts the ring on the undo button, since the key the press was made on is drawn no more (ringKey): the armed button keeps that
+// key, so the ring stays, and a zero window leaves no button to put it on. The row is judged from the item as the write left it, so a press that finds a window already running judges that.
+export async function pressDone($: EngineInterface, id: number, answer: string | null, windowMs: number, seat: Seat, squeezed: boolean): Promise<void> {
+  await openWindow<Item | undefined>(
+    $,
+    windowMs,
+    String(id),
+    {
+      source: 'done press',
+      back: 0,
+      endsAtOnce: true,
+      after: async stood => {
+        const key = windowMs > 0 && stood?.state === 'done-waiting' ? ringKey(stood, seat.site, 'press', squeezed) : null
+        if (key !== null) await placeRing($, seat.id, key)
+      },
+    },
+    (store, token) => {
+      const next = press(store, id, token, answer)
+      return { store: next, outcome: next.items.find(it => it.id === id) }
+    },
+  )
 }
 
 // A reply typed in the pane: the same window as a done press with the text as its answer.
@@ -100,6 +119,69 @@ export function pressReply($: EngineInterface, id: number, text: string, windowM
     store: reply(store, id, token, text),
     outcome: undefined,
   }))
+}
+
+// What a send-now press found, for the steps after its write: the item's state and press time as the write saw them, the time of the press, and what the write did.
+type SendNowRun = { result: SendNow; state: Item['state'] | 'missing'; pressedAt: number | null; at: number }
+
+// A second press of an armed button: it ends the item's unchanged window at once (done.ts: sendNow), with the window's own token, so the item is sent, the pane follows and the notice goes out as
+// at the window's end, and the tick that later finds that press sent sends nothing. A press the guard or a change refuses writes nothing and leaves one debug line with the item's state and the
+// time since its press. No ring is placed: the ring stays on the button that was pressed.
+export async function pressSendNow($: EngineInterface, id: number, windowMs: number): Promise<void> {
+  await openWindow<SendNowRun>(
+    $,
+    windowMs,
+    String(id),
+    {
+      source: 'send now',
+      back: 0,
+      endsAtOnce: false,
+      after: async ({ result, state, pressedAt, at }) => {
+        if (result.kind === 'refused') {
+          $.ui.log(`human-plugin: send now #${id} refused: ${state}${pressedAt === null ? '' : `, ${at - pressedAt} ms after its press`}`, { to: 'debug' })
+          return
+        }
+        await noticeSent($, result.sent, result.token)
+      },
+    },
+    (store, at) => {
+      const stood = store.items.find(it => it.id === id)
+      const result = sendNow(store, id, at)
+      return { store: result.store, outcome: { result, state: stood?.state ?? 'missing', pressedAt: stood?.pressedAt ?? null, at } }
+    },
+  )
+}
+
+// The undo button of a running window: it cancels it (done.ts: undo), which no other write does, and then, last of the steps after the write, puts the ring on the control the answer came from,
+// in the site the button was pressed in (`seat`): the item is open again, and the ring on the undo button has lost its element. An undo that finds no window running (it ended, or was undone, since
+// the button was drawn) changes nothing and places no ring.
+export async function pressUndo($: EngineInterface, id: number, windowMs: number, seat: Seat): Promise<void> {
+  await openWindow<Item | undefined>(
+    $,
+    windowMs,
+    String(id),
+    {
+      source: 'undo',
+      back: 0,
+      endsAtOnce: false,
+      after: async stood => {
+        const key = stood?.state === 'done-waiting' ? ringKey(stood, seat.site, 'undo') : null
+        if (key !== null) await placeRing($, seat.id, key)
+      },
+    },
+    store => ({ store: undo(store, id), outcome: store.items.find(it => it.id === id) }),
+  )
+}
+
+// Where a press was made: the mod's own draw it came from (`site`, which decides the key the ring is put on), and the id the engine knows that draw's site by (`id`, which $.ui.focus is given): the
+// band's is the one its draw hook was handed, the pane's is its own (pane.ts).
+export type Seat = { site: Site; id: string }
+
+// The ring-placement step: puts the focus ring of the site `id` on the control `key`, and logs a denial (the site is not holding the keys, as when the prompt does) at debug. It runs after a write's
+// other steps, inside its catch (openWindow), so a call that is rejected or slow holds back nothing the write did.
+export async function placeRing($: EngineInterface, id: string, key: string): Promise<void> {
+  const { deny } = await $.ui.focus({ requestId: id, key })
+  if (deny !== undefined) $.ui.log(`human-plugin: focus on ${key} in ${id} denied: ${deny}`, { to: 'debug' })
 }
 
 // A `/todo <n> <form>`: the resolver's write (answerOf), and the undo window an applied form leaves. The window counts from one window back, so the
@@ -122,6 +204,13 @@ export function pressShown($: EngineInterface, shown: Item, form: Form, windowMs
   )
 }
 
+// An item whose window has ended and was sent, as its end leaves it, whether the tick ended it or a send-now press did: the pane follows it, and its notice goes out, named for the press `token`
+// whose window it was.
+async function noticeSent($: EngineInterface, sent: Item, token: number): Promise<void> {
+  await followSent($, sent.id)
+  await send($, sent, token)
+}
+
 // The window of press `token` has passed: sends the item, unless the press was cancelled or already sent. An item the window's end reopens is
 // pushed when it is blocking, as a filing is; the push runs in the background, so it holds back neither the send nor the next window. Returns
 // the list its write left.
@@ -141,8 +230,7 @@ async function expireWindow($: EngineInterface, id: number, token: number, windo
     $.ui.log(`human-plugin: the window of press ${token} on #${id} ended with nothing sent`, { to: 'debug' })
     return store
   }
-  await followSent($, id)
-  await send($, sent, token)
+  await noticeSent($, sent, token)
   return store
 }
 

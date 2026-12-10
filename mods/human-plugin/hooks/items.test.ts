@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { DONE_MAX, EMPTY, LINE_BREAK, act, carryNext, clearAll, laterStamp, listText, mergeRestored, nextItem, normalizeItem, normalizeStore, openRanked, parseInput, poseItem, rankOrder, sameItem, sameItems, selectedItem, withStamp, type Ctx, type ToolInput } from './items'
 import { openOf } from './commands'
-import { doneNotice, expire, press, reply, turnsOf } from './done'
+import { doneNotice, expire, press, reply, turnsOf, undo } from './done'
 import type { Item, Store } from '../types'
 
 // Code points written as numbers, so no editor or encoding changes a joiner or a variation selector that draws as nothing.
@@ -1036,7 +1036,7 @@ test('an update in an undo window that changes nothing, or only clears a field, 
 
 test('an undo of a window an update changed keeps the update and does not reopen: the answer was withdrawn, so a later send stays sent', () => {
   const waiting = reply(added(EMPTY, 'Pick a db').store, 1, 1000, 'Use sqlite')
-  const undone = press(changed(waiting, { action: 'update', detail: 'Postgres or sqlite?' }).store, 1, 2000, null)
+  const undone = undo(changed(waiting, { action: 'update', detail: 'Postgres or sqlite?' }).store, 1)
   expect(undone.items[0]).toMatchObject({ state: 'open', answer: null, replied: false, detail: 'Postgres or sqlite?', thread: [], windowChanged: false })
   expect(expire(undone, 1, 1000).sent).toBe(null)
   expect(expire(reply(undone, 1, 3000, 'Use postgres'), 1, 3000).store.items[0]).toMatchObject({ state: 'done-pending', answer: 'Use postgres', thread: [] })
@@ -1350,7 +1350,7 @@ test('a re-ask in a reply\'s undo window empties the thread and the window\'s ag
   expect(ended.store.items[0]).toMatchObject({
     ...NEW_ASK, state: 'open', unread: true, answer: null, thread: [{ speaker: 'human', words: 'What about scale?' }], windowTurns: [], windowChanged: false, reasks: 1,
   })
-  const undone = press(reasked.store, 1, 3000, null)
+  const undone = undo(reasked.store, 1)
   expect(undone.items[0]).toMatchObject({ ...NEW_ASK, state: 'open', answer: null, thread: [], windowTurns: [], windowChanged: false, unread: true, reasks: 1 })
   expect(expire(undone, 1, 2000).sent).toBe(null)
 })
@@ -1363,7 +1363,7 @@ test('an agent append made in a reply\'s undo window after a re-ask waits in the
   expect(expire(appended.store, 1, 2000).store.items[0]).toMatchObject({
     state: 'open', thread: [{ speaker: 'human', words: 'What about scale?' }, { speaker: 'agent', words: 'Ten times the load.' }], windowTurns: [], reasks: 1,
   })
-  expect(press(appended.store, 1, 3000, null).items[0]).toMatchObject({ state: 'open', thread: [], windowTurns: [], detail: `${NEW_ASK.detail}\n\nTen times the load.`, reasks: 1 })
+  expect(undo(appended.store, 1).items[0]).toMatchObject({ state: 'open', thread: [], windowTurns: [], detail: `${NEW_ASK.detail}\n\nTen times the load.`, reasks: 1 })
 })
 
 test('after a sent reply, an update that changes only the title, only the detail, or a new title with the detail cleared or edited by spaces, or that gives the title and the detail as stored beside blocking, a note or new options, keeps the exchange and the re-ask count', () => {

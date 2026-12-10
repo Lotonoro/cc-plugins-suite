@@ -1,5 +1,27 @@
 import { expect, test } from 'claude-code/testing'
-import { REASK, answerOf, answerShown, doneNotice, expire, findOpen, formsOf, isNumbered, optionText, orderedOptions, pointerText, press, reopen, reply, replyText, turnsOf, type Form } from './done'
+import {
+  REASK,
+  SEND_NOW_GUARD_MS,
+  answerOf,
+  answerShown,
+  doneNotice,
+  expire,
+  findOpen,
+  formsOf,
+  isNumbered,
+  optionText,
+  orderedOptions,
+  pointerText,
+  press,
+  reopen,
+  reply,
+  replyText,
+  sendNow,
+  turnsOf,
+  undo,
+  windowUnchanged,
+  type Form,
+} from './done'
 import { TOOL, act, mergeRestored, normalizeStore, parseInput } from './items'
 import { replay, rowsOf, type Source } from './replay'
 import type { Item, Store, Turn } from '../types'
@@ -53,9 +75,10 @@ test('a done press opens the undo window and sends nothing yet', () => {
   expect(waiting.items[0]?.pressedAt).toBe(1000)
 })
 
-test('a second press inside the window cancels it, and the expiry then sends nothing', () => {
+test('a second press inside the window changes nothing; an undo cancels it, and the expiry then sends nothing', () => {
   const waiting = press(store, 3, 1000, null)
-  const cancelled = press(waiting, 3, 2000, null)
+  expect(press(waiting, 3, 2000, null)).toEqual(waiting)
+  const cancelled = undo(waiting, 3)
   expect(stateOf(cancelled)).toBe('open')
   const expired = expire(cancelled, 3, 1000)
   expect(expired.sent).toBe(null)
@@ -74,7 +97,7 @@ test('expiry of an open window sends the item exactly once', () => {
 
 test('an expiry for an earlier press does not send a later press', () => {
   const firstWindow = press(store, 3, 1000, null)
-  const cancelled = press(firstWindow, 3, 2000, null)
+  const cancelled = undo(firstWindow, 3)
   const secondWindow = press(cancelled, 3, 3000, null)
   expect(expire(secondWindow, 3, 1000).sent).toBe(null)
   expect(expire(secondWindow, 3, 3000).sent?.id).toBe(3)
@@ -85,11 +108,109 @@ test('a press on a sent item changes nothing', () => {
   expect(press(sent, 3, 5000, null)).toEqual(sent)
 })
 
+// The windows the send-now and the undo are tried on, all pressed at 1000 and all unchanged: a bare press, a press with an answer and a reply. And the windows the agent changed.
+const AGENT_TURN: Turn = { speaker: 'agent', words: 'The sqlite file is in data/.' }
+const withItem = (s: Store, over: Partial<Item>): Store => ({ ...s, items: s.items.map(it => ({ ...it, ...over })) })
+const unchangedWindows: [string, Store][] = [
+  ['a bare press', press(store, 3, 1000, null)],
+  ['a press with an answer', press(store, 3, 1000, 'Use sqlite')],
+  ['a reply', reply(store, 3, 1000, 'Use sqlite')],
+]
+const changedWindows: [string, Store][] = [
+  ['a window the agent added a turn to', withItem(reply(store, 3, 1000, 'Use sqlite'), { windowTurns: [AGENT_TURN] })],
+  ['a window an update changed', withItem(press(store, 3, 1000, 'Use sqlite'), { windowChanged: true })],
+  ['a window with a turn and a change', withItem(press(store, 3, 1000, null), { windowTurns: [AGENT_TURN], windowChanged: true })],
+]
+const firstOf = (s: Store): Item => s.items[0] as Item
+
+test('a window is unchanged while its item waits with no agent turn and no change that asks: an open item, a sent item and a window the agent turned or changed are not', () => {
+  for (const [name, waiting] of unchangedWindows) expect(windowUnchanged(firstOf(waiting)), name).toBe(true)
+  expect(windowUnchanged(item)).toBe(false)
+  expect(windowUnchanged(firstOf(expire(press(store, 3, 1000, null), 3, 1000).store))).toBe(false)
+  for (const [name, waiting] of changedWindows) expect(windowUnchanged(firstOf(waiting)), name).toBe(false)
+})
+
+test('the window\'s end reopens exactly the waiting items the unchanged-window predicate is false for', () => {
+  for (const [name, waiting] of [...unchangedWindows, ...changedWindows]) {
+    expect(expire(waiting, 3, 1000).reopened, name).toBe(!windowUnchanged(firstOf(waiting)))
+  }
+})
+
+test('send-now on an unchanged window, at or past its guard, gives the list and the sent item the window\'s end gives for that token: a reply\'s text and mark are kept', () => {
+  for (const [name, waiting] of unchangedWindows) {
+    const ended = expire(waiting, 3, 1000)
+    for (const at of [1000 + SEND_NOW_GUARD_MS, 1000 + 3000, 1000 + 86_400_000]) {
+      expect(sendNow(waiting, 3, at), `${name} at ${at}`).toEqual({ kind: 'sent', store: ended.store, sent: ended.sent, token: 1000 })
+    }
+  }
+  const replied = sendNow(reply(store, 3, 1000, 'Use sqlite'), 3, 1000 + SEND_NOW_GUARD_MS)
+  if (replied.kind !== 'sent') throw new Error('the reply\'s window was not ended')
+  expect(replied.sent).toMatchObject({ state: 'done-pending', pressedAt: null, answer: 'Use sqlite', replied: true })
+  expect(firstOf(replied.store)).toEqual(replied.sent)
+  expect(doneNotice(replied.sent)).toContain('The human replied on #3: Use sqlite')
+  // The press's own token ended it: the expiry that finds the item sent sends nothing.
+  expect(expire(replied.store, 3, 1000)).toEqual({ store: replied.store, sent: null, reopened: false })
+})
+
+test('send-now refuses at 489 ms after the press and sends at 490, for a press at any time; a refusal leaves the list as it was', () => {
+  expect(SEND_NOW_GUARD_MS).toBe(490)
+  for (const pressedAt of [0, 1000, 123_456_789]) {
+    const waiting = press(store, 3, pressedAt, null)
+    expect(sendNow(waiting, 3, pressedAt + 489)).toEqual({ kind: 'refused', store: waiting })
+    expect(sendNow(waiting, 3, pressedAt)).toEqual({ kind: 'refused', store: waiting })
+    expect(sendNow(waiting, 3, pressedAt - 5000)).toEqual({ kind: 'refused', store: waiting })
+    expect(sendNow(waiting, 3, pressedAt + 490).kind).toBe('sent')
+  }
+})
+
+test('send-now refuses a window the agent changed, an open item, a sent item and an item the list lacks, each leaving the list as it was', () => {
+  const sent = expire(press(store, 3, 1000, null), 3, 1000).store
+  const refused: [string, Store, number][] = [
+    ...changedWindows.map(([name, waiting]): [string, Store, number] => [name, waiting, 1000 + 3000]),
+    ['an open item', store, 5000],
+    ['a sent item', sent, 5000],
+    ['an item the list lacks', { items: [], next: 4, term: null }, 5000],
+  ]
+  for (const [name, list, at] of refused) {
+    const out = sendNow(list, 3, at)
+    expect(out, name).toEqual({ kind: 'refused', store: list })
+    expect(out.store, name).toBe(list)
+  }
+  expect(sendNow(press(store, 3, 1000, null), 9, 5000).kind).toBe('refused')
+})
+
+test('a press on a waiting item changes nothing, with its own answer, another answer or none; a press on an open item opens its window as before', () => {
+  for (const [name, waiting] of unchangedWindows) {
+    for (const answer of [null, 'Use sqlite', 'Use postgres', 'yes']) expect(press(waiting, 3, 5000, answer), `${name}, ${String(answer)}`).toEqual(waiting)
+  }
+  const sent = expire(press(store, 3, 1000, null), 3, 1000).store
+  for (const answer of [null, 'Use sqlite']) expect(press(sent, 3, 5000, answer), `a sent item, ${String(answer)}`).toEqual(sent)
+  for (const [name, waiting] of changedWindows) expect(press(waiting, 3, 5000, null), name).toEqual(waiting)
+  expect(firstOf(press(store, 3, 1000, 'Use sqlite'))).toMatchObject({ state: 'done-waiting', pressedAt: 1000, answer: 'Use sqlite', replied: false })
+  expect(firstOf(press(store, 3, 1000, null))).toMatchObject({ state: 'done-waiting', pressedAt: 1000, answer: null })
+})
+
+test('an undo cancels a press\'s window and a reply\'s as the null press did, so the item is as it was before the press, and its expiry then sends nothing', () => {
+  for (const [name, waiting] of unchangedWindows) {
+    expect(undo(waiting, 3), name).toEqual(store)
+    expect(expire(undo(waiting, 3), 3, 1000).sent, name).toBe(null)
+  }
+  for (const [name, waiting] of changedWindows) expect(firstOf(undo(waiting, 3)), name).toMatchObject({ state: 'open', pressedAt: null, answer: null, replied: false, windowTurns: [], windowChanged: false })
+})
+
+test('an undo leaves an open item, a sent item and an item the list lacks as they are, so a stale undo never opens a window', () => {
+  const sent = expire(press(store, 3, 1000, null), 3, 1000).store
+  expect(undo(store, 3)).toEqual(store)
+  expect(undo(sent, 3)).toEqual(sent)
+  expect(undo(unchangedWindows[0]?.[1] as Store, 9)).toEqual(unchangedWindows[0]?.[1])
+  expect(undo({ items: [], next: 4, term: null }, 3)).toEqual({ items: [], next: 4, term: null })
+})
+
 test('a press on an option carries its label through the window; cancelling it clears the label', () => {
   const waiting = press(store, 3, 1000, 'Use postgres')
   expect(waiting.items[0]?.answer).toBe('Use postgres')
   expect(expire(waiting, 3, 1000).store.items[0]?.answer).toBe('Use postgres')
-  expect(press(waiting, 3, 2000, null).items[0]?.answer).toBe(null)
+  expect(undo(waiting, 3).items[0]?.answer).toBe(null)
 })
 
 test('the notice of a pressed option names the choice; a plain done names the human\'s done', () => {
@@ -118,8 +239,8 @@ test('a reply that expires is sent with its text and its replied flag', () => {
   expect(sent).toMatchObject({ state: 'done-pending', answer: 'Use sqlite', replied: true })
 })
 
-test('a press that cancels a reply clears its text and its replied flag', () => {
-  const cancelled = press(reply(store, 3, 1000, 'Use sqlite'), 3, 2000, null)
+test('an undo of a reply clears its text and its replied flag', () => {
+  const cancelled = undo(reply(store, 3, 1000, 'Use sqlite'), 3)
   expect(cancelled.items[0]).toMatchObject({ state: 'open', answer: null, replied: false })
 })
 
@@ -185,10 +306,12 @@ test('a line break of any kind in a reply is drawn as a space, carriage returns 
   expect(reply(store, 3, 1000, 'a\rb\u2028c\u2029d\r\ne').items[0]?.answer).toBe('a b c d e')
 })
 
-test('an answer press on a running window changes nothing: only the undo press, with no answer, cancels it', () => {
+test('a press on a running window changes nothing, with or without an answer: only the undo cancels it', () => {
   const waiting = press(store, 3, 1000, 'Use postgres')
   expect(press(waiting, 3, 2000, 'Use sqlite')).toEqual(waiting)
-  expect(press(waiting, 3, 2000, null).items[0]).toMatchObject({ state: 'open', answer: null })
+  expect(press(waiting, 3, 2000, 'Use postgres')).toEqual(waiting)
+  expect(press(waiting, 3, 2000, null)).toEqual(waiting)
+  expect(undo(waiting, 3).items[0]).toMatchObject({ state: 'open', answer: null })
 })
 
 const applied = (s: Store, raw: Record<string, unknown>): Store => {
@@ -210,7 +333,7 @@ test('a label changed inside the undo window still sends the label that was pres
 })
 
 test('undo of a labelled press clears its answer and reopens the item', () => {
-  const undone = press(press(labelled, 3, 1000, 'Go with sqlite'), 3, 2000, null)
+  const undone = undo(press(labelled, 3, 1000, 'Go with sqlite'), 3)
   expect(undone.items[0]).toMatchObject({ state: 'open', answer: null, pressedAt: null, replied: false })
 })
 
@@ -285,29 +408,29 @@ test('the words of each kind of answer stay on the item after a reopen: an optio
 test('an undo press on a window the agent added a turn to folds that turn into the brief, as an append would add it: with no human turn in the thread, the thread gains nothing', () => {
   const agentTurn = { speaker: 'agent' as const, words: 'The sqlite file is in data/.' }
   const waiting: Store = { items: [{ ...item, state: 'done-waiting', pressedAt: 1000, answer: 'Use sqlite', replied: true, windowTurns: [agentTurn] }], next: 4, term: null }
-  expect(press(waiting, 3, 2000, null).items[0]).toMatchObject({
+  expect(undo(waiting, 3).items[0]).toMatchObject({
     state: 'open', answer: null, replied: false, detail: 'postgres or sqlite\n\nThe sqlite file is in data/.', thread: [], windowTurns: [],
   })
 })
 
 test('after an undo the item has no human turn, so the window\'s turn and the next append both grow the brief, in order', () => {
   const waiting = applied(press(store, 3, 1000, 'Use sqlite'), { action: 'append', id: 3, text: 'It needs a file.' })
-  const grown = applied(press(waiting, 3, 2000, null), { action: 'append', id: 3, text: 'Two files.' })
+  const grown = applied(undo(waiting, 3), { action: 'append', id: 3, text: 'Two files.' })
   expect(grown.items[0]).toMatchObject({ state: 'open', detail: 'postgres or sqlite\n\nIt needs a file.\n\nTwo files.', thread: [] })
 })
 
 test('an undo into an empty brief sets it to the window\'s turn alone, as an append onto an empty brief does', () => {
   const blank: Store = { items: [{ ...item, detail: '' }], next: 4, term: null }
   const waiting = applied(press(blank, 3, 1000, 'Use sqlite'), { action: 'append', id: 3, text: 'It needs a file.' })
-  expect(press(waiting, 3, 2000, null).items[0]).toMatchObject({ detail: 'It needs a file.', thread: [] })
+  expect(undo(waiting, 3).items[0]).toMatchObject({ detail: 'It needs a file.', thread: [] })
 })
 
 test('an undo gives the window\'s turns to the brief while the thread holds no human turn, and to the thread after its last turn once it holds one', () => {
   const agentTurn = { speaker: 'agent' as const, words: 'The sqlite file is in data/.' }
   const earlier = { speaker: 'human' as const, words: 'Use postgres' }
   const windowed = (thread: Turn[]): Store => ({ items: [{ ...item, thread, state: 'done-waiting', pressedAt: 1000, answer: 'Use sqlite', replied: true, windowTurns: [agentTurn] }], next: 4, term: null })
-  expect(press(windowed([]), 3, 2000, null).items[0]).toMatchObject({ detail: 'postgres or sqlite\n\nThe sqlite file is in data/.', thread: [] })
-  expect(press(windowed([earlier]), 3, 2000, null).items[0]).toMatchObject({ detail: 'postgres or sqlite', thread: [earlier, agentTurn] })
+  expect(undo(windowed([]), 3).items[0]).toMatchObject({ detail: 'postgres or sqlite\n\nThe sqlite file is in data/.', thread: [] })
+  expect(undo(windowed([earlier]), 3).items[0]).toMatchObject({ detail: 'postgres or sqlite', thread: [earlier, agentTurn] })
 })
 
 test('a window the agent added a turn to ends by sending the reply and reopening the item: the reply first, the agent\'s turn after, and the notice carries the reply', () => {

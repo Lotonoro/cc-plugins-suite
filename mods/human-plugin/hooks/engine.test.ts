@@ -132,7 +132,7 @@ test('/todo prints the stamp first, the clock time of the last update and its da
   expect((await run('')).text).toBe('  updated 16:32\n  Nothing is on the list.')
 })
 
-test('a done press waits out the undo window and sends once; a second press inside the window sends nothing', async ($, on) => {
+test('a done press waits out the undo window and sends once; a second press inside the guard sends nothing', async ($, on) => {
   const sent: string[] = []
   on('prompt.submit', (_$, e) => {
     sent.push(e.text)
@@ -144,17 +144,119 @@ test('a done press waits out the undo window and sends once; a second press insi
   await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'Pick a db', detail: 'pg' })
   const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
   await ui.press({ key: 'done-1' })
-  await clock.advance(2000)
-  expect(sent).toEqual([])
+  await clock.advance(300)
   await ui.press({ key: 'done-1' })
-  await clock.advance(10000)
+  await clock.advance(1700)
   expect(sent).toEqual([])
-  await ui.press({ key: 'done-1' })
   await clock.advance(5000)
   expect(sent.length).toBe(1)
   expect(sent[0]).toContain('#1 is done: Pick a db')
   await clock.advance(10000)
   expect(sent.length).toBe(1)
+})
+
+// The debug lines the mod logs, the notices it submits, and the list as the tool prints it: what a second press of the armed button is read by.
+const sendNowKit = (on: On): { sent: string[]; debug: string[] } => {
+  const sent: string[] = []
+  const debug: string[] = []
+  on('prompt.submit', (_$, e) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.log', (_$, e, next) => {
+    if (e.to === 'debug') debug.push(e.text)
+    return next(e)
+  })
+  return { sent, debug }
+}
+
+test('a second press of the armed done button at 490 ms sends the notice at once, before any tick, and exactly once', async ($, on) => {
+  const { sent, debug } = sendNowKit(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'Pick a db', detail: 'pg' })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  await ui.press({ key: 'done-1' })
+  await clock.advance(490)
+  expect(sent).toEqual([])
+  await ui.press({ key: 'done-1' })
+  await clock.settle()
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toContain('#1 is done: Pick a db')
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, done-pending')
+  expect(debug.filter(line => line.includes('refused'))).toEqual([])
+  expect(debug.filter(line => line.includes('send now #1 at 490: done-waiting -> done-pending'))).toHaveLength(1)
+  // The notice is named for the press whose window ended (at 0), not for the second press that ended it (at 490).
+  expect(debug.filter(line => line.includes('sent #1 for press ')).map(line => /press (-?\d+)/.exec(line)?.[1])).toEqual(['0'])
+  await clock.advance(10000)
+  expect(sent.length).toBe(1)
+})
+
+test('a second press of the armed done button at 489 ms sends nothing, leaves one refusal line for #1 in the debug log, and the window ends at the first tick at or after 3 s with one notice', async ($, on) => {
+  const { sent, debug } = sendNowKit(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'Pick a db', detail: 'pg' })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  await ui.press({ key: 'done-1' })
+  await clock.advance(489)
+  await ui.press({ key: 'done-1' })
+  await clock.settle()
+  expect(sent).toEqual([])
+  const refusals = debug.filter(line => line.includes('refused'))
+  expect(refusals).toHaveLength(1)
+  expect(refusals[0]).toContain('send now #1 refused')
+  expect(refusals[0]).toContain('done-waiting')
+  expect(refusals[0]).toContain('489 ms')
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, done-waiting')
+  await clock.advance(2510)
+  expect(sent).toEqual([])
+  await clock.advance(1)
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toContain('#1 is done: Pick a db')
+  await clock.advance(10000)
+  expect(sent.length).toBe(1)
+})
+
+test('a /todo 1 done window, due at once when it opens, is ended by the armed button\'s press before any tick has run: the notice goes at once, named for the command\'s press, and the first tick sends nothing', async ($, on) => {
+  const { sent, debug } = sendNowKit(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'Pick a db', detail: 'pg' })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  await $.command.run({ command: 'todo', args: '1 done', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  // The command's window counts from one window back, so it is due; only a tick ends it, and none has run.
+  expect(sent).toEqual([])
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, done-waiting')
+  await ui.press({ key: 'done-1' })
+  await clock.settle()
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toContain('#1 is done: Pick a db')
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, done-pending')
+  expect(debug.filter(line => line.includes('refused'))).toEqual([])
+  expect(debug.filter(line => line.includes('send now #1 at 0: done-waiting -> done-pending'))).toHaveLength(1)
+  expect(debug.filter(line => line.includes('sent #1 for press ')).map(line => /press (-?\d+)/.exec(line)?.[1])).toEqual(['-3000'])
+  await clock.advance(10000)
+  expect(sent.length).toBe(1)
+})
+
+test('a yes pressed in the band and then undone by its undo button sends nothing, whatever time passes, and leaves the item open', async ($, on) => {
+  const { sent } = sendNowKit(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'Ship it?', yesno: true })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  await ui.press({ key: 'yes-1' })
+  await clock.advance(1000)
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, done-waiting')
+  await ui.press({ key: 'undo-1' })
+  await clock.advance(10000)
+  expect(sent).toEqual([])
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, open: Ship it?')
 })
 
 test('each notice names the press that sent it, and a reopened item needs a new press to send again', async ($, on) => {
@@ -304,10 +406,8 @@ test('no trace line reaches the band: press, sent and sound all go to the debug 
   await ui.press({ key: 'done-1' })
   await ui.press({ key: 'done-1' })
   await clock.advance(5000)
-  await ui.press({ key: 'done-1' })
-  await clock.advance(5000)
   expect(sent.length).toBe(1)
-  for (const trace of ['done press #1 at', 'sent #1 for press', 'afplay exit 0']) {
+  for (const trace of ['done press #1 at', 'send now #1 refused', 'sent #1 for press', 'afplay exit 0']) {
     expect(lines.some(line => line.includes(trace))).toBe(true)
   }
   expect(shown).toEqual([])
@@ -1066,12 +1166,12 @@ test('a close another plugin refuses leaves the pane docked: a band drawn alone 
 })
 
 // The band's rows as the terminal's element table gives them: nodes of `{ type, props, children }`, a Text's children its strings.
-type El = { type?: string; props?: { key?: string; width?: number; flexShrink?: number; paddingLeft?: number; paddingRight?: number; flexDirection?: string; label?: string; color?: string; backgroundColor?: string; wrap?: string; dimColor?: boolean; plain?: boolean }; children?: (El | string)[] }
+type El = { type?: string; props?: { key?: string; width?: number; flexShrink?: number; paddingLeft?: number; paddingRight?: number; flexDirection?: string; label?: string; color?: string; backgroundColor?: string; wrap?: string; dimColor?: boolean; bold?: boolean; plain?: boolean }; children?: (El | string)[] }
 const elementsOf = (node: El | string | undefined, type: string): El[] =>
   node === undefined || typeof node === 'string' ? [] : [...(node.type === type ? [node] : []), ...(node.children ?? []).flatMap(child => elementsOf(child, type))]
-// What a subtree shows: its text and its buttons' labels, in drawing order.
+// What a subtree shows: its text and its buttons' labels, in drawing order; a button with no label shows its children's text.
 const shownOf = (node: El | string | undefined): string =>
-  node === undefined ? '' : typeof node === 'string' ? node : node.type === 'Button' ? String(node.props?.label) : (node.children ?? []).map(shownOf).join('')
+  node === undefined ? '' : typeof node === 'string' ? node : node.type === 'Button' && node.props?.label !== undefined ? String(node.props.label) : (node.children ?? []).map(shownOf).join('')
 const rowElement = (tree: unknown, id: number): El | undefined => elementsOf(tree as El, 'Box').find(box => box.props?.key === `item-${id}`)
 // A row is one line: its cells are its prefix, its title and its control, side by side.
 const cellsOf = (row: El): El[] => (row.children ?? []).filter((cell): cell is El => typeof cell !== 'string')
@@ -1089,15 +1189,73 @@ const SWEEP_BROKEN = 'Ask the owner first\nthen the one who wrote the long title
 const SWEEP_LABEL = 'Go with sqlite for cache'
 const SWEEP_OPTION = 'Use sqlite for the cache'
 
-// A kind of row: the title it is added with, its marker after the title, its open control, the controls its press can say, the index of the one the
-// sweep presses, and whether the sweep then replaces that press with a reply.
-type SweepKind = { name: string; title: string; marker: string; open: Control; pressed: Control[]; answered: number; replies: boolean }
+// The armed controls a press of a to-do, a labelled to-do or a yes/no draws while its window is unchanged, in a row laid out at the ladder's first two rungs: the pressed
+// button as the open control has it, the other mark of a yes/no as blank cells of its width (so the undo button starts on one column whichever mark was pressed), then a
+// space and the undo button.
+const ARMED_PLAIN = control('[✓]', '', ` ${UNDO3}`)
+const ARMED_LABELLED = control('[✓ ', SWEEP_LABEL, `] ${UNDO3}`)
+const ARMED_YES = control('[✓]    ', '', ` ${UNDO3}`)
+const ARMED_NO = control('    [✗]', '', ` ${UNDO3}`)
+
+// A kind of row: the title it is added with, its marker after the title, its open control, the controls its press can say (the armed ones among them, which the
+// layout reserves), the index of the one the sweep presses, whether the sweep then replaces that press with a reply, and the armed control its press draws (none for a
+// decision, which the band has no buttons for) with the label of its pressed button (`#`: the cut label). `openKeys`: the keys of the open control's buttons, and `markKey`:
+// the key the pressed control's button and the sent row's check are drawn under (`#`: the id).
+type SweepKind = {
+  name: string
+  title: string
+  marker: string
+  open: Control
+  pressed: Control[]
+  answered: number
+  replies: boolean
+  armed: Control | null
+  armedLabel: string
+  openKeys: string[]
+  markKey: string
+}
 const SWEEP_KINDS: SweepKind[] = [
-  { name: 'a decision', title: SWEEP_TITLE, marker: ' […]', open: control(''), pressed: [said(SWEEP_OPTION), said('Use postgres'), REPLIED], answered: 0, replies: true },
-  { name: 'a plain to-do', title: SWEEP_TITLE, marker: '', open: control('[✓]'), pressed: [said(''), REPLIED], answered: 0, replies: false },
-  { name: 'a labelled to-do', title: SWEEP_TITLE, marker: '', open: control('[✓ ', SWEEP_LABEL, ']'), pressed: [said(SWEEP_LABEL), REPLIED], answered: 0, replies: false },
-  { name: 'a yes/no', title: SWEEP_TITLE, marker: '', open: control('[✓] [✗]'), pressed: [said('yes'), said('no', '✗'), REPLIED], answered: 0, replies: false },
-  { name: 'a plain to-do with a line break in its title', title: SWEEP_BROKEN, marker: '', open: control('[✓]'), pressed: [said(''), REPLIED], answered: 0, replies: false },
+  { name: 'a decision', title: SWEEP_TITLE, marker: ' […]', open: control(''), pressed: [said(SWEEP_OPTION), said('Use postgres'), REPLIED], answered: 0, replies: true, armed: null, armedLabel: '', openKeys: [], markKey: 'done-#' },
+  { name: 'a plain to-do', title: SWEEP_TITLE, marker: '', open: control('[✓]'), pressed: [said(''), REPLIED, ARMED_PLAIN], answered: 0, replies: false, armed: ARMED_PLAIN, armedLabel: '[✓]', openKeys: ['done-#'], markKey: 'done-#' },
+  {
+    name: 'a labelled to-do',
+    title: SWEEP_TITLE,
+    marker: '',
+    open: control('[✓ ', SWEEP_LABEL, ']'),
+    pressed: [said(SWEEP_LABEL), REPLIED, ARMED_LABELLED],
+    answered: 0,
+    replies: false,
+    armed: ARMED_LABELLED,
+    armedLabel: '[✓ #]',
+    openKeys: ['done-#'],
+    markKey: 'done-#',
+  },
+  {
+    name: 'a yes/no',
+    title: SWEEP_TITLE,
+    marker: '',
+    open: control('[✓] [✗]'),
+    pressed: [said('yes'), said('no', '✗'), REPLIED, ARMED_YES, ARMED_NO],
+    answered: 0,
+    replies: false,
+    armed: ARMED_YES,
+    armedLabel: '[✓]',
+    openKeys: ['yes-#', 'no-#'],
+    markKey: 'yes-#',
+  },
+  {
+    name: 'a plain to-do with a line break in its title',
+    title: SWEEP_BROKEN,
+    marker: '',
+    open: control('[✓]'),
+    pressed: [said(''), REPLIED, ARMED_PLAIN],
+    answered: 0,
+    replies: false,
+    armed: ARMED_PLAIN,
+    armedLabel: '[✓]',
+    openKeys: ['done-#'],
+    markKey: 'done-#',
+  },
 ]
 type Phase = 'open' | 'pressed' | 'replied' | 'sent'
 
@@ -1120,12 +1278,13 @@ const labelBy = (title: string, marker: string, room: number): string => {
   return `${title}${marker}`.slice(0, room - 1) + '…'
 }
 
-// What the control shows after its space in a phase: the open control, a pressed one with its answer cut to the layout's answer box (the squeezed `✓ [↶ 3s]`
-// where the layout squeezes), the reply, or `✓ sent`.
+// What the control shows after its space in a phase: the open control, an armed one with its label cut as the open control's is, a pressed one with its answer cut to the
+// layout's answer box (the squeezed `✓ [↶ 3s]` where the layout squeezes), the reply, or `✓ sent`.
 const controlShows = (kind: SweepKind, phase: Phase, laid: RowLayout): string => {
   if (phase === 'sent') return '✓ sent'
   if (phase === 'open') return `${kind.open.before}${laid.open.text}${kind.open.after}`
   if (laid.rung === 3) return `✓ ${UNDO3}`
+  if (kind.armed !== null) return `${kind.armed.before}${laid.pressed[kind.pressed.indexOf(kind.armed)]?.text}${kind.armed.after}`
   const at = phase === 'replied' && kind.replies ? kind.pressed.indexOf(REPLIED) : kind.answered
   const one = kind.pressed[at] as Control
   return `${one.before}${laid.pressed[at]?.text}${one.after}`
@@ -1137,10 +1296,12 @@ type Drawing = Map<string, { label: string; control: number }>
 
 // Each row of a band drawn through the terminal's table at `layout` columns of room, as one line of three cells: the prefix, the title's button in a box that
 // shrinks, and the control's cell of the layout's width at its start; and the pieces add up to the layout. `rungs` collects the rung of the ladder each row drew at.
-// `squeezed`: the list is a squeezed one, whose rows start the ladder at its third rung.
+// `squeezed`: the list is a squeezed one, whose rows start the ladder at its third rung. No button holds a text, save the pressed button of an armed row (a pressed
+// to-do or yes/no at the ladder's first two rungs), whose one text child is its label, green bold and set never to wrap; its buttons are the open key's and the undo
+// button under `undo-<id>`, and a sent row keeps both keys, drawn `✓ sent`.
 const checkSweepRows = (tree: unknown, layout: number, ids: Record<string, number>, phase: Phase, drawing: string, first: Drawing, rungs: Set<number>, squeezed = false): void => {
   const where = `${phase}, ${drawing}`
-  for (const button of elementsOf(tree as El, 'Button')) expect(elementsOf(button, 'Text'), `${where}: a button holding a text`).toEqual([])
+  const armedButtons = new Set<El>()
   for (const kind of SWEEP_KINDS) {
     const id = ids[kind.name] as number
     const name = `${where}, ${kind.name} #${id}`
@@ -1184,17 +1345,51 @@ const checkSweepRows = (tree: unknown, layout: number, ids: Record<string, numbe
       const buttons = elementsOf(controlCell, 'Button')
       expect(buttons.map(button => button.props?.label), name).toEqual([`${kind.open.before}${laid.open.text}${kind.open.after}`])
     }
-    // A pressed answer sits in a box of the layout's answer width holding the cut answer; the squeezed control, a reply and `✓ sent` have none.
+    // The buttons of the control cell, by key: the open control's; an armed row's pressed button under the open key, then the undo button; a pressed text's undo button alone;
+    // a sent row's check under the key its pressed control was drawn under, then `sent` under the undo key.
+    const armed = (phase === 'pressed' || phase === 'replied') && kind.armed !== null && laid.rung !== 3
+    const keysOf = (templates: string[]): string[] => templates.map(template => template.replace('#', String(id)))
+    const buttons = elementsOf(controlCell, 'Button')
+    const wantKeys = phase === 'open' ? keysOf(kind.openKeys) : phase === 'sent' || armed ? keysOf([kind.markKey, 'undo-#']) : keysOf(['undo-#'])
+    expect(
+      buttons.map(button => button.props?.key),
+      name,
+    ).toEqual(wantKeys)
+    if (phase === 'sent') {
+      expect(
+        buttons.map(button => [button.props?.label, button.props?.dimColor]),
+        name,
+      ).toEqual([['✓', true], ['sent', true]])
+    }
+    // A pressed answer sits in a box of the layout's answer width holding the cut answer; the squeezed control, a reply and `✓ sent` have none. An armed row has the one box
+    // of its pressed button, as wide as the label and never shrunk, and the button's one text child.
     const at = phase === 'replied' && kind.replies ? kind.pressed.indexOf(REPLIED) : kind.answered
-    const answered = phase === 'pressed' || phase === 'replied' ? (kind.pressed[at] as Control).answer !== '' && laid.rung !== 3 : false
+    const answered = phase === 'pressed' || phase === 'replied' ? (kind.pressed[at] as Control).answer !== '' && laid.rung !== 3 && kind.armed === null : false
     const answerBoxes = elementsOf(controlCell, 'Box').filter(box => box !== controlCell && box.props?.width !== undefined)
-    if (answered) {
+    if (armed) {
+      const label = kind.armedLabel.replace('#', laid.open.text)
+      const pressedButton = buttons[0] as El
+      armedButtons.add(pressedButton)
+      expect(answerBoxes.length, name).toBe(1)
+      expect(answerBoxes[0]?.props, name).toMatchObject({ width: displayColumns(label), flexShrink: 0 })
+      expect(answerBoxes[0]?.children, name).toEqual([pressedButton])
+      expect(pressedButton.props?.plain, name).toBe(true)
+      expect(pressedButton.children, name).toHaveLength(1)
+      const text = (pressedButton.children ?? [])[0] as El
+      expect(text.type, name).toBe('Text')
+      expect(text.props, name).toMatchObject({ color: 'green', bold: true, wrap: 'truncate-end' })
+      expect(shownOf(text), name).toBe(label)
+    } else if (answered) {
       expect(answerBoxes.length, name).toBe(1)
       expect(answerBoxes[0]?.props, name).toMatchObject({ width: laid.pressed[at]?.box, flexShrink: 0 })
       expect(shownOf(answerBoxes[0]), name).toBe(laid.pressed[at]?.text)
     } else {
       expect(answerBoxes, name).toEqual([])
     }
+  }
+  // No button holds a text but an armed row's pressed button.
+  for (const button of elementsOf(tree as El, 'Button')) {
+    if (elementsOf(button, 'Text').length > 0) expect(armedButtons.has(button), `${where}: ${String(button.props?.key)} holds a text and is no armed control`).toBe(true)
   }
 }
 
@@ -1258,7 +1453,7 @@ test('the band drawn through the terminal\'s table, with every kind of control a
     await pane.press({ key: `answer-${decision}-0` })
     await check('pressed')
     // The decision's press undone and replaced by a reply typed in the pane, which a pressed control names as `✓ replied`.
-    await band.press({ key: `done-${decision}` })
+    await band.press({ key: `undo-${decision}` })
     await pane.input({ key: `reply-${decision}`, text: 'Not yet' })
     await check('replied')
     // The windows end: every press is sent.
@@ -1316,10 +1511,10 @@ test('a band mounted at 104 columns draws each row as one line in the 69 columns
   expect(boxes(tree).human?.props).toMatchObject({ width: 70, paddingRight: 1 })
   expect(boxes(tree).column?.props).toMatchObject({ width: 34, paddingLeft: 1 })
   // The unread mark and the id take 5. #1, #3 and #4 have a control column of 17 (the reply's `✓ replied [↶ 3s]` and the space before it), leaving their
-  // titles 47 of the 69. #2's label of 24 columns makes its pressed control `✓ Approve the migration ok [↶ 3s]`, so 34 with the space, leaving its title 30.
+  // titles 47 of the 69. #2's label of 24 columns makes its armed control `[✓ Approve the migration ok] [↶ 3s]`, so 36 with the space, leaving its title 28.
   const want: [number, number, string][] = [
     [1, 17, 'Review the deliberately long wrapping title of…'],
-    [2, 34, 'Second to-do with a labelled …'],
+    [2, 36, 'Second to-do with a labelle…'],
     [3, 17, 'Is the third item a yes or no question that wr…'],
     [4, 17, 'Pick a decision with options that wraps as… […]'],
   ]
@@ -1331,12 +1526,13 @@ test('a band mounted at 104 columns draws each row as one line in the 69 columns
     expect(5 + displayColumns(label) + controlColumn, `#${id}`).toBe(69)
   }
   expect(shownOf((await cells(2))[2])).toBe(' [✓ Approve the migration ok]')
-  // Pressed, #2's control names its label beside the undo button; its title and its control cell are as they were.
+  // Pressed, #2's armed control is its label in the button the press was made on, beside the undo button; its title and its control cell are as they were.
   await band.press({ key: 'done-2' })
   const pressed = (await cells(2)) as [El, El, El]
-  expect(shownOf(pressed[1])).toBe('Second to-do with a labelled …')
-  expect(pressed[2].props?.width).toBe(34)
-  expect(shownOf(pressed[2])).toBe(' ✓ Approve the migration ok [↶ 3s]')
+  expect(shownOf(pressed[1])).toBe('Second to-do with a labelle…')
+  expect(pressed[2].props?.width).toBe(36)
+  expect(shownOf(pressed[2])).toBe(' [✓ Approve the migration ok] [↶ 3s]')
+  expect(elementsOf(pressed[2], 'Button').map(button => button.props?.key)).toEqual(['done-2', 'undo-2'])
 })
 
 test('a band mounted at 40 columns counts a family of four as 2 columns: a title of families gets the room the layout gives and is cut at a whole family, and a pressed answer of one family gets a box 2 columns wide', async ($, on) => {
@@ -1353,7 +1549,17 @@ test('a band mounted at 40 columns counts a family of four as 2 columns: a title
   const room = 40 - 5 - Number(controlCell.props?.width)
   expect(shownOf(title)).toBe(`${family.repeat(Math.floor((room - 1) / 2))}…`)
   expect(displayColumns(shownOf(title))).toBe(2 * Math.floor((room - 1) / 2) + 1)
+  // Pressed, the armed control is the label in the pressed button's box, which counts the family as 2 columns and the brackets and the check as 4 more; the title and the
+  // control cell are as they were.
   await band.press({ key: 'done-1' })
+  const armed = (await cells()) as [El, El, El]
+  expect(shownOf(armed[1])).toBe(shownOf(title))
+  expect(armed[2].props?.width).toBe(controlCell.props?.width)
+  const armedBox = elementsOf(armed[2], 'Box').find(one => one !== armed[2] && one.props?.width !== undefined)
+  expect(armedBox?.props?.width).toBe(6)
+  expect(shownOf(armedBox)).toBe(`[✓ ${family}]`)
+  // Once the agent adds a turn to the window it is a changed one, whose control is the pressed text: the answer in a box 2 columns wide.
+  await $.tool.call({ tool: TOOL, action: 'append', id: 1, text: 'It needs a file.' })
   const pressed = (await cells()) as [El, El, El]
   const box = elementsOf(pressed[2], 'Box').find(one => one !== pressed[2] && one.props?.width !== undefined)
   expect(box?.props?.width).toBe(2)
@@ -1426,7 +1632,7 @@ test('beside the docked pane the band drawn through the terminal\'s table in ban
     await band.press({ key: `done-${broken}` })
     await pane.press({ key: `answer-${decision}-0` })
     await check('pressed')
-    await band.press({ key: `done-${decision}` })
+    await band.press({ key: `undo-${decision}` })
     await pane.input({ key: `reply-${decision}`, text: 'Not yet' })
     await check('replied')
     await clock.advance(3000)
