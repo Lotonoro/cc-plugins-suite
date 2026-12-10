@@ -282,7 +282,9 @@ const settleColdMark = async ($: Dollar) => {
 }
 
 // Reads the transcript and writes its reading. A path learned while the read ran makes the reading stale: it is not
-// written, and the reread that learning queued reads the new path. A read that fails is reported under the `cache read` budget (faultReport), whoever asked for it.
+// written, and the reread that learning queued reads the new path. The learn names the path and then forgets the reading (learnState), so the reading's version is taken before the name is
+// checked: a forget that lands after the version is taken moves it and the write misses, and one that landed before it was preceded by the new name, which the check finds. A read that fails
+// is reported under the `cache read` budget (faultReport), whoever asked for it.
 const readOnce = async ($: Dollar) => {
   const transcript = (await $.state.get(TRANSCRIPT)).value ?? null
   if (transcript === null) return
@@ -306,8 +308,9 @@ const readOnce = async ($: Dollar) => {
     faultReport($, 'cache read', err)
     view = { kind: 'unread' }
   }
+  const held = await $.state.get(VIEW)
   if ((await $.state.get(TRANSCRIPT)).value !== transcript) return
-  await $.state.set(VIEW, view)
+  if (!(await $.state.set(VIEW, view, { ifVersion: held.version })).isSet) return
   const counted = read
   if (counted !== null) {
     // Each response is priced at the record in force when it is counted, so the fold waits for this session's first read of it.
@@ -409,11 +412,13 @@ let retrying = false
 // marks nothing and is no run. A landing clears the pending mark when it names the path, whichever learn of the path lands: the mark names the held path alone, so a landing for a path no longer held finds nothing to clear.
 const learnState = async ($: Dollar, path: string): Promise<boolean> => {
   try {
-    // A reload's module holds no path, so the transcript the state already names comes back here: its live touch and cold mark
-    // are that transcript's own and stay. Only a different transcript forgets them.
+    // A reload's module holds no path, so the transcript the state already names comes back here: its cache reading, live touch and cold mark
+    // are that transcript's own and stay. Only a different transcript forgets them, the reading to `no-cache` until the read this learn queues stores the new transcript's.
+    // The reading is forgotten right after the name is written, so a read of the old transcript that checked the name before it finds the reading's version moved (readOnce).
     const named = (await $.state.get(TRANSCRIPT)).value ?? null
     if (named !== path) {
       await $.state.set(TRANSCRIPT, path)
+      await $.state.set(VIEW, NO_CACHE)
       await forgetLive($)
       await hookWrite($, transcriptChanged)
     }
@@ -1817,8 +1822,11 @@ export const register: Register = (on, options) => {
     ensureTicker($)
     const path = transcriptOf(e.transcript_path)
     // The default mode at every session start but a compaction, whose toggle stays. Awaited, so a toggle made after this hook
-    // returns is kept. Neither the reset nor the start throws into the engine.
+    // returns is kept. Neither the learn, the reset nor the start throws into the engine.
     if (e.source !== 'compact') {
+      // The path is learned first, so the mode starts from the reading the learn leaves and not from the previous transcript's. The `classic.*` hook that `next` ran has started the learn of this path,
+      // so this waits for its state work; it learns the path and queues the read itself where that hook did not run. The read is never waited for. A failure is reported under the `transcript learn` budget.
+      if (path !== undefined) await learnPath($, path).catch((err: unknown) => faultReport($, 'transcript learn', err))
       await resetKeepalive($)
       if (defaultMode === 'on') await startOn($)
       else if (defaultMode === 'auto') await startAuto($)
