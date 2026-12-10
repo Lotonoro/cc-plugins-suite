@@ -9096,6 +9096,12 @@ describe('the user\'s standing instructions read back from the transcript at a s
   const printed = (...oldestFirst: string[]): string => oldestFirst.map(text => row(text)).reverse().join('')
   const state = async ($: any): Promise<string> => (await $.command.run({ command: 'auditor', args: 'state' })).text
   const scanFailures = (seen: { logs: { text: string }[] }): string[] => debugLines(seen, 'transcript prompt scan failed')
+  // The options of an engine whose scan is held open (`runHold`), by default over the manager's prompt: `reached` resolves once the scan is pending, and `land` lets its output come.
+  const scanHeld = (opts: Parameters<typeof engine>[1] = {}) => {
+    const scan = gate()
+    const reached = gate()
+    return { opts: { run: { stdout: printed(MANAGER) }, ...opts, runHold: { until: scan.until, reached: reached.open } }, reached: reached.until, land: scan.open }
+  }
 
   describe('a start in a new process', () => {
     test('a start of source resume holds the user\'s role prompt from the transcript, among the prompts that hold none: the digest, `/auditor state` and the first brief carry it before any prompt is submitted', ON, async ($, on) => {
@@ -9227,16 +9233,15 @@ describe('the user\'s standing instructions read back from the transcript at a s
     const FRENCH = 'From now on, answer in French.'
     // A start whose scan is held open, and the prompts submitted meanwhile; the start has settled once `land` has let the scan go.
     const startHeld = async ($: any, on: any, scanned: string[], meanwhile: string[]) => {
-      const scan = gate()
-      const reached = gate()
-      const seen = engine(on, { run: { stdout: printed(...scanned) }, runHold: { until: scan.until, reached: reached.open } })
+      const scan = scanHeld({ run: { stdout: printed(...scanned) } })
+      const seen = engine(on, scan.opts)
       let settled = false
       const starting = startOf($, 'resume', PATH).then(() => { settled = true })
-      await reached.until
+      await scan.reached
       for (const text of meanwhile) await $.prompt.submit(COMPOSER(text))
       // The engine ran each prompt's hooks to their end while the start's hook waited on its scan.
       expect(settled).toBe(false)
-      return { seen, land: async () => { scan.open(); await starting } }
+      return { seen, land: async () => { scan.land(); await starting } }
     }
 
     test('a role prompt is the newest role quote, listed after the role prompts read back, so that the later role governs', ON, async ($, on) => {
@@ -9271,14 +9276,9 @@ describe('the user\'s standing instructions read back from the transcript at a s
   // A session start that begins while an earlier one's scan runs belongs to a newer session: a /clear's, or a /resume of another transcript.
   describe('a session start that begins while the scan runs', () => {
     const NEWER = '/home/test/.claude/projects/p/s2.jsonl'
-    const held = (opts: Parameters<typeof engine>[1] = {}) => {
-      const scan = gate()
-      const reached = gate()
-      return { opts: { run: { stdout: printed(MANAGER) }, ...opts, runHold: { until: scan.until, reached: reached.open } }, reached: reached.until, land: scan.open }
-    }
 
     test('a /clear leaves out what the scan read and its transcript path, which are the cleared session\'s: the clear\'s own path and the empty digest stand', ON, async ($, on) => {
-      const scan = held()
+      const scan = scanHeld()
       const seen = engine(on, scan.opts)
       const starting = startOf($, 'resume', PATH)
       await scan.reached
@@ -9291,7 +9291,7 @@ describe('the user\'s standing instructions read back from the transcript at a s
     })
 
     test('a start of another transcript that began meanwhile keeps its own path and prompts, and the scan that ran past its beginning adds nothing', ON, async ($, on) => {
-      const scan = held()
+      const scan = scanHeld()
       const seen = engine(on, scan.opts)
       const first = startOf($, 'resume', PATH)
       await scan.reached
@@ -9304,7 +9304,7 @@ describe('the user\'s standing instructions read back from the transcript at a s
     })
 
     test('a start after the skipped one reads its prompts as any start does', ON, async ($, on) => {
-      const scan = held()
+      const scan = scanHeld()
       const seen = engine(on, scan.opts)
       const starting = startOf($, 'resume', PATH)
       await scan.reached
@@ -9313,6 +9313,26 @@ describe('the user\'s standing instructions read back from the transcript at a s
       await starting
       await startOf($, 'resume', NEWER)
       expect(seen.conversation).toMatchObject({ transcript: NEWER, standing: [role(MANAGER)] })
+    })
+  })
+
+  // The transcript path is read only by the settle of a review and by the reviewer's lookup tool, which a dispatch precedes, and a Stop stores the path itself.
+  describe('a review dispatched while the scan runs', () => {
+    test('is briefed with the quotes the digest holds then, has the path its own stop stored, and the next brief carries the prompts read back as well', ON, async ($, on) => {
+      const scan = scanHeld({ reviewerIds: ['ag1', 'ag2'] })
+      const seen = engine(on, scan.opts)
+      const starting = startOf($, 'resume', PATH)
+      await scan.reached
+      await reviewCycle($, TABS, 'a.ts:1 idle.')
+      expect(seen.spawns).toHaveLength(1)
+      expect(seen.conversation.transcript).toBe('/tmp/w.jsonl')
+      expect(seen.spawns[0].prompt.split('\n').slice(1, 3)).toEqual([`- ${TABS}`, ''])
+      scan.land()
+      await starting
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [role(MANAGER), instruction(TABS)] })
+      await reviewCycle($, 'fix the parser', 'a.ts:2 idle.')
+      expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
+      expect(seen.sends[0].text.split('\n').slice(1, 4)).toEqual([`- ${MANAGER}`, `- ${TABS}`, ''])
     })
   })
 
