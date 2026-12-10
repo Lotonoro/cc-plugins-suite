@@ -9110,8 +9110,6 @@ describe('the user\'s standing instructions read back from the transcript at a s
       expect(seen.runs).toHaveLength(1)
       expect(seen.runs[0].argv).toEqual(promptsCommand(PATH))
       expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [role(MANAGER)] })
-      // The path and the digest land in the start's one state change.
-      expect(seen.stateWriteAttempts).toBe(1)
       expect((await state($)).split('\n').slice(-2)).toEqual(['session: s1', `role quote: ${MANAGER}`])
       expect(debugLines(seen, 'read back 3 prompts from the session transcript in ')).toHaveLength(1)
       await $.prompt.submit(COMPOSER('fix the parser'))
@@ -9197,6 +9195,48 @@ describe('the user\'s standing instructions read back from the transcript at a s
     })
   })
 
+  // The start stores its transcript path before it reads the transcript, so the path never waits on the scan, and puts the prompts it read into the digest in a second change.
+  describe('the start\'s two writes', () => {
+    test('the transcript path is stored before the scan runs, and the prompts it reads follow in a second write', ON, async ($, on) => {
+      const scan = scanHeld()
+      const seen = engine(on, scan.opts)
+      const starting = startOf($, 'resume', PATH)
+      await scan.reached
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [] })
+      expect(seen.stateWriteAttempts).toBe(1)
+      scan.land()
+      await starting
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [role(MANAGER)] })
+      expect(seen.stateWriteAttempts).toBe(2)
+    })
+
+    test('a scan that reads no prompt makes no second write', ON, async ($, on) => {
+      const seen = engine(on)
+      await startOf($, 'resume', PATH)
+      expect(seen.runs).toHaveLength(1)
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [] })
+      expect(seen.stateWriteAttempts).toBe(1)
+    })
+
+    test('a first write the engine refuses is recorded as the start\'s, and the scan still runs and its prompts are kept', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: printed(MANAGER) } })
+      seen.stateWritesFailAt = 1
+      await startOf($, 'resume', PATH)
+      expect(debugLines(seen, 'session start failed')).toHaveLength(1)
+      expect(seen.runs).toHaveLength(1)
+      expect(seen.conversation.standing).toEqual([role(MANAGER)])
+    })
+
+    test('a second write the engine refuses is recorded under its own name, and the path the first stored stays', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: printed(MANAGER) } })
+      seen.stateWritesFailAt = 2
+      await startOf($, 'resume', PATH)
+      expect(debugLines(seen, 'session start prompts failed')).toHaveLength(1)
+      expect(debugLines(seen, 'session start failed')).toEqual([])
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [] })
+    })
+  })
+
   describe('what the scan reads', () => {
     test('a scan that exits 0 with no output leaves the digest empty and records no failure', ON, async ($, on) => {
       const seen = engine(on)
@@ -9273,21 +9313,41 @@ describe('the user\'s standing instructions read back from the transcript at a s
     })
   })
 
-  // A session start that begins while an earlier one's scan runs belongs to a newer session: a /clear's, or a /resume of another transcript.
+  // A session start that begins while an earlier one's scan runs belongs to a newer session: a /clear's, or a /resume of another transcript. The earlier start has stored its path by then, so what its scan read is all it leaves out.
   describe('a session start that begins while the scan runs', () => {
     const NEWER = '/home/test/.claude/projects/p/s2.jsonl'
+    const LEFT_OUT = 'a session start began while the transcript of an earlier one was being read, so the prompts read from it are left out'
 
-    test('a /clear leaves out what the scan read and its transcript path, which are the cleared session\'s: the clear\'s own path and the empty digest stand', ON, async ($, on) => {
+    test('a /clear leaves out what the scan read, which is the cleared session\'s: the clear\'s own path and the empty digest stand, and the older start writes nothing more', ON, async ($, on) => {
       const scan = scanHeld()
       const seen = engine(on, scan.opts)
       const starting = startOf($, 'resume', PATH)
       await scan.reached
       await cleared($, seen)
       expect(seen.conversation).toMatchObject({ transcript: '/tmp/w.jsonl', standing: [] })
+      const writes = seen.stateWriteAttempts
       scan.land()
       await starting
+      expect(seen.stateWriteAttempts).toBe(writes)
       expect(seen.conversation).toMatchObject({ transcript: '/tmp/w.jsonl', standing: [] })
-      expect(debugLines(seen, 'a session start began while the transcript of an earlier one was being read')).toHaveLength(1)
+      expect(debugLines(seen, LEFT_OUT)).toEqual([`auditor: ${LEFT_OUT}`])
+    })
+
+    test('a /clear whose transcript path is empty, as in a session that keeps none, stops the older scan as well: any start is the newest, whatever its path', ON, async ($, on) => {
+      const scan = scanHeld()
+      const seen = engine(on, scan.opts)
+      const starting = startOf($, 'resume', PATH)
+      await scan.reached
+      await endOfClear($)
+      emptyConversation(seen)
+      await startOf($, 'clear', '')
+      expect(seen.conversation).toMatchObject({ transcript: '', standing: [] })
+      const writes = seen.stateWriteAttempts
+      scan.land()
+      await starting
+      expect(seen.stateWriteAttempts).toBe(writes)
+      expect(seen.conversation).toMatchObject({ transcript: '', standing: [] })
+      expect(debugLines(seen, LEFT_OUT)).toEqual([`auditor: ${LEFT_OUT}`])
     })
 
     test('a start of another transcript that began meanwhile keeps its own path and prompts, and the scan that ran past its beginning adds nothing', ON, async ($, on) => {
@@ -9300,7 +9360,19 @@ describe('the user\'s standing instructions read back from the transcript at a s
       await Promise.all([first, second])
       expect(seen.runs).toHaveLength(2)
       expect(seen.conversation).toMatchObject({ transcript: NEWER, standing: [role(MANAGER)] })
-      expect(debugLines(seen, 'a session start began while the transcript of an earlier one was being read')).toHaveLength(1)
+      expect(debugLines(seen, LEFT_OUT)).toHaveLength(1)
+    })
+
+    test('a start of the same transcript that began meanwhile, a compaction, leaves the scan its place: the prompts it read are the session\'s', ON, async ($, on) => {
+      const scan = scanHeld()
+      const seen = engine(on, scan.opts)
+      const starting = startOf($, 'resume', PATH)
+      await scan.reached
+      await startOf($, 'compact', PATH)
+      scan.land()
+      await starting
+      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [role(MANAGER)] })
+      expect(debugLines(seen, 'a session start began while')).toEqual([])
     })
 
     test('a start after the skipped one reads its prompts as any start does', ON, async ($, on) => {
@@ -9316,20 +9388,19 @@ describe('the user\'s standing instructions read back from the transcript at a s
     })
   })
 
-  // The transcript path is read only by the settle of a review and by the reviewer's lookup tool, which a dispatch precedes, and a Stop stores the path itself.
+  // A brief is built from the digest as it is when the review is dispatched.
   describe('a review dispatched while the scan runs', () => {
-    test('is briefed with the quotes the digest holds then, has the path its own stop stored, and the next brief carries the prompts read back as well', ON, async ($, on) => {
+    test('is briefed with the quotes the digest holds then, and the next brief carries the prompts read back as well', ON, async ($, on) => {
       const scan = scanHeld({ reviewerIds: ['ag1', 'ag2'] })
       const seen = engine(on, scan.opts)
       const starting = startOf($, 'resume', PATH)
       await scan.reached
       await reviewCycle($, TABS, 'a.ts:1 idle.')
       expect(seen.spawns).toHaveLength(1)
-      expect(seen.conversation.transcript).toBe('/tmp/w.jsonl')
       expect(seen.spawns[0].prompt.split('\n').slice(1, 3)).toEqual([`- ${TABS}`, ''])
       scan.land()
       await starting
-      expect(seen.conversation).toMatchObject({ transcript: PATH, standing: [role(MANAGER), instruction(TABS)] })
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(TABS)])
       await reviewCycle($, 'fix the parser', 'a.ts:2 idle.')
       expect(seen.sends.map(s => s.to)).toEqual(['ag1'])
       expect(seen.sends[0].text.split('\n').slice(1, 4)).toEqual([`- ${MANAGER}`, `- ${TABS}`, ''])
