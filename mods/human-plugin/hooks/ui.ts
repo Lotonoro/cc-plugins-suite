@@ -182,12 +182,13 @@ const answerKey = (item: Item): string | null => {
   return chosen < 0 ? null : `answer-${item.id}-${chosen}`
 }
 
-// The key the ring is put on after the person's `role` in `site`, given the item as it stood in its window, or none. After an undo the item is open again, and the ring goes to the control its answer
-// came from. In the band that is a to-do's check, a yes/no's mark it was pressed on, or its first mark for a reply on it; a decision has no control there, so it has no key. In the pane it is the
-// control as the pane draws it (answerKey): none for a reply, which came from the field and not from a control. After a press the ring goes where the press leaves the draw it came from. Where that draw
-// is armed, the pressed button keeps the key the press was made on, and the ring stays on it in the band, so there is none; the pane puts it on that key again (the armed key), since the armed drawing
-// drops a button where it precedes the pressed one, a yes/no's yes before its no, and the ring moves off. Where it is not armed (`squeezed`: the band's row is at the third rung; or its window is
-// changed, or it was replied to), that key is drawn no more, and the ring goes to the undo button, the one control the draw then has.
+// The key the ring is put on after the person's `role` in `site`, given the item as it stood in its window, or none. The call is made in the press or undo handler, before the engine redraws, so it
+// resolves its key against the drawing then current. The band keeps its ring by key across the redraw and the pane by place in the focus order, so the pane's armed drawing keeps every control of the
+// open one at its place (armedWords, answers): a ring put on a key in either of the two drawings is on that control in the other. After an undo the item is open again, and the ring goes to the
+// control its answer came from. In the band that is a to-do's check, a yes/no's mark it was pressed on, or its first mark for a reply on it; a decision has no control there, so it has no key. In the
+// pane it is the control as the pane draws it (answerKey): none for a reply, which came from the field and not from a control. After a press the ring goes where the press leaves the draw it came from.
+// Where that draw is armed, the pressed button keeps the key the press was made on: the ring stays on it in the band, so there is none, and the pane puts it on that key. Where it is not armed
+// (`squeezed`: the band's row is at the third rung; or its window is changed, or it was replied to), that key is drawn no more, and the ring goes to the undo button, the one control the draw then has.
 export const ringKey = (item: Item, site: Site, role: Role, squeezed = false): string | null => {
   if (site === 'pane') return role === 'press' && !drawsArmed(item, true, false) ? `undo-${item.id}` : answerKey(item)
   if (item.options.length > 0) return null
@@ -277,14 +278,19 @@ const pressedWords = (t: Table, item: Item, inPane: boolean, fit: Fit | null): R
 }
 
 // The armed control's words, what follows them left to the caller: the pressed button, which keeps the key the open control's button had and sends the answer at once, drawn as the open control's
-// text (a to-do's check with its label as the layout cut it, or a yes/no's mark pressed) in one green bold text that never wraps, in a box as wide as that text; and a yes/no's other mark as blank
-// cells of its width, so whatever follows keeps its column whichever mark was pressed. The one text a button holds is this one: the terminal wraps a cut text set in a button, and this text is
-// already the layout's cut (the pane's is the label whole), so it never has to cut it again.
-const armedWords = (t: Table, h: Handlers, item: Item, fit: Fit | null): RenderElement[] => {
-  const text = item.yesno ? (markWord(item) === 'no' ? NO : YES) : textOf(openControl(item), fit?.open.text)
+// text (a to-do's check with its label as the layout cut it, or a yes/no's mark pressed) in one green bold text that never wraps, in a box as wide as that text. A yes/no's other mark is, in the band,
+// blank cells of its width, so whatever follows keeps its column whichever mark was pressed; in the pane (`inPane`) it stays a dim button under its open key with no hover and its press what it
+// was, so every control keeps the place it had in the focus order, which the pane keeps its ring by. The one text a button holds is the pressed one: the terminal wraps a cut text set in a button,
+// and this text is already the layout's cut (the pane's is the label whole), so it never has to cut it again.
+const armedWords = (t: Table, h: Handlers, item: Item, fit: Fit | null, inPane: boolean): RenderElement[] => {
+  const no = markWord(item) === 'no'
+  const text = item.yesno ? (no ? NO : YES) : textOf(openControl(item), fit?.open.text)
   const pressed = t.Box({ width: displayColumns(text), flexShrink: 0, children: [pressedButton(t, h, item.id, markKey(item), text, 'truncate-end')] })
   if (!item.yesno) return [pressed]
-  return markWord(item) === 'no' ? [t.Text({ children: [blankOf(`${YES} `)] }), pressed] : [pressed, t.Text({ children: [blankOf(` ${NO}`)] })]
+  if (!inPane) return no ? [t.Text({ children: [blankOf(`${YES} `)] }), pressed] : [pressed, t.Text({ children: [blankOf(` ${NO}`)] })]
+  const word = no ? 'yes' : 'no'
+  const other = t.Button({ key: `${word}-${item.id}`, plain: true, dimColor: true, label: no ? YES : NO, onPress: () => h.done(item.id, word) })
+  return no ? [other, t.Text({ children: [' '] }), pressed] : [pressed, t.Text({ children: [' '] }), other]
 }
 
 // The undo button of a running window, in a box that keeps its width beside an answer.
@@ -306,9 +312,9 @@ const sentControl = (t: Table, item: Item): RenderElement =>
 
 // The done control: a press on an open item starts the undo window. While it runs the control is the item's pressed words and its undo button, the only thing that cancels it; and, for a
 // to-do or a yes/no whose window is unchanged (windowUnchanged), drawn in the band at the first two rungs of its row (the armed control), the pressed button keeps its key and a second press on
-// it sends the answer at once. In the pane the armed control is every kind's, a decision's included, and it is the pressed control alone, with every row the open control had: the undo button is
-// drawn apart, in the row the reply field had (paneDetail). A decision with options has its answers in the pane only: in the band, answering means opening the item. A yes/no question has its
-// yes and no marks in the band too. Null when there is no control.
+// it sends the answer at once. In the pane the armed control is every kind's, a decision's included: the pressed control and every other control the open one had, each where it was (the other
+// options of a decision and the other mark of a yes/no dim, with their presses what they were), and the undo button is drawn apart, in the row the reply field had (paneDetail). A decision with
+// options has its answers in the pane only: in the band, answering means opening the item. A yes/no question has its yes and no marks in the band too. Null when there is no control.
 // A sent item keeps both buttons its window had, inert, so the window's ending moves no other button in the focus ring. The
 // labels are drawn plain: the terminal would wrap a non-plain label in brackets of its own, as `[ [✓] ]`, in the pane too. The pane's
 // controls sit bare, as the band's do. `fit`: how a row laid out in its list draws them, null for the pane and for a band with no width, which draw every
@@ -318,9 +324,9 @@ const doneControl = (t: Table, h: Handlers, item: Item, view: View, inPane: bool
   const squeezed = fit?.squeezed === true
   if (isPressed(item)) {
     const armed = drawsArmed(item, inPane, squeezed)
-    if (armed && inPane) return item.options.length > 0 ? answers(t, h, item, chosenOption(item)) : t.Box({ children: armedWords(t, h, item, null) })
+    if (armed && inPane) return item.options.length > 0 ? answers(t, h, item, chosenOption(item)) : t.Box({ children: armedWords(t, h, item, null, true) })
     return t.Box({
-      children: [...(armed ? [...armedWords(t, h, item, fit), t.Text({ children: [' '] })] : pressedWords(t, item, inPane, fit)), undoButton(t, h, item, view)],
+      children: [...(armed ? [...armedWords(t, h, item, fit, false), t.Text({ children: [' '] })] : pressedWords(t, item, inPane, fit)), undoButton(t, h, item, view)],
     })
   }
   if (item.options.length > 0) return inPane ? answers(t, h, item, null) : null

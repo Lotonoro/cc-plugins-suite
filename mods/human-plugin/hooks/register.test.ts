@@ -1537,23 +1537,51 @@ const recordedPane = async (item: object, key: string, ring: () => Promise<{ den
 }
 const PANE_PRESSED = 'log human-plugin: done press #1 at 0: open -> done-waiting'
 const PANE_UNDONE = 'log human-plugin: undo #1 at 1000: done-waiting -> open'
+// What the pane's presses are tried on: each kind of control, the item and the key the press is made under.
+const PANE_PRESSES: [string, object, string][] = [
+  ['a plain to-do', made(1, { detail: '' }), 'done-1'],
+  ['a labelled to-do', made(1, { detail: '', doneLabel: 'Ship it' }), 'done-1'],
+  ['a yes', made(1, { detail: '', yesno: true }), 'yes-1'],
+  ['a no', made(1, { detail: '', yesno: true }), 'no-1'],
+  ['a decision\'s first option drawn', made(1, { detail: '', options: THREE_OPTIONS }), 'answer-1-0'],
+  ['a decision\'s second option drawn', made(1, { detail: '', options: THREE_OPTIONS }), 'answer-1-1'],
+  ['a decision\'s third option drawn', made(1, { detail: '', options: THREE_OPTIONS }), 'answer-1-2'],
+]
 
 test('a press in the pane puts the ring on the key it was pressed under, once, last among its steps in the pane\'s own site, and the pane\'s undo after it puts the ring on the control the answer came from', async () => {
-  const kinds: [string, object, string][] = [
-    ['a plain to-do', made(1, { detail: '' }), 'done-1'],
-    ['a labelled to-do', made(1, { detail: '', doneLabel: 'Ship it' }), 'done-1'],
-    ['a yes', made(1, { detail: '', yesno: true }), 'yes-1'],
-    ['a no', made(1, { detail: '', yesno: true }), 'no-1'],
-    ['a decision\'s first option drawn', made(1, { detail: '', options: THREE_OPTIONS }), 'answer-1-0'],
-    ['a decision\'s second option drawn', made(1, { detail: '', options: THREE_OPTIONS }), 'answer-1-1'],
-    ['a decision\'s third option drawn', made(1, { detail: '', options: THREE_OPTIONS }), 'answer-1-2'],
-  ]
-  for (const [name, item, key] of kinds) {
+  for (const [name, item, key] of PANE_PRESSES) {
     const { pressed, undone, state, values } = await recordedPane(item, key)
     expect(pressed, name).toEqual([PANE_PRESSED, 'ticker', `focus ${key} in ${PANE_ID}`])
     expect(state, name).toBe('done-waiting')
     expect(undone, name).toEqual([PANE_UNDONE, `focus ${key} in ${PANE_ID}`])
     expect((values.list as { items: Item[] }).items[0]?.state, name).toBe('open')
+  }
+})
+
+// The controls of a drawn subtree that the engine puts the ring on, in drawing order: its buttons and its fields.
+const focusOrderIn = (node: unknown): string[] => {
+  if (typeof node !== 'object' || node === null) return []
+  const n = node as { key?: unknown; onPress?: unknown; onSubmit?: unknown; children?: unknown[] }
+  const here = typeof n.key === 'string' && (typeof n.onPress === 'function' || typeof n.onSubmit === 'function') ? [n.key] : []
+  return [...here, ...(n.children ?? []).flatMap(focusOrderIn)]
+}
+
+test('the pane drawn after a press holds every control the open pane held at the place it held it, the undo button in the reply field\'s place: the engine keeps the pane\'s ring by place across a redraw, so a pressed control keeps the ring only where it keeps its place', async () => {
+  for (const [name, item, key] of PANE_PRESSES) {
+    reset()
+    stopTicker()
+    const { hooks } = wire()
+    const { env, values } = replyEnv([item], [], 1, [], [])
+    await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    const open = focusOrderIn(await paneTree(hooks, env))
+    expect(open, name).toContain(key)
+    expect(open, name).toContain('reply-1')
+    findButton(await paneTree(hooks, env), key)?.onPress()
+    await settle()
+    expect((values.list as { items: Item[] }).items[0]?.state, name).toBe('done-waiting')
+    const armed = focusOrderIn(await paneTree(hooks, env))
+    expect(armed, name).toEqual(open.map(control => (control === 'reply-1' ? 'undo-1' : control)))
+    expect(armed.indexOf(key), name).toBe(open.indexOf(key))
   }
 })
 
@@ -1621,6 +1649,30 @@ test('a press on a dimmed option of the pane while another is armed changes noth
   await tickAt(timers, clock, 3000)
   expect(submitted).toHaveLength(1)
   expect((submitted[0] as { text: string }).text).toContain('The human chose Use sqlite on #1.')
+})
+
+test('a press on the dimmed other mark of a yes/no armed in the pane changes nothing and puts the ring on the armed mark, and the window still sends the first answer once', async () => {
+  for (const [armed, other, word] of [['no-1', 'yes-1', 'no'], ['yes-1', 'no-1', 'yes']] as const) {
+    reset()
+    stopTicker()
+    const { hooks } = wire()
+    const submitted: unknown[] = []
+    const timers: Timer[] = []
+    const { env, values, clock } = replyEnv([made(1, { detail: '', yesno: true })], [], 1, submitted, timers)
+    await (hooks['session.end'] as Handler)(env as never, { reason: 'exit' } as never, next(false) as never)
+    findButton(await paneTree(hooks, env), armed)?.onPress()
+    await settle()
+    expect(env.focused, armed).toEqual([{ requestId: PANE_ID, key: armed }])
+    clock.now = 1200
+    findButton(await paneTree(hooks, env), other)?.onPress()
+    await settle()
+    expect((values.list as { items: Item[] }).items[0], armed).toMatchObject({ state: 'done-waiting', pressedAt: 0, answer: word })
+    expect(timers.length, armed).toBe(1)
+    expect(env.focused, armed).toEqual([{ requestId: PANE_ID, key: armed }, { requestId: PANE_ID, key: armed }])
+    await tickAt(timers, clock, 3000)
+    expect(submitted, armed).toHaveLength(1)
+    expect((submitted[0] as { text: string }).text, armed).toContain(`The human answered ${word} on #1.`)
+  }
 })
 
 test('a band press of a row drawn armed, its first and the armed button\'s send-now, places no ring, and a stale undo places none either', async () => {

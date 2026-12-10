@@ -2293,7 +2293,8 @@ test('the key a band press puts the ring on is the undo button where the pressed
 
 test('the key a press in the pane puts the ring on is the key it was pressed under where the pane draws the armed control, and the undo button where it draws none: a window that took an agent turn or an update, a reply, an answer the options no longer hold', () => {
   const target = (over: Partial<Item>, squeezed = false): string | null => ringKey({ ...at(1, false), ...over }, 'pane', 'press', squeezed)
-  // The armed control is drawn under the key the press was made on, and the ring is put back on it: the pane moves the ring where the other mark of a yes/no was dropped before it.
+  // The armed control is drawn under the key the press was made on, at the place the open control had in the focus order: the call is made while the open drawing is the current one, and the
+  // pane keeps the ring by place across the redraw that follows.
   expect(target(waiting(null))).toBe('done-1')
   expect(target({ doneLabel: LABEL, ...waiting(LABEL) })).toBe('done-1')
   expect(target({ yesno: true, ...waiting('yes') })).toBe('yes-1')
@@ -2445,15 +2446,15 @@ test('in the pane a pressed control whose window changed is drawn as the band ha
   }
 })
 
-// The pane's armed drawing: a press whose window is unchanged keeps every row of the open item where it was, tells the answer by the control and by no turn, and puts the undo button in the row of the
-// reply field. `PANE_KINDS` are the controls it draws for, each pressed (`other`: the key of a yes/no's other mark, which is blank cells then; `collapsed`: the control row the same press draws once its
-// window has changed), and `PANE_SHAPES` what the item holds besides them.
-type PaneKind = { name: string; over: Partial<Item>; answer: string | null; key: string; label: string; other?: string; collapsed: string }
+// The pane's armed drawing: a press whose window is unchanged keeps every row of the open item where it was, every button of it at its place in the focus order (the pane's ring is kept by place across a
+// redraw), tells the answer by the control and by no turn, and puts the undo button in the row of the reply field. `PANE_KINDS` are the controls it draws for, each pressed (`other`: a yes/no's other mark,
+// which is drawn dimmed then, with the answer its press has always carried; `collapsed`: the control row the same press draws once its window has changed), and `PANE_SHAPES` what the item holds besides them.
+type PaneKind = { name: string; over: Partial<Item>; answer: string | null; key: string; label: string; other?: { key: string; label: string; answer: string }; collapsed: string }
 const PANE_KINDS: PaneKind[] = [
   { name: 'a plain to-do', over: {}, answer: null, key: 'done-1', label: '[✓]', collapsed: `✓ ${UNDO}` },
   { name: 'a labelled to-do', over: { doneLabel: LABEL }, answer: LABEL, key: 'done-1', label: `[✓ ${LABEL}]`, collapsed: `✓ ${LABEL} ${UNDO}` },
-  { name: 'a yes/no pressed yes', over: { yesno: true }, answer: 'yes', key: 'yes-1', label: '[✓]', other: 'no-1', collapsed: `✓ yes ${UNDO}` },
-  { name: 'a yes/no pressed no', over: { yesno: true }, answer: 'no', key: 'no-1', label: '[✗]', other: 'yes-1', collapsed: `✗ no ${UNDO}` },
+  { name: 'a yes/no pressed yes', over: { yesno: true }, answer: 'yes', key: 'yes-1', label: '[✓]', other: { key: 'no-1', label: '[✗]', answer: 'no' }, collapsed: `✓ yes ${UNDO}` },
+  { name: 'a yes/no pressed no', over: { yesno: true }, answer: 'no', key: 'no-1', label: '[✗]', other: { key: 'yes-1', label: '[✓]', answer: 'yes' }, collapsed: `✗ no ${UNDO}` },
   { name: 'a decision pressed on its second option', over: { options: THREE }, answer: 'Use sqlite', key: 'answer-1-1', label: '[Use sqlite]', collapsed: `✓ Use sqlite ${UNDO}` },
 ]
 const THREAD: Turn[] = [
@@ -2495,7 +2496,7 @@ test('the pane asks for exactly the rows of the open item while its press window
   }
 })
 
-test('an unchanged press window keeps the open item\'s keyed rows in their order and the undo button takes the field\'s row: the chosen control under its open key in one green bold text, every other option dimmed with no hover, and each press its own', () => {
+test('an unchanged press window keeps the open item\'s keyed rows in their order and the undo button takes the field\'s row: the chosen control under its open key in one green bold text, every other option and a yes/no\'s other mark dimmed with no hover, and each press its own', () => {
   for (const kind of PANE_KINDS) {
     for (const [shape, over] of PANE_SHAPES) {
       const name = `${kind.name}, ${shape}`
@@ -2508,8 +2509,9 @@ test('an unchanged press window keeps the open item\'s keyed rows in their order
       }
       const open = paneOf(openOf(kind, over))
       const armed = paneOf(pressedOf(kind, over), press)
-      // The open item's keys, but for the reply field, whose row the undo button takes, and a yes/no's other mark, which is blank cells now.
-      expect(keysIn(armed), name).toEqual([...keysIn(open).filter(key => key !== 'reply-1' && key !== kind.other), 'undo-1'])
+      // The open item's keys in their order, but for the reply field, whose row the undo button takes: no button of the open pane is dropped, so none changes its place in the focus order, which the
+      // engine keeps the pane's ring by across a redraw. A yes/no's other mark is one of them: a ring on a `no` must still be on it when the `yes` before it is not drawn as a button.
+      expect(keysIn(armed), name).toEqual([...keysIn(open).filter(key => key !== 'reply-1'), 'undo-1'])
       const last = (armed.children as Node[]).at(-1) as Node
       expect(nodes(last, 'Button').map(b => [b.key, b.label, b.plain]), name).toEqual([['undo-1', UNDO, true]])
       expect(nodes(armed, 'Input'), name).toEqual([])
@@ -2526,8 +2528,16 @@ test('an unchanged press window keeps the open item\'s keyed rows in their order
       ;(chosen.onPress as () => void)()
       expect(calls, name).toEqual(['send now 1'])
       calls.length = 0
+      if (kind.other !== undefined) {
+        // A yes/no's other mark stays under its open key, its label and its cells, dimmed with no hover style, and its press is the one it has always been: it changes nothing in a running window (done.ts).
+        const other = nodes(armed, 'Button').find(b => b.key === kind.other?.key) as Node
+        expect([other.key, other.label, other.plain, other.dimColor, other.hover], name).toEqual([kind.other.key, kind.other.label, true, true, undefined])
+        ;(other.onPress as () => void)()
+        expect(calls, name).toEqual([`done 1 ${kind.other.answer}`])
+        calls.length = 0
+      }
       if (kind.over.options === undefined) {
-        // A to-do's check or a yes/no's mark keeps the columns it had: the row is as wide as it was and the pressed mark starts where it did, the other mark's cells blank.
+        // A to-do's check or a yes/no's mark keeps the columns it had: the row is as wide as it was and the pressed mark starts where it did, the other mark in its own cells.
         const was = rowWith(open, kind.key)
         const now = rowWith(armed, kind.key)
         expect(displayColumns(shown(now)), name).toBe(displayColumns(shown(was)))
@@ -2603,7 +2613,8 @@ test('a decision whose answer is none of its options draws the collapsed control
 test('a surface whose table has no Input draws the armed pane\'s undo button in the place the field would be', () => {
   for (const kind of PANE_KINDS) {
     const tree = pane(table, handlers, { items: [pressedOf(kind, {})], next: 2, term: null }, { ...view(), selected: 1 }) as Node
-    expect(nodes(tree, 'Button').map(b => b.key), kind.name).toEqual([...(kind.over.options === undefined ? [kind.key] : ['answer-1-0', 'answer-1-1', 'answer-1-2']), 'undo-1'])
+    const controls = kind.over.options !== undefined ? ['answer-1-0', 'answer-1-1', 'answer-1-2'] : kind.other !== undefined ? ['yes-1', 'no-1'] : [kind.key]
+    expect(nodes(tree, 'Button').map(b => b.key), kind.name).toEqual([...controls, 'undo-1'])
     expect(nodes((tree.children as Node[]).at(-1), 'Button').map(b => b.key), kind.name).toEqual(['undo-1'])
   }
 })
