@@ -60,7 +60,8 @@ from the repository root.
 - **Open an ask.** Click its title above the prompt to see its details, answers,
   and conversation. Items `/do` hasn’t shown you yet, or that have
   changed since, appear first, and blocking items come first within each group.
-  Buttons and typed replies give you a short undo window before they’re sent.
+  Buttons and typed replies give you a short undo window before they’re sent;
+  press the same button again a moment later to send it at once.
   The pane moves on to the next open request once the answer to the item it
   shows is sent, and closes when none is left.
 - **See which ask is open.** The list above the prompt marks the ask the pane
