@@ -220,6 +220,29 @@ test('a second press of the armed done button at 489 ms sends nothing, leaves on
   expect(sent.length).toBe(1)
 })
 
+test('a /todo 1 done window, due at once when it opens, is ended by the armed button\'s press before any tick has run: the notice goes at once, named for the command\'s press, and the first tick sends nothing', async ($, on) => {
+  const { sent, debug } = sendNowKit(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', blocking: true, title: 'Pick a db', detail: 'pg' })
+  const ui = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  await $.command.run({ command: 'todo', args: '1 done', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  // The command's window counts from one window back, so it is due; only a tick ends it, and none has run.
+  expect(sent).toEqual([])
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, done-waiting')
+  await ui.press({ key: 'done-1' })
+  await clock.settle()
+  expect(sent.length).toBe(1)
+  expect(sent[0]).toContain('#1 is done: Pick a db')
+  expect(String((await $.tool.call({ tool: TOOL, action: 'list' })).result)).toContain('#1 blocking, done-pending')
+  expect(debug.filter(line => line.includes('refused'))).toEqual([])
+  expect(debug.filter(line => line.includes('send now #1 at 0: done-waiting -> done-pending'))).toHaveLength(1)
+  expect(debug.filter(line => line.includes('sent #1 for press ')).map(line => /press (-?\d+)/.exec(line)?.[1])).toEqual(['-3000'])
+  await clock.advance(10000)
+  expect(sent.length).toBe(1)
+})
+
 test('a yes pressed in the band and then undone by its undo button sends nothing, whatever time passes, and leaves the item open', async ($, on) => {
   const { sent } = sendNowKit(on)
   const clock = mock.clock(on)
