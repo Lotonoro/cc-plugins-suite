@@ -67,6 +67,8 @@ type Opts = {
   run?: { stdout?: string; exitCode?: number; isStdoutTruncated?: boolean }
   // Every host command is refused with this reason, as the engine refuses one it cannot start or one that outlasts its time.
   runRefused?: string
+  // Each host command calls reached, then waits for until before the engine answers it: a scan a test holds open while other events run.
+  runHold?: { until: Promise<void>; reached?: () => void }
   sendFails?: string
   sendThrows?: string
   // A note's send to main, below the plugin's gate: the sends numbered in `noteFailsAt` (1-based) are refused, every one throws with `noteThrows`, and the first is held until `until` once `reached` is called.
@@ -454,7 +456,13 @@ const engine = (on: any, opts: Opts = {}) => {
     }
     return next(seen.stripBriefs && e.key === 'conversation' ? { ...e, value: { ...e.value, briefsInFlight: undefined } } : e)
   })
-  on('process.run', (_$: any, e: any) => (seen.runs.push(e), opts.runRefused === undefined ? { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...opts.run } } : { deny: opts.runRefused }))
+  on('process.run', (_$: any, e: any) => {
+    seen.runs.push(e)
+    const answer = opts.runRefused === undefined ? { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...opts.run } } : { deny: opts.runRefused }
+    if (opts.runHold === undefined) return answer
+    opts.runHold.reached?.()
+    return opts.runHold.until.then(() => answer)
+  })
   on('agent.register', (_$: any, e: any) => (seen.registered.push(e), { value: { agent: e.name } }))
   on('command.register', (_$: any, e: any) => (seen.commands.push(e), { value: { command: e.name } }))
   on('tool.register', (_$: any, e: any) => (seen.registeredTools.push(e), { value: { tool: `mcp__auditor__${e.name}` } }))
@@ -9209,6 +9217,102 @@ describe('the user\'s standing instructions read back from the transcript at a s
       expect(seen.conversation.standing).toEqual([role(REVIEWER), instruction(TABS)])
       expect(debugLines(seen, "output was cut by the engine, so its oldest prompts are missing")).toHaveLength(1)
       expect(scanFailures(seen)).toEqual([])
+    })
+  })
+
+  // The engine runs a prompt's hooks while a start's hook waits on its scan: the tests hold the scan open (`runHold`) and submit prompts meanwhile. A prompt's quote is kept when it is submitted, so the start's change finds it in the digest, and what the scan read is older than it.
+  describe('a prompt submitted while the scan runs', () => {
+    const SHORT = 'From now on, keep answers short.'
+    const ENGLISH = 'From now on, write in English.'
+    const FRENCH = 'From now on, answer in French.'
+    // A start whose scan is held open, and the prompts submitted meanwhile; the start has settled once `land` has let the scan go.
+    const startHeld = async ($: any, on: any, scanned: string[], meanwhile: string[]) => {
+      const scan = gate()
+      const reached = gate()
+      const seen = engine(on, { run: { stdout: printed(...scanned) }, runHold: { until: scan.until, reached: reached.open } })
+      let settled = false
+      const starting = startOf($, 'resume', PATH).then(() => { settled = true })
+      await reached.until
+      for (const text of meanwhile) await $.prompt.submit(COMPOSER(text))
+      // The engine ran each prompt's hooks to their end while the start's hook waited on its scan.
+      expect(settled).toBe(false)
+      return { seen, land: async () => { scan.open(); await starting } }
+    }
+
+    test('a role prompt is the newest role quote, listed after the role prompts read back, so that the later role governs', ON, async ($, on) => {
+      const held = await startHeld($, on, [MANAGER], [REVIEWER])
+      expect(held.seen.conversation.standing).toEqual([role(REVIEWER)])
+      await held.land()
+      expect(held.seen.conversation).toMatchObject({ transcript: PATH, standing: [role(MANAGER), role(REVIEWER)] })
+    })
+
+    test('a standing prompt is the newest quote: with the cap over, the oldest prompt read back goes, and the prompt submitted last stays', ON, async ($, on) => {
+      const held = await startHeld($, on, [TABS, TESTS, SHORT, ENGLISH], [FRENCH])
+      expect(held.seen.conversation.standing).toEqual([instruction(FRENCH)])
+      await held.land()
+      expect(held.seen.conversation.standing).toEqual([instruction(TESTS), instruction(SHORT), instruction(ENGLISH), instruction(FRENCH)])
+    })
+
+    test('a prompt the scan also read takes one slot, as the newest', ON, async ($, on) => {
+      const held = await startHeld($, on, [MANAGER, TABS, TESTS], [TABS])
+      await held.land()
+      expect(held.seen.conversation.standing).toEqual([role(MANAGER), instruction(TESTS), instruction(TABS)])
+    })
+
+    test('the prompts submitted meanwhile, in the order given, follow the prompts read back, and the digest goes on taking prompts after the start', ON, async ($, on) => {
+      const held = await startHeld($, on, [MANAGER, TABS], [SHORT, ENGLISH])
+      await held.land()
+      expect(held.seen.conversation.standing).toEqual([role(MANAGER), instruction(TABS), instruction(SHORT), instruction(ENGLISH)])
+      await $.prompt.submit(COMPOSER(FRENCH))
+      expect(held.seen.conversation.standing).toEqual([role(MANAGER), instruction(SHORT), instruction(ENGLISH), instruction(FRENCH)])
+    })
+  })
+
+  // A session start that begins while an earlier one's scan runs belongs to a newer session: a /clear's, or a /resume of another transcript.
+  describe('a session start that begins while the scan runs', () => {
+    const NEWER = '/home/test/.claude/projects/p/s2.jsonl'
+    const held = (opts: Parameters<typeof engine>[1] = {}) => {
+      const scan = gate()
+      const reached = gate()
+      return { opts: { run: { stdout: printed(MANAGER) }, ...opts, runHold: { until: scan.until, reached: reached.open } }, reached: reached.until, land: scan.open }
+    }
+
+    test('a /clear leaves out what the scan read and its transcript path, which are the cleared session\'s: the clear\'s own path and the empty digest stand', ON, async ($, on) => {
+      const scan = held()
+      const seen = engine(on, scan.opts)
+      const starting = startOf($, 'resume', PATH)
+      await scan.reached
+      await cleared($, seen)
+      expect(seen.conversation).toMatchObject({ transcript: '/tmp/w.jsonl', standing: [] })
+      scan.land()
+      await starting
+      expect(seen.conversation).toMatchObject({ transcript: '/tmp/w.jsonl', standing: [] })
+      expect(debugLines(seen, 'a session start began while the transcript of an earlier one was being read')).toHaveLength(1)
+    })
+
+    test('a start of another transcript that began meanwhile keeps its own path and prompts, and the scan that ran past its beginning adds nothing', ON, async ($, on) => {
+      const scan = held()
+      const seen = engine(on, scan.opts)
+      const first = startOf($, 'resume', PATH)
+      await scan.reached
+      const second = startOf($, 'resume', NEWER)
+      scan.land()
+      await Promise.all([first, second])
+      expect(seen.runs).toHaveLength(2)
+      expect(seen.conversation).toMatchObject({ transcript: NEWER, standing: [role(MANAGER)] })
+      expect(debugLines(seen, 'a session start began while the transcript of an earlier one was being read')).toHaveLength(1)
+    })
+
+    test('a start after the skipped one reads its prompts as any start does', ON, async ($, on) => {
+      const scan = held()
+      const seen = engine(on, scan.opts)
+      const starting = startOf($, 'resume', PATH)
+      await scan.reached
+      await cleared($, seen)
+      scan.land()
+      await starting
+      await startOf($, 'resume', NEWER)
+      expect(seen.conversation).toMatchObject({ transcript: NEWER, standing: [role(MANAGER)] })
     })
   })
 

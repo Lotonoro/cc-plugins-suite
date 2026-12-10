@@ -18,7 +18,7 @@ import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offe
 import type { Choices, ModelIds } from './models'
 import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
 import type { Counted, Identity, IdleTimer, LapseListFacts, Limits, Release, ReviewModels, UnmatchedReason } from './reviewer'
-import { keep, printStanding, renderStanding } from './standing'
+import { keep, printStanding, readBack, renderStanding } from './standing'
 import { guardOf, isLogged, listVerdictOf, openOf, recordOf, reviewStop, stallFact, wakeOf, wakesNothing, withheld } from './stop'
 import type { Beneath, Reading, StopFacts } from './stop'
 import { readLastModel, readModelIds, storeModelId, writeLastModel } from './store'
@@ -273,9 +273,9 @@ const withTranscript = (c: Conversation, path: string | undefined): Conversation
 // The sources of a session start whose transcript may hold prompts the state does not: a start in a new process, resumed, forked or fresh. A /clear's transcript holds none of the earlier ones, and a compaction keeps the state.
 const SEEDED_STARTS: readonly string[] = ['startup', 'resume', 'fork']
 
-// The conversation with the prompts a transcript held folded into its standing quotes, oldest first as the live path folds each when it arrives (`keep`); as it was where the scan read none or failed.
+// The conversation with the prompts a transcript held read back into its standing quotes, before those it holds (`readBack`); as it was where the scan read none or failed.
 const withPrompts = (c: Conversation, prompts: readonly Prompt[] | undefined): Conversation =>
-  prompts === undefined ? c : { ...c, standing: prompts.reduce((quotes, p) => keep(quotes, p.text, p.length), c.standing) }
+  prompts === undefined ? c : { ...c, standing: readBack(c.standing, prompts) }
 
 // The conversation is one state value; every change is one compare-and-set on it.
 const readConversation = async ($: Pick<Scope, 'state'>): Promise<Conversation> => {
@@ -1507,6 +1507,8 @@ export const register: Register = (on, options) => {
   const log = options['log'] === true
   // What a /clear carries from its session end to the session start after it: the conversation the end's reset computed, with the choice of the conversation it cleared and no spawns in flight. The engine empties the conversation state between the two (`$.state` is scoped to the session id in force), but the hooks module's memory outlives both. Set by `session.end`, taken by `classic.SessionStart`. It is the registering function's own rather than the module's, so each load, and each test, starts with none, and it needs no session key: a process runs one session at a time. A fresh load between the two (a reload, an enable, a worker respawn), a failed state change at the start and a reset that fails at its read, where no earlier end set one, leave the new conversation with none: it starts on, at epoch and dispatch count zero, and takes the last model set.
   let carried: Conversation | undefined
+  // The transcript path of the newest session start in this load that carried one. A start whose scan of its transcript ran past the beginning of a start of another transcript, a /clear's or a resume of another session, finds it changed: what it read belongs to the session that start replaced. The registering function's own, as `carried` is.
+  let newest: string | undefined
   // What the model row reads (`Memo`), until a refresh has landed: no last model set, the fallback choices and no ids, so the row shows the held choice as spelled, or haiku where there is none. Written by `refreshMemo` alone, which runs once at load (not awaited) and once in each `/auditor` that answers the state; `/auditor memory`, `/auditor state` and `/auditor model` run none, since none prints the row and the last reads its own inputs. Another session's set, a /clear and a /resume refresh nothing: the row names what the memo last read until the next load or `/auditor`. It is the registering function's own, as `carried` is, so each load and each test starts with an empty one and a /clear keeps it. `refreshing` is the tail of the refreshes asked for so far.
   let memo: Memo = { last: undefined, choices: FALLBACK_CHOICES, ids: {} }
   let refreshing: Promise<void> = Promise.resolve()
@@ -1585,8 +1587,14 @@ export const register: Register = (on, options) => {
     // Every start takes what the end set aside and empties it, before the change, whose callback may run more than once with the same conversation: a hand-over is used at most once, a failed change's included. Only a /clear's start hands it in.
     const handed = e.source === 'clear' ? carried : undefined
     carried = undefined
-    // The scan is awaited here, before the change, whose callback is synchronous. No prompt arrives while a start's hook runs, so what it reads needs no merge with the quotes the live path keeps. A scan that fails is recorded by `readPrompts`, and the start goes on without the prompts.
+    if (e.transcript_path) newest = e.transcript_path
+    // The scan is awaited here, before the change, whose callback is synchronous. A prompt the user submits while it runs is kept by the live path at once, so the change finds that quote in the digest and puts the prompts read back before it (`withPrompts`). A scan that fails is recorded by `readPrompts`, and the start goes on without the prompts.
     const prompts = SEEDED_STARTS.includes(e.source) && e.transcript_path ? await readPrompts($, e.transcript_path) : undefined
+    // A start of another transcript that began meanwhile (`newest`) wrote its own path and conversation: this start writes nothing, since its path and what it read are the replaced session's.
+    if (e.transcript_path && newest !== e.transcript_path) {
+      $.ui.log(`${PLUGIN}: a session start began while the transcript of an earlier one was being read, so the earlier one's path and prompts are left out`, { to: 'debug' })
+      return next(e)
+    }
     try {
       // A carried conversation is written whole, with this start's transcript path and nothing taken from the state: at this point the state cannot tell a write the new conversation made from a pre-/clear write built on the defaults, so none of its fields is trusted. With none carried the state's conversation is written, as at any start. The carried choice is not checked against the choices: it is the conversation's own choice of moments ago, which it would have kept unchecked had it not cleared, as `takeChoice` keeps a held one. A rule added there for a held choice belongs here too.
       await change($, c => withPrompts(withTranscript(handed ?? c, e.transcript_path), prompts))
