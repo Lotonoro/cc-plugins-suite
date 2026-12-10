@@ -63,7 +63,7 @@ my ($n, $total, $shown) = (0, 0, 0);
 while (defined(my $line = <$fh>)) {
   $n++;
   chomp $line;
-  next unless $line =~ /"type":"(?:user|assistant)"/;
+  next unless $line =~ /"type"\\s*:\\s*"(?:user|assistant)"/;
   my $row = eval { $json->decode($line) };
   next unless is_record($row);
   my $digest = join("\\n", pieces($row));
@@ -340,7 +340,7 @@ sub prompt_of {
 }
 my @prompts;
 while (defined(my $line = <$fh>)) {
-  next unless $line =~ /"kind":"(?:${USER_KINDS.join('|')})"/;
+  next unless $line =~ /"kind"\\s*:\\s*"(?:${USER_KINDS.join('|')})"/;
   my $row = eval { $json->decode($line) };
   next unless is_record($row);
   my $text = prompt_of($row);

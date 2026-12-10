@@ -22,9 +22,9 @@ describe('searchCommand', () => {
     expect(script).toContain('my $to = $end + 100 < length($digest) ? $end + 100 : length($digest);')
   })
 
-  test('the script skips rows that carry no text before they count or take one of the ten shown', () => {
+  test('the script skips rows that carry no text before they count or take one of the ten shown, and reads a row whose JSON has white space around the colon of its type', () => {
     const script = searchCommand('/t.jsonl', 'x')[3] ?? ''
-    const typed = script.indexOf('next unless $line =~ /"type":"(?:user|assistant)"/;')
+    const typed = script.indexOf('next unless $line =~ /"type"\\s*:\\s*"(?:user|assistant)"/;')
     expect(typed).toBeGreaterThan(-1)
     expect(typed).toBeLessThan(script.indexOf('next unless $digest =~ $re;'))
     expect(typed).toBeLessThan(script.indexOf('$total++;'))
@@ -217,8 +217,8 @@ describe('promptsCommand', () => {
     expect(script().indexOf('exit 0 unless -e $file;')).toBeLessThan(script().indexOf('open(my $fh'))
   })
 
-  test('a line that holds no user kind is skipped before it is decoded', () => {
-    const skip = 'next unless $line =~ /"kind":"(?:human|composer|bridge|sdk)"/;'
+  test('a line that holds no user kind is skipped before it is decoded, and a row whose JSON has white space around the colon of its kind is not', () => {
+    const skip = 'next unless $line =~ /"kind"\\s*:\\s*"(?:human|composer|bridge|sdk)"/;'
     expect(script()).toContain(skip)
     expect(script().indexOf(skip)).toBeLessThan(script().indexOf('$json->decode($line)'))
   })
