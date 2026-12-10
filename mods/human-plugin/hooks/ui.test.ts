@@ -717,12 +717,19 @@ test('each answer the pane\'s controls send is a form the resolver applies, and 
   }
 })
 
-test('a reply in its undo window draws its text as a check, not a cross even on a yes or no, with the undo countdown', () => {
+test('a reply in its unchanged undo window dims the item\'s answers and draws send now, the undo countdown and its text as a check, not a cross, even on a yes or no', () => {
   const replied = { ...yesNo(), state: 'done-waiting' as const, pressedAt: 0, answer: 'no', replied: true }
   const tree = pane(table, handlers, { items: [replied], next: 2, term: null }, { ...view(), now: 0, windowMs: 3000 })
+  // The reply's text is a check whatever it says: the marks the buttons carry are labels, and the texts drawn hold no cross.
   expect(texts(tree).join('')).toContain('✓ replied: no')
   expect(texts(tree).join('')).not.toContain('✗')
-  expect(nodes(tree, 'Button').map(b => [b.key, b.label])).toEqual([['undo-1', '[↶ 3s]']])
+  // The yes/no's own marks stay where they were, dim; then send now, which holds its label as a text, and the undo countdown.
+  expect(nodes(tree, 'Button').map(b => [b.key, b.label, b.dimColor])).toEqual([
+    ['yes-1', '[✓]', true],
+    ['no-1', '[✗]', true],
+    ['send-1', undefined, undefined],
+    ['undo-1', '[↶ 3s]', undefined],
+  ])
 })
 
 test('the band\'s reply check names no reply text: a 200-character reply draws ✓ replied alone, and the pane draws it whole', () => {
@@ -2059,18 +2066,21 @@ test('an armed control is the pressed button under its open key, its label one g
   expect(undoColumns.get('a labelled to-do')).toBe(1 + displayColumns(`[✓ ${LABEL}]`) + 1)
 })
 
-test('no button holds a text in the band or the pane but an armed control\'s pressed button, which holds exactly one, in the one style: in every kind and state, at every width and in the pane', () => {
+test('no button holds a text in the band or the pane but an armed control\'s pressed button or a reply\'s send now, which hold exactly one, in the one style, send now only `[send now]`: in every kind and state, at every width and in the pane', () => {
   for (const kind of KINDS) {
     for (const state of kind.states) {
       const alone: Store = { items: [{ ...at(1, false), ...kind.base, ...state.over }], next: 2, term: null }
-      // The pane draws a decision's chosen option armed too, under its open key: the recommended option is the first drawn, and the pressed states of a decision answer it.
+      // The pane draws a decision's chosen option armed too, under its open key: the recommended option is the first drawn, and the pressed states of a decision answer it. It draws a reply's
+      // unchanged window armed whatever the kind, the one button that holds a text then `[send now]`; the band draws a reply as it always did.
       const chosen = kind.base.options !== undefined && state.over.state === 'done-waiting' && state.over.replied !== true ? 'answer-1-0' : null
+      const replying = state.over.state === 'done-waiting' && state.over.replied === true
+      const armedInPane = state.armed !== undefined ? (state.keys(1, false)[0] as string) : replying ? 'send-1' : chosen
       const trees: [string, unknown, string | null][] = [
         ['the band with no width', band(table, handlers, alone, view()), state.armed !== undefined ? (state.keys(1, false)[0] as string) : null],
         ['the band at 120 columns', band(table, handlers, alone, { ...view(), claude: { items: [], columns: 120 } }), state.armed !== undefined ? (state.keys(1, false)[0] as string) : null],
         ['the band at 25 columns, the third rung', band(table, handlers, alone, { ...view(), claude: { items: [], columns: 25 } }), null],
-        ['the pane', pane(table, handlers, alone, { ...view(), selected: 1 }), state.armed !== undefined ? (state.keys(1, false)[0] as string) : chosen],
-        ['the pane with an input', pane(withInput, handlers, alone, { ...view(), selected: 1 }), state.armed !== undefined ? (state.keys(1, false)[0] as string) : chosen],
+        ['the pane', pane(table, handlers, alone, { ...view(), selected: 1 }), armedInPane],
+        ['the pane with an input', pane(withInput, handlers, alone, { ...view(), selected: 1 }), armedInPane],
       ]
       for (const [where, tree, armedKey] of trees) {
         const name = `${kind.name}, ${state.name}, ${where}`
@@ -2081,9 +2091,10 @@ test('no button holds a text in the band or the pane but an armed control\'s pre
         ).toEqual(armedKey === null ? [] : [armedKey])
         for (const holder of holders) {
           expect(holder.children, name).toHaveLength(1)
-          // A decision's option is a row of the pane that wraps as its open label does, so its text is not set to cut; every other armed text is set never to wrap.
+          // A decision's option is a row of the pane that wraps as its open label does, so its text is not set to cut; every other text is set never to wrap.
           expect(holder.children?.[0], name).toMatchObject({ type: 'Text', color: 'green', bold: true })
           expect((holder.children?.[0] as Node).wrap, name).toBe(String(holder.key).startsWith('answer-') ? undefined : 'truncate-end')
+          if (holder.key === 'send-1') expect(shown(holder), name).toBe('[send now]')
         }
       }
     }
@@ -2243,7 +2254,7 @@ test('the key a band undo puts the ring on is read from the item as it stood in 
   expect(target({ options: choicesOf(OPTION), ...waiting('Use mysql', true) })).toBeNull()
 })
 
-test('the key an undo in the pane puts the ring on is the control the answer came from, as the pane draws it: a decision\'s option by its place in the drawn order, a yes/no\'s mark, a to-do\'s check; a reply, and an answer the options no longer hold, name none', () => {
+test('the key an undo in the pane puts the ring on is the control the answer came from, as the pane draws it: a decision\'s option by its place in the drawn order, a yes/no\'s mark, a to-do\'s check, and for a reply the field it came from, `reply-<id>`; an answer the options no longer hold names none', () => {
   const target = (over: Partial<Item>): string | null => ringKey({ ...at(1, false), ...over }, 'pane', 'undo')
   // THREE draws postgres (the recommended one) first, then sqlite and mysql, whichever order they were filed in.
   expect(target({ options: THREE, ...waiting('Use postgres') })).toBe('answer-1-0')
@@ -2259,10 +2270,14 @@ test('the key an undo in the pane puts the ring on is the control the answer cam
   expect(target({ yesno: true, ...waiting('no'), windowChanged: true })).toBe('no-1')
   // The id is the item's.
   expect(ringKey({ ...at(14, false), options: THREE, ...waiting('Use sqlite') }, 'pane', 'undo')).toBe('answer-14-1')
-  // A reply came from the reply field, which no control's key names, and an answer none of the options holds came from no button the pane draws.
-  expect(target(waiting('Use sqlite', true))).toBeNull()
-  expect(target({ yesno: true, ...waiting('no', true) })).toBeNull()
-  expect(target({ options: THREE, ...waiting('Use mysql', true) })).toBeNull()
+  // A reply came from the reply field, which the pane draws again once the item is open: whatever the kind of item, the ring goes back to it.
+  expect(target(waiting('Use sqlite', true))).toBe('reply-1')
+  expect(target({ yesno: true, ...waiting('no', true) })).toBe('reply-1')
+  expect(target({ options: THREE, ...waiting('Use mysql', true) })).toBe('reply-1')
+  expect(target({ doneLabel: LABEL, ...waiting('Not yet', true) })).toBe('reply-1')
+  expect(target({ ...waiting('Not yet', true), windowTurns: [{ speaker: 'agent', words: 'Noted.' }] })).toBe('reply-1')
+  expect(ringKey({ ...at(14, false), ...waiting('Not yet', true) }, 'pane', 'undo')).toBe('reply-14')
+  // An answer none of the options holds came from no button the pane draws.
   expect(target({ options: THREE, ...waiting('Use oracle') })).toBeNull()
   expect(target({ options: THREE, ...waiting(null) })).toBeNull()
 })
@@ -2291,7 +2306,7 @@ test('the key a band press puts the ring on is the undo button where the pressed
   expect(target({ options: choicesOf(OPTION), ...waiting(OPTION) })).toBeNull()
 })
 
-test('the key a press in the pane puts the ring on is the key it was pressed under where the pane draws the armed control, and the undo button where it draws none: a window that took an agent turn or an update, a reply, an answer the options no longer hold', () => {
+test('the key a press in the pane puts the ring on is the key it was pressed under where the pane draws the armed control, `send-<id>` for a reply\'s unchanged window, and the undo button where it draws none: a window that took an agent turn or an update, an answer the options no longer hold', () => {
   const target = (over: Partial<Item>, squeezed = false): string | null => ringKey({ ...at(1, false), ...over }, 'pane', 'press', squeezed)
   // The armed control is drawn under the key the press was made on, at the place the open control had in the focus order: the call is made while the open drawing is the current one, and the
   // pane keeps the ring by place across the redraw that follows.
@@ -2306,14 +2321,22 @@ test('the key a press in the pane puts the ring on is the key it was pressed und
   expect(target(waiting(null), true)).toBe('done-1')
   // The id is the item's.
   expect(ringKey({ ...at(14, false), options: THREE, ...waiting('Use sqlite') }, 'pane', 'press')).toBe('answer-14-1')
-  // A window the agent took a turn in or an update changed, a reply, and an answer the options no longer hold draw today's pressed control, whose one button is the undo button.
+  // A window the agent took a turn in or an update changed, and an answer the options no longer hold, draw today's pressed control, whose one button is the undo button.
   expect(target({ ...waiting(null), windowTurns: [{ speaker: 'agent', words: 'Noted.' }] })).toBe('undo-1')
   expect(target({ options: THREE, ...waiting('Use sqlite'), windowChanged: true })).toBe('undo-1')
   expect(target({ yesno: true, ...waiting('no'), windowTurns: [{ speaker: 'agent', words: 'Noted.' }] })).toBe('undo-1')
-  expect(target(waiting('Not yet', true))).toBe('undo-1')
-  expect(target({ options: THREE, ...waiting('Use mysql', true) })).toBe('undo-1')
   expect(target({ options: THREE, ...waiting('Use oracle') })).toBe('undo-1')
-  expect(ringKey({ ...at(14, false), ...waiting('Not yet', true) }, 'pane', 'press')).toBe('undo-14')
+  // A reply's unchanged window is drawn armed in the pane whatever the kind of item, its pressed button `send-<id>`: the ring goes there, so an Enter on it sends and the undo button is one Tab on.
+  expect(target(waiting('Not yet', true))).toBe('send-1')
+  expect(target({ doneLabel: LABEL, ...waiting('Not yet', true) })).toBe('send-1')
+  expect(target({ yesno: true, ...waiting('no', true) })).toBe('send-1')
+  expect(target({ options: THREE, ...waiting('Use mysql', true) })).toBe('send-1')
+  expect(target(waiting('Not yet', true), true)).toBe('send-1')
+  expect(ringKey({ ...at(14, false), ...waiting('Not yet', true) }, 'pane', 'press')).toBe('send-14')
+  // One an agent turn or an update changed draws the collapsed control, whose one button is the undo button.
+  expect(target({ ...waiting('Not yet', true), windowTurns: [{ speaker: 'agent', words: 'Noted.' }] })).toBe('undo-1')
+  expect(target({ yesno: true, ...waiting('no', true), windowChanged: true })).toBe('undo-1')
+  expect(ringKey({ ...at(14, false), ...waiting('Not yet', true), windowChanged: true }, 'pane', 'press')).toBe('undo-14')
 })
 
 test('an open button tells its press whether its row is at the third rung, and the key the ring is then put on is one the pressed row draws: the undo button at the third rung, the pressed button\'s own key where the row is armed', () => {
@@ -2616,6 +2639,148 @@ test('a surface whose table has no Input draws the armed pane\'s undo button in 
     const controls = kind.over.options !== undefined ? ['answer-1-0', 'answer-1-1', 'answer-1-2'] : kind.other !== undefined ? ['yes-1', 'no-1'] : [kind.key]
     expect(nodes(tree, 'Button').map(b => b.key), kind.name).toEqual([...controls, 'undo-1'])
     expect(nodes((tree.children as Node[]).at(-1), 'Button').map(b => b.key), kind.name).toEqual(['undo-1'])
+  }
+})
+
+// The pane's drawing of a typed reply's window while it is unchanged: the open item's rows and controls where they were, every control dimmed, and in the row the reply field had `[send now]`, the undo
+// button and the reply's text. `REPLY_KINDS` are the kinds a reply is made on (a yes/no's two are one: a reply carries no mark), and `repliedOf` the item replied to at 0 with `text`, its window 5 s.
+const REPLY = 'Use sqlite for now'
+const LONG_REPLY = 'x'.repeat(200)
+const REPLY_KINDS = PANE_KINDS.filter(kind => kind.answer !== 'no')
+const repliedOf = (kind: PaneKind, shape: Partial<Item>, text: string, blocking = false): Item => ({ ...openOf(kind, shape, blocking), ...waiting(text, true) })
+// The controls of an item's answers, each pressed in a drawing: their keys and labels in drawing order, and what each press says to the done handler.
+const CONTROL_KEY = /^(done|yes|no|answer)-1(-\d+)?$/
+const pressControls = (draw: (press: Handlers) => Node): { keys: string[]; labels: unknown[]; calls: string[] } => {
+  const calls: string[] = []
+  const controls = nodes(draw({ ...handlers, done: (id, answer) => void calls.push(`done ${id} ${answer}`) }), 'Button').filter(b => CONTROL_KEY.test(String(b.key)))
+  for (const control of controls) (control.onPress as () => void)()
+  return { keys: controls.map(b => String(b.key)), labels: controls.map(b => b.label), calls }
+}
+
+test('the pane asks for exactly the rows of the open item while its reply window is unchanged, and draws them, whatever the reply\'s length and whether or not the table has an Input: a to-do, a labelled to-do, a yes/no and a three-option decision, bare, with a brief and with a thread of two turns', () => {
+  for (const kind of REPLY_KINDS) {
+    for (const [shape, over] of PANE_SHAPES) {
+      for (const text of [REPLY, LONG_REPLY]) {
+        const name = `${kind.name}, ${shape}, a reply of ${text.length} characters`
+        const open = openOf(kind, over)
+        const replied = repliedOf(kind, over, text)
+        expect(paneRows(replied), name).toBe(paneRows(open))
+        // What is asked is what is drawn, with the field's table and without it.
+        expect(drawnRows(paneOf(replied)), name).toBe(paneRows(open))
+        expect(drawnRows(pane(table, handlers, { items: [replied], next: 2, term: null }, { ...view(), selected: 1 })), name).toBe(paneRows(open))
+      }
+    }
+  }
+})
+
+test('an unchanged reply window keeps the open item\'s keyed rows in their order and every control where it was, dimmed with no hover and each press its own, and draws in the field\'s row `[send now]`, the undo button and the reply\'s text: the buttons whole and the text cut at its end', () => {
+  for (const kind of REPLY_KINDS) {
+    for (const [shape, over] of PANE_SHAPES) {
+      for (const text of [REPLY, LONG_REPLY]) {
+        const name = `${kind.name}, ${shape}, a reply of ${text.length} characters`
+        const calls: string[] = []
+        const press: Handlers = { ...handlers, sendNow: id => void calls.push(`send now ${id}`), undo: id => void calls.push(`undo ${id}`) }
+        const open = paneOf(openOf(kind, over))
+        const tree = paneOf(repliedOf(kind, over, text), press)
+        // The open item's keys in their order but for the reply field, whose row `[send now]` and the undo button take: no control of the open pane is dropped, so none changes its place in the focus order,
+        // which the engine keeps the pane's ring by across a redraw.
+        expect(keysIn(tree), name).toEqual([...keysIn(open).filter(key => key !== 'reply-1'), 'send-1', 'undo-1'])
+        expect(nodes(tree, 'Input'), name).toEqual([])
+        // Every control the open item had is drawn where it was: dim with no hover, the label it had and the press it has always had, which changes nothing in a running window (done.ts).
+        const was = pressControls(recorded => paneOf(openOf(kind, over), recorded))
+        const now = pressControls(recorded => paneOf(repliedOf(kind, over, text), recorded))
+        expect(now.keys, name).toEqual(was.keys)
+        expect(now.labels, name).toEqual(was.labels)
+        expect(now.calls, name).toEqual(was.calls)
+        for (const control of nodes(tree, 'Button').filter(b => CONTROL_KEY.test(String(b.key)))) {
+          expect([control.plain, control.dimColor, control.hover], `${name}, ${String(control.key)}`).toEqual([true, true, undefined])
+        }
+        if (kind.over.options !== undefined) {
+          // A decision's rows keep their order, and every pointer is dim: none is chosen.
+          const rows = nodes(tree, 'Box').filter(box => String(box.key).startsWith('answer-row-'))
+          expect(rows.map(row => shown(row)), name).toEqual(['▸ [Use postgres (recommended)]', '▸ [Use sqlite]', '▸ [Use mysql]'])
+          for (const row of rows) expect(nodes(row, 'Text')[0], name).toMatchObject({ dimColor: true, children: ['▸'] })
+        } else {
+          // A to-do's check or a yes/no's marks keep the columns they had.
+          expect(shown(rowWith(tree, kind.key)), name).toBe(shown(rowWith(open, kind.key)))
+        }
+        // The last row is the field's: three parts side by side.
+        const last = (tree.children as Node[]).at(-1) as Node
+        const [sendBox, undoBox, textBox, ...rest] = (last.children ?? []) as Node[]
+        expect(last.type, name).toBe('Box')
+        expect(rest, name).toEqual([])
+        // `[send now]`: the button under `send-1` holds its label as its one text, green bold and set never to wrap, in a box that does not shrink; its press sends now.
+        expect(sendBox, name).toMatchObject({ type: 'Box', flexShrink: 0 })
+        expect(sendBox?.children, name).toHaveLength(1)
+        const send = (sendBox?.children as Node[])[0] as Node
+        expect(send, name).toMatchObject({ type: 'Button', key: 'send-1', plain: true })
+        expect(send.label, name).toBeUndefined()
+        expect(send.children, name).toEqual([{ type: 'Text', color: 'green', bold: true, wrap: 'truncate-end', children: ['[send now]'] }])
+        ;(send.onPress as () => void)()
+        // The undo button after a space, whole, in a box that does not shrink either.
+        expect(undoBox, name).toMatchObject({ type: 'Box', flexShrink: 0 })
+        expect(shown(undoBox), name).toBe(` ${UNDO}`)
+        const undoButton = nodes(undoBox, 'Button')[0] as Node
+        expect(undoButton, name).toMatchObject({ key: 'undo-1', plain: true, label: UNDO })
+        expect(nodes(undoBox, 'Box').find(box => (box.children ?? []).includes(undoButton)), name).toMatchObject({ flexShrink: 0 })
+        ;(undoButton.onPress as () => void)()
+        expect(calls, name).toEqual(['send now 1', 'undo 1'])
+        // The reply's text, whole in the tree: one green bold text set to cut at its end, in the one box that shrinks.
+        expect(textBox, name).toMatchObject({ type: 'Box', flexShrink: 1 })
+        expect(textBox?.children, name).toEqual([{ type: 'Text', color: 'green', bold: true, wrap: 'truncate-end', children: [` ✓ replied: ${text}`] }])
+      }
+    }
+  }
+})
+
+test('the reply window\'s header is the open header with `done` for `open`, as long as it, blocking or not, and no turn is drawn for the reply', () => {
+  for (const blocking of [true, false]) {
+    for (const kind of REPLY_KINDS) {
+      for (const [shape, over] of PANE_SHAPES) {
+        const name = `${kind.name}, ${shape}, ${blocking ? 'blocking' : 'non-blocking'}`
+        const open = paneHeader(openOf(kind, over, blocking))
+        const header = paneHeader(repliedOf(kind, over, REPLY, blocking))
+        expect(header, name).toBe(open.replace(', open: ', ', done: '))
+        expect(header.length, name).toBe(open.length)
+        const thread = ((over.thread ?? []) as Turn[]).map(turn => (turn.speaker === 'human' ? `you: ${turn.words}` : 'agent:'))
+        expect(said(paneOf(repliedOf(kind, over, REPLY, blocking))), name).toEqual(thread)
+      }
+    }
+  }
+})
+
+test('a reply window an agent turn took, and one an update changed, draw the collapsed control `✓ replied: <text>` and the undo button alone, the one `you:` turn and no send now, under done-waiting; the band\'s row for an unchanged reply window says `✓ replied` with the undo button and no send now', () => {
+  for (const kind of REPLY_KINDS) {
+    for (const [shape, over] of PANE_SHAPES) {
+      const name = `${kind.name}, ${shape}`
+      const thread = ((over.thread ?? []) as Turn[]).map(turn => (turn.speaker === 'human' ? `you: ${turn.words}` : 'agent:'))
+      const replied = repliedOf(kind, over, REPLY)
+      for (const [what, change, taken] of [['an agent turn', { windowTurns: NOTED }, ['agent:']], ['an update', { windowChanged: true }, []]] as [string, Partial<Item>, string[]][]) {
+        const changed: Item = { ...replied, ...change }
+        const tree = paneOf(changed)
+        // The thread, the reply once, then the turns the window took.
+        expect(said(tree), `${name}, ${what}`).toEqual([...thread, `you: ${REPLY}`, ...taken])
+        expect(nodes(tree, 'Button').map(b => b.key), `${name}, ${what}`).toEqual(['undo-1'])
+        expect(shown(rowWith(tree, 'undo-1')), `${name}, ${what}`).toBe(`✓ replied: ${REPLY} ${UNDO}`)
+        expect(paneHeader(changed), `${name}, ${what}`).toBe('#1 non-blocking, done-waiting: Pick a db')
+        expect(paneRows(changed), `${name}, ${what}`).toBe(drawnRows(tree))
+      }
+      // The band says `✓ replied` of a reply in any window, with the undo button, and offers no send now.
+      const one: Store = { items: [replied], next: 2, term: null }
+      for (const [where, tree] of [['a band with no width', band(table, handlers, one, view())], ['a band of 120', drawn(one, [], 120)]] as [string, Node][]) {
+        expect(buttonKeys(tree), `${name}, ${where}`).toEqual(['title-1', 'undo-1'])
+        expect(texts(tree).join(''), `${name}, ${where}`).toContain('✓ replied ')
+      }
+      expect(shown(cellsOf(drawn(one, [], 120), 1)[2]), name).toBe(` ✓ replied ${UNDO}`)
+    }
+  }
+})
+
+test('the keys the ring is put on after a reply and after its undo are drawn: send now in the reply window\'s drawing, and the reply field in the drawing of the item open again', () => {
+  for (const kind of REPLY_KINDS) {
+    const replied = repliedOf(kind, {}, REPLY)
+    expect(keysIn(paneOf(replied)), kind.name).toContain(ringKey(replied, 'pane', 'press') as string)
+    expect(keysIn(paneOf(openOf(kind, {}))), kind.name).toContain(ringKey(replied, 'pane', 'undo') as string)
   }
 })
 

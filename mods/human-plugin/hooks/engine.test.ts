@@ -925,6 +925,101 @@ test('a reply typed into the terminal pane is sent through the undo window, and 
   ])
 })
 
+// A reply typed in the pane at 0, the pane showing the one item on the list, and its `send-1` pressed after `wait` ms.
+const repliedInPane = async ($: Engine, on: On, wait: number) => {
+  const { sent, debug } = sendNowKit(on)
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db' })
+  const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: { title: 'Items for you', isFocused: true, bodyColumns: 80, placement: 'inline', scroll: { offset: 0, bodyRows: 20 }, view: {} } })
+  await pane.input({ key: 'reply-1', text: 'Use sqlite' })
+  await clock.advance(wait)
+  expect(sent).toEqual([])
+  await pane.press({ key: 'send-1' })
+  await clock.settle()
+  return { sent, debug, clock, list: async () => String((await $.tool.call({ tool: TOOL, action: 'list' })).result) }
+}
+
+test('a typed reply\'s send now pressed at 490 ms sends the reply\'s notice at once, before any tick, and exactly once', async ($, on) => {
+  const { sent, debug, clock, list } = await repliedInPane($, on, 490)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toContain('The human replied on #1: Use sqlite')
+  expect(await list()).toContain('#1 non-blocking, done-pending')
+  expect(debug.filter(line => line.includes('refused'))).toEqual([])
+  expect(debug.filter(line => line.includes('send now #1 at 490: done-waiting -> done-pending'))).toHaveLength(1)
+  // The notice is named for the reply whose window ended (at 0), not for the press that ended it (at 490).
+  expect(debug.filter(line => line.includes('sent #1 for press ')).map(line => /press (-?\d+)/.exec(line)?.[1])).toEqual(['0'])
+  await clock.advance(10000)
+  expect(sent).toHaveLength(1)
+})
+
+test('a typed reply\'s send now pressed at 489 ms sends nothing, leaves one refusal line for #1 in the debug log, and the window ends at the first tick at or after 3 s with one notice', async ($, on) => {
+  const { sent, debug, clock, list } = await repliedInPane($, on, 489)
+  expect(sent).toEqual([])
+  const refusals = debug.filter(line => line.includes('refused'))
+  expect(refusals).toHaveLength(1)
+  expect(refusals[0]).toContain('send now #1 refused')
+  expect(refusals[0]).toContain('done-waiting')
+  expect(refusals[0]).toContain('489 ms')
+  expect(await list()).toContain('#1 non-blocking, done-waiting')
+  await clock.advance(2510)
+  expect(sent).toEqual([])
+  await clock.advance(1)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toContain('The human replied on #1: Use sqlite')
+  await clock.advance(10000)
+  expect(sent).toHaveLength(1)
+})
+
+test('the pane drawn through the terminal\'s table while a typed reply\'s window is unchanged is the open item with its field\'s row taken by send now, the undo button and the reply, every button whole whatever the reply\'s length, and no other button holds a text', async ($, on) => {
+  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('ui.panes', () => ({ value: [] }))
+  const pane = await $.ui.mount({ plugin: 'human-plugin', surface: 'terminal', component: 'Pane', requestId: 'human-items', props: { title: 'Items for you', isFocused: true, bodyColumns: 48, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } })
+  const kinds: [string, Record<string, unknown>][] = [
+    ['a to-do', {}],
+    ['a labelled to-do', { done: 'Ship it' }],
+    ['a yes/no', { yesno: true }],
+    ['a three-option decision', { options: [{ label: 'Use sqlite' }, { label: 'Use postgres', recommended: true }, { label: 'Use mysql' }] }],
+  ]
+  let id = 0
+  for (const [name, extra] of kinds) {
+    for (const text of ['Use sqlite for now', 'a reply much longer than the forty-eight columns of this pane '.repeat(4).trim()]) {
+      id++
+      await $.tool.call({ tool: TOOL, action: 'add', title: 'Pick a db', detail: 'Which store?', ...extra })
+      const where = `${name}, a reply of ${text.length} characters`
+      const rootOf = (tree: unknown): El => elementsOf(tree as El, 'Box').find(box => box.props?.key === `pane-${id}`) as El
+      const open = rootOf(await pane.drawn())
+      await pane.input({ key: `reply-${id}`, text })
+      const replied = await pane.drawn()
+      const root = rootOf(replied)
+      // The one button that holds a text is send now, whole, in the one style; every other button is a label.
+      const holders = elementsOf(replied as El, 'Button').filter(button => elementsOf(button, 'Text').length > 0)
+      expect(holders.map(button => button.props?.key), where).toEqual([`send-${id}`])
+      expect(shownOf(holders[0]), where).toBe('[send now]')
+      expect(elementsOf(holders[0], 'Text')[0]?.props, where).toMatchObject({ color: 'green', bold: true, wrap: 'truncate-end' })
+      // The last row: send now whole, the undo button whole, the reply in the one box that shrinks.
+      const last = (root.children ?? []).at(-1) as El
+      const [sendBox, undoBox, textBox, ...rest] = (last.children ?? []) as El[]
+      expect(rest, where).toEqual([])
+      expect([sendBox, undoBox, textBox].map(box => box?.props?.flexShrink), where).toEqual([0, 0, 1])
+      expect(shownOf(sendBox), where).toBe('[send now]')
+      expect(shownOf(undoBox), where).toBe(' [↶ 3s]')
+      expect(elementsOf(undoBox, 'Button').map(button => button.props?.key), where).toEqual([`undo-${id}`])
+      expect(shownOf(textBox), where).toBe(` ✓ replied: ${text}`)
+      expect(elementsOf(textBox, 'Text')[0]?.props, where).toMatchObject({ color: 'green', bold: true, wrap: 'truncate-end' })
+      // Every row above is the open item's, in its order and under its keys, and the field's is the only row that changed.
+      const keys = (node: El): (string | undefined)[] => (node.children ?? []).map(child => (typeof child === 'string' ? undefined : child.props?.key))
+      expect(keys(root).slice(0, -1), where).toEqual(keys(open).slice(0, -1))
+      expect((root.children ?? []).length, where).toBe((open.children ?? []).length)
+      await clock.advance(3000)
+      await $.tool.call({ tool: TOOL, action: 'remove', id })
+    }
+  }
+})
+
 // The sentence that tells the agent how to re-ask an item whose ask has changed: a reply's notice, the steering, the tool description and the buttons note say it in these words.
 const REASK = 'If the ask itself has changed, re-ask it with update: give its new title, detail and, for a decision, options, which replace its buttons whole. A re-ask, an update that changes both the title and the detail, clears the item\'s earlier exchange, so write the new detail as a standalone question that states the facts as known now, what that exchange settled included, and never points to, refers to or mentions the exchange.'
 
