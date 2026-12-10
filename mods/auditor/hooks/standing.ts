@@ -6,11 +6,17 @@ import { clip, markedWindow, readWindow, windowOf } from './record'
 // The match is a heuristic: a fixed list of phrases, read in any letter case and standing alone (`alone`), a curly apostrophe as a straight one. A role given in other words, or through a slash command, is missed silently; a pasted text that holds a phrase stands in for the user's own statement.
 
 // A phrase's letters, each spelled out in both cases. The `i` flag would give them, but with `u` it also reads the long s as an s and a Greek iota as a combining mark.
-const caseless = (phrase: string): string => phrase.replace(/[a-z]/g, letter => `[${letter}${letter.toUpperCase()}]`)
+export const caseless = (phrase: string): string => phrase.replace(/[a-z]/g, letter => `[${letter}${letter.toUpperCase()}]`)
 
-// A phrase of the list standing alone: no part of a word touches it. `\b` is no use for it, since it reads only ASCII words. A word is made of letters of Latin script, accented or not, and of ASCII digits and underscores, as `\b` reads them, each with the combining marks it carries (a decomposed accent is the letter it is). A letter of another script is no part of a word: a phrase beside Chinese or Greek text stands alone.
-const alone = (...phrases: string[]): RegExp => new RegExp(String.raw`(?<![0-9_\p{Script=Latin}]\p{M}*)(?:${phrases.map(caseless).join('|')})(?![\p{Script=Latin}0-9_\p{M}])`, 'u')
-const ROLE = alone('you are the', "you['’]re the", 'you are now', 'your role', 'your job is', 'act as')
+// The characters of a word, and the combining marks it carries, as the bodies of regex classes: a word is made of letters of Latin script, accented or not, and of ASCII digits and underscores, as `\b` reads them, each with the marks it carries (a decomposed accent is the letter it is). A letter of another script is no part of a word. The scan of the transcript (transcript.ts) sweeps both classes into classes of perl, to find the first role prompt by the same edges.
+export const WORD_CLASS = String.raw`0-9_\p{Script=Latin}`
+export const MARK_CLASS = String.raw`\p{M}`
+
+// A phrase of the list standing alone: no part of a word touches it. `\b` is no use for it, since it reads only ASCII words. A phrase beside Chinese or Greek text stands alone.
+const alone = (...phrases: string[]): RegExp => new RegExp(String.raw`(?<![${WORD_CLASS}][${MARK_CLASS}]*)(?:${phrases.map(caseless).join('|')})(?![${WORD_CLASS}${MARK_CLASS}])`, 'u')
+// The phrases that state the worker's role. The scan of the transcript spells the same ones for perl.
+export const ROLE_PHRASES: readonly string[] = ['you are the', "you['’]re the", 'you are now', 'your role', 'your job is', 'act as']
+const ROLE = alone(...ROLE_PHRASES)
 const STANDING = alone('from now on', 'going forward', 'for the rest of this session', 'until i say otherwise', 'standing instructions?')
 
 // How many quotes are kept at most, how many characters a quote keeps before the phrase it is cut around and from it on, and how many a `/auditor state` line shows of it.

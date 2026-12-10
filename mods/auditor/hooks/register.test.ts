@@ -9264,6 +9264,23 @@ describe('the user\'s standing instructions read back from the transcript at a s
       expect(debugLines(seen, "output was cut by the engine, so its oldest prompts are missing")).toHaveLength(1)
       expect(scanFailures(seen)).toEqual([])
     })
+
+    test('output the engine cut that dropped the first role prompt with its oldest rows still gives that prompt, as the first role quote, before the newest prompts', ON, async ($, on) => {
+      // The scan prints the first role prompt first, with how many prompts are newer than it.
+      const stdout = `role\t7\t${row(MANAGER)}${row(TESTS)}${row(TABS)}6\t"Fro`
+      const seen = engine(on, { run: { stdout, isStdoutTruncated: true } })
+      await startOf($, 'resume', PATH)
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(TABS), instruction(TESTS)])
+      expect(debugLines(seen, 'output was cut by the engine, so its oldest prompts are missing')).toHaveLength(1)
+      expect(scanFailures(seen)).toEqual([])
+    })
+
+    test('a role row whose prompt the rows hold changes nothing: the prompt is quoted once, where its own row is', ON, async ($, on) => {
+      const seen = engine(on, { run: { stdout: `role\t1\t${row(MANAGER)}${row(TABS)}${row(MANAGER)}` } })
+      await startOf($, 'resume', PATH)
+      expect(seen.conversation.standing).toEqual([role(MANAGER), instruction(TABS)])
+      expect(scanFailures(seen)).toEqual([])
+    })
   })
 
   // The engine runs a prompt's hooks while a start's hook waits on its scan: the tests hold the scan open (`runHold`) and submit prompts meanwhile. A prompt's quote is kept when it is submitted, so the start's change finds it in the digest, and what the scan read is older than it.

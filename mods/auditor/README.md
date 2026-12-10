@@ -55,8 +55,11 @@ The quotes last for the conversation: `/clear` empties them, and
 `/auditor state` lists them. When Claude Code starts, resumes or forks a
 session, Auditor reads your earlier prompts back once from its transcript and
 quotes from them; if that read fails, `/auditor state` lists none until a
-prompt that matches arrives. Before the reviewer raises a finding about who
-may make a decision, or about the agent’s role, it checks them.
+prompt that matches arrives. If a transcript holds so many prompts that the
+read’s output passes the 4 MiB Claude Code allows, the oldest prompts are
+dropped, except the first one that states a role, which the read prints first.
+Before the reviewer raises a finding about who may make a decision, or about
+the agent’s role, it checks them.
 
 **A nudge when the TODO list is left open.** If the main agent stops with
 entries still open on its TODO list and nothing in flight to wake it, Auditor
@@ -117,8 +120,10 @@ at one-tenth of Haiku’s standard input rate in Auditor’s pricing table.
   resumes or forks a session, Auditor reads the session transcript once, with a
   `perl` process, for the prompts you submitted before. It costs no tokens, and
   the start waits for it, for 15 seconds at most. On local transcripts of 41,
-  115 and 129 MB it took 0.06, 0.4 and 0.8 seconds on a busy machine. A
-  `/clear` or a compaction runs no scan.
+  115 and 129 MB it took 0.09, 0.4 and 0.8 seconds on a busy machine. The
+  first scan in a process also spends about 0.12 seconds building the
+  character tables the script reads word edges with. A `/clear` or a
+  compaction runs no scan.
 
 The footer and `/auditor` show estimated review spend and its share of
 the session total. The estimate prices each review at its own model’s API

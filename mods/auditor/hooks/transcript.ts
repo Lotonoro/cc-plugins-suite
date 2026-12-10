@@ -3,6 +3,7 @@ import type { CoreEngineInterface, ProcessRunResult } from 'claude-code'
 import type { Fault } from '../types/index'
 import { PLUGIN, recordFailed, within } from './boundary'
 import { PAGE_BYTES, clip, entryBlock, markedWindow } from './record'
+import { MARK_CLASS, ROLE_PHRASES, WORD_CLASS, caseless } from './standing'
 
 // The longest search term, in characters: it is one argument of a host command, and a longer one is not a detail to look up.
 export const SEARCH_TERM_CHARS = 200
@@ -299,7 +300,7 @@ export async function readFault($: Pick<CoreEngineInterface, 'fs' | 'clock' | 'u
   return NO_FAULT
 }
 
-// The user's prompts, read back from the session transcript when a session starts in a new process, so that the standing quotes (`keep`, in standing.ts) hold what the user told the worker before it. The scan only reads and matches nothing: which prompt holds a quote is decided in the one place that knows the trigger phrases.
+// The user's prompts, read back from the session transcript when a session starts in a new process, so that the standing quotes (`keep`, in standing.ts) hold what the user told the worker before it. The scan finds one prompt by what it says: the first that states a role, by the role phrases and the word edges of standing.ts carried to perl below, so that the quotes keep it where the engine cuts the output, which drops the oldest prompts. Every other quote is made from the prompts the scan prints, in standing.ts.
 
 // How many characters of a prompt the scan prints, from its start: a trigger phrase past them is missed, as a prompt that long is a paste. The prompt's own length is printed beside its text, so the cut marks of a quote count from the whole prompt, as a prompt submitted live gives them.
 export const PROMPT_CHARS = 8_000
@@ -308,8 +309,30 @@ export const SCAN_TIMEOUT_MS = 15_000
 // How many characters of a failed scan's stderr a log line keeps: the first, then the count cut.
 const SCAN_STDERR_CHARS = 300
 
-// Prints each prompt the user submitted to the session, newest first: its length in characters, a tab, and its first PROMPT_CHARS characters as a JSON string. A prompt is the text of a user row, or of the attachment of a queued command, whose origin is a user kind (as the search labels a row USER); a row marked meta, a compaction summary, and a text that opens with a slash command's or a local command's record are not. The newest comes first so that, were the engine to cut the output, it would drop the oldest prompts; nothing is printed before the file is read through. A path with no file prints nothing and exits 0, as a session whose transcript is not written yet has no prompts.
-const PROMPTS_SCRIPT = `use strict; use warnings;
+const LAST_POINT = 0x10ffff
+const hex = (point: number): string => `\\x{${point.toString(16)}}`
+
+// The code points a character class of a regex with the `u` flag holds (`source` is the body of the class), as the body of a class of perl: ranges of `\x{...}` escapes, in order, swept from the regex itself, one code point at a time. perl's tables are those of the Unicode it was built with, which can be older than the engine's, and a lookbehind of perl holds at most 255 characters, so the word edge of standing.ts is carried to perl as these classes and a walk back (`stands_alone`). The sweep of the two classes takes about 120 ms.
+export const perlClassOf = (source: string): string => {
+  const holds = new RegExp(`^[${source}]$`, 'u')
+  let ranges = ''
+  let from = -1
+  for (let point = 0; point <= LAST_POINT + 1; point++) {
+    const inside = point <= LAST_POINT && holds.test(String.fromCodePoint(point))
+    if (inside && from < 0) from = point
+    else if (!inside && from >= 0) {
+      ranges += from === point - 1 ? hex(from) : `${hex(from)}-${hex(point - 1)}`
+      from = -1
+    }
+  }
+  return ranges
+}
+
+// A role phrase as perl reads it: each letter in both cases (`caseless`), as in the regex of standing.ts, and a character outside ASCII as an escape, since the text of the script is ASCII.
+const perlPhrase = (phrase: string): string => caseless(phrase).replace(/[^\x00-\x7f]/gu, char => hex(char.codePointAt(0) ?? 0))
+
+// Prints each prompt the user submitted to the session, newest first: its length in characters, a tab, and its first PROMPT_CHARS characters as a JSON string. A prompt is the text of a user row, or of the attachment of a queued command, whose origin is a user kind (as the search labels a row USER); a row marked meta, a compaction summary, and a text that opens with a slash command's or a local command's record are not. The newest comes first so that, were the engine to cut the output, it would drop the oldest prompts; nothing is printed before the file is read through. Before those rows, where a prompt states a role, the first that does is printed once more, as a row of `role`, a tab, how many prompts are newer than it, a tab and its own row, so that a cut which drops it from the rows leaves it here. A prompt states a role by the text printed of it: a role phrase standing alone, which is a lookahead of perl for the right edge and, for the left edge, a walk back over the marks, as a lookbehind of perl is bounded. A path with no file prints nothing and exits 0, as a session whose transcript is not written yet has no prompts.
+const scriptOf = (word: string, mark: string, phrases: string): string => `use strict; use warnings;
 use JSON::PP;
 my ($file) = @ARGV;
 exit 0 unless -e $file;
@@ -338,20 +361,53 @@ sub prompt_of {
   return '' unless is_user($attachment->{origin}) && !is_true($attachment->{isMeta});
   return prompt_text($attachment->{prompt});
 }
+my $in_word = qr/[${word}]/;
+my $in_mark = qr/[${mark}]/;
+my $role = qr/(?:${phrases})(?!$in_word|$in_mark)/;
+sub stands_alone {
+  my ($text, $at) = @_;
+  while ($at > 0) {
+    my $char = substr($text, --$at, 1);
+    return 0 if $char =~ $in_word;
+    return 1 unless $char =~ $in_mark;
+  }
+  return 1;
+}
+sub is_role {
+  my ($text) = @_;
+  while ($text =~ /$role/g) {
+    my $at = $-[0];
+    return 1 if stands_alone($text, $at);
+    pos($text) = $at + 1;
+  }
+  return 0;
+}
 my @prompts;
+my $role_at;
 while (defined(my $line = <$fh>)) {
   next unless $line =~ /"kind"\\s*:\\s*"(?:${USER_KINDS.join('|')})"/;
   my $row = eval { $json->decode($line) };
   next unless is_record($row);
   my $text = prompt_of($row);
   next if $text eq '' || $text =~ /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-caveat|bash-input|bash-stdout|bash-stderr)>/;
-  push @prompts, join("\\t", length($text), $json->encode(substr($text, 0, ${PROMPT_CHARS})));
+  my $clip = substr($text, 0, ${PROMPT_CHARS});
+  $role_at = @prompts if !defined $role_at && is_role($clip);
+  push @prompts, join("\\t", length($text), $json->encode($clip));
 }
+print join("\\t", 'role', $#prompts - $role_at, $prompts[$role_at]), "\\n" if defined $role_at;
 print "$_\\n" for reverse @prompts;
 `
 
+let promptsText: string | undefined
+
+// The scan's script, built at the first scan of a process: its matcher needs the classes that `perlClassOf` sweeps.
+const promptsScript = (): string => {
+  if (promptsText === undefined) promptsText = scriptOf(perlClassOf(WORD_CLASS), perlClassOf(MARK_CLASS), ROLE_PHRASES.map(perlPhrase).join('|'))
+  return promptsText
+}
+
 // The file reaches perl as an argument of its own, so no shell reads it, and as bytes, so a name that is not ASCII reaches open as it is.
-export const promptsCommand = (file: string): string[] => ['perl', '-e', PROMPTS_SCRIPT, '--', file]
+export const promptsCommand = (file: string): string[] => ['perl', '-e', promptsScript(), '--', file]
 
 // One prompt the scan read: its text, which is no more than the first PROMPT_CHARS characters of the prompt, and the length in characters of the prompt it was cut from.
 export type Prompt = { text: string; length: number }
@@ -370,17 +426,33 @@ const promptOf = (row: string): Prompt | null => {
   return typeof text === 'string' ? { text, length: Number(length) } : null
 }
 
-// The scan's output as prompts, oldest first, since the script prints the newest first; null where a row does not read, or the output is not whole. Output the engine cut (`cut`) ends in part of a row, which is dropped: the rows before it are the newest prompts.
+// The row that opens the output where a prompt states a role: `role`, a tab, how many prompts are newer than that prompt, a tab, and the prompt's own row.
+const ROLE_ROW = 'role\t'
+
+// The first role prompt of a role row, and how many prompts are newer than it. A row that does not read is null.
+const roleOf = (row: string): { newer: number; prompt: Prompt } | null => {
+  const tab = row.indexOf('\t', ROLE_ROW.length)
+  const newer = tab < 0 ? '' : row.slice(ROLE_ROW.length, tab)
+  const prompt = /^\d+$/.test(newer) ? promptOf(row.slice(tab + 1)) : null
+  return prompt === null ? null : { newer: Number(newer), prompt }
+}
+
+// The scan's output as prompts, oldest first, since the script prints the newest first; null where a row does not read, or the output is not whole. Output the engine cut (`cut`) ends in part of a row, which is dropped: the rows before it are the newest prompts. The first role prompt, which the role row names, is among them where its row is whole, and read once, in its place; where the cut dropped its row it comes first, as the oldest prompt.
 export const parsePrompts = (stdout: string, cut: boolean): Prompt[] | null => {
   const rows = stdout.split('\n')
   if (rows.pop() !== '' && !cut) return null
+  const head = rows[0]
+  const role = head !== undefined && head.startsWith(ROLE_ROW) ? roleOf(head) : undefined
+  if (role === null) return null
+  if (role !== undefined) rows.shift()
   const prompts: Prompt[] = []
   for (const row of rows) {
     const prompt = promptOf(row)
     if (prompt === null) return null
     prompts.push(prompt)
   }
-  return prompts.reverse()
+  prompts.reverse()
+  return role !== undefined && role.newer >= prompts.length ? [role.prompt, ...prompts] : prompts
 }
 
 // The clock's reading, or undefined where the read failed or did not answer in time, which `within` records: the scan's time is a figure of the log, and a clock that fails must not cost the start its prompts.
@@ -388,7 +460,7 @@ async function readClock($: Pick<CoreEngineInterface, 'clock' | 'ui'>): Promise<
   return (await within($, 'transcript scan clock read', () => $.clock.now()))?.value
 }
 
-// The user's prompts in the session transcript at `path`, oldest first, from one host command given SCAN_TIMEOUT_MS to read the file through. Undefined where the scan failed: the engine refused the command, could not start it or killed it at its time, or the command exited with a status or printed output that does not read. That is recorded and never retried, so the start goes on without the prompts and the prompt rule is the fallback. No file, or no prompt in it, is an empty list and no failure. Output the engine cut gives the newest prompts and is logged. A debug line says how many prompts were read and how long it took.
+// The user's prompts in the session transcript at `path`, oldest first, from one host command given SCAN_TIMEOUT_MS to read the file through. Undefined where the scan failed: the engine refused the command, could not start it or killed it at its time, or the command exited with a status or printed output that does not read. That is recorded and never retried, so the start goes on without the prompts and the prompt rule is the fallback. No file, or no prompt in it, is an empty list and no failure. Output the engine cut gives the newest prompts and the first role prompt, and is logged. A debug line says how many prompts were read and how long it took.
 export async function readPrompts($: Pick<CoreEngineInterface, 'process' | 'clock' | 'ui'>, path: string): Promise<Prompt[] | undefined> {
   const began = await readClock($)
   let run: ProcessRunResult
