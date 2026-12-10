@@ -1676,7 +1676,7 @@ test('a ring placement that fails after a band press leaves one "a step after th
   expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'done-waiting', pressedAt: 0 })
 })
 
-test('a press that leaves no undo button places no ring: a zero window sends at once, and a press in the pane has no ring target', async () => {
+test('a press that leaves no undo button places no ring: a zero window sends at once, and a press in the pane has no ring target, even one that lands on a row the band would answer with the undo button', async () => {
   reset()
   stopTicker()
   const { hooks } = wire()
@@ -1699,6 +1699,17 @@ test('a press that leaves no undo button places no ring: a zero window sends at 
     expect((kept.list as { items: Item[] }).items[0]?.state, name).toBe('done-waiting')
     expect(env.focused, name).toEqual([])
   }
+  // The pane's open button, pressed once the item's window is running and the item was replied to: a band press would put the ring on the undo button of such a row.
+  reset()
+  stopTicker()
+  const { hooks: staleHooks } = wire()
+  const { env: staleEnv, values: staleValues } = replyEnv([made(1, { detail: '' })], [], 1, [], [])
+  await (staleHooks['session.end'] as Handler)(staleEnv as never, { reason: 'exit' } as never, next(false) as never)
+  const open = findButton(await paneTree(staleHooks, staleEnv), 'done-1')
+  staleValues.list = { items: [made(1, { detail: '', state: 'done-waiting', pressedAt: 0, answer: 'Not yet', replied: true })], next: 2 }
+  open?.onPress()
+  await settle()
+  expect(staleEnv.focused).toEqual([])
 })
 
 test('an armed button\'s press that lands after the tick has sent the item sends nothing: its write finds the item sent, leaves one refusal line naming done-pending, and no second notice follows', async () => {
