@@ -417,10 +417,22 @@ describe('parsePrompts', () => {
     expect(parsePrompts(`${row(1, 'ok')}x\t"a"\n`, true)).toBeNull()
   })
 
-  test('output whose last row has no line end is not whole, unless the engine cut it', () => {
-    const partial = `${row(5, 'newer')}${row(5, 'older').slice(0, -1)}`
-    expect(parsePrompts(partial, false)).toBeNull()
-    expect(parsePrompts(partial, true)).toEqual([{ text: 'newer', length: 5 }])
+  test('output whose last row has no line end is not whole, unless the engine cut it, and then that row is read, as its text is whole', () => {
+    const unended = `${row(5, 'newer')}${row(5, 'older').slice(0, -1)}`
+    expect(parsePrompts(unended, false)).toBeNull()
+    expect(parsePrompts(unended, true)).toEqual([{ text: 'older', length: 5 }, { text: 'newer', length: 5 }])
+  })
+
+  test('output the engine cut at any length of its last row reads that row from the end of its text on, and drops the part of it before: a quote inside the text does not end it', () => {
+    const text = 'say "hi" \\ and\ttab'
+    const last = row(Array.from(text).length, text)
+    const wrong: number[] = []
+    for (let at = 0; at <= last.length; at++) {
+      const read = parsePrompts(`${row(5, 'newer')}${last.slice(0, at)}`, true)
+      const wanted = at < last.length - 1 ? [{ text: 'newer', length: 5 }] : [{ text, length: Array.from(text).length }, { text: 'newer', length: 5 }]
+      if (JSON.stringify(read) !== JSON.stringify(wanted)) wrong.push(at)
+    }
+    expect(wrong).toEqual([])
   })
 
   test('output the engine cut keeps its whole rows, the newest, and leaves the part of a row at its end', () => {

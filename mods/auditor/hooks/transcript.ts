@@ -437,10 +437,11 @@ const roleOf = (row: string): { newer: number; prompt: Prompt } | null => {
   return prompt === null ? null : { newer: Number(newer), prompt }
 }
 
-// The scan's output as prompts, oldest first, since the script prints the newest first; null where a row does not read, or the output is not whole. Output the engine cut (`cut`) ends in part of a row, which is dropped: the rows before it are the newest prompts. The first role prompt, which the role row names, is among them where its row is whole, and read once, in its place; where the cut dropped its row it comes first, as the oldest prompt.
+// The scan's output as prompts, oldest first, since the script prints the newest first; null where a row does not read, or the output is not whole. Output the engine cut (`cut`) holds the newest prompts, and ends in part of a row, which is dropped, or in a row whole but for its line end, which is kept: a part of a row does not read, since a JSON string is whole at its closing quote and not before. The first role prompt, which the role row names, is among the prompts read where its row is whole, and read once, in its place; where the cut dropped its row it comes first, as the oldest prompt. The role row opens the output, so no cut at the engine's limit falls in it.
 export const parsePrompts = (stdout: string, cut: boolean): Prompt[] | null => {
   const rows = stdout.split('\n')
-  if (rows.pop() !== '' && !cut) return null
+  const end = rows.pop() ?? ''
+  if (end !== '' && !cut) return null
   const head = rows[0]
   const role = head !== undefined && head.startsWith(ROLE_ROW) ? roleOf(head) : undefined
   if (role === null) return null
@@ -451,6 +452,8 @@ export const parsePrompts = (stdout: string, cut: boolean): Prompt[] | null => {
     if (prompt === null) return null
     prompts.push(prompt)
   }
+  const last = promptOf(end)
+  if (last !== null) prompts.push(last)
   prompts.reverse()
   return role !== undefined && role.newer >= prompts.length ? [role.prompt, ...prompts] : prompts
 }
