@@ -289,6 +289,21 @@ describe('the prompts read back from the transcript, and the quotes the live pat
     expect(readBack([role(MANAGER), instruction(TABS)], read(MANAGER, TABS))).toEqual([role(MANAGER), instruction(TABS)])
   })
 
+  test('the cap holds for the quotes merged, not after each one kept meanwhile: a second role that the first role, given again, drops takes no slot from the instructions read back', () => {
+    // The user gave a second role, the first role again and one more instruction while the scan ran, and the scan read them as well: it holds the quotes a live path would, in four slots.
+    const prompts = [MANAGER, FRENCH, TABS, REVIEWER, MANAGER, TESTS]
+    expect(after(...prompts)).toEqual([role(MANAGER), instruction(FRENCH), instruction(TABS), instruction(TESTS)])
+    expect(readBack(after(REVIEWER, MANAGER, TESTS), read(...prompts))).toEqual(after(...prompts))
+  })
+
+  test('the same prompts read back again leave the same quotes, though the first role quote may then come before an older instruction', () => {
+    const prompts = [FRENCH, MANAGER, TABS, TESTS]
+    const once = readBack(after(TABS, TESTS), read(...prompts))
+    const again = readBack(once, read(...prompts))
+    expect(texts(again).sort()).toEqual(texts(once).sort())
+    expect(again.map(q => q.role).sort()).toEqual(once.map(q => q.role).sort())
+  })
+
   test('the section stays within its cap in bytes: the quotes kept meanwhile stay, and the oldest standing quote read back is what leaves', () => {
     const prompts = [long('you are the', 'a'), long('from now on', 'b'), long('from now on', 'c'), long('from now on', 'd')]
     const [first, second, third, fourth] = prompts.map(quoteOf) as [StandingQuote, StandingQuote, StandingQuote, StandingQuote]

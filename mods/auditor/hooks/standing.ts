@@ -80,13 +80,16 @@ const fitted = (quotes: readonly StandingQuote[]): StandingQuote[] => {
   return kept
 }
 
-// The quotes after `quote` joins them as the newest, with two slots for role prompts: the first role prompt's quote stays, and a later one replaces the newest role quote, so one aside that holds a role phrase does not evict the assignment. The other slots hold the newest standing prompts. A quote whose window (`windowOf`) repeats a kept quote's word for word, whatever either cut around it, takes no second slot: it replaces that quote as the newest, except the first role quote, which stays where it is, as it was quoted.
-const add = (quotes: readonly StandingQuote[], quote: StandingQuote): StandingQuote[] => {
+// The quotes after `quote` joins them as the newest, bounds not yet applied, with two slots for role prompts: the first role prompt's quote stays, and a later one replaces the newest role quote, so one aside that holds a role phrase does not evict the assignment. The other slots hold the newest standing prompts. A quote whose window (`windowOf`) repeats a kept quote's word for word, whatever either cut around it, takes no second slot: it replaces that quote as the newest, except the first role quote, which stays where it is, as it was quoted.
+const joined = (quotes: readonly StandingQuote[], quote: StandingQuote): StandingQuote[] => {
   const window = windowOf(quote.text)
   const first = quotes.find(q => q.role)
   const stays = quotes.filter(q => q === first || (!(quote.role && q.role) && windowOf(q.text) !== window))
-  return fitted(stays.some(q => windowOf(q.text) === window) ? stays : [...stays, quote])
+  return stays.some(q => windowOf(q.text) === window) ? stays : [...stays, quote]
 }
+
+// The quotes after `quote` joins them (`joined`), cut to their bounds.
+const add = (quotes: readonly StandingQuote[], quote: StandingQuote): StandingQuote[] => fitted(joined(quotes, quote))
 
 // The quotes after the user's prompt `text` (`length`, its original length in characters, where the text was cut before it came here): as they were for a prompt with no trigger phrase. Otherwise the prompt's quote joins them (`add`).
 export const keep = (quotes: readonly StandingQuote[], text: string, length?: number): StandingQuote[] => {
@@ -94,6 +97,6 @@ export const keep = (quotes: readonly StandingQuote[], text: string, length?: nu
   return quote === undefined ? [...quotes] : add(quotes, quote)
 }
 
-// The quotes after a session start read `prompts` back from the transcript: the user's prompts from before the start, oldest first, each kept as `keep` keeps it. `quotes` are what the live path kept while the transcript was being read, so they come after the prompts: each joins as the newest (`add`). A prompt both hold takes one slot, the newest; a role prompt the user gave meanwhile governs, and with the cap over it is the oldest prompt read back that goes.
+// The quotes after a session start read `prompts` back from the transcript: the user's prompts from before the start, oldest first, each kept as `keep` keeps it. `quotes` are what the live path kept while the transcript was being read, so they come after the prompts: each joins as the newest (`joined`). A prompt both hold takes one slot, the newest; a role prompt the user gave meanwhile governs. The bounds apply once, to the quotes merged, not to each one joined: the transcript may hold the prompts `quotes` were made from, and a second role quote that a later one then drops (the first role, given again) must not take the slot of an older instruction. With the cap over it is the oldest prompt read back that goes.
 export const readBack = (quotes: readonly StandingQuote[], prompts: readonly { text: string; length: number }[]): StandingQuote[] =>
-  quotes.reduce(add, prompts.reduce<StandingQuote[]>((older, p) => keep(older, p.text, p.length), []))
+  fitted(quotes.reduce(joined, prompts.reduce<StandingQuote[]>((older, p) => keep(older, p.text, p.length), [])))
