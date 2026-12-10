@@ -18,7 +18,7 @@ import { bandDraws } from './layout'
 import { askRefresh, cancelRefresh } from './refresh'
 import { correctionText, newlyRestated, restatedIds } from './restatement'
 import { askListCurrent, enter } from './deliver'
-import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, markRead, openItem, paneDocked, personClosed, pickBacklog, pickItem, seated, setDrawn, setDrawnTodo, shownSelection, showItem, syncPane } from './pane'
+import { CLAUDE_VIEW, PANE, endPane, followShown, followTodo, guardMoves, markRead, openItem, paneDocked, personClosed, pickBacklog, pickItem, seated, setDrawn, setDrawnTodo, shownSelection, showItem, syncPane } from './pane'
 import { endPushes, pushAnswer } from './push'
 import { pressAnswer, pressDone, pressReply, pressSendNow, pressUndo, rearmWindows, stopTicker, type Seat } from './windows'
 import { isRestoring, restored, resetRebuild, setForkedTranscript, startForkRestore, startRestore } from './rebuild'
@@ -573,7 +573,8 @@ export const wireHooks = (on: On, windowMs: number, backlogNudge = true): void =
     const view: View = { maxRows: 0, now: await $.clock.now(), windowMs, selected }
     const store = await readList($)
     setDrawn(store.items)
-    return pane($.ui.resolve(e), handlers($, windowMs, PANE_SEAT), store, view)
+    // The item's answer presses are held back for a moment after the mod moves the pane on to it (pane.ts, guardMoves); the Claude list drawn above has no such press.
+    return pane($.ui.resolve(e), guardMoves($, handlers($, windowMs, PANE_SEAT)), store, view)
   })
 }
 

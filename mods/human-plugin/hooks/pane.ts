@@ -3,7 +3,7 @@ import type { Item, Selection, TodoItem } from '../types'
 import { nextItem, poseItem, sameItem, selectedItem, type Outcome } from './items'
 import { inBackground, readList, updateList } from './shared'
 import { HEADING, headingOf, readName, readTodo } from './todo'
-import { backlogRows, paneRows } from './ui'
+import { backlogRows, paneRows, type Handlers } from './ui'
 
 export const PANE = 'human-items'
 // The pane has one id and two views: a human item, or the Claude list (the backlog). The stored selection says which, and a press sets it.
@@ -48,6 +48,15 @@ let lastRead: Selection = null
 // nothing (followTodo). Null until the backlog asks, as after a reload, and after an open the pane refused.
 type Asked = { items: number; heading: string }
 let asked: Asked | null = null
+// How long after the mod moves the pane on to an item (moveOn) an answer press in the pane on that item does nothing (guardMoves). The move is the mod's, made under a pointer that may still be on the
+// pane, and since a second press of a control sends its answer, a third click on the same cell, on the rhythm of the two before it, lands on the next item's control and arms it. That rhythm is the
+// double click's, which the engine's register measures as 500 ms press to press, so the value starts there. It is a constant of its own, so that tuning one hazard does not move the other (done.ts: SEND_NOW_GUARD_MS).
+export const MOVE_GUARD_MS = 500
+// The item the mod last moved the pane on to (moveOn) and the mod's clock at the move, for that guard: null until the mod moves the pane, and after a session's end. The time is asked for as the move is made, before
+// the selection write that follows it is begun: the pane draws the item as soon as that write is made, and a press can follow at once, which must find the move recorded. It is a promise, since the clock is read from the
+// engine; a read that failed is null, which holds no press. A move the person makes (a title press, the summary row) records none.
+type Moved = { id: number; at: Promise<number | null> }
+let moved: Moved | null = null
 
 // Each draw records what it drew (drawnItems, drawnClaude). The Claude view takes the heading of `name`, the name the agent stated, which is the empty text where it stated none.
 export const setDrawn = (items: readonly Item[]): void => {
@@ -142,11 +151,57 @@ function switchPane($: EngineInterface, id: number, items: readonly Item[]): Pro
 // The pane shows one item and follows it. When the shown item is removed or its answer is sent, the pane moves to the next item (nextItem, an open item only), with that item's
 // rows, and the selection moves with it so the band and the pane agree; with no open item left, the pane closes. Two triggers: a tool call that removes the shown item
 // (followShown), and a window's end that sends it or finds it gone (followSent). A sent item the person opens by a press stays shown until it is removed. Never from a draw,
-// since a draw may not write state (the host refuses it).
+// since a draw may not write state (the host refuses it). A move to an item is recorded with its time (moved), before anything of the move is begun, which guardMoves holds the answer presses on that item against.
 function moveOn($: EngineInterface, items: readonly Item[]): void {
   const next = nextItem(items)
-  if (next === undefined) inBackground($, closePane($))
-  else inBackground($, Promise.all([switchPane($, next.id, items), select($, next.id)]))
+  if (next === undefined) {
+    inBackground($, closePane($))
+  } else {
+    moved = { id: next.id, at: timeMove($, next.id) }
+    inBackground($, Promise.all([switchPane($, next.id, items), select($, next.id)]))
+  }
+}
+
+// The mod's clock now, asked for as the pane is moved on to item `id`. A read that fails is logged and answers null, which holds no press on the item: the guard is a safeguard against a stray click, and one failed read must
+// not leave every press on the item held until the next move.
+async function timeMove($: EngineInterface, id: number): Promise<number | null> {
+  try {
+    return await $.clock.now()
+  } catch (err) {
+    $.ui.log(`human-plugin: the pane's move on to #${id} was not timed, so no press on it is held back: ${String(err)}`)
+    return null
+  }
+}
+
+// Whether a press on item `id` is made inside the guard of `move`, the mod's move of the pane on to it: less than MOVE_GUARD_MS after it on the mod's clock. A press made before the move's time, as when the clock
+// has been set back, is not: it would otherwise be held for as long as the clock stays behind. A press held is left in a debug line. The press's clock is read here, and the move's is waited for if it is still in flight.
+async function heldBack($: EngineInterface, id: number, move: Moved): Promise<boolean> {
+  const [now, at] = await Promise.all([$.clock.now(), move.at])
+  if (at === null || now < at || now - at >= MOVE_GUARD_MS) return false
+  $.ui.log(`human-plugin: pane press on #${id} dropped: ${now - at} ms after the pane moved on to it`, { to: 'debug' })
+  return true
+}
+
+// The pane's handlers with their answer presses held back just after the mod moves the pane on to the item they answer. A press on that item (`done`, the press that opens a window: an option, a yes or no, a
+// to-do's check) made less than MOVE_GUARD_MS after the move does nothing (heldBack). Nothing else is held: the pane's undo, its send-now, its copy buttons and its reply field pass as they are, a press on any other
+// item passes, a move the person makes records none (moved), and the band's handlers never come through here.
+export function guardMoves($: EngineInterface, h: Handlers): Handlers {
+  return {
+    ...h,
+    done: (id, answer, squeezed) => {
+      const move = moved
+      if (move === null || move.id !== id) {
+        h.done(id, answer, squeezed)
+        return
+      }
+      inBackground(
+        $,
+        heldBack($, id, move).then(held => {
+          if (!held) h.done(id, answer, squeezed)
+        }),
+      )
+    },
+  }
 }
 
 // Selects `view`: it is shown at once (shownPick), and its selection write follows. A write that fails drops the view the mod set, unless
@@ -301,7 +356,7 @@ export function pickBacklog($: EngineInterface): Promise<unknown> {
   return closeView() === CLAUDE_VIEW ? closePane($) : showBacklog($)
 }
 
-// A session's end: the flag and the records of what the pane shows clear, and the pane closes first when it is open on the Claude list, whatever ended the session: a resume
+// A session's end: the flag and the records of what the pane shows and of its last move clear, and the pane closes first when it is open on the Claude list, whatever ended the session: a resume
 // rebuilds that list from its transcript, a writer the list's follow-up never sees, so the pane would hold rows for a list that no longer matches. A /clear closes an open pane
 // whichever view it shows, since its item leaves with the list and the pane must not stay open on nothing: it reads the bare flag, for an open pane whose list leaves no item to show has no
 // view to close. A pane on a human item otherwise stays. An end that closes nothing asks for the band to draw again, whether or not the flag was set: the records it cleared are what the band's
@@ -312,6 +367,7 @@ export function endPane($: EngineInterface, clear: boolean): void {
   shownPick = null
   lastRead = null
   asked = null
+  moved = null
   if (closes) inBackground($, closePane($))
   else redrawBand($)
 }

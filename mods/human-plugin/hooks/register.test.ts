@@ -18,6 +18,8 @@ import { cancelRefresh } from './refresh'
 import { rewriteList, updateList } from './shared'
 import { printedStamp } from './stamp'
 import { pressAnswer, pressDone, stopTicker } from './windows'
+import { SEND_NOW_GUARD_MS } from './done'
+import { MOVE_GUARD_MS } from './pane'
 import type { Item, Store } from '../types'
 
 // The hook wiring, read off `register` with a recording `on`: each event's hook, and the `.catch` it was given. The kit can't
@@ -2365,6 +2367,266 @@ test('a window that ends on the item the pane shows, with the item reopened and 
   await tickAt(timers, clock, 6000)
   expect((values.list as { items: Item[] }).items[0]).toMatchObject({ state: 'done-pending' })
   await expectMovedOn({ hooks, env, open, opened, values }, 2)
+})
+
+// The pane just after the mod moves it on to an item (pane.ts, guardMoves). The person's pointer may still be on the pane's cell, and a click on the rhythm of the two before it lands on the next item's
+// control: an answer press on that item does nothing for MOVE_GUARD_MS on the mod's clock, whichever way the mod moved the pane and whichever control the press is on.
+
+// Item `id` of each kind the pane's answer presses are made on, the key of its control in the pane, and whether the band draws a control for it too.
+const ANSWERED_KINDS: [string, (id: number) => object, (id: number) => string, boolean][] = [
+  ['a plain to-do', id => made(id, { detail: '' }), id => `done-${id}`, true],
+  ['a labelled to-do', id => made(id, { detail: '', doneLabel: 'Ship it' }), id => `done-${id}`, true],
+  ['a yes', id => made(id, { detail: '', yesno: true }), id => `yes-${id}`, true],
+  ['a no', id => made(id, { detail: '', yesno: true }), id => `no-${id}`, true],
+  ['a decision\'s second option drawn', id => made(id, { detail: '', options: THREE_OPTIONS }), id => `answer-${id}-1`, false],
+]
+
+// The pane open on item 1 of `count` open items of one kind, on a surface that has the reply field, with a copy button that answers, the log recorded and the clock at 0. `base` is the env under the
+// recording, whose state a test may hold.
+const paneOnFirst = async (item: (id: number) => object, count = 2) => {
+  reset()
+  stopTicker()
+  const { hooks } = wire()
+  const timers: Timer[] = []
+  const { env: base, values, clock } = replyEnv(Array.from({ length: count }, (_, k) => item(k + 1)), [], null, [], timers)
+  await (hooks['session.end'] as Handler)(base as never, { reason: 'exit' } as never, next(false) as never)
+  const { env: recorded, logs } = recordingRing(base, async () => ({}))
+  const copied: object[] = []
+  const env = {
+    ...recorded,
+    ui: {
+      ...recorded.ui,
+      copy: async (args: object) => {
+        copied.push(args)
+        return { isCopied: true }
+      },
+      toast: () => {},
+    },
+  }
+  findButton(await band(hooks, env), 'title-1')?.onPress()
+  await settle()
+  return { hooks, base, env, values, clock, timers, logs, copied }
+}
+type PaneScene = Awaited<ReturnType<typeof paneOnFirst>>
+
+// The ways the mod moves the pane on from item 1 to item 2, each returning the mod's clock at the move: the answered control pressed again past the send-now guard, the tick that ends its window, the
+// tick that ends a reply's window, and the agent's removal of the item.
+const movedByPressAgain = async ({ hooks, env, clock }: PaneScene, key: (id: number) => string): Promise<number> => {
+  findButton(await paneTree(hooks, env), key(1))?.onPress()
+  await settle()
+  const armed = await paneTree(hooks, env)
+  clock.now = SEND_NOW_GUARD_MS
+  findButton(armed, key(1))?.onPress()
+  await settle()
+  return SEND_NOW_GUARD_MS
+}
+const movedByTick = async ({ hooks, env, clock, timers }: PaneScene, key: (id: number) => string): Promise<number> => {
+  findButton(await paneTree(hooks, env), key(1))?.onPress()
+  await settle()
+  await tickAt(timers, clock, 3000)
+  return 3000
+}
+const movedByReply = async ({ hooks, env, clock, timers }: PaneScene): Promise<number> => {
+  findInput(await paneTree(hooks, env), 'reply-1')?.onSubmit('Use sqlite', {})
+  await settle()
+  await tickAt(timers, clock, 3000)
+  return 3000
+}
+const movedByRemoval = async ({ hooks, env, clock }: PaneScene): Promise<number> => {
+  clock.now = 1000
+  await (hooks['tool.call'] as Handler)(env as never, { tool: TOOL, action: 'remove', id: 1 } as never, next(false) as never)
+  await settle()
+  return 1000
+}
+const MOVES: [string, (scene: PaneScene, key: (id: number) => string) => Promise<number>][] = [
+  ['a press again past the send-now guard', movedByPressAgain],
+  ['the tick that ends its window', movedByTick],
+  ['the tick that ends a reply\'s window', movedByReply],
+  ['the agent\'s removal of the shown item', movedByRemoval],
+]
+
+const itemOf = (values: Record<string, unknown>, id: number): Item => (values.list as { items: Item[] }).items.find(it => it.id === id) as Item
+const droppedPresses = (logs: { text: string; debug: boolean }[]) => logs.filter(line => line.text.includes('pane press on'))
+
+// The first write of the selection made after this is held until `release`, so that the pane has been told to show an item, and draws it, while the state does not yet say so; `reached` says the write
+// has been made.
+const holdSelectionWrite = (env: { state: { set: (ref: { key: string }, value: unknown) => Promise<unknown> } }) => {
+  let release: () => void = () => {}
+  let holding = true
+  const set = env.state.set
+  env.state.set = async (ref: { key: string }, value: unknown) => {
+    if (ref.key === 'selection' && holding) {
+      holding = false
+      await new Promise<void>(done => (release = done))
+    }
+    return set(ref, value)
+  }
+  return { reached: () => !holding, release: () => release() }
+}
+
+test('after the mod moves the pane on to the next item, an answer press in the pane on that item does nothing inside the move guard and leaves a debug line, and opens its window at the guard, whichever way the pane was moved and whichever control is pressed', async () => {
+  expect(MOVE_GUARD_MS).toBe(500)
+  for (const [moveName, move] of MOVES) {
+    for (const [kindName, item, key] of ANSWERED_KINDS) {
+      const name = `${kindName}, after ${moveName}`
+      const scene = await paneOnFirst(item)
+      const movedAt = await move(scene, key)
+      expect(scene.values.selection, name).toBe(2)
+      const tree = await paneTree(scene.hooks, scene.env)
+      scene.logs.length = 0
+      scene.clock.now = movedAt + MOVE_GUARD_MS - 1
+      findButton(tree, key(2))?.onPress()
+      await settle()
+      expect(itemOf(scene.values, 2), name).toMatchObject({ state: 'open', pressedAt: null, answer: null })
+      expect(scene.logs, name).toEqual([{ text: `human-plugin: pane press on #2 dropped: ${MOVE_GUARD_MS - 1} ms after the pane moved on to it`, debug: true }])
+      scene.clock.now = movedAt + MOVE_GUARD_MS
+      findButton(tree, key(2))?.onPress()
+      await settle()
+      expect(itemOf(scene.values, 2), name).toMatchObject({ state: 'done-waiting', pressedAt: movedAt + MOVE_GUARD_MS })
+      expect(droppedPresses(scene.logs), name).toHaveLength(1)
+    }
+  }
+})
+
+test('an answer press on the new item handled while the move\'s selection write is still pending is dropped: the pane draws the item from the moment the move is made, and the guard holds from then too', async () => {
+  for (const [kindName, item, key] of ANSWERED_KINDS) {
+    const scene = await paneOnFirst(item)
+    findButton(await paneTree(scene.hooks, scene.env), key(1))?.onPress()
+    await settle()
+    const armed = await paneTree(scene.hooks, scene.env)
+    const hold = holdSelectionWrite(scene.base)
+    scene.clock.now = SEND_NOW_GUARD_MS
+    findButton(armed, key(1))?.onPress()
+    await settle()
+    // The pane has been told to move on, and the state does not yet say so.
+    expect(hold.reached(), kindName).toBe(true)
+    expect(scene.values.selection, kindName).toBe(1)
+    const tree = await paneTree(scene.hooks, scene.env)
+    expect(buttonsIn(tree), kindName).toContain(key(2))
+    scene.clock.now = SEND_NOW_GUARD_MS + 1
+    findButton(tree, key(2))?.onPress()
+    await settle()
+    expect(itemOf(scene.values, 2), kindName).toMatchObject({ state: 'open', pressedAt: null })
+    expect(droppedPresses(scene.logs), kindName).toHaveLength(1)
+    hold.release()
+    await settle()
+    expect(scene.values.selection, kindName).toBe(2)
+    expect(itemOf(scene.values, 2), kindName).toMatchObject({ state: 'open', pressedAt: null })
+  }
+})
+
+test('a band press on the item the pane has just moved on to opens its window inside the move guard: the guard holds the pane\'s answer presses and no others', async () => {
+  for (const [kindName, item, key, inBand] of ANSWERED_KINDS) {
+    if (!inBand) continue
+    const scene = await paneOnFirst(item)
+    const movedAt = await movedByPressAgain(scene, key)
+    scene.clock.now = movedAt + 1
+    findButton(await band(scene.hooks, scene.env), key(2))?.onPress()
+    await settle()
+    expect(itemOf(scene.values, 2), kindName).toMatchObject({ state: 'done-waiting', pressedAt: movedAt + 1 })
+    expect(droppedPresses(scene.logs), kindName).toEqual([])
+  }
+})
+
+test('a move the person makes holds nothing: a title press that switches the pane, and an answer press in the pane at once after it, open the item\'s window, with the mod\'s move just before it or not', async () => {
+  for (const [kindName, item, key] of ANSWERED_KINDS) {
+    const plain = await paneOnFirst(item, 3)
+    findButton(await band(plain.hooks, plain.env), 'title-2')?.onPress()
+    await settle()
+    expect(plain.values.selection, kindName).toBe(2)
+    findButton(await paneTree(plain.hooks, plain.env), key(2))?.onPress()
+    await settle()
+    expect(itemOf(plain.values, 2), kindName).toMatchObject({ state: 'done-waiting', pressedAt: 0 })
+    expect(droppedPresses(plain.logs), kindName).toEqual([])
+    // The mod has just moved the pane on to item 2, and the person switches it to item 3 at once: the press on item 3 is not the press on the item the pane was moved to.
+    const after = await paneOnFirst(item, 3)
+    const movedAt = await movedByPressAgain(after, key)
+    expect(after.values.selection, kindName).toBe(2)
+    after.clock.now = movedAt + 1
+    findButton(await band(after.hooks, after.env), 'title-3')?.onPress()
+    await settle()
+    expect(after.values.selection, kindName).toBe(3)
+    findButton(await paneTree(after.hooks, after.env), key(3))?.onPress()
+    await settle()
+    expect(itemOf(after.values, 3), kindName).toMatchObject({ state: 'done-waiting', pressedAt: movedAt + 1 })
+    expect(droppedPresses(after.logs), kindName).toEqual([])
+  }
+})
+
+test('the pane\'s reply field, its undo and its copy button are not held back inside the move guard', async () => {
+  const scene = await paneOnFirst(id => made(id, { detail: id === 2 ? 'Run:\n```\nls\n```' : '' }))
+  const movedAt = await movedByPressAgain(scene, id => `done-${id}`)
+  const tree = await paneTree(scene.hooks, scene.env)
+  scene.clock.now = movedAt + 1
+  const copyKey = buttonsIn(tree).find(key => key.startsWith('copy-2-'))
+  expect(copyKey).toBe('copy-2-1')
+  // A copy button's press carries the surface it was made on.
+  const copy = findButton(tree, copyKey as string) as unknown as { onPress: (press: { surface: string }) => void }
+  copy.onPress({ surface: 'terminal' })
+  await settle()
+  expect(scene.copied).toEqual([{ text: 'ls', surface: 'terminal' }])
+  findInput(tree, 'reply-2')?.onSubmit('Use sqlite', {})
+  await settle()
+  expect(itemOf(scene.values, 2)).toMatchObject({ state: 'done-waiting', replied: true, answer: 'Use sqlite', pressedAt: movedAt + 1 })
+  scene.clock.now = movedAt + 2
+  findButton(await paneTree(scene.hooks, scene.env), 'undo-2')?.onPress()
+  await settle()
+  expect(itemOf(scene.values, 2)).toMatchObject({ state: 'open', pressedAt: null, answer: null })
+  expect(droppedPresses(scene.logs)).toEqual([])
+})
+
+test('a session\'s end clears the move: a press on the item the pane was moved to, made inside the guard of a move the ended session made, opens its window', async () => {
+  const scene = await paneOnFirst(id => made(id, { detail: '' }))
+  const movedAt = await movedByPressAgain(scene, id => `done-${id}`)
+  await (scene.hooks['session.end'] as Handler)(scene.env as never, { reason: 'exit' } as never, next(false) as never)
+  scene.clock.now = movedAt + 1
+  findButton(await paneTree(scene.hooks, scene.env), 'done-2')?.onPress()
+  await settle()
+  expect(itemOf(scene.values, 2)).toMatchObject({ state: 'done-waiting', pressedAt: movedAt + 1 })
+  expect(droppedPresses(scene.logs)).toEqual([])
+})
+
+test('a clock set back holds no press: a press made at a time before the move\'s opens its window', async () => {
+  const scene = await paneOnFirst(id => made(id, { detail: '' }))
+  const movedAt = await movedByTick(scene, id => `done-${id}`)
+  scene.clock.now = movedAt - 1000
+  findButton(await paneTree(scene.hooks, scene.env), 'done-2')?.onPress()
+  await settle()
+  expect(itemOf(scene.values, 2)).toMatchObject({ state: 'done-waiting', pressedAt: movedAt - 1000 })
+  expect(droppedPresses(scene.logs)).toEqual([])
+})
+
+test('a move whose clock read fails is logged, and holds nothing: a press on the item the pane was moved to opens its window', async () => {
+  const scene = await paneOnFirst(id => made(id, { detail: '' }))
+  let reopened = false
+  // The one read that fails is the move's: it is the first after the item leaves the list and before the pane is asked to show the next.
+  const failing = {
+    ...scene.env,
+    clock: {
+      ...scene.env.clock,
+      now: async () => {
+        if (!reopened && !(scene.values.list as { items: Item[] }).items.some(it => it.id === 1)) throw new Error('clock down')
+        return scene.clock.now
+      },
+    },
+    ui: {
+      ...scene.env.ui,
+      open: async (args: { id: string; rows: number }) => {
+        reopened = true
+        return scene.env.ui.open(args)
+      },
+    },
+  }
+  await (scene.hooks['tool.call'] as Handler)(failing as never, { tool: TOOL, action: 'remove', id: 1 } as never, next(false) as never)
+  await settle()
+  expect(scene.logs.filter(line => line.text.includes('was not timed'))).toEqual([
+    { text: 'human-plugin: the pane\'s move on to #2 was not timed, so no press on it is held back: Error: clock down', debug: false },
+  ])
+  expect(scene.values.selection).toBe(2)
+  findButton(await paneTree(scene.hooks, failing), 'done-2')?.onPress()
+  await settle()
+  expect(itemOf(scene.values, 2)).toMatchObject({ state: 'done-waiting', pressedAt: 0 })
+  expect(droppedPresses(scene.logs)).toEqual([])
 })
 
 test('a zero undo window with the pane open on the pressed item moves the pane on to the next open item, or closes it with none open, and sends the notice before the press returns, and leaves no tick running', async () => {
