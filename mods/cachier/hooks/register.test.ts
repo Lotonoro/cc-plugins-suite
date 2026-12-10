@@ -1975,6 +1975,17 @@ describe('a change of transcript starts the new one with no cache reading', () =
     expect(pie.drawn).toContain('cache keepalive is on')
   })
 
+  test('with keepalive_default on, a /clear that carries the transcript the state already names over a lapsed reading starts under a cache expired stop: the pie is green beside no count, its hover reads paused, heading paused', DEFAULT_ON, async ($, on) => {
+    const clock = await lapsedOn($, on, cached())
+    await $.classic.SessionStart({ source: 'clear', transcript_path: PATH } as any)
+    await clock.advance(1000)
+    expect(await toggle($, 'status')).toContain('Keepalive  paused')
+    const pie = await pieDrawn($)
+    expect(pie.words).toBe('no count')
+    expect(pie.pie).toContain('"color":"success"')
+    expect(pie.drawn).toContain('cache keepalive is paused')
+  })
+
   test('with keepalive_default on, while the new transcript\'s first read is held, a resume over a lapsed reading records no stop in the next 10 seconds, and keepalive reads on, no count', DEFAULT_ON, async ($, on) => {
     const doc: any = cached()
     const written = stopsWritten(on)
