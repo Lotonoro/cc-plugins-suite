@@ -309,8 +309,8 @@ export const readCache = async (host: Host, path: string, cursor: string | null 
   // After the view's stop, nothing the pass meets can change the view, so the view's walk is the stop.
   const viewWalk: Walk = frozen ? 'stop' : walk
   // A pass that did not reach the cursor walked the file to its start: its responses are the whole history, and the caller
-  // starts its counts again from them. That walk happens once per transcript the cursor no longer finds, and again on every pass over a transcript that has no
-  response that took tokens, as there is no cursor to leave. The cursor it leaves is
+  // starts its counts again from them. That walk happens once per transcript the cursor no longer finds, and again on every pass
+  // over a transcript that has no response that took tokens, as there is no cursor to leave. The cursor it leaves is
   // the newest response taken, so the next pass stops there: after a first read, the newest response that took tokens, so the
   // next pass collects a newer error row once.
   const history: History | null = walk === 'unread' && found.length === 0 ? null : { responses: found.reverse(), recount: !cursorReached }
