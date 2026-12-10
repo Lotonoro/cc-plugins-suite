@@ -2254,6 +2254,33 @@ describe('a read counts its replies only into the stats of the transcript it rea
     expect(rec.runs - pass).toBeLessThanOrEqual(pass)
     expect(lastStatus(rec)).toContain('stats write failed')
   })
+
+  test('a fold whose stats write is refused logs no miss or pause for its history: the next pass counts it from the same cursor and logs each once', async ($, on) => {
+    let refusing = false
+    let refusals = 0
+    on('state.set', { plugin: 'cachier', key: 'stats' }, (_$: any, e: any, next: any) => {
+      if (!refusing) return next(e)
+      refusals++
+      return { value: { isSet: false } }
+    })
+    const { rec, price, landed, clock } = await waiting($, on, A_TEXT, { stats: AFTER_M1 })
+    // Every write of the stats is refused from here: the fold works out its history's lapse miss and long pause on each attempt, and none of them lands.
+    refusing = true
+    const kept = landed.length
+    price.release()
+    await clock.settle()
+    expect(refusals).toBeGreaterThan(0)
+    expect(landed).toHaveLength(kept)
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+    // The writes land again: the next pass reads from the cursor the stats kept, counts the same history, and logs its miss and its pause once.
+    refusing = false
+    await turnEnd($)
+    await clock.settle()
+    expect(landed.at(-1)).toMatchObject({ transcript: PATH, cursor: 'm3', lastAtMs: T0 })
+    expect(debugOf(rec, 'cachier miss')).toHaveLength(1)
+    expect(debugOf(rec, 'cachier pause')).toHaveLength(1)
+  })
 })
 
 // A cache reading belongs to the transcript it was read from. The learn that names another transcript stores `no-cache` over the old one's, a read of the old transcript stores nothing once that
