@@ -284,17 +284,18 @@ const settleColdMark = async ($: Dollar) => {
 // Reads the transcript and writes its reading. A path learned while the read ran makes the reading stale: it is not
 // written, and the reread that learning queued reads the new path. The learn names the path and then forgets the reading (learnState), so the reading's version is taken before the name is
 // checked: a forget that lands after the version is taken moves it and the write misses, and one that landed before it was preceded by the new name, which the check finds. A read that fails
-// is reported under the `cache read` budget (faultReport), whoever asked for it.
+// is reported under the `cache read` budget (faultReport), whoever asked for it. Its history is counted into the stats by `foldRead`, against the cursor it was read from.
 const readOnce = async ($: Dollar) => {
   const transcript = (await $.state.get(TRANSCRIPT)).value ?? null
   if (transcript === null) return
   let view: CacheView
   let read: History | null = null
+  let cursor: string | null = null
   try {
     sizeAtRead = undefined
     if (await $.fs.exists(transcript)) {
       sizeAtRead = (await $.fs.stat(transcript)).size
-      const cursor = ((await $.state.get(STATS)).value ?? INITIAL_STATS).cursor
+      cursor = ((await $.state.get(STATS)).value ?? INITIAL_STATS).cursor
       const result = await readCache(hostOf($), transcript, cursor)
       const readMs = await $.clock.now()
       const stampMs = result.view.kind === 'known' ? result.view.touchMs : null
@@ -315,32 +316,53 @@ const readOnce = async ($: Dollar) => {
   if (counted !== null) {
     // Each response is priced at the record in force when it is counted, so the fold waits for this session's first read of it.
     await priceReady(sync, $)
-    let found: MissEvent[] = []
-    let pauses: LongPauseEvent[] = []
-    const wrote = await statsWrite($, (s) => {
-      const out = foldStatsEvents(s, counted, priceList(sync))
-      found = out.events
-      pauses = out.pauses
-      return out.state
-    })
-    if (wrote) for (const miss of found) debugLine($, 'cachier miss', miss)
-    if (wrote) for (const pause of pauses) debugLine($, 'cachier pause', pause)
+    await foldRead($, transcript, cursor, counted)
   }
   await settleColdMark($)
 }
 
-// The stats are one state record, written with the version it was read at, as the keepalive is. A failed write is reported under the `stats write` budget and
+// Counts a read's history into the stats. The history holds the replies of `transcript` since `cursor`, so it is counted only into stats that are that transcript's and still stand at that cursor: stats at another cursor were
+// counted again from one of their own, and stats of another transcript are not these replies' to hold. The write is tried again after a clash and each attempt decides afresh, from the stats it read: a learn that has moved on to another
+// path named it before it reset the stats, so an attempt that finds another label and another name leaves the stats to that learn. Where the name is still the read's and the label is another, no learn is left to reset the stats (a
+// restore wrote them with no label, or learns of two paths overlapped and left the other's label): the attempt starts them for the transcript, as a learn's reset does, and the read asks for a reread, which counts it from its newest
+// reply as a first read does. A reset that was refused asks for none. Where an attempt leaves the stats it still writes them, as a no-op; no miss or pause is logged for a history that was not counted.
+const foldRead = async ($: Dollar, transcript: string, cursor: string | null, history: History): Promise<void> => {
+  let found: MissEvent[] = []
+  let pauses: LongPauseEvent[] = []
+  let restarted = false
+  const wrote = await statsWrite($, async (s) => {
+    found = []
+    pauses = []
+    restarted = false
+    if (s.transcript === transcript) {
+      if (s.cursor !== cursor) return s
+      const out = foldStatsEvents(s, history, priceList(sync))
+      found = out.events
+      pauses = out.pauses
+      return out.state
+    }
+    if (((await $.state.get(TRANSCRIPT)).value ?? null) !== transcript) return s
+    restarted = true
+    return { ...INITIAL_STATS, transcript }
+  })
+  if (!wrote) return
+  for (const miss of found) debugLine($, 'cachier miss', miss)
+  for (const pause of pauses) debugLine($, 'cachier pause', pause)
+  if (restarted) refresh($)
+}
+
+// The stats are one state record, written with the version it was read at, as the keepalive is. The change runs once per attempt, between the read and the write, and may read state itself. A failed write is reported under the `stats write` budget and
 // the next pass counts again from the state it left.
-const editStats = async ($: Dollar, change: (s: StatsState) => StatsState): Promise<void> => {
+const editStats = async ($: Dollar, change: (s: StatsState) => StatsState | Promise<StatsState>): Promise<void> => {
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     const held = await $.state.get(STATS)
-    const written = await $.state.set(STATS, change(held.value ?? INITIAL_STATS), { ifVersion: held.version })
+    const written = await $.state.set(STATS, await change(held.value ?? INITIAL_STATS), { ifVersion: held.version })
     if (written.isSet) return
   }
   throw new Error('cachier: the stats changed on every write attempt; the change was not applied')
 }
 // Whether the change was written: a miss is logged only then, so a refused write is counted again, and logged, on the next pass.
-const statsWrite = async ($: Dollar, change: (s: StatsState) => StatsState): Promise<boolean> => {
+const statsWrite = async ($: Dollar, change: (s: StatsState) => StatsState | Promise<StatsState>): Promise<boolean> => {
   try {
     await editStats($, change)
     statsBroken = false

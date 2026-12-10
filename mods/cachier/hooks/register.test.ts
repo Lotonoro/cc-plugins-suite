@@ -1551,6 +1551,12 @@ const heldRead = () => {
   const hold = new Promise<void>((resolve) => (release = resolve))
   return { hold, release }
 }
+// The replies of a transcript the tests of what a read counts build its file from: the first writes the cache, the second reads it, and the third rewrites it after the TTL, a lapse miss against the second.
+const REPLIES = {
+  m1: [user({ uuid: 'u1', parent: null, ts: iso(T0 - 700000) }), assistant({ uuid: 'a1', parent: 'u1', ts: iso(T0 - 600000), write: 18551, tags: FIVE, msg: 'm1' })],
+  m2: [user({ uuid: 'u2', parent: 'a1', ts: iso(T0 - 500000) }), assistant({ uuid: 'a2', parent: 'u2', ts: iso(T0 - 400000), read: 18551, write: 100, tags: FIVE, msg: 'm2' })],
+  m3: [user({ uuid: 'u3', parent: 'a2', ts: iso(T0 - 100000) }), assistant({ uuid: 'a3', parent: 'u3', ts: iso(T0), read: 100, write: 20000, tags: FIVE, msg: 'm3' })],
+}
 
 // Each writer's failure reports are bounded by its own budget: 20 lines a load, then one `cachier faults` line naming it, then nothing. A report line carries no writer name, so a writer's reports are
 // counted by an error text only its reports carry, which each test's fault gives.
@@ -1823,7 +1829,7 @@ describe('a transcript learn that fails is run again by the next hook that carri
     expect(reported(rec, DENIED_A)).toBe(2)
   })
 
-  test('a retry whose stats reset is refused lands the learn and leaves the reset to the next hook: one report for the learn, one for the stats write', async ($, on) => {
+  test('a retry whose stats reset is refused lands the learn, and the read it queues starts the stats for the path: one report for the learn, one for the stats write, and the reset the next hook retries leaves them as they are', async ($, on) => {
     const { rec, seen } = learnWorld(on)
     const clock = mock.clock(on, { now: T0 })
     seen.nextRead = { deny: DENIED_A }
@@ -1834,9 +1840,12 @@ describe('a transcript learn that fails is run again by the next hook that carri
     await clock.settle()
     expect(lastWrite(seen, 'transcript')).toBe(PATH)
     expect(reported(rec, DENIED_STATS)).toBe(1)
+    // The stats carry no path while the state names this one, and no reset is coming for them: the read the learn queued starts them for the path and counts its newest reply.
+    const started = lastWrite(seen, 'stats')
+    expect(started).toMatchObject({ transcript: PATH, cursor: 'msg-a1' })
     await toolHook($, PATH)
     await clock.settle()
-    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: PATH })
+    expect(lastWrite(seen, 'stats')).toEqual(started)
     expect(reported(rec, DENIED_A)).toBe(1)
   })
 
@@ -1862,8 +1871,10 @@ describe('a transcript learn that fails is run again by the next hook that carri
     })
   }
 
-  test('learns of a path that overlap around another path leave its learn and its stats reset both pending: the next hook that carries it runs the learn, which ends with the reset, and the hook after that runs nothing', async ($, on) => {
-    const { rec, seen } = learnWorld(on)
+  test('learns of a path that overlap around another path leave its learn and its stats reset both pending, and the stats with the other path until the read the first learn queues starts them for the path: the next hook that carries it runs the learn, which ends with the reset, and the hook after that runs nothing', async ($, on) => {
+    // The file holds the first reply when the other path is read, and has grown by the time the first learn goes on, so the read that learn queues finds replies after the other path's cursor.
+    const doc: any = { text: lines(REPLIES.m1) }
+    const { rec, seen } = learnWorld(on, doc)
     const clock = mock.clock(on, { now: T0 })
     const first = heldRead()
     const second = heldRead()
@@ -1877,19 +1888,26 @@ describe('a transcript learn that fails is run again by the next hook that carri
     await toolHook($, PATH)
     await clock.settle()
     expect(seen.held).toBe(2)
+    doc.text += lines([...REPLIES.m2, ...REPLIES.m3])
     // The first learn goes on and its stats reset is refused: the path is held again by the second learn, so the reset is pending. Then the second learn fails, and the learn is pending too.
     seen.refuseWrite.set('stats', DENIED_STATS)
     first.release()
     await clock.settle()
     expect(reported(rec, DENIED_STATS)).toBe(1)
+    // The stats still carry the other path while the state names this one: the read the first learn queued starts them for the path and counts its newest reply as a first read does, and logs none of the replies
+    // it read against the other path's cursor.
+    const started = lastWrite(seen, 'stats')
+    expect(started).toMatchObject({ transcript: PATH, cursor: 'm3', lastAtMs: T0 })
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
     second.release()
     await clock.settle()
     expect(reported(rec, DENIED_A)).toBe(1)
-    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: OTHER })
-    // The next hook runs the pending learn, whose state work ends with the stats reset, so one run ends both marks.
+    expect(lastWrite(seen, 'stats')).toEqual(started)
+    // The next hook runs the pending learn, whose state work ends with the stats reset, which leaves the stats as the read started them, so one run ends both marks.
     await toolHook($, PATH)
     await clock.settle()
-    expect(lastWrite(seen, 'stats')).toMatchObject({ transcript: PATH })
+    expect(lastWrite(seen, 'stats')).toEqual(started)
     const reads = seen.reads
     const runs = rec.runs
     await toolHook($, PATH)
@@ -1907,6 +1925,361 @@ describe('a transcript learn that fails is run again by the next hook that carri
     await $.classic.SessionStart({ source: 'clear', transcript_path: PATH })
     await clock.settle()
     expect(seen.writes.filter((w) => w.key === 'cold' && w.value !== null).map((w) => w.value.reason)).toEqual(['cleared'])
+  })
+})
+
+// A read's history holds the replies of the transcript it read that came after the cursor the stats kept when it began, so it is counted only into stats that are that transcript's and still stand at that cursor. Stats that
+// another path's learn has reset, or whose cursor has moved, are left as they are. Stats labelled with another path that no learn is about to reset are started again for the path the state names, and its newest reply is
+// counted from the start, as a first read does.
+describe('a read counts its replies only into the stats of the transcript it read', () => {
+  const OTHER = '/home/test/.claude/projects/p/s2.jsonl'
+  const NOW = T0 + 5000
+  const A_TEXT = lines([...REPLIES.m1, ...REPLIES.m2, ...REPLIES.m3])
+  // The stats a session leaves under PATH once it has counted its first reply: a read of the file finds the second and third after the cursor.
+  const AFTER_M1 = { ...INITIAL_STATS, transcript: PATH, cursor: 'm1', lastAtMs: T0 - 600000, lastTotal: 18559, lastTtlMs: 300000 }
+  // The other path's file: with no replies, and with replies all older than PATH's.
+  const NO_REPLIES = lines([user({ uuid: 'bu1', parent: null, ts: iso(T0) })])
+  const OLDER = lines([
+    user({ uuid: 'bu1', parent: null, ts: iso(T0 - 4000000) }),
+    assistant({ uuid: 'ba1', parent: 'bu1', ts: iso(T0 - 3900000), write: 9000, tags: FIVE, msg: 'b1' }),
+    user({ uuid: 'bu2', parent: 'ba1', ts: iso(T0 - 3800000) }),
+    assistant({ uuid: 'ba2', parent: 'bu2', ts: iso(T0 - 3700000), read: 9000, write: 50, tags: FIVE, msg: 'b2' }),
+  ])
+  // The tallies of a pause that had a refresh in it, so the prompt that ends it records a pending pause.
+  const PAUSED = {
+    pause: { pings: 1, spend: { input: 0, read: 19000, write5m: 0, write1h: 0, usd: 0.004, why: null } },
+    session: { pings: 1, spend: { input: 0, read: 19000, write5m: 0, write1h: 0, usd: 0.004, why: null } },
+    raisedMs: null,
+    epoch: 0,
+  }
+  // The stats a first read of PATH leaves: its newest reply alone, counted, and no miss, as nothing came before it.
+  const newestAlone = (stats: any) => {
+    expect(stats).toMatchObject({ transcript: PATH, cursor: 'm3', lastAtMs: T0, lastTotal: 20108 })
+    expect(stats.misses).toEqual(INITIAL_STATS.misses)
+    expect(stats.longCount).toBe(0)
+    expect(stats.use.read.read).toBe(100)
+  }
+  // The debug lines that carry a failure's reason.
+  const reportsOf = (rec: { logs: string[] }, reason: string) =>
+    rec.logs
+      .map((l) => JSON.parse(l) as { text: string; to: string })
+      .filter((e) => e.to === 'debug' && e.text.includes(reason)).length
+  // The stats the mod's writes landed, in order: a write that was refused or beaten is not among them. `holdNext` holds the next write of the stats until the release it returns is called, so that a write that lands meanwhile beats it.
+  const statsWrites = (on: any) => {
+    const landed: any[] = []
+    let held: Promise<void> | undefined
+    on('state.set', { plugin: 'cachier', key: 'stats' }, async (_$: any, e: any, next: any) => {
+      const wait = held
+      held = undefined
+      if (wait !== undefined) await wait
+      const out = await next(e)
+      if (out.value?.isSet === true) landed.push(e.value)
+      return out
+    })
+    return {
+      landed,
+      holdNext: () => {
+        const { hold, release } = heldRead()
+        held = hold
+        return release
+      },
+    }
+  }
+  // A hold on the next read of the stats state once armed: the value is read at once and answered when the hold is released, so a write that lands meanwhile is not in the answer. It is the store hold `getHold` of
+  // `world`, for the state: the learn world's own hold waits before it reads.
+  const statsReadHold = (on: any) => {
+    const { hold, release } = heldRead()
+    const held = { armed: false, count: 0 }
+    on('state.get', { plugin: 'cachier', key: 'stats' }, async (_$: any, e: any, next: any) => {
+      if (!held.armed) return next(e)
+      held.armed = false
+      held.count++
+      const read = await next(e)
+      await hold
+      return read
+    })
+    return {
+      held,
+      arm: () => {
+        held.armed = true
+      },
+      release,
+    }
+  }
+  // PATH learned by a classic hook, and its read waiting for the load's first read of the price record, which is held until `price.release()`: the read has written its reading and counts nothing yet. `stats.arm()` holds the
+  // next read of the stats state until `stats.release()`. With `refusal` the learn's stats reset is refused with that reason, so the stats stay as they were.
+  const waiting = async ($: any, on: any, text: string, kept: Record<string, unknown> = {}, refusal?: string) => {
+    const price = heldRead()
+    const doc: any = { text, getHold: { key: 'prices', hold: price.hold } }
+    const { rec, seen } = learnWorld(on, doc, kept)
+    const stats = statsReadHold(on)
+    const { landed, holdNext } = statsWrites(on)
+    const clock = mock.clock(on, { now: NOW })
+    if (refusal !== undefined) seen.refuseWrite.set('stats', refusal)
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(lastWrite(seen, 'view')).toMatchObject({ kind: 'known' })
+    expect(rec.gets.filter((key) => key === 'prices')).toHaveLength(1)
+    return { rec, seen, doc, price, stats, landed, holdNext, clock }
+  }
+
+  // The read waits from the cursor its stats kept, or from none, as a first read of the path has: the other path's reset leaves a null cursor, so only the label tells a first read's replies from that path's own.
+  for (const [what, kept] of [['a read from the cursor its stats kept', { stats: AFTER_M1 }], ['a first read', {}]] as const) {
+    test(`${what}, which waits for the load's first price read while another path is learned and its stats reset, counts none of its replies into them and logs none`, async ($, on) => {
+      const { rec, doc, price, landed, clock } = await waiting($, on, A_TEXT, kept)
+      doc.text = NO_REPLIES
+      await toolHook($, OTHER)
+      await clock.settle()
+      price.release()
+      await clock.settle()
+      expect(landed.at(-1)).toEqual({ ...INITIAL_STATS, transcript: OTHER })
+      expect(debugOf(rec, 'cachier miss')).toEqual([])
+      expect(debugOf(rec, 'cachier pause')).toEqual([])
+    })
+  }
+
+  test("the same, where the other path's replies are all older than the read's: its first read counts its own newest reply as the stats' baseline, and none of the read's", async ($, on) => {
+    const { rec, doc, price, landed, clock } = await waiting($, on, A_TEXT, { stats: AFTER_M1 })
+    doc.text = OLDER
+    await toolHook($, OTHER)
+    await clock.settle()
+    price.release()
+    await clock.settle()
+    const stats = landed.at(-1)
+    expect(stats).toMatchObject({ transcript: OTHER, cursor: 'b2', lastAtMs: T0 - 3700000, lastTotal: 9058 })
+    expect(stats.misses).toEqual(INITIAL_STATS.misses)
+    expect(stats.longCount).toBe(0)
+    expect(stats.use.read.read).toBe(9000)
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+  })
+
+  test("a fold that has read the stats when another path's reset lands counts none of its replies on its retry, and the stats never name its path again", async ($, on) => {
+    const { rec, doc, price, stats, landed, clock } = await waiting($, on, A_TEXT, { stats: AFTER_M1 })
+    doc.text = NO_REPLIES
+    // The fold's read of the stats is held: its answer is the counts as the read's own path left them.
+    stats.arm()
+    price.release()
+    await clock.settle()
+    expect(stats.held.count).toBe(1)
+    await toolHook($, OTHER)
+    await clock.settle()
+    stats.release()
+    await clock.settle()
+    // From the other path's reset on, every write that landed holds that path's initial counts.
+    const reset = landed.findIndex((s) => s.transcript === OTHER)
+    expect(reset).toBeGreaterThan(0)
+    expect(landed.slice(reset)).toEqual(landed.slice(reset).map(() => ({ ...INITIAL_STATS, transcript: OTHER })))
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+  })
+
+  test("learns of another path and then of this one again, while a read of it waits, leave the read's history uncounted: its reread counts the newest reply alone, as a first read does", async ($, on) => {
+    const { rec, price, landed, clock } = await waiting($, on, A_TEXT, { stats: AFTER_M1 })
+    await toolHook($, OTHER)
+    await clock.settle()
+    await toolHook($, PATH)
+    await clock.settle()
+    price.release()
+    await clock.settle()
+    newestAlone(landed.at(-1))
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+  })
+
+  test('a first read of a path, with learns of another path and then of it again inside its window, counts its newest reply in the restarted stats', async ($, on) => {
+    const { price, landed, clock } = await waiting($, on, A_TEXT)
+    await toolHook($, OTHER)
+    await clock.settle()
+    await toolHook($, PATH)
+    await clock.settle()
+    price.release()
+    await clock.settle()
+    newestAlone(landed.at(-1))
+  })
+
+  test("a read whose fold commits before another path's learn resets the stats leaves that path with the initial stats", async ($, on) => {
+    const { rec, doc, price, stats, landed, clock } = await waiting($, on, A_TEXT, { stats: AFTER_M1 })
+    doc.text = NO_REPLIES
+    // The reset's read of the stats is held, so it finds the counts as they stood before the fold, and the fold's write beats its first write.
+    stats.arm()
+    await toolHook($, OTHER)
+    await clock.settle()
+    expect(stats.held.count).toBe(1)
+    price.release()
+    await clock.settle()
+    expect(landed.at(-1)).toMatchObject({ transcript: PATH, cursor: 'm3', lastAtMs: T0 })
+    expect(debugOf(rec, 'cachier miss')).toHaveLength(1)
+    stats.release()
+    await clock.settle()
+    expect(landed.at(-1)).toEqual({ ...INITIAL_STATS, transcript: OTHER })
+  })
+
+  // The writers that move the stats' version and neither their label nor their cursor: a cold mark, and the pending pause a user prompt records.
+  const WRITERS: [string, ($: any) => Promise<unknown>, (stats: any) => void][] = [
+    ['a cold mark', ($) => $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any), (stats) => expect(stats.coldSince).toEqual([NOW])],
+    ['a pending pause', ($) => userPrompt($), (stats) => expect(stats.pending).toMatchObject({ promptMs: NOW })],
+  ]
+  for (const [what, write, kept] of WRITERS) {
+    test(`${what} written while a read waits for the price record is kept, and the read's fold commits`, async ($, on) => {
+      on('prompt.submit', (_$: any, e: any) => ({ text: e.text, origin: e.origin }))
+      const { price, landed, clock } = await waiting($, on, A_TEXT, { tally: PAUSED })
+      await write($)
+      await clock.settle()
+      price.release()
+      await clock.settle()
+      newestAlone(landed.at(-1))
+      kept(landed.at(-1))
+    })
+
+    test(`${what} written after a fold has read the stats and before it writes them is kept, and the fold commits on its retry`, async ($, on) => {
+      on('prompt.submit', (_$: any, e: any) => ({ text: e.text, origin: e.origin }))
+      const { price, stats, landed, clock } = await waiting($, on, A_TEXT, { tally: PAUSED })
+      stats.arm()
+      price.release()
+      await clock.settle()
+      expect(stats.held.count).toBe(1)
+      await write($)
+      await clock.settle()
+      stats.release()
+      await clock.settle()
+      newestAlone(landed.at(-1))
+      kept(landed.at(-1))
+    })
+  }
+
+  test('a fold that has read the stats when a restore writes them with no label starts them again on its retry, and logs nothing for the replies it did not count', async ($, on) => {
+    const { rec, price, stats, landed, clock } = await waiting($, on, A_TEXT, { stats: AFTER_M1, shape: STATE_SHAPE - 1 })
+    // The fold's read of the stats is held: its answer is the counts as the read's own path left them, so its history would log a lapse miss and a pause.
+    stats.arm()
+    price.release()
+    await clock.settle()
+    expect(stats.held.count).toBe(1)
+    await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+    await clock.settle()
+    expect(landed.at(-1)).toEqual(INITIAL_STATS)
+    stats.release()
+    await clock.settle()
+    newestAlone(landed.at(-1))
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+  })
+
+  test("a fold that chose to start the stats again and was beaten asks for no reread when its retry finds another path's name: its pass ends with no file read, and the other path's learn reads once its reset lands", async ($, on) => {
+    const { rec, price, stats, landed, holdNext, clock } = await waiting($, on, A_TEXT, {}, 'stats-reset-refused-9b13')
+    // The learn's reset was refused, so the stats are still the initial ones with no label, and the read the learn queued waits for the price record: it will start them. The write that does is held.
+    const release = holdNext()
+    price.release()
+    await clock.settle()
+    // A cold mark lands beneath that write, and the learn of the other path names it and waits at its reset.
+    await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as any)
+    stats.arm()
+    await toolHook($, OTHER)
+    await clock.settle()
+    expect(stats.held.count).toBe(1)
+    const reads = rec.runs
+    release()
+    await clock.settle()
+    // The held write is beaten, and the retry finds the stats with no label and the other path's name: it leaves them as they are, and the read asks for no reread.
+    expect(landed.at(-1)).toMatchObject({ transcript: null, coldSince: [NOW] })
+    expect(rec.runs).toBe(reads)
+    // The other path's reset lands, and the read its learn queued counts its newest reply.
+    stats.release()
+    await clock.settle()
+    expect(landed.at(-1)).toMatchObject({ transcript: OTHER, cursor: 'm3', lastAtMs: T0, coldSince: [] })
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+  })
+
+  test("a restore that writes the initial stats after a classic hook learned the stored path leaves them unlabelled: the next read starts them for the path, counts its newest reply, and counts each later reply, a later miss included", async ($, on) => {
+    const doc: any = { text: lines(REPLIES.m1) }
+    const { rec } = learnWorld(on, doc, { shape: STATE_SHAPE - 1, transcript: PATH, stats: { ...INITIAL_STATS, transcript: PATH } })
+    const { landed } = statsWrites(on)
+    const clock = mock.clock(on, { now: NOW })
+    // The hook's learn finds the name unchanged and the stats labelled with the path. The start's restore then writes the initial stats with no label, and its own learn of the path waits for the hook's and queues no read.
+    await toolHook($, PATH)
+    await clock.settle()
+    await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+    await clock.settle()
+    expect(landed.at(-1)).toEqual(INITIAL_STATS)
+    doc.text += lines(REPLIES.m2)
+    await turnEnd($)
+    await clock.settle()
+    expect(landed.at(-1)).toMatchObject({ transcript: PATH, cursor: 'm2', lastAtMs: T0 - 400000 })
+    doc.text += lines(REPLIES.m3)
+    await turnEnd($)
+    await clock.settle()
+    expect(landed.at(-1)).toMatchObject({ transcript: PATH, cursor: 'm3', misses: { lapse: { count: 1 } } })
+    expect(debugOf(rec, 'cachier miss').map((m: any) => m.cause)).toEqual(['lapse'])
+  })
+
+  test('a path whose stats reset was refused has its stats started by its next read, which logs no miss: the reread counts its newest reply, and the retried reset leaves the stats as they are', async ($, on) => {
+    const REFUSED = 'stats-reset-refused-6e41'
+    const other = { ...INITIAL_STATS, transcript: OTHER, cursor: 'x9', lastAtMs: T0 - 5000000, lastTotal: 18559, lastTtlMs: 300000 }
+    const { rec, seen } = learnWorld(on, { text: A_TEXT }, { transcript: OTHER, stats: other })
+    const { landed } = statsWrites(on)
+    const clock = mock.clock(on, { now: NOW })
+    seen.refuseWrite.set('stats', REFUSED)
+    await toolHook($, PATH)
+    await clock.settle()
+    // The learn's reset was refused, and the stats carry the other path's counts: the read of PATH, whose history holds all three replies as the other path's cursor is not in its file, starts them.
+    expect(reportsOf(rec, REFUSED)).toBe(1)
+    const started = landed.at(-1)
+    newestAlone(started)
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+    await toolHook($, PATH)
+    await clock.settle()
+    expect(landed.at(-1)).toEqual(started)
+  })
+
+  test('a stats store that refuses every write ends a read pass that finds a stale label after its one read, with the stats alarm showing', async ($, on) => {
+    const { rec } = learnWorld(on, { text: A_TEXT })
+    let refusing = false
+    let refusals = 0
+    // Every write is refused up to a bound, past which one lands: a read that asked for a reread after a refused write would loop to the bound, and the test would fail on the count of its file reads and not by never ending.
+    on('state.set', { plugin: 'cachier', key: 'stats' }, (_$: any, e: any, next: any) => (refusing && ++refusals <= 100 ? { value: { isSet: false } } : next(e)))
+    const clock = mock.clock(on, { now: NOW })
+    await toolHook($, PATH)
+    await clock.settle()
+    const pass = rec.runs
+    expect(pass).toBeGreaterThan(0)
+    // No write of the stats lands from here: the other path's learn cannot reset them, and neither can the read of it, which finds them labelled with PATH.
+    refusing = true
+    await toolHook($, OTHER)
+    await clock.settle()
+    expect(rec.runs).toBeGreaterThan(pass)
+    expect(rec.runs - pass).toBeLessThanOrEqual(pass)
+    await clock.advance(3000)
+    expect(rec.runs - pass).toBeLessThanOrEqual(pass)
+    expect(lastStatus(rec)).toContain('stats write failed')
+  })
+
+  test('a fold whose stats write is refused logs no miss or pause for its history: the next pass counts it from the same cursor and logs each once', async ($, on) => {
+    let refusing = false
+    let refusals = 0
+    on('state.set', { plugin: 'cachier', key: 'stats' }, (_$: any, e: any, next: any) => {
+      if (!refusing) return next(e)
+      refusals++
+      return { value: { isSet: false } }
+    })
+    const { rec, price, landed, clock } = await waiting($, on, A_TEXT, { stats: AFTER_M1 })
+    // Every write of the stats is refused from here: the fold works out its history's lapse miss and long pause on each attempt, and none of them lands.
+    refusing = true
+    const kept = landed.length
+    price.release()
+    await clock.settle()
+    expect(refusals).toBeGreaterThan(0)
+    expect(landed).toHaveLength(kept)
+    expect(debugOf(rec, 'cachier miss')).toEqual([])
+    expect(debugOf(rec, 'cachier pause')).toEqual([])
+    // The writes land again: the next pass reads from the cursor the stats kept, counts the same history, and logs its miss and its pause once.
+    refusing = false
+    await turnEnd($)
+    await clock.settle()
+    expect(landed.at(-1)).toMatchObject({ transcript: PATH, cursor: 'm3', lastAtMs: T0 })
+    expect(debugOf(rec, 'cachier miss')).toHaveLength(1)
+    expect(debugOf(rec, 'cachier pause')).toHaveLength(1)
   })
 })
 
