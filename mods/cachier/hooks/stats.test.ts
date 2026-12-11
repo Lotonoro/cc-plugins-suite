@@ -295,6 +295,34 @@ describe('the counts in dollars', () => {
     const out = foldStatsEvents({ ...INITIAL_STATS, pending }, history([opus(T + 3701000, 'm1', 39992, 0, 3600000)]), OPUS).state
     expect(out.saved.avoided).toMatchObject({ write5m: 0, write1h: 40000 })
   })
+
+  test("a saved write is priced at the reply's own model and speed from the list in force, and a fast reply or a model with no price leaves it in tokens, with the reason", () => {
+    const pending = { spend: r(1000), touchMs: T, ttlMs: TTL, promptMs: T + 400000 }
+    const avoided = (reply: Partial<Response>, list: PriceList = OPUS) =>
+      foldStatsEvents({ ...INITIAL_STATS, pending }, history([{ ...opus(T + 401000, 'm1', 39992, 0), ...reply }]), list).state.saved.avoided
+    // Opus 5.5 writes 40,000 tokens for $0.20 at 5 m, Sonnet 5.5 for $0.10, and a hand rate of $10 per million for $0.40.
+    expect(near(avoided({}).usd)).toBe(0.2)
+    expect(near(avoided({ model: 'claude-sonnet-5-5' }).usd)).toBe(0.1)
+    expect(near(avoided({}, { 'claude-opus-5-5': { ...OPUS['claude-opus-5-5']!, write5m: 10e-6 } }).usd)).toBe(0.4)
+    expect(avoided({ speed: 'fast' })).toMatchObject({ write5m: 40000, usd: null, why: 'no price for fast mode' })
+    expect(avoided({ model: 'claude-nonesuch-1' })).toMatchObject({ write5m: 40000, usd: null, why: 'no price for claude-nonesuch-1' })
+  })
+
+  test("a saved write is the 5 m write while its pause's TTL is up to 5 minutes, and the 1 h write past it", () => {
+    // Opus 5.5 writes 40,000 tokens for $0.20 at 5 m and $0.32 at 1 h.
+    const rows = [
+      { ttlMs: TTL - 1, write5m: 40000, write1h: 0, usd: 0.2 },
+      { ttlMs: TTL, write5m: 40000, write1h: 0, usd: 0.2 },
+      { ttlMs: TTL + 1, write5m: 0, write1h: 40000, usd: 0.32 },
+      { ttlMs: 3600000, write5m: 0, write1h: 40000, usd: 0.32 },
+    ]
+    for (const { ttlMs, usd, ...tokens } of rows) {
+      const pending = { spend: r(1000), touchMs: T, ttlMs, promptMs: T + ttlMs + 100000 }
+      const out = foldStatsEvents({ ...INITIAL_STATS, pending }, history([opus(pending.promptMs + 1000, 'm1', 39992, 0, ttlMs)]), OPUS).state
+      expect(out.saved.avoided).toMatchObject(tokens)
+      expect(near(out.saved.avoided.usd)).toBe(usd)
+    }
+  })
 })
 
 // A dollar figure to the nano-dollar, so that float sums stay out of the equalities.

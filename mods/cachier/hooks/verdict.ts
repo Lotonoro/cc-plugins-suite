@@ -8,7 +8,7 @@
 import type { CacheView, Judged, KeepaliveState, Spend, Unit, Verdict } from '../types'
 import { clockOf, expiredAt, labelled } from './countdown'
 import type { Defaults } from './keepalive'
-import { dollars, DOLLARS_ONLY, NO_KINDS, spendOf, type Money } from './prices'
+import { cacheWriteSpendOf, dollars, DOLLARS_ONLY, NO_KINDS, spendOf, type Money } from './prices'
 import type { Line } from './sections'
 import { refreshIntervalMs, runSpanMs } from './setup'
 
@@ -79,22 +79,17 @@ export const sessionBalanceLine = (j: Judged, unit: Unit): Line => {
   return balance(`${dollars(-net)} net more ${pauses}`)
 }
 
-// What a lapse rewrites over the prefix alone: the view's context at its model's write rate for the TTL in force, for the lapse
-// comparisons. Unpriced when the model has no price.
-export const rewriteSpendOf = (view: Extract<CacheView, { kind: 'known' }>, money: Money): Spend => {
-  const write = view.ttlLabel === '1h' ? { ...NO_KINDS, write1h: view.promptTokens } : { ...NO_KINDS, write5m: view.promptTokens }
-  return spendOf(money.list, money.model, money.speed, write, view.promptTokens)
-}
+// What a lapse rewrites over the prefix alone: the view's context written at the view's TTL, priced at the model and speed the money names, for
+// the lapse comparisons. Unpriced when the money names no model, a model with no price or a fast speed.
+export const rewriteSpendOf = (view: Extract<CacheView, { kind: 'known' }>, money: Money): Spend =>
+  cacheWriteSpendOf(money.list, money.model, money.speed, view.ttlLabel, view.promptTokens)
 
 // What the next prompt pays to write an expired cache again: the view's context plus the last reply's output, which the
 // next request re-sends and writes with it, at the write rate for the TTL in force of the model and speed the view itself names,
 // not the money's: under a cold mark the money names no model, yet the stored view still does. A size tier follows that total.
 // The lapse comparisons stay over the prefix alone (rewriteSpendOf): a warm cache writes the output too.
-export const rebuildSpendOf = (view: Extract<CacheView, { kind: 'known' }>, money: Money): Spend => {
-  const total = view.promptTokens + view.outputTokens
-  const write = view.ttlLabel === '1h' ? { ...NO_KINDS, write1h: total } : { ...NO_KINDS, write5m: total }
-  return spendOf(money.list, view.model, view.speed, write, total)
-}
+export const rebuildSpendOf = (view: Extract<CacheView, { kind: 'known' }>, money: Money): Spend =>
+  cacheWriteSpendOf(money.list, view.model, view.speed, view.ttlLabel, view.promptTokens + view.outputTokens)
 
 // One refresh's dollars, and what a rewrite costs over a read, for the context a warm cache holds; null with no warm cache or no
 // price for either.

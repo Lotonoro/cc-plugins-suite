@@ -146,6 +146,11 @@ export const spendOf = (list: PriceList, model: string | null, speed: string | n
   return { ...kinds, usd, why: null }
 }
 
+// What writing `size` tokens to the cache costs at a TTL; `size` is also the prompt size that picks the price tier. The model, speed and TTL are the
+// caller's: the figures that price a write take them from different places.
+export const cacheWriteSpendOf = (list: PriceList, model: string | null, speed: string | null, ttl: TtlLabel, size: number): Spend =>
+  spendOf(list, model, speed, ttl === '1h' ? { ...NO_KINDS, write1h: size } : { ...NO_KINDS, write5m: size }, size)
+
 export const addSpend = (a: Spend, b: Spend): Spend => ({
   input: a.input + b.input,
   read: a.read + b.read,
