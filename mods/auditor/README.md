@@ -71,6 +71,17 @@ saw. `/auditor off` silences it along with the reviewer.
 inspecting files and the transcript, updating its own findings memory, and
 sending notes. The main agent handles any edits.
 
+**Each reviewer has a name of its own.** Auditor starts every reviewer under a
+name of the form `auditor-<first name>`, such as `auditor-sam`, drawn at random
+from a fixed list of 64 first names. The draw leaves out the names this
+conversation has used, the name of the reviewer it replaces among them, and the
+names of the agents the session lists when the reviewer starts, alive or ended,
+whoever started them. When that leaves no name, the used names come back into
+the draw first, and the listed ones only if the list holds all 64. When Auditor
+cannot read the list, the draw leaves out the used names alone. Auditor knows
+its reviewers by these names: a reviewer’s hand-back or end-of-run notice is
+kept from the main agent, and any other agent’s is passed on.
+
 ## Token cost
 
 Auditor runs the reviewer at high effort, on Haiku unless you choose another

@@ -2,21 +2,14 @@ import type { AgentInfo, AgentStatus } from 'claude-code'
 import type { Conversation, FailCause, LetGoReason, OpenReview } from '../types/index'
 import { DEFAULT_MODEL, canonicalOf, idOf, isFullId, sameModel } from './models'
 import type { ModelIds } from './models'
+import { drawName } from './names'
 
-// Every decision about whether an agent, a send, a delivery, a prompt or a row is the reviewer's, as pure functions; register.ts keeps every step on `$` and the plugin's identifying literals, which it passes in. This file imports only pure functions (`models.ts`), so nothing here reads state or the engine: a conversation, an event or a list entry in, a decision or the next conversation out.
+// Every decision about whether an agent, a send, a delivery, a prompt or a row is the reviewer's, as pure functions; register.ts keeps every step on `$` and the plugin's identifying literals, which it passes in. This file imports only pure functions (`models.ts`, `names.ts`), so nothing here reads state or the engine: a conversation, an event or a list entry in, a decision or the next conversation out.
 
-// The literals that identify this plugin's reviewer: the plugin's name, the name its spawn is given, and the description its spawn is given.
-export type Identity = { plugin: string; name: string; description: string }
+// The literals that identify this plugin's reviewer: the plugin's name and the description its spawn is given.
+export type Identity = { plugin: string; description: string }
 
 type Spawn = Conversation['spawnsInFlight'][number]
-
-const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-// A reviewer's spawn name, or the engine's rename of it when the name was taken (`auditor-reviewer-2`).
-const nameAlone = (id: Identity): RegExp => new RegExp(`^${escaped(id.name)}(?:-\\d+)?$`)
-
-// A reviewer's spawn name inside a longer text, bounded so a longer name that contains it does not match.
-const nameWithin = (id: Identity): RegExp => new RegExp(`(?<![\\w-])${escaped(id.name)}(?:-\\d+)?(?![\\w-])`)
 
 // What the state-based answer says of an agent id: the stored reviewer's (`current`); one this session's spawns returned that the state no longer stores, whether a rotation retired it, a switch or a /clear let it go, or its spawn went stale (`former`); or neither, the worker's own agents included, one under a reviewer's name too.
 export type Standing = 'current' | 'former' | 'neither'
@@ -71,26 +64,14 @@ export const originOf = (plugin: string, source: Provenance): Origin => {
 // Whether an agent-list entry is a reviewer's: its id is one the state knows, or the list names it as this plugin's spawn, which is how a spawn whose id has not landed shows.
 export const isReviewerEntry = (id: Identity, c: Conversation, entry: AgentInfo): boolean => standingOf(c, entry.id) !== 'neither' || originOf(id.plugin, { from: 'listed', agent: entry }) === 'spawned'
 
-// The name a reviewer is adopted under when the list entry for its caller is one: shaped like a spawn name and named as this plugin's spawn. A worker's own subagent under a reviewer's name, of the reviewer's type or another, is not.
-export const reviewerNameOf = (id: Identity, entry: AgentInfo | undefined): string | undefined => {
-  if (entry?.name === undefined || !nameAlone(id).test(entry.name)) return undefined
-  return originOf(id.plugin, { from: 'listed', agent: entry }) === 'spawned' ? entry.name : undefined
+// The team name a spawn runs under: the name its result's teammate id gives (`<name>@<team>`), which carries the engine's rename of a taken name (`auditor-sam-2`), else the name its call gave; undefined where neither names it.
+export const teamNameOf = (teammateId: string | undefined, spawned: string | undefined): string | undefined => {
+  const [named = ''] = (teammateId ?? '').split('@', 1)
+  return named === '' ? spawned : named
 }
 
-// The team name a spawn is learned under: the agent list's, since the engine renames a taken name, else the name it was spawned under.
-export const spawnName = (id: Identity, listed: readonly AgentInfo[] | undefined, agentId: string): string => listed?.find(a => a.id === agentId)?.name ?? id.name
-
-// What the state says of a verified team name before any list is read: `known` (one of this conversation's reviewers), `ask` (shaped like a spawn name but not yet known, so the agent list is asked) or `other`.
-export const nameKnown = (id: Identity, c: Conversation, name: string): 'known' | 'ask' | 'other' => {
-  if (c.reviewerNames.includes(name)) return 'known'
-  return nameAlone(id).test(name) ? 'ask' : 'other'
-}
-
-// What the agent list says of a name the state does not know: `learn` when it gives the name to one of this conversation's reviewer ids. A lost list takes the name as a reviewer's (`known`): a verified sender under a reviewer's name is this plugin's, and its traffic to the worker is clutter either way.
-export const nameListed = (c: Conversation, name: string, listed: readonly AgentInfo[] | undefined): 'known' | 'learn' | 'other' => {
-  if (listed === undefined) return 'known'
-  return listed.some(a => a.name === name && standingOf(c, a.id) !== 'neither') ? 'learn' : 'other'
-}
+// Whether a verified team name is one of this conversation's reviewers: a name a spawn of this conversation was drawn, one the engine renamed it to, or one the list gave an agent this plugin spawned, whatever its shape.
+export const isReviewerName = (c: Conversation, name: string): boolean => c.reviewerNames.includes(name)
 
 // The hand-back marker, which a plain subagent's final report reaches prompt submission opening with.
 const HAND_BACK = '[Subagent hand-back]'
@@ -101,11 +82,12 @@ export const hasHandBackFrame = (text: string): boolean => {
   const [first = '', second = ''] = text.split('\n', 2)
   return first.startsWith(HAND_BACK) || (first.startsWith(ENVELOPE) && second.startsWith(HAND_BACK))
 }
-// A reviewer's hand-back, by its own frame alone: a hand-back frame whose first line names the reviewer.
-export const isHandBack = (id: Identity, e: { text: string; origin: { kind: string } }): boolean => {
-  if (e.origin.kind !== 'peer') return false
-  const [first = ''] = e.text.split('\n', 1)
-  return nameWithin(id).test(first) && hasHandBackFrame(e.text)
+// Whether a prompt has the frame of a hand-back, whichever agent's, and is a peer's.
+export const isHandBackFrame = (e: { text: string; origin: { kind: string } }): boolean => e.origin.kind === 'peer' && hasHandBackFrame(e.text)
+// Whether the first line of a text names one of this conversation's reviewers: one of its tokens, split at whitespace and punctuation with a dash kept inside a token, is a name the conversation holds. A name that is only part of a longer token (`auditor-sam-helper`) is not a reviewer's, and an empty token, which a line opening with a bracket has, is no name.
+export const namesReviewer = (c: Conversation, text: string): boolean => {
+  const [first = ''] = text.split('\n', 1)
+  return first.split(/[^\w-]+/).some(token => token !== '' && isReviewerName(c, token))
 }
 
 // A teammate's end-of-run status notice, as the team mailbox carries it: a JSON object whose type is `idle_notification`.
@@ -134,6 +116,9 @@ const matchSpawn = (spawns: readonly Spawn[], brief: string): Spawn | undefined 
 
 const withMember = (members: string[], member: string): string[] => (members.includes(member) ? members : [...members, member])
 
+// The team names with `name` among them; unchanged where there is no name to add.
+const withName = (names: string[], name: string | undefined): string[] => (name === undefined ? names : withMember(names, name))
+
 // A reviewer as the state stores it: its id and resolved model, and the choice it was spawned for where one is known.
 const reviewerOf = (id: string, model: string, choice: string | undefined): NonNullable<Conversation['reviewer']> => (choice === undefined ? { id, model } : { id, model, choice })
 
@@ -143,8 +128,8 @@ const withModel = (models: Conversation['reviewerModels'], id: string, model: st
 // The review with `id` recorded as the reviewer its brief reached: only where it has a route to record it for and holds no id for that route yet. The id a route already has is never overwritten, since it asks whom the brief reached and not who holds the review now, so a landing for the brief a stand-in already recorded leaves it; a route set replaces it (`withRoute` in register.ts).
 const withBriefed = (review: OpenReview, id: string): OpenReview => (review.briefTo === undefined || review.briefedId !== undefined ? review : { ...review, briefedId: id })
 
-// Learns a reviewer spawn's id and its team name, as the spawn hook sees them. The id and the model the spawn resolved to are kept on the spawn's entry in `spawnsInFlight`, matched by brief, for the spawning dispatch, which has the last word on whether the spawn stays the reviewer (`land`), and the model is recorded for the id (`reviewerModels`). The spawn stands in as the reviewer at once while its review is open in its epoch and none is stored, with the choice its entry was spawned for, so its calls and turn end are the reviewer's before its dispatch resumes, and its id is the one the review's brief reached, so a review whose spawn call never lands still names it; a hook that matches no entry only marks the id, the name and the model.
-export const learn = (c: Conversation, brief: string, agentId: string, model: string, name: string): Conversation => {
+// Learns a reviewer spawn's id and its team name, as the spawn hook sees them (`teamNameOf`; none where the spawn had none). The id and the model the spawn resolved to are kept on the spawn's entry in `spawnsInFlight`, matched by brief, for the spawning dispatch, which has the last word on whether the spawn stays the reviewer (`land`), and the model is recorded for the id (`reviewerModels`). The spawn stands in as the reviewer at once while its review is open in its epoch and none is stored, with the choice its entry was spawned for, so its calls and turn end are the reviewer's before its dispatch resumes, and its id is the one the review's brief reached, so a review whose spawn call never lands still names it; a hook that matches no entry only marks the id, the name and the model.
+export const learn = (c: Conversation, brief: string, agentId: string, model: string, name: string | undefined): Conversation => {
   const own = matchSpawn(c.spawnsInFlight, brief)
   const standsIn = !c.off && c.reviewer === undefined && own !== undefined && own.epoch === c.epoch && own.number === c.review?.number
   return {
@@ -153,7 +138,7 @@ export const learn = (c: Conversation, brief: string, agentId: string, model: st
     ...(standsIn ? { reviewer: reviewerOf(agentId, model, own?.choice) } : {}),
     ...(standsIn && c.review !== undefined ? { review: withBriefed(c.review, agentId) } : {}),
     reviewerIds: withMember(c.reviewerIds, agentId),
-    reviewerNames: withMember(c.reviewerNames, name),
+    reviewerNames: withName(c.reviewerNames, name),
     reviewerModels: withModel(c.reviewerModels, agentId, model),
   }
 }
@@ -161,27 +146,31 @@ export const learn = (c: Conversation, brief: string, agentId: string, model: st
 // The choice the spawn in flight for `brief` was made for, matched as `learn` matches it: undefined where no entry holds the brief, or where the entry predates the choice.
 export const spawnChoice = (c: Conversation, brief: string): string | undefined => matchSpawn(c.spawnsInFlight, brief)?.choice
 
-// Learns a team name an agent list gave to one of this conversation's reviewers.
-export const learnName = (c: Conversation, name: string): Conversation => (c.reviewerNames.includes(name) ? c : { ...c, reviewerNames: [...c.reviewerNames, name] })
-
 // Whether an older epoch's spawn still in flight blocks adoption of `agentId` at `now`: one whose hook named another id does not, nor one past `timeoutMs`. With no clock reading every such spawn blocks.
 const blocksAdoption = (c: Conversation, s: Spawn, agentId: string, now: number | undefined, timeoutMs: number): boolean =>
   s.epoch !== c.epoch && (s.id === undefined || s.id === agentId) && (now === undefined || now - s.startedAt <= timeoutMs)
 
-// Adopts a caller no stored reviewer id names as the reviewer whose spawn result has not landed yet, with no model resolved and the choice of the current epoch's newest spawn in flight, or the conversation's choice where there is none. Only a reviewer with no stored id is adopted: a second agent under the reviewer's name is refused, not swapped in, and so is an id the state already knows. Nothing is adopted while off, nor while a spawn from an older epoch blocks it: the caller could be that spawn's agent.
-export const adopt = (c: Conversation, agentId: string, name: string, now: number | undefined, timeoutMs: number): Conversation => {
+// Adopts a caller no stored reviewer id names as the reviewer whose spawn result has not landed yet, with no model resolved and the choice of the current epoch's newest spawn in flight, or the conversation's choice where there is none. Its id is marked, and so is the name the agent list gives it, where it gives one. Only a reviewer with no stored id is adopted: a second agent this plugin spawned is refused, not swapped in, and so is an id the state already knows. Nothing is adopted while off, nor while a spawn from an older epoch blocks it: the caller could be that spawn's agent.
+export const adopt = (c: Conversation, agentId: string, name: string | undefined, now: number | undefined, timeoutMs: number): Conversation => {
   if (c.off || c.reviewer?.id !== undefined || c.reviewerIds.includes(agentId) || c.spawnsInFlight.some(s => blocksAdoption(c, s, agentId, now, timeoutMs))) return c
   const choice = [...c.spawnsInFlight].reverse().find(s => s.epoch === c.epoch)?.choice ?? c.choice
-  return { ...c, reviewer: reviewerOf(agentId, '', choice), reviewerIds: withMember(c.reviewerIds, agentId), reviewerNames: withMember(c.reviewerNames, name) }
+  return { ...c, reviewer: reviewerOf(agentId, '', choice), reviewerIds: withMember(c.reviewerIds, agentId), reviewerNames: withName(c.reviewerNames, name) }
 }
 
-// Starts a reviewer spawn: no reviewer is stored from here until the spawn stands in, and the spawn is committed as an entry in `spawnsInFlight`.
-export const spawning = (c: Conversation, spawn: Spawn): Conversation => ({ ...c, reviewer: undefined, reviewerContext: 0, spawnsInFlight: [...c.spawnsInFlight, spawn] })
+// What a spawn's name is drawn from: the plugin's prefix, the agent list as read before the change (undefined where it could not be read), and a random number in [0, 1).
+export type NameDraw = { prefix: string; listed: readonly AgentInfo[] | undefined; random: number }
+
+// Starts a reviewer spawn: no reviewer is stored from here until the spawn stands in, and the spawn is committed as an entry in `spawnsInFlight` together with the name it runs under. The name is drawn here, against the names the agent list shows and the names this conversation has used (`drawName`), so a change that runs again after a competing write draws again against what it then finds. It joins `reviewerNames` in the same change, so it marks the reviewer's traffic before the spawn's hook has run, and a /clear keeps it.
+export const spawning = (c: Conversation, spawn: Spawn, draw: NameDraw): { next: Conversation; name: string } => {
+  const shown = (draw.listed ?? []).flatMap(a => (a.name === undefined ? [] : [a.name]))
+  const name = drawName(draw.prefix, c.reviewerNames, shown, draw.random)
+  return { next: { ...c, reviewer: undefined, reviewerContext: 0, reviewerNames: withMember(c.reviewerNames, name), spawnsInFlight: [...c.spawnsInFlight, spawn] }, name }
+}
 
 // What a spawn's landing did: the id it settled on, whether it landed under an older epoch than its dispatch's, and whether it stood in as the reviewer.
 export type Landing = { next: Conversation; id: string | undefined; stale: boolean; stood: boolean }
 
-// Lands a spawn under the dispatch's epoch (`epoch`): its id is the result's, else its entry's, else the stored reviewer's, which under the dispatch's epoch can only be this spawn, adopted by name before its hook stood it in. The id marks the spawn's traffic and rows even when the spawn hook never saw it, and its resolved model is recorded for it. A spawn that stands in carries the choice its entry was spawned for, else the one the reviewer stored under its id already holds, and its id is the one its review's brief reached when that review is the open one and its stand-in recorded none. A spawn that is not stale stands in as the reviewer while its review is open; a review that already closed, with another reviewer or none stored, means this spawn was retired or replaced since, and it is not stood in again. Otherwise the stored reviewer stays as it is: a stale spawn stored as the reviewer was adopted by name in the current epoch and may hold a later review, which clearing it would leave open with no reviewer to settle it.
+// Lands a spawn under the dispatch's epoch (`epoch`): its id is the result's, else its entry's, else the stored reviewer's, which under the dispatch's epoch can only be this spawn, adopted from the agent list before its hook stood it in. The id marks the spawn's traffic and rows even when the spawn hook never saw it, and its resolved model is recorded for it. A spawn that stands in carries the choice its entry was spawned for, else the one the reviewer stored under its id already holds, and its id is the one its review's brief reached when that review is the open one and its stand-in recorded none. A spawn that is not stale stands in as the reviewer while its review is open; a review that already closed, with another reviewer or none stored, means this spawn was retired or replaced since, and it is not stood in again. Otherwise the stored reviewer stays as it is: a stale spawn stored as the reviewer was adopted from the agent list in the current epoch and may hold a later review, which clearing it would leave open with no reviewer to settle it.
 export const land = (c: Conversation, brief: string, number: number, epoch: number, started: { agentId?: string; model?: string }): Landing => {
   const kept = matchSpawn(c.spawnsInFlight, brief)
   const stale = c.epoch !== epoch
