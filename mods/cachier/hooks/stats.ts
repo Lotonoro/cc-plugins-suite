@@ -4,7 +4,7 @@
 import type { CacheUse, CacheView, Cause, LastReply, PendingPause, Spend, StatCount, StatsState, Tally, TallyState } from '../types'
 import { labelled } from './countdown'
 import { raiseNote, tallyOf } from './keepalive'
-import { addSpend, dollars, figureOf, kTokens, NO_KINDS, NO_SPEND, readOf, rewriteOf, spendOf, TTL_MS, writeReadRatio, writtenOf, type Money, type PriceList } from './prices'
+import { addSpend, cacheWriteSpendOf, dollars, figureOf, kTokens, NO_KINDS, NO_SPEND, readOf, rewriteOf, spendOf, TTL_MS, writeReadRatio, writtenOf, type Money, type PriceList } from './prices'
 import { percentileOf } from './rank'
 import type { Line } from './sections'
 import { tookTokens, type History, type Response } from './transcript'
@@ -92,11 +92,10 @@ export type LongPauseEvent = { atMs: number; gapMs: number }
 const writeSpend = (list: PriceList, r: Response, total: number): Spend =>
   spendOf(list, r.model, r.speed, { input: 0, read: 0, write5m: r.write5m, write1h: r.write1h }, total)
 
-// What a write of the response's whole context would have cost at a TTL of `ttlMs`: the write a pause's pings saved.
-const avoidedSpend = (list: PriceList, r: Response, total: number, ttlMs: number): Spend => {
-  const kinds = ttlMs > TTL_MS['5m'] ? { input: 0, read: 0, write5m: 0, write1h: total } : { input: 0, read: 0, write5m: total, write1h: 0 }
-  return spendOf(list, r.model, r.speed, kinds, total)
-}
+// What a write of the response's whole context would have cost at the response's own model and speed, and at the TTL `ttlMs` gives (1 h
+// past 5 minutes, else 5 m): the write a pause's pings saved.
+const avoidedSpend = (list: PriceList, r: Response, total: number, ttlMs: number): Spend =>
+  cacheWriteSpendOf(list, r.model, r.speed, ttlMs > TTL_MS['5m'] ? '1h' : '5m', total)
 
 // The session's cache use and newest reply once the response is counted into them. Each part is priced at the response's own model and speed, the tier picked by its whole prompt, as its write is.
 const cacheUseAfter = (s: StatsState, r: Response, list: PriceList, total: number, written: Spend, miss: Cause | null): Pick<StatsState, 'use' | 'lastReply'> => {

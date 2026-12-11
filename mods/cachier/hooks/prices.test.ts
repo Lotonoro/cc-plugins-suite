@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { dollars, figureOf, kTokens, NO_KINDS, NO_SPEND, parsePricing, PRICES, ratesFor, cachedOf, readOf, rewriteOf, spendOf, uponOf, writeReadRatio, writtenOf } from './prices'
+import type { TtlLabel } from '../types'
+import { cacheWriteSpendOf, dollars, figureOf, kTokens, NO_KINDS, NO_SPEND, parsePricing, PRICES, ratesFor, cachedOf, readOf, rewriteOf, spendOf, uponOf, writeReadRatio, writtenOf, type PriceList } from './prices'
 
 describe('the price table', () => {
   test('a 5 m write costs 1.25 inputs and a 1 h write 2, so on Opus 5.5 they are 25 and 40 reads', () => {
@@ -74,6 +75,35 @@ describe('the price table', () => {
     expect(spendOf(PRICES, 'claude-opus-5-5', 'fast', kinds)).toMatchObject({ usd: null, why: 'no price for fast mode', read: 1_000_000 })
     expect(spendOf(PRICES, 'claude-nonesuch-1', 'standard', kinds)).toMatchObject({ usd: null, why: 'no price for claude-nonesuch-1' })
     expect(spendOf(PRICES, null, null, kinds)).toMatchObject({ usd: null, why: 'no price for an unnamed model' })
+  })
+})
+
+describe('cacheWriteSpendOf: what writing a number of tokens to the cache costs', () => {
+  test("is the size as a write under its TTL, priced at that TTL's rate from the list it is given", () => {
+    // Opus 5.5 writes a million tokens for $5 at 5 m and $8 at 1 h; the hand list's 5 m rate is $10 per million.
+    const hand: PriceList = { 'claude-opus-5-5': { ...PRICES['claude-opus-5-5']!, write5m: 10e-6 } }
+    const five = cacheWriteSpendOf(PRICES, 'claude-opus-5-5', 'standard', '5m', 1_000_000)
+    expect(five).toMatchObject({ input: 0, read: 0, write5m: 1_000_000, write1h: 0, why: null })
+    expect(Math.round(five.usd! * 1e6)).toBe(5_000_000)
+    const hour = cacheWriteSpendOf(PRICES, 'claude-opus-5-5', null, '1h', 1_000_000)
+    expect(hour).toMatchObject({ input: 0, read: 0, write5m: 0, write1h: 1_000_000, why: null })
+    expect(Math.round(hour.usd! * 1e6)).toBe(8_000_000)
+    expect(Math.round(cacheWriteSpendOf(hand, 'claude-opus-5-5', null, '5m', 1_000_000).usd! * 1e6)).toBe(10_000_000)
+  })
+
+  test("the size written picks the price tier: a model's higher rates apply over their threshold, at either TTL", () => {
+    // Haiku 5.5 writes a million tokens for $0.125 at 5 m and $0.20 at 1 h up to 100,000 tokens, and for $0.625 and $1 over.
+    const at = (ttl: TtlLabel, size: number) => Math.round(cacheWriteSpendOf(PRICES, 'claude-haiku-5-5', null, ttl, size).usd! * 1e6)
+    expect(at('5m', 100000)).toBe(12500)
+    expect(at('5m', 100001)).toBe(62501)
+    expect(at('1h', 100000)).toBe(20000)
+    expect(at('1h', 100001)).toBe(100001)
+  })
+
+  test('a write with no price keeps its tokens under its TTL and says why: no model, fast mode, or a model the list lacks', () => {
+    expect(cacheWriteSpendOf(PRICES, null, null, '5m', 29000)).toMatchObject({ write5m: 29000, write1h: 0, usd: null, why: 'no price for an unnamed model' })
+    expect(cacheWriteSpendOf(PRICES, 'claude-opus-5-5', 'fast', '1h', 29000)).toMatchObject({ write5m: 0, write1h: 29000, usd: null, why: 'no price for fast mode' })
+    expect(cacheWriteSpendOf(PRICES, 'claude-nonesuch-1', 'standard', '5m', 29000)).toMatchObject({ write5m: 29000, write1h: 0, usd: null, why: 'no price for claude-nonesuch-1' })
   })
 })
 

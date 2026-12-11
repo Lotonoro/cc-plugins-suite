@@ -15,6 +15,8 @@ const sessionBalanceLine = (...args: Parameters<typeof sessionBalanceRaw>) => pl
 const PING = 32000 * 2e-7
 const LAPSE = 32000 * (5e-6 - 2e-7)
 const S = 1000
+// A dollar figure to the micro-dollar, so that float sums stay out of the equalities; -1 where there is none.
+const micro = (usd: number | null) => Math.round((usd ?? -1) * 1e6) / 1e6
 const base: Pause = { on: false, pausedMs: 0, ttlMs: 300 * S, leadMs: 15 * S, count: 3, pingUsd: PING, lapseUsd: LAPSE, spentUsd: 0, alive: true }
 
 // With keepalive on: the pings that have fired by `t`, and whether they still hold the cache, as the session would record them.
@@ -63,7 +65,6 @@ describe('rewriteSpendOf: what the next prompt pays to write an expired cache ag
   test('the view\'s context at its model\'s write rate for the TTL in force, priced in dollars', () => {
     const view = { kind: 'known' as const, touchMs: 0, ttlMs: 300 * S, ttlLabel: '5m' as const, promptTokens: 1000000, outputTokens: 0, model: 'claude-opus-5-5', speed: null }
     // Opus 5.5 at $4 input: a 5 m write of a million tokens is $5.
-    const micro = (usd: number | null) => Math.round((usd ?? -1) * 1e6) / 1e6
     expect(micro(rewriteSpendOf(view, { unit: 'dollars', list: PRICES, model: 'claude-opus-5-5', speed: null, ttl: '5m' }).usd)).toBe(5)
     expect(micro(rewriteSpendOf({ ...view, ttlLabel: '1h', ttlMs: 3600 * S }, { unit: 'dollars', list: PRICES, model: 'claude-opus-5-5', speed: null, ttl: '1h' }).usd)).toBe(8)
   })
@@ -74,12 +75,31 @@ describe('rewriteSpendOf: what the next prompt pays to write an expired cache ag
     expect(spend.usd).toBeNull()
     expect(spend.write5m).toBe(29000)
   })
+
+  test("is priced at the money's model and speed and the view's TTL, whichever of them the other names", () => {
+    const view: Extract<CacheView, { kind: 'known' }> = { kind: 'known', touchMs: 0, ttlMs: 300 * S, ttlLabel: '5m', promptTokens: 1000000, outputTokens: 0, model: 'claude-opus-5-5', speed: null }
+    const money: Money = { unit: 'dollars', list: PRICES, model: 'claude-opus-5-5', speed: null, ttl: '5m' }
+    const lapse = (seen: Partial<typeof view>, named: Partial<Money>) => rewriteSpendOf({ ...view, ...seen }, { ...money, ...named })
+    const hour = { ttlLabel: '1h' as const, ttlMs: 3600 * S }
+    // Opus 5.5 writes a million tokens for $5 at 5 m and $8 at 1 h, Sonnet 5.5 for $2.50 and $4.
+    // The model is the money's: the view names another, or the money names none.
+    expect(micro(lapse({ model: 'claude-sonnet-5-5' }, {}).usd)).toBe(5)
+    expect(micro(lapse({}, { model: 'claude-sonnet-5-5' }).usd)).toBe(2.5)
+    expect(lapse({}, { model: null })).toMatchObject({ write5m: 1000000, usd: null, why: 'no price for an unnamed model' })
+    // The speed is the money's: a fast view is priced under a standard money, and a standard view is not under a fast one.
+    expect(micro(lapse({ speed: 'fast' }, { speed: 'standard' }).usd)).toBe(5)
+    expect(lapse({ speed: 'standard' }, { speed: 'fast' })).toMatchObject({ write5m: 1000000, usd: null, why: 'no price for fast mode' })
+    // The TTL is the view's: its write is the 1 h one under a 5 m money, and the 5 m one under a 1 h money.
+    expect(lapse(hour, { ttl: '5m' })).toMatchObject({ write5m: 0, write1h: 1000000 })
+    expect(micro(lapse(hour, { ttl: '5m' }).usd)).toBe(8)
+    expect(lapse({}, { ttl: '1h' })).toMatchObject({ write5m: 1000000, write1h: 0 })
+    expect(micro(lapse({}, { ttl: '1h' }).usd)).toBe(5)
+  })
 })
 
 describe('rebuildSpendOf: what the next prompt pays, the last reply\'s output included', () => {
   const view = { kind: 'known' as const, touchMs: 0, ttlMs: 300 * S, ttlLabel: '5m' as const, promptTokens: 900000, outputTokens: 100000, model: 'claude-opus-5-5', speed: null }
   const money: Money = { unit: 'dollars', list: PRICES, model: 'claude-opus-5-5', speed: null, ttl: '5m' }
-  const micro = (usd: number | null) => Math.round((usd ?? -1) * 1e6) / 1e6
   // The figure in the unit shown, as the footer and the Cache section word the spend.
   const worded = (v: Extract<CacheView, { kind: 'known' }>, m: Money) => uponOf(rebuildSpendOf(v, m), m.unit)
 
@@ -124,6 +144,16 @@ describe('rebuildSpendOf: what the next prompt pays, the last reply\'s output in
     expect(rebuildSpendOf({ ...view, speed: 'fast' }, money).why).toBe('no price for fast mode')
     expect(rebuildSpendOf({ ...view, model: null }, money).why).toBe('no price for an unnamed model')
     expect(rebuildSpendOf({ ...view, model: 'claude-nonesuch-1' }, money).why).toBe('no price for claude-nonesuch-1')
+  })
+
+  test("prices the view's TTL whatever TTL the money names, and its own speed whatever speed the money has", () => {
+    const hour = { ...view, ttlLabel: '1h' as const, ttlMs: 3600 * S }
+    // Opus 5.5 writes the million tokens for $5 at 5 m and $8 at 1 h.
+    expect(rebuildSpendOf(hour, { ...money, ttl: '5m' })).toMatchObject({ write5m: 0, write1h: 1000000 })
+    expect(micro(rebuildSpendOf(hour, { ...money, ttl: '5m' }).usd)).toBe(8)
+    expect(rebuildSpendOf(view, { ...money, ttl: '1h' })).toMatchObject({ write5m: 1000000, write1h: 0 })
+    expect(micro(rebuildSpendOf(view, { ...money, ttl: '1h' }).usd)).toBe(5)
+    expect(micro(rebuildSpendOf(view, { ...money, speed: 'fast' }).usd)).toBe(5)
   })
 })
 
