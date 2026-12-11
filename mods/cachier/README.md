@@ -101,8 +101,9 @@ from the repository root.
   countdown to compare the cost of a refresh with the cost of a rebuild. Click
   the countdown or status to open the details pane.
 - **Read the Cache line.** The pane and `/cachier status` say whether the cache
-  is warm, expired or reset. A reset names its cause: `reset by model switch`,
-  `reset by compaction` or `reset by /clear`.
+  is warm, expired or cold. A cold cache names what reset it:
+  `cold: reset by model switch`, `cold: reset by compaction` or
+  `cold: reset by /clear`.
 - **Read the last reply and the cache use.** This session opens with how much
   of your last reply came from the cache and how much it wrote, with the cause
   and the rewrite's cost when it missed, then the session's cache use: its share
