@@ -61,7 +61,8 @@ from the repository root.
   and conversation. Items `/do` hasn’t shown you yet, or that have
   changed since, appear first, and blocking items come first within each group.
   Buttons and typed replies give you a short undo window before they’re sent;
-  press the same button again a moment later to send it at once.
+  press the same button again a moment later, or a typed reply’s `[send now]`,
+  to send it at once.
   The pane moves on to the next open request once the answer to the item it
   shows is sent, and closes when none is left.
 - **See which ask is open.** The list above the prompt marks the ask the pane

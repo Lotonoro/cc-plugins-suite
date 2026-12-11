@@ -154,7 +154,7 @@ const handlers = ($: EngineInterface, windowMs: number, seat: Seat): Handlers =>
   done: (id, answer, squeezed) => inBackground($, pressDone($, id, answer, windowMs, seat, squeezed === true)),
   sendNow: id => inBackground($, pressSendNow($, id, windowMs)),
   undo: id => inBackground($, pressUndo($, id, windowMs, seat)),
-  reply: (id, text) => inBackground($, pressReply($, id, text, windowMs)),
+  reply: (id, text) => inBackground($, pressReply($, id, text, windowMs, seat)),
   more: id => inBackground($, showItem($, id)),
   copy: (text, surface) => inBackground($, copyText($, text, surface)),
   stamp: () => inBackground($, askListCurrent($)),

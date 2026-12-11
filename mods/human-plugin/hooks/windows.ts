@@ -89,26 +89,26 @@ async function openWindow<T>(
   return outcome
 }
 
-// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window. Its last step, where a window is running, puts the ring
-// where the press leaves the draw it came from (ringKey). Where that draw is not armed (`squeezed`: the band's row is at the third rung; or the window is changed, or it was replied to), the key the press
-// was made on is drawn no more, and the ring goes to the undo button. Where it is armed, the pressed button keeps that key: the band keeps its ring by key across the redraw, so none is placed, and the
-// pane puts the ring on that key. The call runs here, before the engine redraws, and resolves its key against the drawing then current; the pane keeps the ring by its place in the focus order across
-// the redraw, so it holds there because the armed drawing keeps every control at the place it had (ui.ts). A zero window leaves no button to put it on. The draw is judged from the item as the write
-// left it, so a press that finds a window already running judges that.
+// The last step of a done press or a reply, where a window is running: puts the ring where the press leaves the draw it came from (ringKey). Where that draw is not armed (`squeezed`: the band's row is at
+// the third rung; or the window is changed, or, in the band, it was replied to), the key the press was made on is drawn no more, and the ring goes to the undo button. Where it is armed, the pressed
+// button keeps that key: the band keeps its ring by key across the redraw, so none is placed, and the pane puts the ring on that key, or on a reply's send now. The call runs in the write's step, before
+// the engine redraws, and resolves its key against the drawing then current, or the next one if it brings the key; the pane keeps the ring by its place in the focus order across the redraw, so it holds
+// there because the armed drawing keeps every control at the place it had (ui.ts). A zero window leaves no button to put it on. The draw is judged from the item as the write left it, so a press that
+// finds a window already running judges that.
+function placeAfterPress($: EngineInterface, windowMs: number, seat: Seat, squeezed = false): (stood: Item | undefined) => Promise<void> {
+  return async stood => {
+    const key = windowMs > 0 && stood?.state === 'done-waiting' ? ringKey(stood, seat.site, 'press', squeezed) : null
+    if (key !== null) await placeRing($, seat.id, key)
+  }
+}
+
+// A done press on an open item opens its undo window; on any other item it changes nothing, and the undo (pressUndo) is what cancels a window. Its last step places the ring (placeAfterPress).
 export async function pressDone($: EngineInterface, id: number, answer: string | null, windowMs: number, seat: Seat, squeezed: boolean): Promise<void> {
   await openWindow<Item | undefined>(
     $,
     windowMs,
     String(id),
-    {
-      source: 'done press',
-      back: 0,
-      endsAtOnce: true,
-      after: async stood => {
-        const key = windowMs > 0 && stood?.state === 'done-waiting' ? ringKey(stood, seat.site, 'press', squeezed) : null
-        if (key !== null) await placeRing($, seat.id, key)
-      },
-    },
+    { source: 'done press', back: 0, endsAtOnce: true, after: placeAfterPress($, windowMs, seat, squeezed) },
     (store, token) => {
       const next = press(store, id, token, answer)
       return { store: next, outcome: next.items.find(it => it.id === id) }
@@ -116,12 +116,19 @@ export async function pressDone($: EngineInterface, id: number, answer: string |
   )
 }
 
-// A reply typed in the pane: the same window as a done press with the text as its answer.
-export function pressReply($: EngineInterface, id: number, text: string, windowMs: number): Promise<void> {
-  return openWindow($, windowMs, String(id), { source: 'reply', back: 0, endsAtOnce: true }, (store, token) => ({
-    store: reply(store, id, token, text),
-    outcome: undefined,
-  }))
+// A reply typed in the pane: the same window as a done press with the text as its answer, and the same last step, in the site whose field the reply was typed in (`seat`): the ring goes to the
+// reply's send now button.
+export async function pressReply($: EngineInterface, id: number, text: string, windowMs: number, seat: Seat): Promise<void> {
+  await openWindow<Item | undefined>(
+    $,
+    windowMs,
+    String(id),
+    { source: 'reply', back: 0, endsAtOnce: true, after: placeAfterPress($, windowMs, seat) },
+    (store, token) => {
+      const next = reply(store, id, token, text)
+      return { store: next, outcome: next.items.find(it => it.id === id) }
+    },
+  )
 }
 
 // What a send-now press found, for the steps after its write: the item's state and press time as the write saw them, the time of the press, and what the write did.
