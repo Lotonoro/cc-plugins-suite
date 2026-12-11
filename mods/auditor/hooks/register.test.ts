@@ -8846,9 +8846,9 @@ describe('the prompt on the standing instructions', () => {
     expect(rule()).toContain('Where they are silent, search the transcript for the assignment (a distinctive word, not a broad one).')
   })
 
-  test('found neither way, the finding is withheld only where it rests on a standing instruction or on a rule written for other sessions, and is otherwise raised plainly, saying the worker\'s role was not found', () => {
-    expect(rule()).toContain('Found neither way, withhold the finding if it rests on a standing instruction or on a rule written for other sessions, and otherwise raise it plainly, saying you did not find the worker\'s role.')
-    expect(rule()).not.toMatch(/withhold the finding\./i)
+  test('found neither way, the finding is raised plainly, saying the worker\'s role was not found, and is never withheld', () => {
+    expect(rule()).toContain('Found neither way, raise the finding plainly, saying you did not find the worker\'s role.')
+    expect(rule()).not.toMatch(/withh/i)
   })
 
   test('the standing instructions outrank a project rule written for every session, whatever role that rule names', () => {
@@ -8864,8 +8864,8 @@ describe('the prompt on the standing instructions', () => {
     expect(REVIEWER_PROMPT.split(RULE_START).length).toBe(2)
   })
 
-  test('the reviewer\'s instructions stay within 31,123 UTF-8 bytes, since every fresh reviewer reads them whole', () => {
-    expect(utf8(REVIEWER_PROMPT)).toBeLessThanOrEqual(31_123)
+  test('the reviewer\'s instructions stay within 31,018 UTF-8 bytes, since every fresh reviewer reads them whole', () => {
+    expect(utf8(REVIEWER_PROMPT)).toBeLessThanOrEqual(31_018)
   })
 })
 
