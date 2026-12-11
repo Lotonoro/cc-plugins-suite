@@ -10,3 +10,5 @@ mods/*/.claude-plugin/types/
 # Written by Python when it imports a module
 __pycache__/
 .DS_Store
+/docs/adr/
+/docs/prd/
