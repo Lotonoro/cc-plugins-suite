@@ -16,7 +16,7 @@ import { REVIEWER_PROMPT } from './prompt'
 import { BRIEF_COPY_BYTES, budgetOf, clip, droppedLines, editedLines, isUserKind, keptTail, keptTailBytes, LAST_MESSAGE_CHARS, liveTitle, markedLive, pageFrom, pageOf, promptEntry, rangeOf, recordTitle, shipLines, sliceOf, toolLine, withEntriesFirst, withEntry, withGapLines } from './record'
 import { DEFAULT_MODEL, FALLBACK_CHOICES, canonicalOf, isFullId, keepsPair, offered, shownAs, takeChoice } from './models'
 import type { Choices, ModelIds } from './models'
-import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBack, isNotice, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, resolvedOf, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
+import { adopt, compactionInstructions, compactionModel, countUnmatched, idleTimerOf, isEndNotice, isHandBackFrame, isNotice, isReviewerName, land, lapseListFacts, lapseOf, learn, letGo, letGoSwitched, letGoSwitchedIdle, markers, namesReviewer, needsIds, originOf, reapIdle, resolvedOf, reviewModels, spawnChoice, spawning, standingOf, stopMissed, sweepable, teamNameOf, withTurnEnd } from './reviewer'
 import type { Counted, Identity, IdleTimer, LapseListFacts, Limits, Release, ReviewModels, UnmatchedReason } from './reviewer'
 import { keep, printStanding, renderStanding } from './standing'
 import { guardOf, isLogged, listVerdictOf, openOf, recordOf, reviewStop, stallFact, wakeOf, wakesNothing, withheld } from './stop'
@@ -25,7 +25,8 @@ import { readLastModel, readModelIds, storeModelId, writeLastModel } from './sto
 import { purged, withCompaction, withNoteGiven, withResponse, withReviewDone } from './tally'
 import { DIGEST_CHARS, LOOKUP_TIMEOUT_MS, NO_FAULT, SEARCH_TERM_CHARS, digestBlocks, digestOf, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
 
-const REVIEWER = 'auditor-reviewer'
+// What every reviewer's team name begins with; each spawn is given a first name of the list after it (`drawName`).
+const REVIEWER_NAME_PREFIX = `${PLUGIN}-`
 // What `/auditor` takes: the command's argument hint, and the usage line it answers an argument it does not take with.
 const ARGUMENTS = '[on|off|memory|state|model [name]]'
 const USAGE = `Usage: /auditor ${ARGUMENTS}`
@@ -33,7 +34,7 @@ const REVIEWER_TYPE = `${PLUGIN}:reviewer`
 // What the spawn is described as, which the engine's task notification for the reviewer names.
 const REVIEW_DESCRIPTION = 'auditor review'
 // The literals `reviewer.ts` tests against; the plugin's identity stays with this file.
-const IDENTITY: Identity = { plugin: PLUGIN, name: REVIEWER, description: REVIEW_DESCRIPTION }
+const IDENTITY: Identity = { plugin: PLUGIN, description: REVIEW_DESCRIPTION }
 const REVIEWER_EFFORT = 'high'
 const CONV = { plugin: 'auditor', key: 'conversation' } as const
 const TOGGLE = 'auditor-toggle'
@@ -1138,13 +1139,13 @@ const atStop = async ($: Scope, log: boolean, e: StopInput, beneath: Beneath | u
   return text
 }
 
-// A reviewer spawn's id, as the spawn hook sees it, and the team name it runs under (`spawnName`). The id and name mark the reviewer's traffic and rows from here on, and the spawn stands in as the reviewer at once where `spawnsInFlight` allows it (`learn`).
-const recordSpawnedId = async ($: Pick<Scope, 'state' | 'ui' | 'agent'>, brief: string, started: AgentSpawnResult): Promise<void> => {
+// A reviewer spawn's id, as the spawn hook sees it, and the team name it runs under: the one its result's teammate id gives, which carries the engine's rename of a taken name, else the one the spawn was given (`teamNameOf`). The id and name mark the reviewer's traffic and rows from here on, and the spawn stands in as the reviewer at once where `spawnsInFlight` allows it (`learn`). No agent list is read: the hook has both from the spawn itself.
+const recordSpawnedId = async ($: Pick<Scope, 'state' | 'ui'>, brief: string, spawned: string | undefined, started: AgentSpawnResult): Promise<void> => {
   if (started.deny !== undefined || started.agentId === undefined) return
   const { agentId: id, model } = started
-  const name = spawnName(IDENTITY, await listAgents($), id)
+  const name = teamNameOf(started.teammateId, spawned)
   await change($, c => learn(c, brief, id, model, name))
-  $.ui.log(`${PLUGIN}: reviewer id ${id} (${name}) from its spawn result`, { to: 'debug' })
+  $.ui.log(`${PLUGIN}: reviewer id ${id} (${name ?? 'no name'}) from its spawn result`, { to: 'debug' })
 }
 
 // A reviewer spawn of the plugin's own that carries a full id as its choice: the spawn call takes only an alias as its `model`, so the call passes none and this sets it, from the choice the spawn's in-flight entry was made for, matched by brief. An alias choice rode the call itself and is left alone. Where the choice cannot be found, or the state cannot be read, the spawn goes on as it is, on the definition's default, and the review's log names that model.
@@ -1168,16 +1169,6 @@ const listAgents = ($: Pick<Scope, 'agent' | 'ui'>): Promise<AgentInfo[] | undef
     recordFailed($, 'agent list', err)
     return undefined
   })
-
-// Whether a verified team name is one of this conversation's reviewers. A name shaped like a reviewer's that is not yet known (its spawn result's list lookup failed or lagged) is looked up again by the agent list, and learned when the list gives it to one of this conversation's reviewer ids (`nameListed`).
-const knownReviewerName = async ($: Pick<Scope, 'state' | 'agent' | 'ui'>, name: string): Promise<boolean> => {
-  const c = await readConversation($)
-  const known = nameKnown(IDENTITY, c, name)
-  if (known !== 'ask') return known === 'known'
-  const listed = nameListed(c, name, await listAgents($))
-  if (listed === 'learn') await change($, s => learnName(s, name))
-  return listed !== 'other'
-}
 
 // Lets go the id the spawn hook learned for `brief`'s spawn (`learn` keeps it on the spawn's entry in `spawnsInFlight`) once that spawn rejected: it is no longer stored, so no brief goes to it and its turn end settles nothing, and it is stopped. Only the id on the spawn's own entry is let go: a spawn that rejected before its hook saw an id lets go and stops nothing. It runs before the finally takes the entry out. A failed write is logged and stops nothing, so the spawn's error is the one its dispatch fails with.
 const releaseRejected = ($: Scope, brief: string): Promise<unknown> =>
@@ -1275,7 +1266,10 @@ const deliverBrief = async ($: Scope, plan: Plan): Promise<boolean> => {
   // A plan whose review was dropped, before the spawn or while the send was refused, spawns no reviewer and stops the refused reviewer there as well. The spawn is committed in this change as an entry in `spawnsInFlight` under the plan's epoch (`epoch`), which the finally takes out.
   // A conversation holding no choice takes one here, at its first spawn, from the last model set or the default (`takeChoice`); a choice it holds, or one a switch set since, is kept. What the take reads is read only then, and before the change, whose callback is synchronous. The choice rides the spawn: on its entry, and as the call's `model` where it is an alias.
   const taking = (await readConversation($)).choice === undefined ? await takeInputs($) : undefined
-  const spawned: { dropped: boolean; released?: string; choice: string } = { dropped: false, choice: DEFAULT_MODEL }
+  // The spawn runs under a name of its own, drawn in this change (`spawning`) against the names the agent list shows, whichever conversation's agents they are, and the names this conversation has used. The list and the random number are read here, before the change, whose callback is synchronous and may run again with another conversation; a list that cannot be read leaves the draw to the conversation's names alone.
+  const listed = await listAgents($)
+  const random = Math.random()
+  const spawned: { dropped: boolean; released?: string; choice: string; name: string } = { dropped: false, choice: DEFAULT_MODEL, name: '' }
   await change($, c => {
     spawned.dropped = !ours(c)
     if (spawned.dropped) return c
@@ -1283,7 +1277,9 @@ const deliverBrief = async ($: Scope, plan: Plan): Promise<boolean> => {
     spawned.released = released
     const taken = { ...next, choice: takeChoice(next.choice, taking?.last, taking?.choices ?? FALLBACK_CHOICES) }
     spawned.choice = taken.choice
-    return { ...spawning(withRoute(taken, spawnRoute(taken)), { brief, epoch: plan.epoch, number, startedAt: plan.at, choice: taken.choice }), briefsInFlight: [...c.briefsInFlight, brief] }
+    const drawn = spawning(withRoute(taken, spawnRoute(taken)), { brief, epoch: plan.epoch, number, startedAt: plan.at, choice: taken.choice }, { prefix: REVIEWER_NAME_PREFIX, listed, random })
+    spawned.name = drawn.name
+    return { ...drawn.next, briefsInFlight: [...c.briefsInFlight, brief] }
   })
   if (spawned.dropped) {
     await stopReviewer($, send, true)
@@ -1294,7 +1290,7 @@ const deliverBrief = async ($: Scope, plan: Plan): Promise<boolean> => {
     const started = await $.agent
       .spawn({
         subagentType: REVIEWER_TYPE,
-        name: REVIEWER,
+        name: spawned.name,
         description: REVIEW_DESCRIPTION,
         prompt: brief,
         // The call takes an alias as its `model`.
@@ -1419,21 +1415,32 @@ const toggle = async ($: Scope, log: boolean, off: (c: Conversation) => boolean)
   return after
 }
 
-// Whether the caller is the reviewer: the one gate of the reviewer's tools. A caller no stored reviewer id names may be the reviewer whose spawn result has not landed yet, so it is looked up by name (`adoptByName`).
+// Whether the caller is the reviewer: the one gate of the reviewer's tools. A caller no stored reviewer id names may be the reviewer whose spawn result has not landed yet, so the agent list is asked whether this plugin spawned it (`adoptSpawned`).
 const isReviewerCaller = async ($: Pick<Scope, 'agent' | 'state' | 'ui' | 'clock'>, c: Conversation, agentId: string | undefined): Promise<boolean> =>
-  standingOf(c, agentId) === 'current' || (agentId !== undefined && (await adoptByName($, agentId)))
+  standingOf(c, agentId) === 'current' || (agentId !== undefined && (await adoptSpawned($, agentId)))
 
-// The agent list names the caller by its spawn name and as this plugin's spawn (`reviewerNameOf`), and `adopt` stores its id. A failed list or clock read adopts nobody, so the caller is refused.
-const adoptByName = async ($: Pick<Scope, 'agent' | 'state' | 'ui' | 'clock'>, agentId: string): Promise<boolean> => {
+// The agent list names the caller as this plugin's spawn (`originOf`), and `adopt` stores its id and the name the list gives it, whatever the name is: the proof is `spawnedBy`, not the name. A failed list or clock read adopts nobody, so the caller is refused.
+const adoptSpawned = async ($: Pick<Scope, 'agent' | 'state' | 'ui' | 'clock'>, agentId: string): Promise<boolean> => {
   const listed = await listAgents($)
-  const name = reviewerNameOf(IDENTITY, listed?.find(a => a.id === agentId))
-  if (name === undefined) return false
+  const entry = listed?.find(a => a.id === agentId)
+  if (entry === undefined || originOf(PLUGIN, { from: 'listed', agent: entry }) !== 'spawned') return false
   const now = await $.clock.now().catch((err: unknown) => {
     recordFailed($, 'adoption clock read', err)
     return undefined
   })
-  const after = await change($, c => adopt(c, agentId, name, now, SPAWN_TIMEOUT_MS))
+  const after = await change($, c => adopt(c, agentId, entry.name, now, SPAWN_TIMEOUT_MS))
   return standingOf(after, agentId) === 'current'
+}
+
+// Whether a prompt is a reviewer's hand-back: a peer's prompt with the frame of one whose first line names a reviewer of this conversation (`namesReviewer`). The state is read only for a prompt with the frame. A failed read passes the prompt on: a hand-back that reaches the worker is clutter, one dropped by mistake is a note lost.
+const isReviewerHandBack = async ($: Pick<Scope, 'state' | 'ui'>, e: { text: string; origin: { kind: string } }): Promise<boolean> => {
+  if (!isHandBackFrame(e)) return false
+  try {
+    return namesReviewer(await readConversation($), e.text)
+  } catch (err) {
+    recordFailed($, 'hand-back check', err)
+    return false
+  }
 }
 
 // What `$.agent.list()` says of a subagent id: its label when the list names it as the worker's, `other` when it does not name it or names it as this plugin's spawn (a reviewer whose id has not landed yet), `unlisted` when the list rejects. A rejected list still records the call, since a lost list costs one stray entry, not a worker's entry; only an id named as the worker's is kept.
@@ -1592,7 +1599,7 @@ export const register: Register = (on, options) => {
     const started = await next(own ? await withChoice($, e) : e)
     try {
       if (own) {
-        await recordSpawnedId($, e.prompt, started)
+        await recordSpawnedId($, e.prompt, e.name, started)
       } else if (started.deny === undefined && started.agentId !== undefined) {
         const label = { type: subagentTypeOf(e), name: e.name ?? '' }
         const agentId = started.agentId
@@ -1643,12 +1650,12 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  // A known reviewer's verified end-of-run notice is consumed where it arrives, so no "Teammate … finished" row is drawn and the worker spends no turn on it; a reviewer from before a /clear included. Any other verified delivery from a known reviewer is logged and passed on, so a shape no one has measured is seen, not swallowed. A note never arrives here: it reaches the worker as a peer prompt. The sender is the delivery's verified team name, never words in its body, since a consumed delivery is gone.
+  // A known reviewer's verified end-of-run notice is consumed where it arrives, so no "Teammate … finished" row is drawn and the worker spends no turn on it; a reviewer from before a /clear included. Any other verified delivery from a known reviewer is logged and passed on, so a shape no one has measured is seen, not swallowed. A note never arrives here: it reaches the worker as a peer prompt. The sender is the delivery's verified team name, never words in its body, since a consumed delivery is gone. A reviewer is known by a name this conversation holds (`isReviewerName`): no agent list is read, and a name shaped like a reviewer's that no spawn of this conversation gave passes on.
   on('session.receive', async ($, e, next) => {
     const { origin } = e
     if (e.agentId !== undefined || !('teammate' in origin) || !origin.isVerified) return next(e)
     try {
-      if (!(await knownReviewerName($, origin.teammate))) return next(e)
+      if (!isReviewerName(await readConversation($), origin.teammate)) return next(e)
     } catch (err) {
       recordFailed($, 'reviewer traffic check', err)
       return next(e)
@@ -1738,7 +1745,7 @@ export const register: Register = (on, options) => {
   // Every prompt the worker receives goes into the record where it arrives, a reviewer's note among them: it arrives as a peer prompt carrying the reviewer's agent message, and passes on unchanged. A prompt a later hook drops never entered. The one note the plugin itself delivers is a held one (`holdOrRelease`): it rides beside the user's next own prompt.
   on('prompt.submit', async ($, e, next) => {
     // A reviewer's hand-back reaches prompt submission only in a session without agent teams, where the reviewer is a plain subagent: it is bookkeeping, not the worker's, and is dropped rather than start a worker turn. No note is ever dropped here, since a drop always shows the user a "Prompt dropped by a hook" row.
-    if (isHandBack(IDENTITY, e)) return { drop: 'reviewer bookkeeping' }
+    if (await isReviewerHandBack($, e)) return { drop: 'reviewer bookkeeping' }
     // The held notes ride beside the user's next own prompt; never beside a slash command, which may not reach the model, nor a plugin's or a peer's prompt.
     const carries = isUserKind(e.origin.kind) && e.command === undefined
     let taken: TakenNotes = { notes: [], epoch: 0 }

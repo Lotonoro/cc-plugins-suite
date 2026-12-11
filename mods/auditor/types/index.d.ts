@@ -174,13 +174,13 @@ export type Conversation = {
   lastMessage: string
   // The session transcript's path from the engine's events; a session end clears it, so a /clear keeps it only if the engine reports it again.
   transcript: string | null
-  // The current reviewer, once its spawn result names it or a call it makes is adopted by name. The state-based answer (`standingOf` in reviewer.ts) reads it for `current`: only this id settles a review, calls the reviewer's tools or has its context counted.
+  // The current reviewer, once its spawn result names it or a call it makes is adopted as this plugin's spawn, by the agent list. The state-based answer (`standingOf` in reviewer.ts) reads it for `current`: only this id settles a review, calls the reviewer's tools or has its context counted.
   // `model`: what its spawn resolved to, empty while the result has not landed. `choice`: the choice it was spawned for, which travels with it (an alias may resolve to any id, so the resolved model cannot stand in for it); absent in a reviewer stored before choices existed.
   // `endedAt`: the clock's time of its latest turn end, absent while it has had none since it was stored; the idle timer counts the cache's life from it (`armReap`).
   reviewer?: { id: string; model: string; choice?: string; endedAt?: number }
   // Every reviewer id this session's spawns have returned, oldest first, kept across /clear. The state-based answer reads it for `former`: an id here that is not the stored reviewer's is a retired, switched-off, forgotten or stale reviewer's, and is still a reviewer's wherever the answer asks for any reviewer: its task row is hidden, its calls stay out of the record, its compaction keeps what a reviewer keeps, and the agent list's entry for it is left out of the stall fact.
   reviewerIds: string[]
-  // The team name each of this session's reviewer spawns runs under, as the agent list names it (the engine renames a taken name), kept across /clear: the name decisions in reviewer.ts read them, and a verified end-of-run notice from one of these is consumed.
+  // The team name each of this session's reviewer spawns runs under, kept across /clear. A spawn's drawn name (`spawning` in reviewer.ts) is committed with the spawn, before its hook runs; the hook adds the name its result gives (the engine renames a taken teammate name), and an adoption adds the name the agent list gives the caller. A verified end-of-run notice from one of these is consumed, and a hand-back whose first line holds one is dropped.
   reviewerNames: string[]
   // The model each reviewer id's spawn resolved to, kept across /clear beside the ids: a review's log names the one its reviewer ran on, and a compaction by that reviewer is priced at it, whichever reviewer is stored since. Absent for an id whose spawn result never landed.
   reviewerModels: Record<string, string>
