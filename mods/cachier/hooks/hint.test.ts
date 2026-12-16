@@ -62,7 +62,7 @@ describe('footerLine: the price read cue after the words', () => {
     expect(JSON.stringify(line)).not.toContain('✓')
   })
 
-  test('the cue follows the reset and no-count words too', () => {
+  test('the cue follows the cold and no-count words too', () => {
     const cold = { words: '', state: 'cold', quarter: 0, warn: 'calm' } as const
     expect(glyph(footerLine(t, state({ reading: cold }), true, noop, noop, 'reading') as any)).toBe(' ⟳')
     expect(glyph(footerLine(t, state({ reading: null }), true, noop, noop, 'landed') as any)).toBe(' ✓')
@@ -137,13 +137,13 @@ describe('footerLine: the pie, and its words', () => {
     expect(toneOf(pieOf(footerLine(t, state({ reading: expired }), false, noop, noop)))).toEqual({ dimColor: true })
   })
 
-  test('a cold cache is an empty pie with `reset` beside it: green with keepalive on, dim off', () => {
+  test('a cold cache is an empty pie with `cold` beside it: green with keepalive on, dim off', () => {
     const cold: Reading = { words: '', state: 'cold', quarter: 0, warn: 'calm' }
     const on = footerLine(t, state({ reading: cold }), true, noop, noop) as any
     expect(toneOf(pieOf(on))).toEqual({ color: 'success' })
-    expect(timeOf(on).children[0].props).toMatchObject({ key: 'details', dimColor: true, children: ['reset'] })
+    expect(timeOf(on).children[0].props).toMatchObject({ key: 'details', dimColor: true, children: ['cold'] })
     const off = footerLine(t, state({ reading: cold }), false, noop, noop) as any
-    expect(timeOf(off).children[0].props).toMatchObject({ key: 'details', children: ['reset'] })
+    expect(timeOf(off).children[0].props).toMatchObject({ key: 'details', children: ['cold'] })
     expect(glyphOf(pieOf(off))).toBe('○')
     expect(toneOf(pieOf(off))).toEqual({ dimColor: true })
   })
@@ -209,13 +209,13 @@ describe('footerLine: the pie, and its words', () => {
   })
 })
 
-describe('footerLine: a recorded stop standing with keepalive on leaves the pie green beside reset or no count, and the hover reads paused', () => {
+describe('footerLine: a recorded stop standing with keepalive on leaves the pie green beside cold or no count, and the hover reads paused', () => {
   const COLD_READING: Reading = { words: '', state: 'cold', quarter: 0, warn: 'calm' }
 
-  test('a cold cache is the empty pie in green with `reset` beside it, and the hover reads paused; with keepalive off no stop stands, and the pie is dim', () => {
+  test('a cold cache is the empty pie in green with `cold` beside it, and the hover reads paused; with keepalive off no stop stands, and the pie is dim', () => {
     const line = footerLine(t, state({ reading: COLD_READING }), true, noop, noop, null, true) as any
     expect(toneOf(pieOf(line))).toEqual({ color: 'success' })
-    expect(timeOf(line).children[0].props).toMatchObject({ key: 'details', children: ['reset'] })
+    expect(timeOf(line).children[0].props).toMatchObject({ key: 'details', children: ['cold'] })
     expect(pieBoxOf(line).children[1]).toMatchObject({ children: [{ children: ['cache keepalive is paused'] }] })
     const off = footerLine(t, state({ reading: COLD_READING }), false, noop, noop, null, true) as any
     expect(toneOf(pieOf(off))).toEqual({ dimColor: true })

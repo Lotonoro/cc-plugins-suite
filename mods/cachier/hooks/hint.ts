@@ -11,7 +11,7 @@ type Table = {
 }
 
 // The pie's colour as theme tokens, so it follows the person's theme, and the colour of the pane's toned runs, so the two name one colour per tone. The words
-// beside the pie (the time, the rebuild figure, `reset` or `no count`) are dim, never coloured.
+// beside the pie (the time, the rebuild figure, `cold` or `no count`) are dim, never coloured.
 const TONE_PROPS: Record<Tone, Partial<TextProps>> = {
   on: { color: 'success' },
   quiet: {},
@@ -43,7 +43,7 @@ const popup = (t: Table, text: string): RenderElement =>
     children: [t.Text({ dimColor: true, wrap: 'truncate-end', children: [text] })],
   })
 
-// The footer line: the pie, which a click switches keepalive with, and beside it the time, the rebuild figure, `reset` or `no count`, which a click
+// The footer line: the pie, which a click switches keepalive with, and beside it the time, the rebuild figure, `cold` or `no count`, which a click
 // opens the details with. After them, the price read's cue when one stands (`cue`): `⟳` while it runs, `✓` once it landed, an amber `!` once it
 // failed; none without a line. The refresh cost shows on hover, in a popup above the time, for reference at any time, and the pie's hover names its
 // keepalive state, as `pieOf` judges it. `on` is whether keepalive is on, which makes the pie green, and `stopped` whether a recorded stop stands,
