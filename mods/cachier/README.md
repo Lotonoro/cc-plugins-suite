@@ -99,7 +99,10 @@ from the repository root.
 
 - **Check the cache.** The footer pie shows how much time is left. Hover over the
   countdown to compare the cost of a refresh with the cost of a rebuild. Click
-  the countdown or status to open the details pane.
+  the countdown or status to open the details pane. Once a cache exists, a
+  compaction, or a model switch before the cache expires, leaves it cold: the
+  empty pie reads `cold` until your next prompt starts a new cache, or, where
+  Cachier could not read the cache's lifetime, until it reads your next reply.
 - **Read the Cache line.** The pane and `/cachier status` say whether the cache
   is warm, expired or cold. A cold cache names what reset it:
   `cold: reset by model switch`, `cold: reset by compaction` or
