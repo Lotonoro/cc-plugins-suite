@@ -146,9 +146,12 @@ from the repository root.
   conversation of 60,000 tokens or more, as `/compact` does, and your next
   prompt doesn’t undo that. On a one-hour cache it stops only when that saves
   money. Set the plugin’s `overnight` option to `off` to disable both.
-- **Surfaces.** The footer and pane are designed for the terminal. With Remote
-  Control, keepalive continues in the host session. The pane does not draw
-  there, so `/cachier status` gives its figures.
+- **Surfaces.** The footer and pane are designed for the terminal. Their clicks
+  and hovers need Claude Code’s fullscreen view; on the main screen they do
+  nothing, and `/cachier status` opens with the steps to turn fullscreen on.
+  With Remote Control, keepalive continues in the host session. The pane does
+  not draw there, so `/cachier status` gives its figures, and an answer to a
+  command typed on the phone leaves the fullscreen steps out.
 
 For implementation details, see [refresh scheduling](hooks/keepalive.ts),
 [setup recommendations](hooks/advice.ts), [overnight behavior](hooks/nightstep.ts),

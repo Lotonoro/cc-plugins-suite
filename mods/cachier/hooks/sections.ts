@@ -1,4 +1,4 @@
-// The five sections `/cachier status` answers with: Cache, Keepalive, This session, Advice and Settings. A pure builder: the command gathers the figures
+// The sections `/cachier status` answers with: Cache, Keepalive, This session, Advice and Settings, opened on the main screen by Fullscreen. A pure builder: the command gathers the figures
 // and sentences into a snapshot, and this turns them into sections, laid out unwrapped with its size for the pane and wrapped at 48 columns for the status answer. It
 // takes no engine handle, so it is tested without one. It knows no state's words: the Keepalive part brings its state as a string beside the
 // tone to draw it in, and the other parts bring finished lines, the This session fallback included, each as plain text or as the pieces to draw in tones.
@@ -15,24 +15,29 @@ export type Setting = { name: string; value: string; source: string | null; chan
 // whether the line exists; a line given as plain text carries no pieces and is drawn as it reads.
 export type Line = string | Run[]
 
+// A part that carries a state, written beside its title in its tone, and its lines.
+export type Stated = { state: string; tone: Tone; lines: Line[] }
+
 // The figures and sentences of each section; a section with none is absent, unless it carries a state. Settings are kept as values, so their
-// lines are formed here.
+// lines are formed here. `fullscreen` is filled by the status command's gather alone, on the main screen, so the pane's snapshot never has it.
 export type Snapshot = {
+  fullscreen?: Stated
   cache: Line[]
-  keepalive: { state: string; tone: Tone; lines: Line[] }
+  keepalive: Stated
   session: Line[]
   advice: Line[]
   settings: Setting[]
 }
 
 // A section's state is written on its heading beside the title, in its tone, so the two are one value: a section with no state has no tone. A
-// section that carries a state is never left out.
-export type Section = { title: 'Cache' | 'Keepalive' | 'This session' | 'Advice' | 'Settings'; state: Run | null; lines: Line[] }
+// section that carries a state is never left out. `tone` is the tone the status answer draws the section's heading and first line in, whole: the
+// Fullscreen section's alone, so it stands out; every other row of the answer is drawn as its text reads.
+export type Section = { title: 'Fullscreen' | 'Cache' | 'Keepalive' | 'This session' | 'Advice' | 'Settings'; state: Run | null; lines: Line[]; tone?: Tone }
 
 // One row of the status answer's 48-column layout. A section's heading row carries the heading mark, so a drawing bolds it without reading its
 // text; no other row is marked. Each row's indent is in its text, and `wrapped` is the field only this layout's rows have, so a pane row is
-// not accepted where an answer row is expected.
-export type AnswerRow = { text: string; heading?: boolean; wrapped: true }
+// not accepted where an answer row is expected. A row the answer draws in a tone carries its whole text as its one run; the others carry none.
+export type AnswerRow = { text: string; heading?: boolean; wrapped: true; runs?: Run[] }
 
 // One row of the pane's layout: a heading, a line (a whole sentence or figure, which the drawing indents) or a blank between sections. The
 // row states its kind, so a drawing reads no text to tell them apart, and carries no indent. `kind` is the field only this layout's rows
@@ -46,9 +51,13 @@ export type PaneSize = { rows: number; columns: number }
 // A setting as a line: its name and colon as the dim label, then its value, its source in brackets when there is one, and its change.
 const settingLine = (s: Setting): Line => labelled(`${s.name}:`, ` ${s.value}${s.source === null ? '' : ` (${s.source})`} · ${s.change}`)
 
+// The Fullscreen section, its heading and first line drawn in its state's tone in the answer.
+const fullscreenOf = (part: Stated): Section => ({ title: 'Fullscreen', state: { text: part.state, tone: part.tone }, lines: part.lines, tone: part.tone })
+
 // The sections, in order, each with its lines. A section with no line and no state is left out.
 export const sectionsOf = (snap: Snapshot): Section[] =>
   [
+    ...(snap.fullscreen === undefined ? [] : [fullscreenOf(snap.fullscreen)]),
     { title: 'Cache' as const, state: null, lines: snap.cache },
     { title: 'Keepalive' as const, state: { text: snap.keepalive.state, tone: snap.keepalive.tone }, lines: snap.keepalive.lines },
     { title: 'This session' as const, state: null, lines: snap.session },
@@ -95,16 +104,29 @@ const headingOf = (section: Section): string => headingRunsOf(section).map((run)
 // read a labelled line through it.
 export const plainOf = (line: Line): string => (typeof line === 'string' ? line : line.map((run) => run.text).join(''))
 
-// The sections as the status answer's rows: each section's heading row, its lines wrapped beneath it, and one blank row between sections.
+// An answer row of a text, drawn whole in the tone when one is given.
+const answerRow = (text: string, tone: Tone | undefined): AnswerRow => ({ text, wrapped: true, ...(tone === undefined ? {} : { runs: [{ text, tone }] }) })
+
+// The sections as the status answer's rows: each section's heading row, its lines wrapped beneath it, and one blank row between sections. A
+// section's tone takes its heading row and the rows of its first line.
 const answerRowsOf = (sections: Section[]): AnswerRow[] =>
   sections.flatMap((section, i) => [
-    ...(i === 0 ? [] : [{ text: '', wrapped: true as const }]),
-    { text: headingOf(section), heading: true, wrapped: true as const },
-    ...section.lines.flatMap((line) => wrapLine(plainOf(line)).map((text) => ({ text, wrapped: true as const }))),
+    ...(i === 0 ? [] : [answerRow('', undefined)]),
+    { ...answerRow(headingOf(section), section.tone), heading: true },
+    ...section.lines.flatMap((line, j) => wrapLine(plainOf(line)).map((text) => answerRow(text, j === 0 ? section.tone : undefined))),
   ])
 
 // The answer as rows.
 export const layoutOf = (snap: Snapshot): AnswerRow[] => answerRowsOf(sectionsOf(snap))
+
+// The answer's rows read back from its text, as the command output row carries it, which holds the text alone: where the text opens with the
+// Fullscreen section's rows, those rows with their runs, then each other row as it reads. Null where it does not, so the engine draws the text.
+export const tonedRowsOf = (text: string, fullscreen: Stated): AnswerRow[] | null => {
+  const lead = answerRowsOf([fullscreenOf(fullscreen)])
+  const texts = text.split('\n')
+  if (lead.some((row, i) => texts[i] !== row.text)) return null
+  return [...lead, ...texts.slice(lead.length).map((row) => answerRow(row, undefined))]
+}
 
 // The pane's rows: a heading per section, each line whole with its spans printed as plain spaces, and one blank row between sections; and the
 // size the pane asks for, the count and longest row of the same sections wrapped at `WRAP`, so it depends on the content alone. A heading that
