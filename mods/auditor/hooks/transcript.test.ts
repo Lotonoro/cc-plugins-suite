@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
+import { ROLE_CORPUS } from './corpus'
 import { apiErrorLine, fakeEngine, never, settled } from './fakes'
 import { PAGE_BYTES, pageFrom } from './record'
-import { NO_FAULT, TAIL_BYTES, digestBlocks, digestOf, faultIn, lineCommand, lookupOf, parseSearch, readFault, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
+import { MARK_CLASS, ROLE_PHRASES, WORD_CLASS, keep } from './standing'
+import { NO_FAULT, PROMPT_CHARS, SCAN_TIMEOUT_MS, TAIL_BYTES, digestBlocks, digestOf, faultIn, lineCommand, lookupOf, parsePrompts, parseSearch, perlClassOf, promptsCommand, readFault, readPrompts, refusalFault, renderSearch, reviewerTranscriptPath, searchCommand } from './transcript'
 
 describe('searchCommand', () => {
   test('the term reaches perl as its own argument, matched as quoted text, and no shell runs', () => {
@@ -22,9 +24,9 @@ describe('searchCommand', () => {
     expect(script).toContain('my $to = $end + 100 < length($digest) ? $end + 100 : length($digest);')
   })
 
-  test('the script skips rows that carry no text before they count or take one of the ten shown', () => {
+  test('the script skips rows that carry no text before they count or take one of the ten shown, and reads a row whose JSON has white space around the colon of its type', () => {
     const script = searchCommand('/t.jsonl', 'x')[3] ?? ''
-    const typed = script.indexOf('next unless $line =~ /"type":"(?:user|assistant)"/;')
+    const typed = script.indexOf('next unless $line =~ /"type"\\s*:\\s*"(?:user|assistant)"/;')
     expect(typed).toBeGreaterThan(-1)
     expect(typed).toBeLessThan(script.indexOf('next unless $digest =~ $re;'))
     expect(typed).toBeLessThan(script.indexOf('$total++;'))
@@ -199,6 +201,373 @@ describe('digestBlocks', () => {
   test('a full chunk fills its page to within the 200 bytes kept for framing', () => {
     const blocks = digestBlocks('😀'.repeat(16_000))
     for (let n = 1; n < blocks.length; n++) expect(PAGE_BYTES - bytes(pageFrom(TITLE, blocks, n)?.text ?? '')).toBeLessThan(200)
+  })
+})
+
+describe('promptsCommand', () => {
+  const script = (): string => promptsCommand('/t.jsonl')[2] ?? ''
+
+  // The first command of a process is the one that sweeps the classes (`perlClassOf`), so this test, which does nothing else, is the first to build the script and gives the time of the sweep.
+  test('the script holds the word class and the mark class swept from the regexes of standing.ts, as ranges of escapes', () => {
+    expect(script()).toContain('my $in_word = qr/[\\x{30}-\\x{39}\\x{41}-\\x{5a}\\x{5f}\\x{61}-\\x{7a}\\x{aa}\\x{ba}\\x{c0}-\\x{d6}')
+    expect(script()).toContain('my $in_mark = qr/[\\x{300}-\\x{36f}')
+  })
+
+  test('the file reaches perl as its own argument, and no shell runs', () => {
+    const argv = promptsCommand('/t.jsonl')
+    expect(argv[0]).toBe('perl')
+    expect(argv.slice(-2)).toEqual(['--', '/t.jsonl'])
+    expect(argv).not.toContain('sh')
+  })
+
+  test('a path with no file prints nothing and exits 0, before the script opens a file', () => {
+    expect(script()).toContain('exit 0 unless -e $file;')
+    expect(script().indexOf('exit 0 unless -e $file;')).toBeLessThan(script().indexOf('open(my $fh'))
+  })
+
+  test('a line that holds no user kind is skipped before it is decoded, and a row whose JSON has white space around the colon of its kind is not', () => {
+    const skip = 'next unless $line =~ /"kind"\\s*:\\s*"(?:human|composer|bridge|sdk)"/;'
+    expect(script()).toContain(skip)
+    expect(script().indexOf(skip)).toBeLessThan(script().indexOf('$json->decode($line)'))
+  })
+
+  test('the user kinds are the ones the search labels USER', () => {
+    const kinds = 'qw(human composer bridge sdk)'
+    expect(searchCommand('/t.jsonl', 'x')[3]).toContain(kinds)
+    expect(script()).toContain(kinds)
+  })
+
+  test('a prompt is the text of a user row, by the origin the row carries, which is a string or the text blocks of an array', () => {
+    expect(script()).toContain("if ($type eq 'user') {")
+    expect(script()).toContain("return '' unless is_user($row->{origin})")
+    expect(script()).toContain('return prompt_text(is_record($row->{message}) ? $row->{message}{content} : undef);')
+    expect(script()).toContain(`return join("\\n", map { text_of($_->{text}) } grep { is_record($_) && text_of($_->{type}) eq 'text' } @$content);`)
+  })
+
+  test('a prompt is also the text of the attachment of a queued command, by the origin the attachment carries', () => {
+    expect(script()).toContain("return '' unless $type eq 'attachment' && is_record($attachment) && text_of($attachment->{type}) eq 'queued_command';")
+    expect(script()).toContain("return '' unless is_user($attachment->{origin})")
+    expect(script()).toContain('return prompt_text($attachment->{prompt});')
+  })
+
+  test('a row marked meta, where its type carries the mark, and a compaction summary are left out', () => {
+    expect(script()).toContain("return '' unless is_user($row->{origin}) && !is_true($row->{isMeta}) && !is_true($row->{isCompactSummary});")
+    expect(script()).toContain("return '' unless is_user($attachment->{origin}) && !is_true($attachment->{isMeta});")
+  })
+
+  test('a text that opens with a slash command\'s or a local command\'s record is left out', () => {
+    expect(script()).toContain("next if $text eq '' || $text =~ /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-caveat|bash-input|bash-stdout|bash-stderr)>/;")
+  })
+
+  test('each prompt is printed as its original length and its first 8,000 characters as a JSON string, the newest first', () => {
+    expect(PROMPT_CHARS).toBe(8_000)
+    expect(script()).toContain('my $clip = substr($text, 0, 8000);')
+    expect(script()).toContain('push @prompts, join("\\t", length($text), $json->encode($clip));')
+    expect(script()).toContain('print "$_\\n" for reverse @prompts;')
+  })
+})
+
+// The classes of perl are swept from the classes of the regexes of standing.ts, and read back here as regexes of the engine: each `\x{h}` escape of perl is the `\u{h}` of a regex with the `u` flag.
+describe('the classes of perl', () => {
+  const classOf = (body: string): RegExp => new RegExp(`^[${body}]$`, 'u')
+  const readBack = (perl: string): RegExp => classOf(perl.replace(/\\x\{([0-9a-f]+)\}/g, '\\u{$1}'))
+
+  for (const [what, source] of [['the word class', WORD_CLASS], ['the mark class', MARK_CLASS]] as const) {
+    test(`${what} of perl holds the code points the class of the regex holds, each of the 1,114,112 of them`, () => {
+      const swept = readBack(perlClassOf(source))
+      const own = classOf(source)
+      let held = 0
+      let differing = 0
+      for (let point = 0; point <= 0x10ffff; point++) {
+        const char = String.fromCodePoint(point)
+        const inside = own.test(char)
+        if (inside) held++
+        if (swept.test(char) !== inside) differing++
+      }
+      expect(differing).toBe(0)
+      // A class that held nothing would equal an empty sweep.
+      expect(held).toBeGreaterThan(1000)
+    })
+  }
+
+  test('a class is written as ranges in order, a lone code point as itself, and its first and last code points of all are held', () => {
+    expect(perlClassOf('a-cx\\u{e9}')).toBe('\\x{61}-\\x{63}\\x{78}\\x{e9}')
+    expect(perlClassOf('\\u{0}-\\u{2}')).toBe('\\x{0}-\\x{2}')
+    expect(perlClassOf('\\u{10fffe}-\\u{10ffff}')).toBe('\\x{10fffe}-\\x{10ffff}')
+  })
+})
+
+// The scan finds the first prompt that states a role, which the quotes keep through every prompt after it, so that an output the engine cut still holds it. The matcher is the word-edge rule of standing.ts carried to perl: the phrases spelled from ROLE_PHRASES, the right edge a lookahead over the swept classes, the left edge a walk back over the marks.
+describe('the first role prompt', () => {
+  const script = (): string => promptsCommand('/t.jsonl')[2] ?? ''
+
+  // The role phrases of standing.ts as the script spells them: each letter in both cases, and a character outside ASCII as an escape, so that the text of the script is ASCII.
+  const SPELLED = [
+    '[yY][oO][uU] [aA][rR][eE] [tT][hH][eE]',
+    "[yY][oO][uU]['\\x{2019}][rR][eE] [tT][hH][eE]",
+    '[yY][oO][uU] [aA][rR][eE] [nN][oO][wW]',
+    '[yY][oO][uU][rR] [rR][oO][lL][eE]',
+    '[yY][oO][uU][rR] [jJ][oO][bB] [iI][sS]',
+    '[aA][cC][tT] [aA][sS]',
+  ]
+
+  test('the matcher is the role phrases of standing.ts, each letter in both cases, followed by the right edge of a word', () => {
+    expect(ROLE_PHRASES).toHaveLength(SPELLED.length)
+    expect(script()).toContain(`my $role = qr/(?:${SPELLED.join('|')})(?!$in_word|$in_mark)/;`)
+  })
+
+  test('no standing phrase is in the matcher: only a role is looked for', () => {
+    for (const spelled of ['[fF][rR][oO][mM] [nN][oO][wW]', '[gG][oO][iI][nN][gG] [fF][oO][rR][wW][aA][rR][dD]', '[sS][tT][aA][nN][dD][iI][nN][gG]']) expect(script()).not.toContain(spelled)
+  })
+
+  test('the left edge is read by a walk back over the marks with no bound on their number, since a lookbehind of perl holds at most 255 characters', () => {
+    expect(script()).not.toContain('(?<')
+    expect(script()).toContain(
+      [
+        'sub stands_alone {',
+        '  my ($text, $at) = @_;',
+        '  while ($at > 0) {',
+        '    my $char = substr($text, --$at, 1);',
+        '    return 0 if $char =~ $in_word;',
+        '    return 1 unless $char =~ $in_mark;',
+        '  }',
+        '  return 1;',
+        '}',
+      ].join('\n'),
+    )
+  })
+
+  test('a phrase that does not stand alone does not end the search: the next start follows its first character', () => {
+    expect(script()).toContain(
+      [
+        'sub is_role {',
+        '  my ($text) = @_;',
+        '  while ($text =~ /$role/g) {',
+        '    my $at = $-[0];',
+        '    return 1 if stands_alone($text, $at);',
+        '    pos($text) = $at + 1;',
+        '  }',
+        '  return 0;',
+        '}',
+      ].join('\n'),
+    )
+  })
+
+  test('the matcher reads the text the scan prints, the first 8,000 characters, of the prompts the scan keeps', () => {
+    const text = script()
+    expect(text).toContain('$role_at = @prompts if !defined $role_at && is_role($clip);')
+    expect(text.indexOf("next if $text eq '' ||")).toBeLessThan(text.indexOf('my $clip = substr($text, 0, 8000);'))
+    expect(text.indexOf('my $clip = substr($text, 0, 8000);')).toBeLessThan(text.indexOf('$role_at = @prompts'))
+    expect(text.indexOf('$role_at = @prompts')).toBeLessThan(text.indexOf('push @prompts, '))
+  })
+
+  test('the first role prompt is printed before the rows: `role`, a tab, how many prompts are newer than it, a tab and its own row', () => {
+    const text = script()
+    expect(text).toContain(`print join("\\t", 'role', $#prompts - $role_at, $prompts[$role_at]), "\\n" if defined $role_at;`)
+    expect(text.indexOf("'role', $#prompts - $role_at")).toBeLessThan(text.indexOf('print "$_\\n" for reverse @prompts;'))
+  })
+})
+
+describe('the role corpus', () => {
+  // The text the scan prints of a prompt: its first PROMPT_CHARS characters.
+  const seenBy = (text: string): string => Array.from(text).slice(0, PROMPT_CHARS).join('')
+
+  test('each case gives the verdict the corpus says, by the matcher of standing.ts over the text the scan prints', () => {
+    const wrong = ROLE_CORPUS.filter(c => keep([], seenBy(c.text)).some(quote => quote.role) !== c.role).map(c => c.name)
+    expect(wrong).toEqual([])
+  })
+
+  test('each case has a name of its own, and each verdict has many cases', () => {
+    expect(new Set(ROLE_CORPUS.map(c => c.name)).size).toBe(ROLE_CORPUS.length)
+    expect(ROLE_CORPUS.filter(c => c.role).length).toBeGreaterThan(40)
+    expect(ROLE_CORPUS.filter(c => !c.role).length).toBeGreaterThan(40)
+  })
+
+  test('the corpus holds runs of marks before a phrase on both sides of the 255 characters that perl bounds a lookbehind at', () => {
+    const names = ROLE_CORPUS.map(c => c.name)
+    for (const count of ['254', '255', '256', '300', '1,000']) for (const after of ['a letter', 'a space']) expect(names).toContain(`${count} marks after ${after}`)
+  })
+
+  test('the corpus holds texts longer than the 8,000 characters the scan prints, whose verdict is that of the characters it prints', () => {
+    const longer = ROLE_CORPUS.filter(c => Array.from(c.text).length > PROMPT_CHARS)
+    expect(longer.map(c => c.role)).toEqual([true, true, false, false, true])
+  })
+})
+
+describe('parsePrompts', () => {
+  const row = (length: number, text: string): string => `${length}\t${JSON.stringify(text)}\n`
+
+  test('a row is the prompt\'s original length, a tab and its text as a JSON string; the script prints the newest first and the prompts come back oldest first', () => {
+    expect(parsePrompts(`${row(30, 'third')}${row(12, 'second')}${row(10_000, 'first')}`, false)).toEqual([{ text: 'first', length: 10_000 }, { text: 'second', length: 12 }, { text: 'third', length: 30 }])
+  })
+
+  test('a tab, a newline, a quote and a line separator in a text read back whole', () => {
+    const text = `a\tb\nc "d"${String.fromCharCode(0x2028)}e`
+    expect(parsePrompts(row(Array.from(text).length, text), false)).toEqual([{ text, length: Array.from(text).length }])
+  })
+
+  test('no output is no prompts, cut or not', () => {
+    expect(parsePrompts('', false)).toEqual([])
+    expect(parsePrompts('', true)).toEqual([])
+  })
+
+  test('a row that does not read leaves no output to use: a length that is no whole number, no tab, a text that is no JSON string', () => {
+    for (const bad of ['x\t"a"\n', '-1\t"a"\n', '1.5\t"a"\n', '\t"a"\n', '3 "a"\n', '3\ta\n', '3\t42\n', '3\t"a\n', 'total\t0\n']) expect(parsePrompts(bad, false)).toBeNull()
+    expect(parsePrompts(`${row(1, 'ok')}x\t"a"\n`, false)).toBeNull()
+    expect(parsePrompts(`${row(1, 'ok')}x\t"a"\n`, true)).toBeNull()
+  })
+
+  test('output whose last row has no line end is not whole, unless the engine cut it, and then that row is read, as its text is whole', () => {
+    const unended = `${row(5, 'newer')}${row(5, 'older').slice(0, -1)}`
+    expect(parsePrompts(unended, false)).toBeNull()
+    expect(parsePrompts(unended, true)).toEqual([{ text: 'older', length: 5 }, { text: 'newer', length: 5 }])
+  })
+
+  test('output the engine cut at any length of its last row reads that row from the end of its text on, and drops the part of it before: a quote inside the text does not end it', () => {
+    const text = 'say "hi" \\ and\ttab'
+    const last = row(Array.from(text).length, text)
+    const wrong: number[] = []
+    for (let at = 0; at <= last.length; at++) {
+      const read = parsePrompts(`${row(5, 'newer')}${last.slice(0, at)}`, true)
+      const wanted = at < last.length - 1 ? [{ text: 'newer', length: 5 }] : [{ text, length: Array.from(text).length }, { text: 'newer', length: 5 }]
+      if (JSON.stringify(read) !== JSON.stringify(wanted)) wrong.push(at)
+    }
+    expect(wrong).toEqual([])
+  })
+
+  test('output the engine cut keeps its whole rows, the newest, and leaves the part of a row at its end', () => {
+    expect(parsePrompts(`${row(5, 'newest')}${row(5, 'newer')}6\t"ol`, true)).toEqual([{ text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+    expect(parsePrompts(row(5, 'newest'), true)).toEqual([{ text: 'newest', length: 5 }])
+  })
+
+  // The row that opens the output where a prompt states a role: `role`, a tab, how many prompts are newer than it, a tab, and the prompt's own row.
+  const roleRow = (newer: number, length: number, text: string): string => `role\t${newer}\t${row(length, text)}`
+
+  test('a role row opens the output, and the prompt it names, which the rows hold, is read once, in its place', () => {
+    expect(parsePrompts(`${roleRow(1, 5, 'older')}${row(5, 'newer')}${row(5, 'older')}`, false)).toEqual([{ text: 'older', length: 5 }, { text: 'newer', length: 5 }])
+  })
+
+  test('output the engine cut that left the role prompt out of its rows gives it first, as the oldest, before the rows that were whole', () => {
+    expect(parsePrompts(`${roleRow(9, 12, 'first role')}${row(5, 'newest')}${row(5, 'newer')}6\t"ol`, true)).toEqual([{ text: 'first role', length: 12 }, { text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+  })
+
+  test('a role prompt whose row is the one the cut broke is out of the rows, and one whose row is whole is not', () => {
+    expect(parsePrompts(`${roleRow(2, 6, 'broken')}${row(5, 'newest')}${row(5, 'newer')}6\t"bro`, true)).toEqual([{ text: 'broken', length: 6 }, { text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+    expect(parsePrompts(`${roleRow(1, 5, 'newer')}${row(5, 'newest')}${row(5, 'newer')}6\t"bro`, true)).toEqual([{ text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+  })
+
+  test('a cut right after the role row gives the role prompt alone, and a cut inside it gives none', () => {
+    expect(parsePrompts(roleRow(3, 4, 'role'), true)).toEqual([{ text: 'role', length: 4 }])
+    expect(parsePrompts(`${roleRow(3, 4, 'role')}2\t"`, true)).toEqual([{ text: 'role', length: 4 }])
+    expect(parsePrompts('role\t3\t4\t"ro', true)).toEqual([])
+  })
+
+  test('a role row that does not read leaves no output to use: a count that is no whole number, a row that is no row, or a role row that is not the first', () => {
+    for (const bad of ['role\t\t5\t"a"\n', 'role\tx\t5\t"a"\n', 'role\t-1\t5\t"a"\n', 'role\t1.5\t5\t"a"\n', 'role\t1\n', 'role\t1\t5\n', 'role\t1\tx\t"a"\n', 'role\t1\t5\ta\n', 'role\t1\t5\t"a\n']) expect(parsePrompts(bad, false)).toBeNull()
+    expect(parsePrompts(`${row(1, 'ok')}${roleRow(0, 1, 'ok')}`, false)).toBeNull()
+  })
+})
+
+describe('readPrompts', () => {
+  const PATH = '/t/s/0c1d2e3f.jsonl'
+  const row = (length: number, text: string): string => `${length}\t${JSON.stringify(text)}\n`
+  const ran = (stdout: string, over: Record<string, unknown> = {}) => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...over })
+
+  // A fake engine whose host command answers as `answer` says (it may throw), recording each command with its options, and whose clock moves 40 ms at each read.
+  const scanning = (answer: () => unknown) => {
+    const fake = fakeEngine()
+    const runs: { argv: readonly string[]; init: unknown }[] = []
+    fake.$.process = {
+      run: async (argv: readonly string[], init: unknown) => {
+        runs.push({ argv, init })
+        return answer()
+      },
+    }
+    let now = 1000
+    fake.$.clock.now = async () => (now += 40)
+    return { ...fake, runs }
+  }
+  const failures = (fake: { logs: string[] }): string[] => fake.logs.filter(line => line.includes('transcript prompt scan failed'))
+
+  test('the scan is one perl command on the transcript, under a timeout of 15 seconds', async () => {
+    const fake = scanning(() => ran(''))
+    await readPrompts(fake.$, PATH)
+    expect(SCAN_TIMEOUT_MS).toBe(15_000)
+    expect(fake.runs).toEqual([{ argv: promptsCommand(PATH), init: { timeoutMs: 15_000 } }])
+  })
+
+  test('it gives the prompts the script printed, oldest first, with their original lengths, and logs how many and how long the scan took', async () => {
+    const fake = scanning(() => ran(`${row(12, 'newer')}${row(10_000, 'older')}`))
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'older', length: 10_000 }, { text: 'newer', length: 12 }])
+    expect(fake.logs).toEqual(['auditor: read back 2 prompts from the session transcript in 40 ms'])
+  })
+
+  test('no output with exit 0 is no prompts and no failure', async () => {
+    const fake = scanning(() => ran(''))
+    expect(await readPrompts(fake.$, PATH)).toEqual([])
+    expect(failures(fake)).toEqual([])
+    expect(fake.logs).toEqual(['auditor: read back 0 prompts from the session transcript in 40 ms'])
+  })
+
+  test('a command that rejects, as one the engine gave up on at its timeout does, is recorded once and gives none', async () => {
+    const fake = scanning(() => {
+      throw new Error('timed out after 15000 ms')
+    })
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)).toHaveLength(1)
+    expect(failures(fake)[0]).toContain('timed out after 15000 ms')
+  })
+
+  test('a command that exits with a status is recorded with it and with what it wrote to stderr, and its output is not used', async () => {
+    const fake = scanning(() => ran(row(5, 'kept?'), { exitCode: 2, stderr: "Can't locate JSON/PP.pm in @INC\n" }))
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)).toHaveLength(1)
+    expect(failures(fake)[0]).toContain("exit status 2: Can't locate JSON/PP.pm in @INC")
+  })
+
+  test('a command that exits with a status and writes nothing to stderr is recorded with the status alone', async () => {
+    const fake = scanning(() => ran('', { exitCode: 255 }))
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)[0]).toContain('exit status 255')
+    expect(failures(fake)[0]).not.toContain('exit status 255:')
+  })
+
+  test('output that does not read is recorded, and none of it is used', async () => {
+    const fake = scanning(() => ran(`${row(5, 'fine')}total\t0\n`))
+    expect(await readPrompts(fake.$, PATH)).toBeUndefined()
+    expect(failures(fake)).toHaveLength(1)
+    expect(failures(fake)[0]).toContain('output that does not read')
+  })
+
+  test('output the engine cut gives its whole rows, the newest prompts, and the cut is logged', async () => {
+    const fake = scanning(() => ran(`${row(5, 'newest')}${row(5, 'newer')}6\t"ol`, { isStdoutTruncated: true }))
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+    expect(failures(fake)).toEqual([])
+    expect(fake.logs.filter(line => line.includes('cut'))).toEqual(["auditor: the transcript scan's output was cut by the engine, so its oldest prompts are missing"])
+  })
+
+  test('output the engine cut that dropped the first role prompt with the oldest rows gives that prompt first, and the cut is logged', async () => {
+    const fake = scanning(() => ran(`role\t9\t${row(12, 'first role')}${row(5, 'newest')}${row(5, 'newer')}6\t"ol`, { isStdoutTruncated: true }))
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'first role', length: 12 }, { text: 'newer', length: 5 }, { text: 'newest', length: 5 }])
+    expect(failures(fake)).toEqual([])
+    expect(fake.logs.filter(line => line.includes('cut'))).toHaveLength(1)
+  })
+
+  test('output that is whole and opens with a role row gives each prompt once', async () => {
+    const fake = scanning(() => ran(`role\t1\t${row(5, 'older')}${row(5, 'newer')}${row(5, 'older')}`))
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'older', length: 5 }, { text: 'newer', length: 5 }])
+    expect(fake.logs).toEqual(['auditor: read back 2 prompts from the session transcript in 40 ms'])
+  })
+
+  test('a clock that fails costs the scan its time and nothing else: the failure is recorded by the bound and the prompts come back', async () => {
+    const fake = scanning(() => ran(row(5, 'only')))
+    fake.$.clock.now = async () => {
+      throw new Error('clock gone')
+    }
+    expect(await readPrompts(fake.$, PATH)).toEqual([{ text: 'only', length: 5 }])
+    expect(fake.logs.filter(line => line.includes('transcript scan clock read failed')).length).toBe(2)
+    expect(fake.logs).toContain('auditor: read back 1 prompt from the session transcript')
+    expect(failures(fake)).toEqual([])
   })
 })
 

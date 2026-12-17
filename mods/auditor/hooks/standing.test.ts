@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { StandingQuote } from '../types/index'
 import { markedWindow, windowOf } from './record'
-import { keep, printStanding, renderStanding } from './standing'
+import { keep, printStanding, readBack, renderStanding } from './standing'
 
 const role = (text: string): StandingQuote => ({ role: true, text })
 const instruction = (text: string): StandingQuote => ({ role: false, text })
@@ -240,6 +240,85 @@ describe('the slots for the quotes', () => {
     const next = keep(held, 'From now on, rule 1.')
     expect(held).toEqual([role(MANAGER)])
     expect(next).toEqual([role(MANAGER), instruction('From now on, rule 1.')])
+  })
+})
+
+describe('the prompts read back from the transcript, and the quotes the live path kept while it was read', () => {
+  const TABS = 'From now on, use tabs.'
+  const TESTS = 'From now on, run the tests first.'
+  const SHORT = 'From now on, keep answers short.'
+  const ENGLISH = 'From now on, write in English.'
+  const FRENCH = 'From now on, answer in French.'
+  // The prompts a scan reads, the oldest first, each with its length in characters.
+  const read = (...prompts: string[]) => prompts.map(text => ({ text, length: Array.from(text).length }))
+
+  test('with no quote kept meanwhile, the prompts leave the quotes the live path would have kept for them, in order', () => {
+    expect(readBack([], read(MANAGER, TABS, ASIDE, TESTS))).toEqual(after(MANAGER, TABS, ASIDE, TESTS))
+    expect(readBack([], read())).toEqual([])
+  })
+
+  test('with no prompt read back, the quotes kept meanwhile stand as they were, in a new list', () => {
+    const held = [role(MANAGER), instruction(TABS)]
+    const kept = readBack(held, read())
+    expect(kept).toEqual([role(MANAGER), instruction(TABS)])
+    expect(kept).not.toBe(held)
+    expect(readBack(held, read('fix the parser'))).toEqual(held)
+  })
+
+  test('a prompt kept meanwhile is the newest quote: with the cap over, it is the oldest prompt read back that goes', () => {
+    expect(readBack([instruction(FRENCH)], read(TABS, TESTS, SHORT, ENGLISH))).toEqual([instruction(TESTS), instruction(SHORT), instruction(ENGLISH), instruction(FRENCH)])
+  })
+
+  test('the quotes kept meanwhile follow the prompts read back in the order they were kept', () => {
+    expect(readBack([instruction(SHORT), instruction(ENGLISH)], read(MANAGER, TABS))).toEqual([role(MANAGER), instruction(TABS), instruction(SHORT), instruction(ENGLISH)])
+  })
+
+  test('a role prompt given meanwhile governs: it takes the second role slot, after the first role prompt read back, and replaces a second one', () => {
+    expect(readBack([role(REVIEWER)], read(MANAGER))).toEqual([role(MANAGER), role(REVIEWER)])
+    expect(readBack([role(REVIEWER)], read(MANAGER, ASIDE))).toEqual([role(MANAGER), role(REVIEWER)])
+  })
+
+  test('a role prompt given meanwhile is the first role quote where the prompts read back hold none', () => {
+    expect(readBack([role(MANAGER)], read(TABS))).toEqual([instruction(TABS), role(MANAGER)])
+    expect(readBack([role(MANAGER), instruction(SHORT)], read(TABS, TESTS))).toEqual([instruction(TABS), instruction(TESTS), role(MANAGER), instruction(SHORT)])
+  })
+
+  test('a prompt both hold takes one slot, as the newest, and the first role prompt both hold stays where it is', () => {
+    expect(readBack([instruction(TABS)], read(MANAGER, TABS, TESTS))).toEqual([role(MANAGER), instruction(TESTS), instruction(TABS)])
+    expect(readBack([role(MANAGER)], read(MANAGER, TABS))).toEqual([role(MANAGER), instruction(TABS)])
+    expect(readBack([role(MANAGER), instruction(TABS)], read(MANAGER, TABS))).toEqual([role(MANAGER), instruction(TABS)])
+  })
+
+  test('the cap holds for the quotes merged, not after each one kept meanwhile: a second role that the first role, given again, drops takes no slot from the instructions read back', () => {
+    // The user gave a second role, the first role again and one more instruction while the scan ran, and the scan read them as well: it holds the quotes a live path would, in four slots.
+    const prompts = [MANAGER, FRENCH, TABS, REVIEWER, MANAGER, TESTS]
+    expect(after(...prompts)).toEqual([role(MANAGER), instruction(FRENCH), instruction(TABS), instruction(TESTS)])
+    expect(readBack(after(REVIEWER, MANAGER, TESTS), read(...prompts))).toEqual(after(...prompts))
+  })
+
+  test('the same prompts read back again leave the same quotes, though the first role quote may then come before an older instruction', () => {
+    const prompts = [FRENCH, MANAGER, TABS, TESTS]
+    const once = readBack(after(TABS, TESTS), read(...prompts))
+    const again = readBack(once, read(...prompts))
+    expect(texts(again).sort()).toEqual(texts(once).sort())
+    expect(again.map(q => q.role).sort()).toEqual(once.map(q => q.role).sort())
+  })
+
+  test('the section stays within its cap in bytes: the quotes kept meanwhile stay, and the oldest standing quote read back is what leaves', () => {
+    const prompts = [long('you are the', 'a'), long('from now on', 'b'), long('from now on', 'c'), long('from now on', 'd')]
+    const [first, second, third, fourth] = prompts.map(quoteOf) as [StandingQuote, StandingQuote, StandingQuote, StandingQuote]
+    const kept = readBack([third, fourth], read(...prompts.slice(0, 2)))
+    expect(kept).toEqual([first, third, fourth])
+    expect(bytes(renderStanding(kept))).toBeLessThanOrEqual(SECTION_BYTES)
+    expect(texts(kept)).not.toContain(second.text)
+  })
+
+  test('the quotes given are not changed', () => {
+    const held = [role(REVIEWER)]
+    const prompts = read(MANAGER, TABS)
+    readBack(held, prompts)
+    expect(held).toEqual([role(REVIEWER)])
+    expect(prompts).toEqual(read(MANAGER, TABS))
   })
 })
 
