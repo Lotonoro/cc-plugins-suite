@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { AgentInfo } from 'claude-code'
 import type { Conversation, OpenReview } from '../types/index'
-import { adopt, compactionInstructions, compactionModel, countUnmatched, hasHandBackFrame, idleTimerOf, isEndNotice, isHandBack, isNotice, isReviewerEntry, keeps, land, lapseListFacts, lapseOf, learn, learnName, letGo, letGoSwitched, letGoSwitchedIdle, markers, nameKnown, nameListed, needsIds, originOf, reapIdle, reviewModels, reviewerNameOf, spawnChoice, spawnName, spawning, standingOf, stopMissed, sweepable, withTurnEnd } from './reviewer'
+import { adopt, compactionInstructions, compactionModel, countUnmatched, hasHandBackFrame, idleTimerOf, isEndNotice, isHandBackFrame, isNotice, isReviewerEntry, isReviewerName, keeps, land, lapseListFacts, lapseOf, learn, letGo, letGoSwitched, letGoSwitchedIdle, markers, namesReviewer, needsIds, originOf, reapIdle, reviewModels, spawnChoice, spawning, standingOf, stopMissed, sweepable, teamNameOf, withTurnEnd } from './reviewer'
 import type { Identity } from './reviewer'
+import { FIRST_NAMES } from './names'
 
-const ID: Identity = { plugin: 'auditor', name: 'auditor-reviewer', description: 'auditor review' }
+const ID: Identity = { plugin: 'auditor', description: 'auditor review' }
 const TIMEOUT = 600_000
 
 // A conversation holding only what the reviewer's identity reads; review 4 is open at epoch 2.
@@ -45,8 +46,8 @@ describe('standingOf', () => {
   })
 
   test('the worker\'s own agents, and an absent id, are neither, a name under a reviewer\'s included', () => {
-    const c = conversation({ reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerNames: ['auditor-reviewer'] })
-    expect([standingOf(c, 'sub1'), standingOf(c, undefined), standingOf(c, 'auditor-reviewer')]).toEqual(['neither', 'neither', 'neither'])
+    const c = conversation({ reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag1'], reviewerNames: ['auditor-sam'] })
+    expect([standingOf(c, 'sub1'), standingOf(c, undefined), standingOf(c, 'auditor-sam')]).toEqual(['neither', 'neither', 'neither'])
   })
 
   test('a spawn whose id no hook has stored is neither: the origin classifier is what matches it', () => {
@@ -97,88 +98,78 @@ describe('isReviewerEntry', () => {
 
   test('the worker\'s own agent is not, under a reviewer\'s name or spawned by another plugin included', () => {
     expect(isReviewerEntry(ID, c, listed('sub1'))).toBe(false)
-    expect(isReviewerEntry(ID, c, listed('sub2', { name: 'auditor-reviewer' }))).toBe(false)
+    expect(isReviewerEntry(ID, c, listed('sub2', { name: 'auditor-sam' }))).toBe(false)
     expect(isReviewerEntry(ID, c, listed('sub3', { spawnedBy: 'cachier' }))).toBe(false)
   })
 })
 
-describe('the name decisions', () => {
-  test('a caller is adopted under its name when the list gives it a spawn name and this plugin\'s spawn', () => {
-    expect(reviewerNameOf(ID, listed('ag1', { name: 'auditor-reviewer', spawnedBy: 'auditor' }))).toBe('auditor-reviewer')
-    expect(reviewerNameOf(ID, listed('ag2', { name: 'auditor-reviewer-12', spawnedBy: 'auditor' }))).toBe('auditor-reviewer-12')
+describe('the team names', () => {
+  test('a spawn runs under the name its result gives a teammate, which carries the engine\'s rename of a taken name, else under the name its call gave', () => {
+    expect(teamNameOf('auditor-sam-2@team', 'auditor-sam')).toBe('auditor-sam-2')
+    expect(teamNameOf('auditor-sam@team', 'auditor-sam')).toBe('auditor-sam')
+    expect(teamNameOf(undefined, 'auditor-sam')).toBe('auditor-sam')
+    expect(teamNameOf(undefined, undefined)).toBeUndefined()
   })
 
-  test('a caller is not adopted when the list does not name it, names it as the worker\'s, or gives it another name', () => {
-    expect(reviewerNameOf(ID, undefined)).toBeUndefined()
-    expect(reviewerNameOf(ID, listed('ag1', { spawnedBy: 'auditor' }))).toBeUndefined()
-    expect(reviewerNameOf(ID, listed('sub1', { name: 'auditor-reviewer', type: 'auditor:reviewer' }))).toBeUndefined()
-    expect(reviewerNameOf(ID, listed('ag1', { name: 'helper', spawnedBy: 'auditor' }))).toBeUndefined()
-    expect(reviewerNameOf(ID, listed('ag1', { name: 'auditor-reviewer-x', spawnedBy: 'auditor' }))).toBeUndefined()
-    expect(reviewerNameOf(ID, listed('ag1', { name: 'xauditor-reviewer', spawnedBy: 'auditor' }))).toBeUndefined()
-  })
-
-  test('a spawn is learned under the name the list gives its id, else under the name it was spawned under', () => {
-    expect(spawnName(ID, [listed('sub1', { name: 'helper' }), listed('ag2', { name: 'auditor-reviewer-2' })], 'ag2')).toBe('auditor-reviewer-2')
-    expect(spawnName(ID, [listed('sub1', { name: 'helper' })], 'ag2')).toBe('auditor-reviewer')
-    expect(spawnName(ID, [listed('ag2')], 'ag2')).toBe('auditor-reviewer')
-    expect(spawnName(ID, undefined, 'ag2')).toBe('auditor-reviewer')
-  })
-
-  test('a team name the state holds is known, one shaped like a spawn name is asked of the list, any other is not a reviewer\'s', () => {
-    const c = conversation({ reviewerNames: ['auditor-reviewer'] })
-    expect(nameKnown(ID, c, 'auditor-reviewer')).toBe('known')
-    expect(nameKnown(ID, c, 'auditor-reviewer-2')).toBe('ask')
-    expect(nameKnown(ID, c, 'helper')).toBe('other')
-    expect(nameKnown(ID, c, 'my-auditor-reviewer')).toBe('other')
-  })
-
-  test('a name the list gives to one of this conversation\'s reviewer ids is learned; one it gives another agent is not; a lost list takes it as known', () => {
-    const c = conversation({ reviewerIds: ['ag1'] })
-    expect(nameListed(c, 'auditor-reviewer-2', [listed('ag1', { name: 'auditor-reviewer-2' })])).toBe('learn')
-    expect(nameListed(c, 'auditor-reviewer-2', [listed('sub9', { name: 'auditor-reviewer-2' })])).toBe('other')
-    expect(nameListed(c, 'auditor-reviewer-2', [])).toBe('other')
-    expect(nameListed(c, 'auditor-reviewer-2', undefined)).toBe('known')
-  })
-
-  test('a reviewer that was replaced still owns its name: the id is a former one\'s', () => {
-    const c = conversation({ reviewer: { id: 'ag2', model: 'm' }, reviewerIds: ['ag1', 'ag2'] })
-    expect(nameListed(c, 'auditor-reviewer-3', [listed('ag1', { name: 'auditor-reviewer-3' })])).toBe('learn')
+  test('a team name is a reviewer\'s when this conversation holds it, whatever its shape, and no other is', () => {
+    const c = conversation({ reviewerNames: ['auditor-sam', 'helper'] })
+    expect([isReviewerName(c, 'auditor-sam'), isReviewerName(c, 'helper')]).toEqual([true, true])
+    for (const name of ['auditor-sam-2', 'auditor-reviewer', 'auditor-helper', 'sam', '']) expect(isReviewerName(c, name)).toBe(false)
   })
 })
 
 describe('the text matchers', () => {
   const peer = (text: string, kind = 'peer') => ({ text, origin: { kind } })
 
-  test('a hand-back opening the first line, which names the reviewer, is the reviewer\'s', () => {
-    expect(isHandBack(ID, peer('[Subagent hand-back] auditor-reviewer (auditor:reviewer) finished'))).toBe(true)
-    expect(isHandBack(ID, peer('[Subagent hand-back] auditor-reviewer-3 finished'))).toBe(true)
-  })
-
-  test('a hand-back opening the line right after a reviewer\'s agent-message envelope is the reviewer\'s', () => {
-    expect(isHandBack(ID, peer('<agent-message from="auditor-reviewer">\n[Subagent hand-back] done'))).toBe(true)
-  })
-
-  test('a note quoting a hand-back frame is not one: its first line is the envelope and its second the review line', () => {
-    expect(isHandBack(ID, peer('<agent-message from="auditor-reviewer">\nauditor, review 3:\n[Subagent hand-back] auditor-reviewer'))).toBe(false)
-    expect(isHandBack(ID, peer('auditor, review 3:\nthe line [Subagent hand-back] auditor-reviewer says'))).toBe(false)
-  })
-
-  test('a hand-back naming another agent, a longer name containing the reviewer\'s, or arriving from another origin is not the reviewer\'s', () => {
-    expect(isHandBack(ID, peer('[Subagent hand-back] Explore finished'))).toBe(false)
-    expect(isHandBack(ID, peer('[Subagent hand-back] auditor-reviewer-helper finished'))).toBe(false)
-    expect(isHandBack(ID, peer('[Subagent hand-back] auditor-reviewer finished', 'composer'))).toBe(false)
-  })
-
   test('a hand-back frame is the marker opening the first line, or the line after an agent-message envelope, whichever agent it names', () => {
     expect(hasHandBackFrame('[Subagent hand-back] Explore finished\nthe report')).toBe(true)
     expect(hasHandBackFrame('<agent-message from="scratch-tester">\n[Subagent hand-back] scratch-tester done')).toBe(true)
-    expect(hasHandBackFrame('<agent-message from="auditor-reviewer">\nauditor, review 3:\n[Subagent hand-back] x')).toBe(false)
+    expect(hasHandBackFrame('<agent-message from="auditor-sam">\nauditor, review 3:\n[Subagent hand-back] x')).toBe(false)
     expect(hasHandBackFrame('the report said [Subagent hand-back] first')).toBe(false)
     expect(hasHandBackFrame('')).toBe(false)
   })
 
+  test('a prompt has the frame of a hand-back only from a peer, and a note quoting the frame has none: its first line is the envelope and its second the review line', () => {
+    expect(isHandBackFrame(peer('[Subagent hand-back] auditor-sam finished'))).toBe(true)
+    expect(isHandBackFrame(peer('<agent-message from="auditor-sam">\n[Subagent hand-back] done'))).toBe(true)
+    expect(isHandBackFrame(peer('[Subagent hand-back] auditor-sam finished', 'composer'))).toBe(false)
+    expect(isHandBackFrame(peer('<agent-message from="auditor-sam">\nauditor, review 3:\n[Subagent hand-back] auditor-sam'))).toBe(false)
+    expect(isHandBackFrame(peer('auditor, review 3:\nthe line [Subagent hand-back] auditor-sam says'))).toBe(false)
+  })
+
+  describe('the first line of a hand-back', () => {
+    const c = conversation({ reviewerNames: ['auditor-sam', 'auditor-sam-2'] })
+
+    test('names a reviewer when a token of it, split at whitespace and punctuation with a dash kept inside a token, is a name this conversation holds', () => {
+      expect(namesReviewer(c, '[Subagent hand-back] auditor-sam (auditor:reviewer) finished')).toBe(true)
+      expect(namesReviewer(c, '[Subagent hand-back] auditor-sam-2 finished')).toBe(true)
+      expect(namesReviewer(c, '<agent-message from="auditor-sam">')).toBe(true)
+      expect(namesReviewer(c, '[Subagent hand-back] "auditor-sam": finished')).toBe(true)
+    })
+
+    test('names none when a name is only part of a longer token, or the line holds no name', () => {
+      expect(namesReviewer(c, '[Subagent hand-back] auditor-sam-helper finished')).toBe(false)
+      expect(namesReviewer(c, '[Subagent hand-back] auditor-samuel finished')).toBe(false)
+      expect(namesReviewer(c, '[Subagent hand-back] my-auditor-sam finished')).toBe(false)
+      expect(namesReviewer(c, '[Subagent hand-back] auditor-reviewer finished')).toBe(false)
+      expect(namesReviewer(c, '[Subagent hand-back] Explore finished')).toBe(false)
+    })
+
+    test('reads the first line alone', () => {
+      expect(namesReviewer(c, '[Subagent hand-back] Explore finished\nReport: x.ts:1 cites auditor-sam.')).toBe(false)
+    })
+
+    test('names none where the conversation holds no name', () => {
+      expect(namesReviewer(conversation(), '[Subagent hand-back] auditor-sam done')).toBe(false)
+    })
+
+    test('a blank name held is no name: the empty token a line opening with a bracket has names no reviewer', () => {
+      expect(namesReviewer(conversation({ reviewerNames: ['', 'auditor-sam'] }), '[Subagent hand-back] Explore finished')).toBe(false)
+    })
+  })
+
   test('an end-of-run notice is a JSON object of type idle_notification; any other body is not', () => {
-    expect(isEndNotice(JSON.stringify({ type: 'idle_notification', from: 'auditor-reviewer' }))).toBe(true)
+    expect(isEndNotice(JSON.stringify({ type: 'idle_notification', from: 'auditor-sam' }))).toBe(true)
     expect(isEndNotice(JSON.stringify({ type: 'message' }))).toBe(false)
     expect(isEndNotice('{"type":"idle_notification"')).toBe(false)
     expect(isEndNotice('null')).toBe(false)
@@ -213,8 +204,12 @@ describe('learn', () => {
   const pending = (over: Partial<Conversation> = {}): Conversation => conversation({ spawnsInFlight: [spawn()], ...over })
 
   test('a spawn for the open review stands in as the reviewer, with its id and model on its entry, and its id and name marked', () => {
-    const next = learn(pending(), 'b', 'ag1', 'haiku', 'auditor-reviewer-2')
-    expect(next).toMatchObject({ reviewer: { id: 'ag1', model: 'haiku' }, reviewerIds: ['ag1'], reviewerNames: ['auditor-reviewer-2'], spawnsInFlight: [{ brief: 'b', id: 'ag1', model: 'haiku' }] })
+    const next = learn(pending(), 'b', 'ag1', 'haiku', 'auditor-sam-2')
+    expect(next).toMatchObject({ reviewer: { id: 'ag1', model: 'haiku' }, reviewerIds: ['ag1'], reviewerNames: ['auditor-sam-2'], spawnsInFlight: [{ brief: 'b', id: 'ag1', model: 'haiku' }] })
+  })
+
+  test('a spawn that runs under no name known to its hook marks its id alone', () => {
+    expect(learn(pending({ reviewerNames: ['auditor-sam'] }), 'b', 'ag1', 'm', undefined)).toMatchObject({ reviewerIds: ['ag1'], reviewerNames: ['auditor-sam'] })
   })
 
   test('it stands in nothing while off, while a reviewer is stored, from another epoch, or for another review', () => {
@@ -229,12 +224,6 @@ describe('learn', () => {
     expect(next.reviewer).toBeUndefined()
     expect(next.spawnsInFlight).toEqual([spawn()])
     expect([next.reviewerIds, next.reviewerNames]).toEqual([['ag1'], ['n']])
-  })
-
-  test('a team name learned from the list joins the names once', () => {
-    const c = learnName(conversation(), 'auditor-reviewer-2')
-    expect(c.reviewerNames).toEqual(['auditor-reviewer-2'])
-    expect(learnName(c, 'auditor-reviewer-2')).toBe(c)
   })
 
   // Review 4's brief is going to a spawn: its route is set, and no reviewer has stood in for it yet.
@@ -254,10 +243,14 @@ describe('learn', () => {
 
 describe('adopt', () => {
   const adoptable = (over: Partial<Conversation> = {}): Conversation => conversation({ reviewerIds: ['ag0'], ...over })
-  const adopted = (c: Conversation, now: number | undefined = 1500) => adopt(c, 'ag1', 'auditor-reviewer', now, TIMEOUT)
+  const adopted = (c: Conversation, now: number | undefined = 1500) => adopt(c, 'ag1', 'auditor-sam', now, TIMEOUT)
 
   test('a caller is stored as the reviewer, with its id and name marked, when none is stored and no older spawn blocks it', () => {
-    expect(adopted(adoptable())).toMatchObject({ reviewer: { id: 'ag1', model: '' }, reviewerIds: ['ag0', 'ag1'], reviewerNames: ['auditor-reviewer'] })
+    expect(adopted(adoptable())).toMatchObject({ reviewer: { id: 'ag1', model: '' }, reviewerIds: ['ag0', 'ag1'], reviewerNames: ['auditor-sam'] })
+  })
+
+  test('a caller the list gives no name is stored with its id marked and no name added', () => {
+    expect(adopt(adoptable({ reviewerNames: ['auditor-ann'] }), 'ag1', undefined, 1500, TIMEOUT)).toMatchObject({ reviewer: { id: 'ag1', model: '' }, reviewerIds: ['ag0', 'ag1'], reviewerNames: ['auditor-ann'] })
   })
 
   test('nothing is adopted while off, while a reviewer is stored, or for an id the state already knows', () => {
@@ -294,9 +287,45 @@ describe('adopt', () => {
 })
 
 describe('spawning, landing and ending a reviewer', () => {
-  test('a spawn started clears the stored reviewer and its context and adds its entry', () => {
-    const c = conversation({ reviewer: { id: 'ag0', model: 'm' }, reviewerContext: 5, reviewerIds: ['ag0'] })
-    expect(spawning(c, spawn())).toMatchObject({ reviewer: undefined, reviewerContext: 0, reviewerIds: ['ag0'], spawnsInFlight: [spawn()] })
+  // The name the draw gives to the first name at `index` of the list, behind the plugin's prefix.
+  const named = (index: number): string => `auditor-${FIRST_NAMES[index] ?? ''}`
+  // Nothing shown by the agent list and random number 0: the draw takes the first name it has left.
+  const DRAW = { prefix: 'auditor-', listed: [] as AgentInfo[] | undefined, random: 0 }
+
+  test('a spawn started clears the stored reviewer and its context, adds its entry, and takes a drawn name that joins the names', () => {
+    const c = conversation({ reviewer: { id: 'ag0', model: 'm' }, reviewerContext: 5, reviewerIds: ['ag0'], reviewerNames: ['auditor-ann'] })
+    const { next, name } = spawning(c, spawn(), DRAW)
+    expect(name).toBe(named(0))
+    expect(next).toMatchObject({ reviewer: undefined, reviewerContext: 0, reviewerIds: ['ag0'], spawnsInFlight: [spawn()], reviewerNames: ['auditor-ann', named(0)] })
+  })
+
+  test('the draw leaves out the names the agent list shows, whatever the status of the entry and whoever spawned it, and the names this conversation used, a list entry with no name showing none', () => {
+    const shown = [
+      listed('ag6', { name: named(0), status: 'completed' }),
+      listed('ag7', { name: named(1), status: 'killed', spawnedBy: 'cachier' }),
+      listed('ag8', { name: named(3), status: 'idle', spawnedBy: 'auditor' }),
+      listed('ag9'),
+    ]
+    expect(spawning(conversation({ reviewerNames: [named(2)] }), spawn(), { ...DRAW, listed: shown }).name).toBe(named(4))
+  })
+
+  test('two spawns in a row, with the same list and the same random number, draw two different names, the second leaving out the first\'s', () => {
+    const first = spawning(conversation(), spawn(), DRAW)
+    const second = spawning(first.next, spawn({ brief: 'c' }), DRAW)
+    expect(second.name).not.toBe(first.name)
+    expect(second.next.reviewerNames).toEqual([first.name, second.name])
+  })
+
+  test('a list that could not be read leaves out only the names this conversation used', () => {
+    expect(spawning(conversation({ reviewerNames: [named(0)] }), spawn(), { ...DRAW, listed: undefined }).name).toBe(named(1))
+  })
+
+  test('a name held already is not added twice: with every name used and shown the whole list is drawn from', () => {
+    const everyName = FIRST_NAMES.map((_, index) => named(index))
+    const shown = everyName.map((name, index) => listed(`ag${index}`, { name }))
+    const { next, name } = spawning(conversation({ reviewerNames: everyName }), spawn(), { ...DRAW, listed: shown })
+    expect(name).toBe(named(0))
+    expect(next.reviewerNames).toEqual(everyName)
   })
 
   const flying = (over: Partial<Conversation> = {}): Conversation => conversation({ spawnsInFlight: [spawn()], ...over })
@@ -411,7 +440,7 @@ describe('the choice a reviewer is spawned for', () => {
   })
 
   test('adoption takes the choice of the current epoch\'s newest spawn in flight, else the conversation\'s', () => {
-    const adopted = (over: Partial<Conversation>) => adopt(conversation({ reviewerIds: ['ag0'], ...over }), 'ag1', 'auditor-reviewer', 1500, TIMEOUT).reviewer
+    const adopted = (over: Partial<Conversation>) => adopt(conversation({ reviewerIds: ['ag0'], ...over }), 'ag1', 'auditor-sam', 1500, TIMEOUT).reviewer
     expect(adopted({ choice: 'haiku', spawnsInFlight: [entry({ choice: 'opus', brief: 'a' }), entry({ choice: 'sonnet', brief: 'b' })] })).toEqual({ id: 'ag1', model: '', choice: 'sonnet' })
     expect(adopted({ choice: 'haiku', spawnsInFlight: [entry({ choice: 'opus', epoch: 1, id: 'ag9' })] })).toEqual({ id: 'ag1', model: '', choice: 'haiku' })
     expect(adopted({ choice: 'haiku' })).toEqual({ id: 'ag1', model: '', choice: 'haiku' })
@@ -709,7 +738,7 @@ describe('the lapse of an open review', () => {
 describe('what the agent list says at a lapse', () => {
   // ag1 holds review 4 and ag0 was let go before it. The plugin's own spawns carry `spawnedBy`.
   const held = (over: Partial<Conversation> = {}): Conversation => conversation({ reviewer: { id: 'ag1', model: 'm' }, reviewerIds: ['ag0', 'ag1'], ...over })
-  const spawned = (id: string, over: Partial<AgentInfo> = {}): AgentInfo => listed(id, { spawnedBy: 'auditor', type: 'auditor:reviewer', name: 'auditor-reviewer', ...over })
+  const spawned = (id: string, over: Partial<AgentInfo> = {}): AgentInfo => listed(id, { spawnedBy: 'auditor', type: 'auditor:reviewer', name: 'auditor-sam', ...over })
 
   test('the held reviewer is the stored one, and its status is the one the list gives it, whatever it is', () => {
     for (const status of ['pending', 'running', 'waiting', 'idle', 'completed', 'failed', 'killed'] as const) {
@@ -745,8 +774,8 @@ describe('what the agent list says at a lapse', () => {
       spawned('ag0', { status: 'idle' }),
       spawned('ag1'),
       listed('sub1'),
-      listed('sub2', { name: 'auditor-reviewer', type: 'auditor:reviewer' }),
-      listed('sub3', { spawnedBy: 'cachier', name: 'auditor-reviewer' }),
+      listed('sub2', { name: 'auditor-sam', type: 'auditor:reviewer' }),
+      listed('sub3', { spawnedBy: 'cachier', name: 'auditor-sam' }),
     ]
     expect(lapseListFacts(ID, held(), agents)).toMatchObject({ unknown: [], unknownTotal: 0 })
   })
@@ -921,7 +950,7 @@ describe('the idle reviewers a sweep stops', () => {
   })
 
   test('an entry the state does not know is not swept, whoever spawned it or whatever it is called', () => {
-    const agents = [listed('ag9', { status: 'idle', spawnedBy: 'auditor', type: 'auditor:reviewer', name: 'auditor-reviewer' }), listed('ag8', { status: 'idle', type: 'auditor:reviewer', name: 'auditor-reviewer-2' })]
+    const agents = [listed('ag9', { status: 'idle', spawnedBy: 'auditor', type: 'auditor:reviewer', name: 'auditor-sam' }), listed('ag8', { status: 'idle', type: 'auditor:reviewer', name: 'auditor-sam-2' })]
     expect(sweepable(former(), agents)).toEqual([])
   })
 

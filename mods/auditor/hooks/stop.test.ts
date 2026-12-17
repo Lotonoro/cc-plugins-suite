@@ -5,7 +5,7 @@ import { reviewing, standing } from './fakes'
 import { guardOf, isLogged, listVerdictOf, openOf, recordOf, refusalOf, reviewStop, stallFact, wakeOf, wakesNothing, withheld } from './stop'
 import type { Reading, Stopped } from './stop'
 
-const IDENTITY = { plugin: 'auditor', name: 'auditor-reviewer', description: 'auditor review' }
+const IDENTITY = { plugin: 'auditor', description: 'auditor review' }
 
 // A Stop that began at the user's fourth prompt, whose hooks beneath gave nothing and with nothing in flight.
 const STOPPED: Stopped = { active: false, beneath: {}, stall: { tasks: [], crons: 0 }, started: 4 }

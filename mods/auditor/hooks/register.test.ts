@@ -4,6 +4,7 @@ import { MEMORY, MEMORY_ACTION, MEMORY_FIELD, REVIEW_ENDED, printMemory, renderM
 import { followUpText } from './notes'
 import { pingText } from './ping'
 import { BRIEF_COPY_BYTES, droppedOf, ENTRY_BYTES, keptTailBytes, markBlock } from './record'
+import { FIRST_NAMES } from './names'
 import { learn } from './reviewer'
 import { renderStanding } from './standing'
 import type { MemoryEntry } from '../types/index'
@@ -44,6 +45,7 @@ const CATALOG_DIR = '/home/test/.claude/cache/model-catalog'
 type Env = Record<string, string>
 type SpawnHold = { until: Promise<void>; reached?: () => void; result?: unknown }
 type Opts = {
+  // What the reviewer spawn answers: the value given, or what a function given answers for the spawn's event.
   spawn?: unknown
   // The reviewer spawn throws this message rather than answering.
   spawnThrows?: string
@@ -103,8 +105,8 @@ type Opts = {
   spawnEntryGone?: boolean
   // The first conversation read made while `when` holds for the conversation last written calls reached, then waits for `until` before it reads.
   getHold?: { when: (c: any) => boolean; until: Promise<void>; reached?: () => void }
-  // The first conversation write made while `when` holds calls `reached`, then waits for `until` before it lands: a write made meanwhile moves the state's version, so the held one misses and its change runs again.
-  holdWrite?: { when: () => boolean; until: Promise<void>; reached: () => void }
+  // The first conversation write made while `when` holds, for the value it writes, calls `reached` with that value, then waits for `until` before it lands: a write made meanwhile moves the state's version, so the held one misses and its change runs again.
+  holdWrite?: { when: (written: any) => boolean; until: Promise<void>; reached: (written: any) => void }
   // Each write whose path contains `path` calls reached, then waits for `until` before it lands.
   hold?: { path: string; until: Promise<void>; reached?: () => void }
   // Each $.session.send calls reached, then waits for `until` before the engine answers it.
@@ -177,7 +179,7 @@ const heldAt = (hold: Opts['spawnHold'], n: number): SpawnHold | undefined => {
 }
 
 // The running test's engine record, so a helper given only `$` reads the conversation as the plugin last wrote it. Module-level, as STEP is: the tests of a file run one at a time.
-const current: { seen?: { conversation: any }; seed?: any } = {}
+const current: { seen?: { conversation: any; spawns: any[] }; seed?: any } = {}
 
 // The engine's answers. The reviewer spawns as agent ag1; any other subagent spawns as sub1.
 // The files map backs $.fs.read and $.fs.write, so a log can be read back as the worker's plugin would see it.
@@ -199,6 +201,8 @@ const engine = (on: any, opts: Opts = {}) => {
     flights: [] as string[][], clockHold: undefined as { until: Promise<void>; reached: () => void } | undefined, clockCalls: 0, stripBriefs: false,
     session: 's1',
     listCalls: 0, conversations: [] as any[],
+    // How many agent list calls had been made when each reviewer spawn reached the engine.
+    listCallsAtSpawn: [] as number[],
     // Each TaskStop call, with how many agents had been spawned when it was made.
     stops: [] as { task_id: string; spawns: number }[],
     // The number of files written when each TaskStop call was made, in the order the stops were made: the events file's writes are not counted, since it is written at every attempt.
@@ -436,9 +440,9 @@ const engine = (on: any, opts: Opts = {}) => {
   // The conversation as the plugin last wrote it; stripBriefs writes it as a state from before briefsInFlight existed.
   let writeHeld = false
   on('state.set', async (_$: any, e: any, next: any) => {
-    if (e.key === 'conversation' && opts.holdWrite !== undefined && !writeHeld && opts.holdWrite.when()) {
+    if (e.key === 'conversation' && opts.holdWrite !== undefined && !writeHeld && opts.holdWrite.when(e.value)) {
       writeHeld = true
-      opts.holdWrite.reached()
+      opts.holdWrite.reached(e.value)
       await opts.holdWrite.until
     }
     if (e.key === 'conversation') seen.stateWriteAttempts++
@@ -461,10 +465,11 @@ const engine = (on: any, opts: Opts = {}) => {
     seen.flights.push([...(seen.conversation?.briefsInFlight ?? [])])
     const type = e.subagent_type ?? e.subagentType
     if (type === 'auditor:reviewer') {
+      seen.listCallsAtSpawn.push(seen.listCalls)
       if (opts.spawnThrows !== undefined) throw new Error(opts.spawnThrows)
       if (opts.spawnThrowsAfterLearning !== undefined) {
         const id = reviewerId()
-        learnedOnThrow.pending = c => learn(c, e.prompt, id, 'm', 'auditor-reviewer')
+        learnedOnThrow.pending = c => learn(c, e.prompt, id, 'm', e.name)
         throw new Error(opts.spawnThrowsAfterLearning)
       }
       const reviewersSpawned = seen.spawns.filter(s => typeOf(s) === 'auditor:reviewer').length
@@ -476,7 +481,8 @@ const engine = (on: any, opts: Opts = {}) => {
         await hold.until
         if (hold.result !== undefined) return hold.result
       }
-      return opts.spawn ?? (opts.spawnNoId === true ? { model: 'm' } : { model: opts.spawnModels?.[reviewersSpawned - 1] ?? 'm', agentId: reviewerId() })
+      const answered = typeof opts.spawn === 'function' ? opts.spawn(e) : opts.spawn
+      return answered ?? (opts.spawnNoId === true ? { model: 'm' } : { model: opts.spawnModels?.[reviewersSpawned - 1] ?? 'm', agentId: reviewerId() })
     }
     return { model: 'm', agentId: 'sub1' }
   })
@@ -619,9 +625,30 @@ const transcriptLines = (seen: { logs: { text: string; to: string }[] }): string
 // The debug lines that say the engine refused a conversation write for its size. The test engine the testing module provides refuses a value over 4,194,304 characters itself, in the live engine's words (`$.state.set: the value is N characters, over the 4194304 limit`); the harness below adds no check of its own, and the plugin logs the refusal where it catches it.
 const refusedForSize = (seen: { logs: { text: string }[] }): string[] => debugLines(seen, 'characters, over the')
 
+// Every name a reviewer can be spawned under: `auditor-` and a first name of the list.
+const DRAWN_NAMES: string[] = FIRST_NAMES.map(first => `auditor-${first}`)
+
+// The names the reviewer spawns of the running test were given, in the order they were spawned. The draw's random number is the engine's own, which a test cannot fix, so a test that needs a reviewer's name reads it off its spawn.
+const spawnedNames = (): string[] => (current.seen?.spawns ?? []).filter(s => typeOf(s) === 'auditor:reviewer').map(s => s.name)
+
+// The name the latest reviewer spawn was given; a test that has spawned none gives the name it means.
+const drawnName = (): string => {
+  const name = spawnedNames().at(-1)
+  if (typeof name !== 'string') throw new Error('no reviewer has been spawned, so none has a drawn name: give the name')
+  return name
+}
+
+// The reviewer spawns of the running test are `count`, each under a name of the list that no other took.
+const expectDrawnApart = (count: number): void => {
+  const names = spawnedNames()
+  expect(names.length).toBe(count)
+  expect(new Set(names).size).toBe(count)
+  for (const name of names) expect(DRAWN_NAMES).toContain(name)
+}
+
 // A reviewer's final report as it arrives at prompt.submit in a session without agent teams: the hand-back marker opening the first line, which names the reviewer.
-const HANDBACK = (body: string) => ({
-  text: `[Subagent hand-back] auditor-reviewer done\n${body}`,
+const HANDBACK = (body: string, name = drawnName()) => ({
+  text: `[Subagent hand-back] ${name} done\n${body}`,
   wait: false,
   origin: { kind: 'peer' as const },
 })
@@ -648,7 +675,7 @@ const SEND = (number: number, body: string, agentId = 'ag1', to = 'main') => ({ 
 const toMain = (seen: { notes: { text: string }[] }): string[] => seen.notes.map(s => s.text)
 
 // A delivered note arriving at the worker, as Task 1 measured it: a peer prompt carrying the reviewer's agent message.
-const ARRIVED = (number: number, body: string, from = 'auditor-reviewer') => ({ text: `<agent-message from="${from}">\n${FRAMED(number, body)}\n</agent-message>`, wait: false, origin: { kind: 'peer' as const }, isMeta: true }) as any
+const ARRIVED = (number: number, body: string, from = drawnName()) => ({ text: `<agent-message from="${from}">\n${FRAMED(number, body)}\n</agent-message>`, wait: false, origin: { kind: 'peer' as const }, isMeta: true }) as any
 
 // The review number a reviewer sends its note under: its open review's while it is the stored reviewer, else 0, a number no review has, as a former reviewer's older number is refused.
 const sendNumber = (agentId: string): number => {
@@ -683,8 +710,8 @@ const COMPOSER = (text: string) => ({ text, wait: false, origin: { kind: 'compos
 const USAGE = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'm' }
 
 // The live shape of a reviewer's hand-back: the spawn name alone on the envelope's first line, the hand-back wording on the next.
-const LIVE_HANDBACK = (body: string) => ({
-  text: `<agent-message from="auditor-reviewer">\n[Subagent hand-back] auditor-reviewer done\n${body}`,
+const LIVE_HANDBACK = (body: string, name = drawnName()) => ({
+  text: `<agent-message from="${name}">\n[Subagent hand-back] ${name} done\n${body}`,
   wait: false,
   origin: { kind: 'peer' as const },
 })
@@ -815,8 +842,8 @@ describe('auditor', () => {
   test('a fresh install with no settings reviews a worker turn', async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
-    expect(seen.spawns.map(s => s.name)).toEqual(['auditor-reviewer'])
     expect(seen.spawns.map(typeOf)).toEqual(['auditor:reviewer'])
+    expect(DRAWN_NAMES).toContain(drawnName())
   })
 
   test('the reviewer registers on the alias haiku at high effort, at every session start', ON, async ($, on) => {
@@ -1149,15 +1176,15 @@ describe('auditor', () => {
   test('a helper hand-back whose body names a reviewer passes to the worker, and leaves that reviewer\'s review open', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
-    const helper = { text: '[Subagent hand-back] helper-1 done\nReport: x.ts:1 cites auditor-reviewer.', wait: false, origin: { kind: 'peer' as const } }
+    const helper = { text: `[Subagent hand-back] helper-1 done\nReport: x.ts:1 cites ${drawnName()}.`, wait: false, origin: { kind: 'peer' as const } }
     await $.prompt.submit(helper)
     expect(seen.prompts).toEqual([helper.text])
     expect(seen.conversation.review).toMatchObject({ number: 1 })
   })
 
   test('a hand-back with no open review is dropped', ON, async ($, on) => {
-    const seen = engine(on)
-    await $.prompt.submit(HANDBACK('a.ts:4 orphan.'))
+    const seen = engine(on, { stateSeed: { reviewerNames: ['auditor-sam'] } })
+    await $.prompt.submit(HANDBACK('a.ts:4 orphan.', 'auditor-sam'))
     expect(seen.prompts.length).toBe(0)
   })
 
@@ -1335,7 +1362,7 @@ describe('auditor', () => {
     const seen = engine(on)
     await workerTurn($)
     await turnEnded($, 'ag1', 'Nothing to note.')
-    const reworded = { text: 'Another Claude session sent a message: a helper finished\nx.ts:1 reworded, for auditor-reviewer.', wait: false, origin: { kind: 'peer' as const } }
+    const reworded = { text: `Another Claude session sent a message: a helper finished\nx.ts:1 reworded, for ${drawnName()}.`, wait: false, origin: { kind: 'peer' as const } }
     await $.prompt.submit(reworded)
     expect(seen.prompts).toEqual([reworded.text])
   })
@@ -1373,7 +1400,7 @@ describe('auditor', () => {
     await workerTurn($)
     await $.session.end({ reason: 'clear', sessionId: 's' } as any)
     await workerTurn($)
-    expect(seen.spawns.map(s => s.name)).toEqual(['auditor-reviewer', 'auditor-reviewer'])
+    expectDrawnApart(2)
     expect(seen.sends.length).toBe(0)
   })
 
@@ -1440,36 +1467,69 @@ describe('auditor', () => {
     expect(seen.spawns.length).toBe(0)
   })
 
-  test('the reviewer hand-back is dropped before it reaches the worker, its marker opening the first line or the line after a reviewer\'s envelope', ON, async ($, on) => {
-    const seen = engine(on)
-    expect(await $.prompt.submit({ text: '[Subagent hand-back] auditor-reviewer done', wait: false, origin: { kind: 'peer' } })).toEqual({ drop: 'reviewer bookkeeping' })
-    expect(await $.prompt.submit({ text: '<agent-message from="auditor-reviewer-2">\n[Subagent hand-back] auditor-reviewer-2 done\nNothing to note.', wait: false, origin: { kind: 'peer' } })).toEqual({ drop: 'reviewer bookkeeping' })
+  // The state a conversation holds once a reviewer was spawned under the name `auditor-sam`: the name the hand-back drop and the receive check know it by.
+  const SAM = { stateSeed: { reviewerNames: ['auditor-sam'] } }
+  const handBack = (text: string, kind = 'peer') => ({ text, wait: false, origin: { kind } }) as any
+
+  test('a reviewer hand-back is dropped before it reaches the worker, with no agent list read, its marker opening the first line or the line after a reviewer\'s envelope', ON, async ($, on) => {
+    const seen = engine(on, SAM)
+    const lists = seen.listCalls
+    expect(await $.prompt.submit(handBack('[Subagent hand-back] auditor-sam done'))).toEqual({ drop: 'reviewer bookkeeping' })
+    expect(await $.prompt.submit(handBack('<agent-message from="auditor-sam">\n[Subagent hand-back] done\nNothing to note.'))).toEqual({ drop: 'reviewer bookkeeping' })
     expect(seen.prompts.length).toBe(0)
+    expect(seen.listCalls).toBe(lists)
+  })
+
+  test('a hand-back is passed on, not dropped, when the state cannot be read to tell whose it is, and the failure is logged once', ON, async ($, on) => {
+    const failing = { on: false }
+    const seen = engine(on, { ...SAM, conversationReadFailsWhen: () => failing.on })
+    const hand = handBack('[Subagent hand-back] auditor-sam done\nNothing to note.')
+    failing.on = true
+    await $.prompt.submit(hand)
+    expect(seen.prompts).toEqual([hand.text])
+    expect(debugLines(seen, 'hand-back check failed')).toHaveLength(1)
+  })
+
+  test('a peer prompt without the hand-back frame needs no read of the state to be passed on', ON, async ($, on) => {
+    const failing = { on: false }
+    const seen = engine(on, { ...SAM, conversationReadFailsWhen: () => failing.on })
+    failing.on = true
+    const plain = handBack('Another Claude session sent a message: auditor-sam finished\na.ts:4 swallows it.')
+    await $.prompt.submit(plain)
+    expect(seen.prompts).toEqual([plain.text])
+    expect(debugLines(seen, 'hand-back check failed')).toEqual([])
   })
 
   test('the hand-back wording anywhere else in a reviewer\'s text is not a hand-back: a note quoting it, or the marker past the first line, passes', ON, async ($, on) => {
-    const seen = engine(on)
+    const seen = engine(on, SAM)
     const passing = [
-      'Another Claude session sent a message: [Subagent hand-back] auditor-reviewer done',
-      '<agent-message from="auditor-reviewer">\nauditor, review 3:\n[Subagent hand-back] is quoted here.',
-      '<agent-message from="auditor-reviewer">\nauditor, review 3:\nSubagent hand-back is quoted here.\n</agent-message>',
-      'auditor-reviewer says: see the [Subagent hand-back] frame',
+      'Another Claude session sent a message: [Subagent hand-back] auditor-sam done',
+      '<agent-message from="auditor-sam">\nauditor, review 3:\n[Subagent hand-back] is quoted here.',
+      '<agent-message from="auditor-sam">\nauditor, review 3:\nSubagent hand-back is quoted here.\n</agent-message>',
+      'auditor-sam says: see the [Subagent hand-back] frame',
     ]
-    for (const text of passing) await $.prompt.submit({ text, wait: false, origin: { kind: 'peer' } })
+    for (const text of passing) await $.prompt.submit(handBack(text))
     expect(seen.prompts).toEqual(passing)
   })
 
-  test('a hand-back from a helper whose name only begins with the reviewer\'s name reaches the worker', async ($, on) => {
+  test('a hand-back whose first line holds only a longer name that begins with a reviewer\'s, or arrives from another origin, reaches the worker', ON, async ($, on) => {
+    const seen = engine(on, SAM)
+    const passing = [handBack('[Subagent hand-back] auditor-sam-helper done\nx.'), handBack('[Subagent hand-back] auditor-helper done\nx.'), handBack('[Subagent hand-back] auditor-sam done\nx.', 'composer')]
+    for (const hand of passing) await $.prompt.submit(hand)
+    expect(seen.prompts).toEqual(passing.map(hand => hand.text))
+  })
+
+  test('with no name held, a hand-back under any reviewer-shaped name reaches the worker', ON, async ($, on) => {
     const seen = engine(on)
-    const helper = { text: '[Subagent hand-back] auditor-reviewer-x done\nx.', wait: false, origin: { kind: 'peer' as const } }
-    await $.prompt.submit(helper)
-    expect(seen.prompts).toEqual([helper.text])
+    const passing = ['[Subagent hand-back] auditor-reviewer done', '<agent-message from="auditor-reviewer-2">\n[Subagent hand-back] auditor-reviewer-2 done\nNothing to note.', '[Subagent hand-back] auditor-sam done']
+    for (const text of passing) await $.prompt.submit(handBack(text))
+    expect(seen.prompts).toEqual(passing)
   })
 
   test('a peer message that names a reviewer without the hand-back wording passes to the worker, and every review still runs and sends its note', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
-    const reworded = { text: 'Another Claude session sent a message: auditor-reviewer finished\na.ts:4 swallows it.', wait: false, origin: { kind: 'peer' as const } }
+    const reworded = { text: `Another Claude session sent a message: ${drawnName()} finished\na.ts:4 swallows it.`, wait: false, origin: { kind: 'peer' as const } }
     for (let i = 0; i < 3; i++) {
       await $.prompt.submit(reworded)
       await turnEnded($, 'ag1', 'a.ts:4 swallows it.')
@@ -2065,10 +2125,11 @@ describe('auditor', () => {
     expect(line.turn_end.at).toBeGreaterThan(line.dispatched_at)
   })
 
-  test('the debug log says the spawn result gave a reviewer its id and the name it runs under', ON, async ($, on) => {
-    const seen = engine(on)
+  test('the debug log says the spawn result gave a reviewer its id and the name it runs under, which the agent list does not decide', ON, async ($, on) => {
+    const seen = engine(on, { agents: [{ id: 'ag1', name: 'auditor-listed-elsewhere', spawnedBy: 'auditor' }] })
     await workerTurn($)
-    expect(JSON.stringify(seen.logs)).toContain('reviewer id ag1 (auditor-reviewer) from its spawn result')
+    expect(debugLines(seen, 'from its spawn result')).toEqual([`auditor: reviewer id ag1 (${drawnName()}) from its spawn result`])
+    expect(seen.conversation.reviewerNames).toEqual([drawnName()])
   })
 
   test('the debug log names an open review whose reviewer has no id when the worker stops', ON, async ($, on) => {
@@ -2092,7 +2153,7 @@ describe('auditor', () => {
   test('a peer message that names a reviewer without the hand-back wording reaches the worker, and the reviewer\'s note goes to main beside it', ON, async ($, on) => {
     const seen = engine(on)
     await workerTurn($)
-    const passed = { text: 'Another Claude session sent a message: auditor-reviewer finished\na.ts:4 raw.', wait: false, origin: { kind: 'peer' as const } }
+    const passed = { text: `Another Claude session sent a message: ${drawnName()} finished\na.ts:4 raw.`, wait: false, origin: { kind: 'peer' as const } }
     await $.prompt.submit(passed)
     await turnEnded($, 'ag1', 'a.ts:4 raw.')
     expect(seen.prompts).toEqual([passed.text])
@@ -2113,7 +2174,7 @@ describe('auditor', () => {
     await $.session.end({ reason: 'resume', sessionId: 's1' } as any)
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'incomplete', reason: 'session ended: resume' })
     await workerTurn($)
-    expect(seen.spawns.map(s => s.name)).toEqual(['auditor-reviewer', 'auditor-reviewer'])
+    expectDrawnApart(2)
   })
 
   test('the open review of a session that exits is logged incomplete', ON, async ($, on) => {
@@ -2130,7 +2191,7 @@ describe('auditor', () => {
     expect(seen.toasts).toEqual([])
     expect(JSON.stringify(seen.logs)).toContain('review log failed')
     await workerTurn($)
-    expect(seen.spawns.map(s => s.name)).toEqual(['auditor-reviewer', 'auditor-reviewer'])
+    expectDrawnApart(2)
   })
 
   test('a refused send forgets the reviewer: the spawn that replaces it is the reviewer the next dispatch sends to', ON, async ($, on) => {
@@ -3733,7 +3794,7 @@ describe('the entries tool', () => {
     expect(await entriesOf($, { which: 'live' })).toBe(LIVE_FROM(1, 2, `TOOL ${ENTRIES}({"which":"record"}) -> ERROR ${REFUSED}`))
   })
 
-  test('a reviewer whose id is not yet stored is served, found by its spawn name, and its own calls are not recorded', ON, async ($, on) => {
+  test('a reviewer whose id is not yet stored is served, found in the agent list as this plugin\'s spawn, and its own calls are not recorded', ON, async ($, on) => {
     const held = heldSpawn()
     const seen = engine(on, { spawnHold: held.hold, agents: [{ id: 'ag1', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }] })
     await $.prompt.submit(COMPOSER('fix'))
@@ -3760,6 +3821,24 @@ describe('the entries tool', () => {
     held.land()
     await stopping
   })
+
+  // A spawn this plugin made is a reviewer whatever it is called, and one it did not make is not, under the same name: a name drawn for an earlier reviewer, a rename the engine made, the one a reviewer spawned before the names were drawn carried, one no conversation ever held, or none.
+  for (const name of ['auditor-sam', 'auditor-sam-2', 'auditor-reviewer', 'auditor-never-drawn', undefined]) {
+    test(`a caller the agent list names as this plugin's spawn under ${name === undefined ? 'no name' : name} is adopted under that name, and another agent under it is refused`, ON, async ($, on) => {
+      const held = heldSpawn()
+      const seen = engine(on, { spawnHold: held.hold, agents: [{ id: 'ag1', name, type: 'auditor:reviewer', spawnedBy: 'auditor' }, { id: 'wk1', name, type: 'auditor:reviewer' }] })
+      await $.prompt.submit(COMPOSER('fix'))
+      const stopping = $.classic.Stop(stop)
+      await held.reached
+      expect(await $.tool.call({ tool: ENTRIES, agentId: 'wk1', which: 'record' })).toMatchObject({ deny: REFUSED })
+      expect(seen.conversation.reviewer).toBeUndefined()
+      expect(await entriesOf($, { which: 'record' }, 'ag1')).toBe(RECORD_OF(1, 'USER: fix'))
+      expect(seen.conversation.reviewer).toMatchObject({ id: 'ag1' })
+      expect(seen.conversation.reviewerNames).toEqual(name === undefined ? [drawnName()] : [drawnName(), name])
+      held.land()
+      await stopping
+    })
+  }
 
   test('a caller the agent list names otherwise, or does not name, is refused and adopts no reviewer', ON, async ($, on) => {
     const held = heldSpawn()
@@ -3817,8 +3896,9 @@ describe('the entries tool', () => {
     await $.prompt.submit(COMPOSER('fix'))
     const stopping = $.classic.Stop(stop)
     await held.reached
+    const before = debugLines(seen, 'agent list failed').length
     expect(await $.tool.call({ tool: ENTRIES, agentId: 'ag1', which: 'record' })).toMatchObject({ deny: REFUSED })
-    expect(JSON.stringify(seen.logs)).toContain('agent list failed')
+    expect(debugLines(seen, 'agent list failed').length).toBeGreaterThan(before)
     expect(seen.toasts).toEqual([])
     expect(seen.conversation.reviewer).toBeUndefined()
     held.land()
@@ -4483,6 +4563,7 @@ describe('the next slice is dispatched when its predecessor settles, mid-turn or
       wake: { tasks: [], crons: 0 },
       reviewer: { id: 'ag1', model: 'm' },
       reviewerIds: ['ag1'],
+      reviewerNames: ['auditor-sam'],
       review: { number: 1, record: ['[1] USER: one\n\n', '[2] USER: two\n\n', '[3] USER: three\n\n'], dispatchedAt: 1000, nothingWakes: false, backlog: 3 },
       record: { blocks: ['[4] USER: four\n\n', '[5] USER: five\n\n', '[6] USER: six\n\n'] },
     }
@@ -4494,7 +4575,7 @@ describe('the next slice is dispatched when its predecessor settles, mid-turn or
     ] as const) {
       test(`${what}: the last slice dispatched at the settle ${carries ? 'carries' : 'carries no'} wake line and worker last message`, ON, async ($, on) => {
         const seen = engine(on, { stateSeed: { ...STORED, ...marked } })
-        await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
+        await reviewed($, HANDBACK('Nothing to note.', 'auditor-sam'), 'ag1')
         expect(seen.sends.length).toBe(1)
         const brief = seen.sends[0].text
         expect(holds(brief)).toEqual([4, 6])
@@ -5366,7 +5447,7 @@ describe('the session mode button', () => {
     expect(seen.conversation.record.blocks.at(-1)).toContain('TOOL SendMessage(')
   })
 
-  test('a spawn whose result names no agent, after its reviewer was adopted by name, keeps that reviewer and its review open', ON, async ($, on) => {
+  test('a spawn whose result names no agent, after its reviewer was adopted from the agent list, keeps that reviewer and its review open', ON, async ($, on) => {
     const lands = gate()
     const reached = gate()
     const seen = engine(on, {
@@ -5385,7 +5466,7 @@ describe('the session mode button', () => {
     expect(seen.stops).toEqual([])
   })
 
-  test('a spawn still in flight at a /clear blocks no adoption by name of a later reviewer after it, and when it lands it is a former reviewer, not the reviewer', ON, async ($, on) => {
+  test('a spawn still in flight at a /clear blocks no adoption of a later reviewer after it, and when it lands it is a former reviewer, not the reviewer', ON, async ($, on) => {
     const held = heldSpawn()
     const seen = engine(on, { spawnHold: held.hold, agents: [{ id: 'ag2', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }] })
     await $.prompt.submit(COMPOSER('fix'))
@@ -5406,7 +5487,7 @@ describe('the session mode button', () => {
     expect(seen.conversation.reviewer).toMatchObject({ id: 'ag2' })
   })
 
-  test('a stale spawn whose agent was adopted by name in the current epoch is not stopped, and stays the reviewer', ON, async ($, on) => {
+  test('a stale spawn whose agent was adopted from the agent list in the current epoch is not stopped, and stays the reviewer', ON, async ($, on) => {
     const held = heldSpawn()
     const seen = engine(on, { spawnHold: held.hold, agents: [{ id: 'ag1', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }] })
     const first = workerTurn($)
@@ -5425,7 +5506,7 @@ describe('the session mode button', () => {
     expect(seen.conversation.reviewer).toMatchObject({ id: 'ag1' })
   })
 
-  test('an older spawn still in flight blocks adoption by name unless its hook named another id or it is past ten minutes', ON, async ($, on) => {
+  test('an older spawn still in flight blocks adoption unless its hook named another id or it is past ten minutes', ON, async ($, on) => {
     const agents = [{ id: 'agY', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }]
     const older = (extra: object) => ({ epoch: 1, spawnsInFlight: [{ brief: 'b', epoch: 0, number: 1, startedAt: 1000, ...extra }] })
     const blocked = engine(on, { agents, stateSeed: older({}) })
@@ -5433,13 +5514,13 @@ describe('the session mode button', () => {
     expect(blocked.conversation?.reviewer).toBeUndefined()
   })
 
-  test('an older spawn whose hook named another id blocks no adoption by name', ON, async ($, on) => {
+  test('an older spawn whose hook named another id blocks no adoption', ON, async ($, on) => {
     const seen = engine(on, { agents: [{ id: 'agY', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }], stateSeed: { epoch: 1, spawnsInFlight: [{ brief: 'b', epoch: 0, number: 1, startedAt: 1000, id: 'agX' }] } })
     expect(await entriesOf($, { which: 'record' }, 'agY')).toBe(NO_REVIEW)
     expect(seen.conversation.reviewer).toMatchObject({ id: 'agY' })
   })
 
-  test('an older spawn past ten minutes blocks no adoption by name', ON, async ($, on) => {
+  test('an older spawn past ten minutes blocks no adoption', ON, async ($, on) => {
     const seen = engine(on, { agents: [{ id: 'agY', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }], stateSeed: { epoch: 1, spawnsInFlight: [{ brief: 'b', epoch: 0, number: 1, startedAt: 1000 }] } })
     seen.clock += TEN_MINUTES + 1
     expect(await entriesOf($, { which: 'record' }, 'agY')).toBe(NO_REVIEW)
@@ -5725,64 +5806,158 @@ describe('the session mode button', () => {
   })
 })
 
+describe('the names reviewers are spawned under', () => {
+  // The worker's own running agent listed under `name`: it wakes nothing a Stop does not name, and no reviewer of this plugin runs under it.
+  const shownAs = (name: string, index: number) => ({ id: `sub${index}`, name, type: 'general-purpose', status: 'running' })
+
+  // The random number of the draw is the engine's own, which a test cannot fix, so the tests that name the spawn's name leave the draw one name to take.
+  test('the draw leaves out every name the agent list shows and every name this conversation used: with one name left, the spawn is under it', ON, async ($, on) => {
+    const [free = '', used = '', ...shown] = DRAWN_NAMES
+    const seen = engine(on, { agents: shown.map(shownAs), stateSeed: { reviewerNames: [used] } })
+    await workerTurn($)
+    expect(spawnedNames()).toEqual([free])
+    expect(seen.conversation.reviewerNames).toEqual([used, free])
+  })
+
+  test('with every name used, the draw leaves out the names the agent list shows: with one not shown, the spawn is under it', ON, async ($, on) => {
+    const [free = '', ...shown] = DRAWN_NAMES
+    const seen = engine(on, { agents: shown.map(shownAs), stateSeed: { reviewerNames: DRAWN_NAMES } })
+    await workerTurn($)
+    expect(spawnedNames()).toEqual([free])
+    expect(seen.conversation.reviewerNames).toEqual(DRAWN_NAMES)
+  })
+
+  test('with every name shown by the agent list, the spawn is still under a name of the list', ON, async ($, on) => {
+    engine(on, { agents: DRAWN_NAMES.map(shownAs) })
+    await workerTurn($)
+    expectDrawnApart(1)
+  })
+
+  test('with the agent list unreadable the spawn is still made, under a name this conversation has not used', ON, async ($, on) => {
+    const [free = '', ...used] = DRAWN_NAMES
+    const seen = engine(on, { listFails: true, stateSeed: { reviewerNames: used } })
+    await workerTurn($)
+    expect(spawnedNames()).toEqual([free])
+    expect(seen.conversation.reviewerNames).toEqual([...used, free])
+  })
+
+  test('ten reviewers spawned one after another, each after the last was let go, run under ten different names, none of them a renamed one', ON, async ($, on) => {
+    const seen = engine(on, { reviewerIds: Array.from({ length: 10 }, (_, i) => `ag${i + 1}`) })
+    for (let round = 0; round < 10; round++) {
+      await workerTurn($)
+      await $.command.run({ command: 'auditor', args: 'off' } as any)
+      await $.command.run({ command: 'auditor', args: 'on' } as any)
+    }
+    expectDrawnApart(10)
+    for (const name of spawnedNames()) expect(name).not.toMatch(/-\d+$/)
+    expect(seen.conversation.reviewerNames).toEqual(spawnedNames())
+  })
+
+  test('a spawn change that runs again, after a write took the name its first run drew, spawns under its second run\'s name, and that is the one committed', ON, async ($, on) => {
+    const competed = gate()
+    const reached = gate()
+    // Once the first run has drawn its name, the agent list shows a reviewer of this plugin under it: the competing write adopts that reviewer, which adds the name to the conversation's names.
+    const agents: { id: string; name: string; type: string; spawnedBy: string }[] = []
+    const first = { name: '' }
+    const seen = engine(on, {
+      agents,
+      holdWrite: {
+        when: written => written.spawnsInFlight.length > 0,
+        until: competed.until,
+        reached: written => {
+          first.name = written.reviewerNames.at(-1)
+          agents.push({ id: 'agZ', name: first.name, type: 'auditor:reviewer', spawnedBy: 'auditor' })
+          reached.open()
+        },
+      },
+    })
+    await $.prompt.submit(COMPOSER('fix'))
+    const stopping = $.classic.Stop(stop)
+    await reached.until
+    expect(await entriesOf($, { which: 'record' }, 'agZ')).toBe(RECORD_OF(1, 'USER: fix'))
+    expect(seen.conversation.reviewerNames).toEqual([first.name])
+    competed.open()
+    await stopping
+    expect(spawnedNames()).toHaveLength(1)
+    expect(drawnName()).not.toBe(first.name)
+    expect(seen.conversation.reviewerNames).toEqual([first.name, drawnName()])
+  })
+
+  test('the drawn name is stored with the spawn, before any spawn hook runs, and a /clear with the spawn in flight keeps it', ON, async ($, on) => {
+    const held = heldSpawn()
+    const seen = engine(on, { spawnHold: held.hold })
+    await $.prompt.submit(COMPOSER('fix'))
+    const stopping = $.classic.Stop(stop)
+    await held.reached
+    const drawn = drawnName()
+    expect(seen.conversation.spawnsInFlight).toHaveLength(1)
+    expect(seen.conversation.reviewerNames).toEqual([drawn])
+    await cleared($, seen)
+    expect(seen.conversation.reviewerNames).toEqual([drawn])
+    held.land()
+    await stopping
+    await drained()
+  })
+
+  test('a spawn hook learns the name its result gives a teammate, the engine\'s rename of a taken name, beside the name drawn, and reads no agent list for it', ON, async ($, on) => {
+    const seen = engine(on, { spawn: { model: 'm', agentId: 'ag1', teammateId: 'auditor-sam-2@team' } })
+    await workerTurn($)
+    expect(seen.conversation.reviewerNames).toEqual([drawnName(), 'auditor-sam-2'])
+    expect(debugLines(seen, 'from its spawn result')).toEqual(['auditor: reviewer id ag1 (auditor-sam-2) from its spawn result'])
+    expect(seen.listCalls).toBe(seen.listCallsAtSpawn[0])
+  })
+
+  test('a spawn hook whose result carries no teammate id learns the name the spawn was given, and reads no agent list for it', ON, async ($, on) => {
+    const seen = engine(on)
+    await workerTurn($)
+    expect(seen.conversation.reviewerNames).toEqual([drawnName()])
+    expect(debugLines(seen, 'from its spawn result')).toEqual([`auditor: reviewer id ag1 (${drawnName()}) from its spawn result`])
+    expect(seen.listCalls).toBe(seen.listCallsAtSpawn[0])
+  })
+})
+
 describe('reviewer traffic', () => {
-  // The agent list's entry for the reviewer: its deliveries carry this name as their teammate.
-  const LISTED = [{ id: 'ag1', name: 'auditor-reviewer' }]
   // A delivery the team's mailbox carries from `teammate`, by default its end-of-run notice as measured live; `isVerified` says whether the harness wrote the entry.
   const MAILED = (teammate: string, isVerified: boolean, text = END_NOTICE(teammate)) => ({ text, origin: { kind: 'peer' as const, teammate, isVerified } })
 
-  test('a delivery from the reviewer is consumed once its spawn is listed: the engine never sees it and no prompt is submitted', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
+  test('a delivery from the reviewer is consumed once it is spawned: the engine never sees it and no prompt is submitted', ON, async ($, on) => {
+    const seen = engine(on)
     await workerTurn($)
-    expect(await $.session.receive(MAILED('auditor-reviewer', true))).toEqual(CONSUMED)
+    expect(await $.session.receive(MAILED(drawnName(), true))).toEqual(CONSUMED)
     expect(seen.received).toEqual([])
     expect(seen.prompts).toEqual([])
   })
 
-  test('a renamed reviewer is known by the name the agent list gives it: its deliveries are consumed, and the old name\'s pass on', ON, async ($, on) => {
-    const seen = engine(on, { agents: [{ id: 'ag1', name: 'auditor-reviewer-2' }] })
+  test('a reviewer the engine renamed is known by the name its spawn result gives it, and still by the name it was drawn: both are consumed, and the agent list decides neither', ON, async ($, on) => {
+    const seen = engine(on, { spawn: (e: any) => ({ model: 'm', agentId: 'ag1', teammateId: `${e.name}-2@team` }), agents: [{ id: 'ag1', name: 'auditor-listed-elsewhere', spawnedBy: 'auditor' }] })
     await workerTurn($)
-    expect(await $.session.receive(MAILED('auditor-reviewer-2', true))).toEqual(CONSUMED)
-    const old = MAILED('auditor-reviewer', true)
-    expect(await $.session.receive(old)).toEqual({ text: old.text })
-    expect(seen.received.map(e => e.text)).toEqual([old.text])
-  })
-
-  test('a reviewer whose spawn lookup failed is named by a later agent list: its verified delivery is consumed, a reviewer-shaped name on another id passes on, and a helper is not looked up', ON, async ($, on) => {
-    // The Stop's read is the first list call, so the spawn lookup is the second.
-    const seen = engine(on, { listFailsAt: 2, agents: [{ id: 'ag1', name: 'auditor-reviewer-3' }, { id: 'sub9', name: 'auditor-reviewer-9' }] })
-    await workerTurn($)
-    expect(seen.conversation.reviewerNames).toEqual(['auditor-reviewer'])
-    expect(await $.session.receive(MAILED('auditor-reviewer-3', true))).toEqual(CONSUMED)
-    expect(seen.conversation.reviewerNames).toEqual(['auditor-reviewer', 'auditor-reviewer-3'])
-    const other = MAILED('auditor-reviewer-9', true)
-    expect(await $.session.receive(other)).toEqual({ text: other.text })
-    expect(seen.conversation.reviewerNames).not.toContain('auditor-reviewer-9')
-    const helper = MAILED('helper', true)
-    const lists = seen.listCalls
-    expect(await $.session.receive(helper)).toEqual({ text: helper.text })
-    expect(seen.listCalls).toBe(lists)
-    expect(seen.received.map(e => e.text)).toEqual([other.text, helper.text])
+    const drawn = drawnName()
+    expect(seen.conversation.reviewerNames).toEqual([drawn, `${drawn}-2`])
+    expect(debugLines(seen, 'from its spawn result')).toEqual([`auditor: reviewer id ag1 (${drawn}-2) from its spawn result`])
+    for (const name of [`${drawn}-2`, drawn]) expect(await $.session.receive(MAILED(name, true))).toEqual(CONSUMED)
+    const listed = MAILED('auditor-listed-elsewhere', true)
+    expect(await $.session.receive(listed)).toEqual({ text: listed.text })
+    expect(seen.received.map(e => e.text)).toEqual([listed.text])
   })
 
   test('an unverified delivery is not the reviewer\'s, though it names it: it passes on unchanged', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
+    const seen = engine(on)
     await workerTurn($)
-    const unverified = MAILED('auditor-reviewer', false)
+    const unverified = MAILED(drawnName(), false)
     expect(await $.session.receive(unverified)).toEqual({ text: unverified.text })
     expect(seen.received.map(e => e.text)).toEqual([unverified.text])
   })
 
   test('a delivery with no teammate is not the reviewer\'s, though its body names it: it passes on unchanged', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
+    const seen = engine(on)
     await workerTurn($)
-    const named = { text: 'Another Claude session sent a message: auditor-reviewer finished\na.ts:4 swallows it.', origin: { kind: 'peer' as const } }
+    const named = { text: `Another Claude session sent a message: ${drawnName()} finished\na.ts:4 swallows it.`, origin: { kind: 'peer' as const } }
     expect(await $.session.receive(named)).toEqual({ text: named.text })
     expect(seen.received.map(e => e.text)).toEqual([named.text])
   })
 
   test('a delivery from another teammate passes on unchanged', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
+    const seen = engine(on)
     await workerTurn($)
     const helper = MAILED('helper', true)
     expect(await $.session.receive(helper)).toEqual({ text: helper.text })
@@ -5790,38 +5965,40 @@ describe('reviewer traffic', () => {
   })
 
   test('a delivery that carries an agent id passes on unchanged, even from the reviewer', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
+    const seen = engine(on)
     await workerTurn($)
-    const toAgent = { ...MAILED('auditor-reviewer', true), agentId: 'sub1' }
+    const toAgent = { ...MAILED(drawnName(), true), agentId: 'sub1' }
     expect(await $.session.receive(toAgent)).toEqual({ text: toAgent.text })
     expect(seen.received.map(e => e.text)).toEqual([toAgent.text])
   })
 
   test('an end-of-run notice after its review settled is consumed and logged, and the review log records nothing for it', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
+    const seen = engine(on)
     await workerTurn($)
     await turnEnded($, 'ag1', 'Nothing to note.')
     const written = seen.writes.length
-    expect(await $.session.receive(MAILED('auditor-reviewer', true))).toEqual(CONSUMED)
+    const name = drawnName()
+    expect(await $.session.receive(MAILED(name, true))).toEqual(CONSUMED)
     expect(seen.writes.length).toBe(written)
-    expect(debugLines(seen, 'consumed the end-of-run notice of reviewer auditor-reviewer').length).toBe(1)
+    expect(debugLines(seen, `consumed the end-of-run notice of reviewer ${name}`).length).toBe(1)
     expect(seen.prompts).toEqual([])
   })
 
   test('a known reviewer\'s verified delivery that is not its end-of-run notice is passed on and logged to the debug log', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
+    const seen = engine(on)
     await workerTurn($)
-    for (const text of ['[Subagent hand-back] auditor-reviewer done\na.ts:4 x.', 'a.ts:4 swallows it.', '{"type":"shutdown_request"}', '{not json']) {
-      expect(await $.session.receive(MAILED('auditor-reviewer', true, text))).toEqual({ text })
+    const name = drawnName()
+    for (const text of [`[Subagent hand-back] ${name} done\na.ts:4 x.`, 'a.ts:4 swallows it.', '{"type":"shutdown_request"}', '{not json']) {
+      expect(await $.session.receive(MAILED(name, true, text))).toEqual({ text })
     }
     expect(seen.received.length).toBe(4)
-    expect(debugLines(seen, 'a delivery from reviewer auditor-reviewer that is not its end-of-run notice was passed on').length).toBe(4)
+    expect(debugLines(seen, `a delivery from reviewer ${name} that is not its end-of-run notice was passed on`).length).toBe(4)
     await turnEnded($, 'ag1', 'Nothing to note.')
     expect(logOf(seen, LOG_1)).toMatchObject({ status: 'complete' })
   })
 
   test('no end-of-run notice of any reviewer the plugin spawned reaches the worker: a retired one\'s, a stopped one\'s, and one arriving after a /clear', ON, async ($, on) => {
-    const seen = engine(on, { reviewerIds: ['ag1', 'ag2', 'ag3'], agents: [{ id: 'ag1', name: 'auditor-reviewer' }, { id: 'ag2', name: 'auditor-reviewer-2' }, { id: 'ag3', name: 'auditor-reviewer-3' }] })
+    const seen = engine(on, { reviewerIds: ['ag1', 'ag2', 'ag3'] })
     await workerTurn($)
     // The first reviewer is let go by a switch off and on, so the next review goes to a second one.
     await $.command.run({ command: 'auditor', args: 'off' } as any)
@@ -5829,26 +6006,47 @@ describe('reviewer traffic', () => {
     await workerTurn($)
     await cleared($, seen)
     await workerTurn($)
-    for (const name of ['auditor-reviewer', 'auditor-reviewer-2', 'auditor-reviewer-3']) expect(await $.session.receive(MAILED(name, true))).toEqual(CONSUMED)
+    expectDrawnApart(3)
+    for (const name of spawnedNames()) expect(await $.session.receive(MAILED(name, true))).toEqual(CONSUMED)
     expect(seen.received).toEqual([])
     expect(seen.prompts).toEqual([])
   })
 
-  test('a verified delivery from an unknown name shaped like a reviewer\'s is consumed while the agent list rejects', ON, async ($, on) => {
-    const seen = engine(on, { listFails: true })
-    await workerTurn($)
-    expect(await $.session.receive(MAILED('auditor-reviewer-3', true))).toEqual(CONSUMED)
-    expect(seen.received).toEqual([])
+  test('with a name held, its verified end-of-run notice is consumed, a notice under any other name and an unverified one pass on, and no agent list is read for any', ON, async ($, on) => {
+    const seen = engine(on, { stateSeed: { reviewerNames: ['auditor-sam'] } })
+    const lists = seen.listCalls
+    expect(await $.session.receive(MAILED('auditor-sam', true))).toEqual(CONSUMED)
+    const passing = [MAILED('auditor-helper', true), MAILED('auditor-sam-2', true), MAILED('auditor-sam', false)]
+    for (const mail of passing) expect(await $.session.receive(mail)).toEqual({ text: mail.text })
+    expect(seen.listCalls).toBe(lists)
+    expect(seen.received.map(e => e.text)).toEqual(passing.map(mail => mail.text))
   })
 
-  test('a verified delivery from a teammate with a name no reviewer has passes on, and no agent list is read for it', ON, async ($, on) => {
-    const seen = engine(on, { agents: LISTED })
-    await workerTurn($)
-    const lists = seen.listCalls
-    const helper = MAILED('auditor-reviewer-x', true)
-    expect(await $.session.receive(helper)).toEqual({ text: helper.text })
-    expect(seen.listCalls).toBe(lists)
-    expect(seen.received.map(e => e.text)).toEqual([helper.text])
+  test('with no name held, a verified end-of-run notice under any reviewer-shaped name passes on', ON, async ($, on) => {
+    const seen = engine(on)
+    const passing = ['auditor-reviewer', 'auditor-reviewer-2', 'auditor-sam'].map(name => MAILED(name, true))
+    for (const mail of passing) expect(await $.session.receive(mail)).toEqual({ text: mail.text })
+    expect(seen.received.map(e => e.text)).toEqual(passing.map(mail => mail.text))
+  })
+
+  test('a reviewer spawned under a drawn name is known wherever its traffic arrives: its call before its spawn lands is adopted, its note for the open review is admitted, its hand-back is dropped and its end-of-run notice consumed', ON, async ($, on) => {
+    const held = heldSpawn()
+    // The agent list shows the reviewer under the name its spawn was given once the spawn is under way.
+    const agents: { id: string; name: string; type: string; spawnedBy: string }[] = []
+    const seen = engine(on, { spawnHold: held.hold, agents })
+    await $.prompt.submit(COMPOSER('fix'))
+    const stopping = $.classic.Stop(stop)
+    await held.reached
+    agents.push({ id: 'ag1', name: drawnName(), type: 'auditor:reviewer', spawnedBy: 'auditor' })
+    expect(await entriesOf($, { which: 'record' }, 'ag1')).toBe(RECORD_OF(1, 'USER: fix'))
+    expect(seen.conversation.reviewer).toMatchObject({ id: 'ag1' })
+    held.land()
+    await stopping
+    expect(await noteSent($, 'a.ts:4 swallows it.')).toEqual({ isDelivered: true })
+    expect(toMain(seen)).toEqual([FRAMED(1, 'a.ts:4 swallows it.')])
+    expect(await $.prompt.submit(HANDBACK('Nothing to note.'))).toEqual({ drop: 'reviewer bookkeeping' })
+    expect(await $.session.receive(MAILED(drawnName(), true))).toEqual(CONSUMED)
+    expect(seen.received).toEqual([])
   })
 })
 
@@ -6247,12 +6445,13 @@ describe('reviewer rotation', () => {
     expect(await $.tool.call({ tool: ENTRIES, agentId: 'ag1', which: 'record' })).toMatchObject({ deny: REFUSED })
     expect(await entriesOf($, { which: 'record' }, 'ag2')).toBe(RECORD_OF(2, 'ASSISTANT: working'))
     expect(seen.conversation.reviewer).toMatchObject({ id: 'ag2' })
+    expect(seen.conversation.reviewerNames).toContain('auditor-reviewer-2')
     held.land()
     await second
     expect(seen.conversation.reviewer).toMatchObject({ id: 'ag2', model: 'm' })
   })
 
-  test('a reviewer adopted by name and retired before its spawn result lands is not stood in again by the landing', ON, async ($, on) => {
+  test('a reviewer adopted from the agent list and retired before its spawn result lands is not stood in again by the landing', ON, async ($, on) => {
     const held = heldSpawn(1)
     const seen = engine(on, { spawnHold: held.hold, agents: [{ id: 'ag1', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }] })
     const first = workerTurn($)
@@ -6273,7 +6472,8 @@ describe('reviewer rotation', () => {
     await requestWith($, contextOf(45_001))
     await reviewed($, HANDBACK('Nothing to note.'), 'ag1')
     await workerTurn($, 'Second.')
-    const late = { text: END_NOTICE('auditor-reviewer'), origin: { kind: 'peer' as const, teammate: 'auditor-reviewer', isVerified: true } }
+    const [retired = ''] = spawnedNames()
+    const late = { text: END_NOTICE(retired), origin: { kind: 'peer' as const, teammate: retired, isVerified: true } }
     expect(await $.session.receive(late)).toEqual(CONSUMED)
     expect(seen.received).toEqual([])
   })
@@ -7384,20 +7584,19 @@ describe('rc regression tests', () => {
 describe('rc session end ids', () => {
   test('a /clear keeps the reviewer markers, so a pre-/clear reviewer\'s end-of-run notice is still consumed', ON, async ($, on) => {
     const seen = engine(on, {
-      agents: [{ id: 'ag1', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }],
       stateSeed: {
         dispatches: 1,
         reviewer: { id: 'ag1', model: 'm' },
         reviewerIds: ['ag1'],
-        reviewerNames: ['auditor-reviewer'],
+        reviewerNames: ['auditor-sam'],
         review: { number: 1, record: ['[1] USER: fix\n\n'], dispatchedAt: 1000, nothingWakes: false },
         spawnsInFlight: [{ brief: 'a brief', epoch: 0, number: 1, startedAt: 1000, id: 'ag1', model: 'm' }],
       },
     })
     await cleared($, seen)
     expect(seen.conversation.reviewerIds).toEqual(['ag1'])
-    expect(seen.conversation.reviewerNames).toEqual(['auditor-reviewer'])
-    expect(await $.session.receive({ text: END_NOTICE('auditor-reviewer'), origin: { kind: 'peer' as const, teammate: 'auditor-reviewer', isVerified: true } } as any)).toEqual(CONSUMED)
+    expect(seen.conversation.reviewerNames).toEqual(['auditor-sam'])
+    expect(await $.session.receive({ text: END_NOTICE('auditor-sam'), origin: { kind: 'peer' as const, teammate: 'auditor-sam', isVerified: true } } as any)).toEqual(CONSUMED)
   })
 })
 
@@ -11439,7 +11638,7 @@ describe('the reason the last reviewer was let go', () => {
     expect(seen.stops.map(s => s.task_id)).toEqual(['ag1'])
   })
 
-  test('a stale spawn whose agent was adopted by name in the current epoch is not let go', ON, async ($, on) => {
+  test('a stale spawn whose agent was adopted from the agent list in the current epoch is not let go', ON, async ($, on) => {
     const held = heldSpawn()
     const seen = engine(on, { spawnHold: held.hold, agents: [{ id: 'ag1', name: 'auditor-reviewer', type: 'auditor:reviewer', spawnedBy: 'auditor' }] })
     const first = workerTurn($)
@@ -12473,7 +12672,7 @@ describe('the reviewer a review\'s brief reached', () => {
     await drained()
   })
 
-  test('a review whose spawn names no agent, after its reviewer was adopted by name, logs the id its landing stood in', ON, async ($, on) => {
+  test('a review whose spawn names no agent, after its reviewer was adopted from the agent list, logs the id its landing stood in', ON, async ($, on) => {
     const lands = gate()
     const reached = gate()
     // The spawn hook has no id to record, so the landing, which finds the adopted reviewer stored, is the one that records it.
