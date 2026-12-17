@@ -9405,6 +9405,75 @@ describe('the user\'s standing instructions read back from the transcript at a s
     })
   })
 
+  describe('a session start during the prompt update', () => {
+    const other = '/home/test/.claude/projects/p/s2.jsonl'
+    // Run the registered hook with one versioned cell, as if a later read can see the new
+    // session. Interleave a start at the second get or set. Only a successful set changes
+    // the cell, so a missed comparison cannot masquerade as a committed conversation.
+    const interleave = async (at: 'get' | 'set', paths: string[], source = 'resume') => {
+      let start: any
+      register.register(((name: string, ...args: unknown[]) => {
+        if (name === 'classic.SessionStart') start = args[args.length - 1]
+      }) as any, {})
+      let stored: any
+      let version = 0
+      let reads = 0
+      let writes = 0
+      let misses = 0
+      const logs: string[] = []
+      const run = (source: string, path: string) => start($, { source, transcript_path: path }, async () => ({}))
+      const interrupt = async () => {
+        for (const path of paths) await run(source, path)
+      }
+      const $ = {
+        state: {
+          get: async () => {
+            if (++reads === 2 && at === 'get') await interrupt()
+            return { value: stored, version }
+          },
+          set: async (_ref: unknown, value: unknown, options: { ifVersion: number }) => {
+            if (++writes === 2 && at === 'set') await interrupt()
+            if (options.ifVersion !== version) {
+              misses++
+              return { isSet: false, version }
+            }
+            stored = value
+            return { isSet: true, version: ++version }
+          },
+        },
+        process: { run: async () => ({ exitCode: 0, stdout: version === 1 ? printed(MANAGER) : '', stderr: '', isStdoutTruncated: false }) },
+        clock: { now: async () => 1, after: () => ({ cancel: () => undefined }) },
+        ui: { log: (text: string) => void logs.push(text) },
+      }
+      await run('resume', PATH)
+      expect(logs.filter(line => line.includes('failed:'))).toEqual([])
+      expect(misses).toBe(at === 'set' ? 1 : 0)
+      return { stored, writes }
+    }
+
+    test('another transcript during the read prevents even an unchanged write', async () => {
+      const { stored, writes } = await interleave('get', [other])
+      expect(stored).toMatchObject({ transcript: other, standing: [] })
+      expect(writes).toBe(2)
+    })
+
+    test('a missed comparison retries against the other transcript without seeding it', async () => {
+      const { stored, writes } = await interleave('set', [other])
+      expect(stored).toMatchObject({ transcript: other, standing: [] })
+      expect(writes).toBe(3)
+    })
+
+    test('compaction of the same transcript lets the retry seed it', async () => {
+      const { stored } = await interleave('set', [PATH], 'compact')
+      expect(stored).toMatchObject({ transcript: PATH, standing: [role(MANAGER)] })
+    })
+
+    test('returning to the original file before the retry keeps its prompts eligible', async () => {
+      const { stored } = await interleave('set', [other, PATH])
+      expect(stored).toMatchObject({ transcript: PATH, standing: [role(MANAGER)] })
+    })
+  })
+
   // A brief is built from the digest as it is when the review is dispatched.
   describe('a review dispatched while the scan runs', () => {
     test('is briefed with the quotes the digest holds then, and the next brief carries the prompts read back as well', ON, async ($, on) => {

@@ -1601,10 +1601,16 @@ export const register: Register = (on, options) => {
       $.ui.log(`${PLUGIN}: a session start began while the transcript of an earlier one was being read, so the prompts read from it are left out`, { to: 'debug' })
       return next(e)
     }
+    // Check the latest start on every read and retry. A Stop can update c.transcript without
+    // starting a session. Throw to skip the write entirely, since returning c still writes it.
+    const stale = new Error('the transcript changed during prompt seeding')
     try {
-      await change($, c => withPrompts(c, prompts))
+      await change($, c => {
+        if (newest !== e.transcript_path) throw stale
+        return withPrompts(c, prompts)
+      })
     } catch (err) {
-      recordFailed($, 'session start prompts', err)
+      if (err !== stale) recordFailed($, 'session start prompts', err)
     }
     return next(e)
   })
