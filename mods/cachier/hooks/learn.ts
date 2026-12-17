@@ -27,9 +27,16 @@ export const pauseCost = (count: number, pausedMs: number, p: Pricing): number =
 }
 
 // The cheapest count, given each count's total; ties go to the higher count, toward break-even.
-const cheapest = (totals: readonly number[]): number => {
+const cheapest = (totals: readonly number[], without?: readonly number[]): number => {
   let best = totals.length - 1
-  for (let c = totals.length - 2; c >= 0; c--) if (totals[c]! < totals[best]! - 1e-9) best = c
+  let bestCost = totals[best]! - (without?.[best] ?? 0)
+  for (let c = totals.length - 2; c >= 0; c--) {
+    const cost = totals[c]! - (without?.[c] ?? 0)
+    if (cost < bestCost - 1e-9) {
+      best = c
+      bestCost = cost
+    }
+  }
   return best
 }
 
@@ -62,7 +69,7 @@ export const looCosts = (history: readonly PauseRecord[], maxCount: number, p: P
   history.forEach((r, i) => {
     const own = cost[i]!
     sums['break-even'] += own[maxCount]!
-    const rest = (totals: readonly number[], others: number) => (others === 0 ? own[maxCount]! : own[cheapest(totals.map((t, c) => t - own[c]!))]!)
+    const rest = (totals: readonly number[], others: number) => (others === 0 ? own[maxCount]! : own[cheapest(totals, own)]!)
     sums.all += rest(all, history.length - 1)
     const hour = byHour.get(r.hour)!
     sums.hour += rest(hour.totals, hour.n - 1)
@@ -87,6 +94,10 @@ const looMemo: PricingMemo<Record<Rule, number>> = new WeakMap()
 const looCostsOnce = (history: readonly PauseRecord[], maxCount: number, p: Pricing): Record<Rule, number> =>
   memoAt(looMemo, history, maxCount, p, () => looCosts(history, maxCount, p))
 
+// The rule that would cost least on the pauses it did not see; the live learner and the replay use the same tie handling.
+const ruleOf = (loo: Record<Rule, number>): Rule =>
+  loo.all < loo['break-even'] - 1e-9 && loo.all <= loo.hour + 1e-9 ? 'all' : loo.hour < loo['break-even'] - 1e-9 ? 'hour' : 'break-even'
+
 // The count to send now, learned for a pause starting at `hour`; null when break-even stands, learned or not. A pause shorter
 // than the interval between pings costs nothing at any count, so what a count is learned from is the long pauses: one past
 // every count costs break-even's pings and the rewrite too, where no pings would cost the rewrite alone. Ties between rules go to
@@ -94,7 +105,7 @@ const looCostsOnce = (history: readonly PauseRecord[], maxCount: number, p: Pric
 export const learnedOf = (history: readonly PauseRecord[], hour: number, maxCount: number, p: Pricing): Learned | null => {
   if (history.length === 0 || refreshIntervalMs(p.leadMs, p.ttlMs) === null) return null
   const loo = looCostsOnce(history, maxCount, p)
-  const rule: Rule = loo.all < loo['break-even'] - 1e-9 && loo.all <= loo.hour + 1e-9 ? 'all' : loo.hour < loo['break-even'] - 1e-9 ? 'hour' : 'break-even'
+  const rule = ruleOf(loo)
   if (rule === 'break-even') return null
   const scope = rule === 'all' ? history : history.filter((r) => r.hour === hour)
   if (scope.length === 0) return null
@@ -123,26 +134,106 @@ export const learnedLine = (l: Learned, ttlMs: number): Line => {
 // The per-token rates a TTL comparison is priced at: the current model's read and its two write rates.
 export type TtlRates = { read: number; write5m: number; write1h: number }
 
-// The counts learned from a history, by hour and pricing: every pricing of the same history shares them, so the TTL block and the best-setup
-// block learn each count once.
+// Counts fitted to the whole history, for a retrospective estimate of the count the cache would send today.
 const learnedCounts: PricingMemo<Map<number, number>> = new WeakMap()
 
 // The counts by hour learned from `history` at a pricing, each learned when first asked for, else the break-even `maxCount`.
-const learnedCountsAt = (history: readonly PauseRecord[], maxCount: number, p: Pricing): ((hour: number) => number) => {
+const learnedCountsAt = (history: readonly PauseRecord[], maxCount: number, p: Pricing): ((r: PauseRecord) => number) => {
   const counts = memoAt(learnedCounts, history, maxCount, p, () => new Map<number, number>())
-  return (hour) => {
+  return ({ hour }) => {
     let count = counts.get(hour)
     if (count === undefined) counts.set(hour, (count = learnedOf(history, hour, maxCount, p)?.count ?? maxCount))
     return count
   }
 }
 
+// Walk-forward learning: replay the same LOO rule selection and count fit from just the pauses known at a target's start.
+// Precompute each pause's cost vector once. Pauses with identical vectors give identical held-out counts and scores, so a
+// prefix's LOO cost needs one calculation per distinct vector, not one per historical pause. Adding a pause only dirties
+// the all-pauses scope and its hour; unaffected hours keep their LOO costs.
+type Scope = { totals: number[]; n: number; groups: Map<string, { cost: readonly number[]; n: number }>; loo: number | null }
+const emptyScope = (maxCount: number): Scope => ({ totals: Array.from({ length: maxCount + 1 }, () => 0), n: 0, groups: new Map(), loo: null })
+const addToScope = (scope: Scope, cost: readonly number[], key: string): void => {
+  cost.forEach((v, c) => (scope.totals[c]! += v))
+  scope.n++
+  const group = scope.groups.get(key)
+  if (group === undefined) scope.groups.set(key, { cost, n: 1 })
+  else group.n++
+  scope.loo = null
+}
+const scopeLoo = (scope: Scope): number => {
+  if (scope.loo !== null) return scope.loo
+  if (scope.n <= 1) return (scope.loo = scope.totals.at(-1)!)
+  let sum = 0
+  for (const { cost, n } of scope.groups.values()) sum += n * cost[cheapest(scope.totals, cost)]!
+  return (scope.loo = sum)
+}
+
+// A pause enters the training history at its end, but never at its own start (including zero-length pauses). A positive
+// pause ending exactly when another starts is available to that other pause. Sort inclusive events before exclusive ones
+// at the same time, so every target reads a prefix of this timeline, even with overlapping sessions or unsorted inputs.
+type Cut = { at: number; inclusive: boolean }
+const cutOf = (r: PauseRecord): Cut => {
+  const end = r.startMs + r.pausedMs
+  return { at: Math.max(r.startMs, end), inclusive: end > r.startMs }
+}
+const cutOrder = (a: Cut, b: Cut): number => a.at - b.at || Number(b.inclusive) - Number(a.inclusive)
+type Step = Cut & { countAt: (hour: number) => number }
+const replayOf = (history: readonly PauseRecord[], maxCount: number, p: Pricing): Step[] => {
+  const events = history.map((r) => ({ r, ...cutOf(r) })).sort(cutOrder)
+  const all = emptyScope(maxCount)
+  const hours = new Map<number, Scope>()
+  const steps: Step[] = []
+  for (let i = 0; i < events.length;) {
+    const cut = events[i]!
+    do {
+      const { r } = events[i++]!
+      const cost = Array.from({ length: maxCount + 1 }, (_, c) => pauseCost(c, r.pausedMs, p))
+      const key = cost.join('|')
+      addToScope(all, cost, key)
+      const hour = hours.get(r.hour) ?? emptyScope(maxCount)
+      addToScope(hour, cost, key)
+      hours.set(r.hour, hour)
+    } while (i < events.length && cutOrder(events[i]!, cut) === 0)
+    const loo = { 'break-even': all.totals[maxCount]!, all: scopeLoo(all), hour: 0 }
+    for (const scope of hours.values()) loo.hour += scopeLoo(scope)
+    const rule = ruleOf(loo)
+    if (rule === 'hour') {
+      // Snapshot the fitted counts: the next training event changes the scopes, never an earlier prediction.
+      const counts = new Map(Array.from(hours, ([hour, scope]) => [hour, cheapest(scope.totals)]))
+      steps.push({ at: cut.at, inclusive: cut.inclusive, countAt: (hour) => counts.get(hour) ?? maxCount })
+    } else {
+      const count = rule === 'all' ? cheapest(all.totals) : maxCount
+      steps.push({ at: cut.at, inclusive: cut.inclusive, countAt: () => count })
+    }
+  }
+  return steps
+}
+
+// One timeline per immutable history and pricing, shared by TTL advice, the best-setup block and auto, regardless of
+// which pauses they price. Binary search also handles a session pause not present in the bounded cross-session history.
+const replayMemo: PricingMemo<Step[]> = new WeakMap()
+const walkForwardCountsAt: typeof learnedCountsAt = (history, maxCount, p) => {
+  const steps = memoAt(replayMemo, history, maxCount, p, () => replayOf(history, maxCount, p))
+  return (r) => {
+    let lo = 0
+    let hi = steps.length
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      const step = steps[mid]!
+      if (step.at < r.startMs || (step.at === r.startMs && step.inclusive)) lo = mid + 1
+      else hi = mid
+    }
+    return steps[lo - 1]?.countAt(r.hour) ?? maxCount
+  }
+}
+
 // What the pauses would have cost at a TTL, in dollars: each pause's turn writes at that TTL's write rate, then the pause with no pings
-// while keepalive is off, or else at its pinned count, or the count it would learn from `history` for that TTL, or break-even. Keepalive on
+// while keepalive is off, or else at its pinned count, or the learned count for that TTL, or break-even. Keepalive on
 // with a lead not below the TTL is priced as off: such a run pauses on its lead and sends no refresh (keepalive.ts step). Null where the
 // model has no price for that TTL. Only pauses that carry their context and growth can be priced: the caller passes those. The Advice
-// section's two blocks, the TTL block and the best-setup block (both in advice.ts), price through this, so they cannot disagree on the same pauses.
-export const pausesCost = (
+// section's two blocks and auto share the walk-forward pricing.
+const pausesCostWith = (countsAt: typeof learnedCountsAt) => (
   pauses: readonly PauseRecord[],
   history: readonly PauseRecord[],
   ttl: TtlLabel,
@@ -157,10 +248,15 @@ export const pausesCost = (
   const even = Math.max(1, Math.floor(p.ratio + 1e-9))
   const maxCount = cap === null ? even : Math.min(cap, even)
   const pinned = keepalive.pinned
-  const countAt: (hour: number) => number =
-    !keepalive.on || refreshIntervalMs(leadMs, p.ttlMs) === null ? () => 0 : pinned !== null ? () => pinned : learnedCountsAt(history, maxCount, p)
-  return pauses.reduce((sum, r) => sum + r.grownTokens! * write + pauseCost(countAt(r.hour), r.pausedMs, p) * rates.read * r.contextTokens!, 0)
+  const countAt: (r: PauseRecord) => number =
+    !keepalive.on || refreshIntervalMs(leadMs, p.ttlMs) === null ? () => 0 : pinned !== null ? () => pinned : countsAt(history, maxCount, p)
+  return pauses.reduce((sum, r) => sum + r.grownTokens! * write + pauseCost(countAt(r), r.pausedMs, p) * rates.read * r.contextTokens!, 0)
 }
+
+// The fitted policy priced over recorded pauses, and the policy replayed as it learned. Only the latter serves action
+// recommendations: today's full-history count has seen the pauses it would be evaluated on.
+export const pausesCost = pausesCostWith(learnedCountsAt)
+export const walkForwardPausesCost = pausesCostWith(walkForwardCountsAt)
 
 // Whether a pause can be priced: it carries its context and the growth its turn wrote.
 export const priceable = (r: PauseRecord): boolean => r.contextTokens !== undefined && r.grownTokens !== undefined
@@ -169,8 +265,8 @@ export const priceable = (r: PauseRecord): boolean => r.contextTokens !== undefi
 export const otherTtl = (ttl: TtlLabel): TtlLabel => (ttl === '5m' ? '1h' : '5m')
 
 // Which TTL would have cost less over the recorded pauses, and by how much, in dollars; null while the current one would
-// not have cost more. Each pause is priced at both by pausesCost, in the mode keepalive is in (a 1 h write costs 8/5 of a 5 m one on
-// Opus 5.5). Only pauses that carry their context and growth are priced; the count is still learned from them all. The current TTL runs
+// not have cost more. Each pause is priced at both by walkForwardPausesCost, in the mode keepalive is in (a 1 h write costs 8/5 of a 5 m one on
+// Opus 5.5). Only pauses that carry their context and growth are priced; earlier completed pauses can train even when unpriceable. The current TTL runs
 // in this session's mode at its `leadMs` and pin; a switch to the other needs a new session, so it runs as one starts (`fresh`): keepalive
 // on or off as keepalive_default says, or under auto the state auto reaches at that TTL, at the options' lead and pin.
 export const ttlAdviceOf = (
@@ -185,8 +281,8 @@ export const ttlAdviceOf = (
   const priced = history.filter(priceable)
   if (priced.length === 0 || !(rates.read > 0)) return null
   const other = otherTtl(current)
-  const now = pausesCost(priced, history, current, rates, leadMs, cap, keepalive)
-  const then = pausesCost(priced, history, other, rates, fresh.leadMs, cap, { on: fresh.on, pinned: fresh.pinned })
+  const now = walkForwardPausesCost(priced, history, current, rates, leadMs, cap, keepalive)
+  const then = walkForwardPausesCost(priced, history, other, rates, fresh.leadMs, cap, { on: fresh.on, pinned: fresh.pinned })
   if (now === null || then === null || then >= now - 1e-9) return null
   return { better: other, savedUsd: now - then, of: priced.length }
 }

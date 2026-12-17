@@ -7,17 +7,17 @@
 // and the pane draws each whole. A row's label is its line's first piece (countdown.ts labelled), which the pane draws dim; the rows that
 // open with a setup, not a label, are plain text.
 //
-// Each setup of the best-setup block prices the same pauses, through the pricing the TTL block uses (learn.ts pausesCost). Every pause carries the growth writes its
+// Each setup of the best-setup block prices the same pauses, through the pricing the TTL block uses (learn.ts walkForwardPausesCost). Every pause carries the growth writes its
 // turn made, at the TTL's write rate, and then the pause itself: with keepalive off a rewrite once the TTL has passed; with it on, the
-// pings its count sends and a rewrite if they could not hold the cache. An "on" count is the pinned one, else the count learned from the
-// whole history (learn.ts), else break-even. An "on" setup at the current TTL runs at this session's lead and pin; one at the other TTL
+// pings its count sends and a rewrite if they could not hold the cache. An "on" count is the pinned one, else the count learned from pauses
+// completed before that pause began (learn.ts), else break-even. An "on" setup at the current TTL runs at this session's lead and pin; one at the other TTL
 // needs a new session, so it runs at the lead and pin a new session starts with (`fresh`). That new session starts keepalive on or off as
 // `fresh.on` says (under the start mode auto, the state auto reaches there), so a change of TTL names that start, and the default, the command and the click only where the setup it names
 // differs from it, and under auto the step offers no default (stepOf).
 import type { CacheView, TtlLabel, Unit } from '../types'
 import { labelled } from './countdown'
 import type { PauseRecord } from './history'
-import { otherTtl, pausesCost, priceable, ttlAdviceOf, ttlSwitchOf, type TtlRates } from './learn'
+import { otherTtl, walkForwardPausesCost, priceable, ttlAdviceOf, ttlSwitchOf, type TtlRates } from './learn'
 import { dollars, DOLLARS_ONLY, pricedSpeed, ratesFor, TTL_MS, tierOf, type Money } from './prices'
 import { printRequest } from './command'
 import { spanOf, type Line } from './sections'
@@ -97,9 +97,9 @@ const startOf = (ttl: TtlLabel, inputs: Inputs): { on: boolean } & Run =>
 // state cost. The one bar, read by the best-setup block and by the comparison of keepalive on against off.
 const clearsBar = (savedUsd: number, fromUsd: number): boolean => savedUsd >= CHANGE_MIN_USD && savedUsd >= CHANGE_MIN_SHARE * fromUsd
 
-// What the pauses cost with keepalive on or off at a TTL and a run, in dollars, as the TTL block prices them (pausesCost); null where that cannot be priced.
+// What the pauses cost with keepalive on or off at a TTL and a run, in dollars, as the TTL block prices them (walkForwardPausesCost); null where that cannot be priced.
 const costAt = (pauses: readonly PauseRecord[], inputs: Pick<Inputs, 'history' | 'rates' | 'cap'>, ttl: TtlLabel, run: Run, on: boolean): number | null =>
-  pausesCost(pauses, inputs.history, ttl, inputs.rates, run.leadMs, inputs.cap, { on, pinned: run.pinned })
+  walkForwardPausesCost(pauses, inputs.history, ttl, inputs.rates, run.leadMs, inputs.cap, { on, pinned: run.pinned })
 
 // What the pauses cost under a setup: at the run its TTL starts at (startOf).
 const costOf = (pauses: readonly PauseRecord[], setup: Setup, inputs: Inputs): number | null => costAt(pauses, inputs, setup.ttl, startOf(setup.ttl, inputs), setup.keepalive)
