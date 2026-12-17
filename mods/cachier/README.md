@@ -58,7 +58,10 @@ rebuild.
 Cachier learns from your pauses and switches from break-even only when a
 learned strategy does better on pauses it held out. It also prices all
 four setups against your recorded pauses and shows what to change when the
-savings make it worth switching.
+savings make it worth switching. For an unpinned refresh count, advice and
+auto replay the learning rule at each pause, using only pauses that had
+ended before it began. This estimates how the learning policy would have
+performed, not how today's fitted count would have priced its training data.
 
 ### Auto: keepalive that switches itself
 

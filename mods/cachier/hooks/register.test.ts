@@ -7320,8 +7320,9 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
   const autoRowOf = async ($: any): Promise<string | undefined> => (await keepaliveRows($)).find((row) => row.startsWith('auto:'))
   // A session whose stored pauses all end long, and whose first prompt and its second flip the comparison: the transcript's last reply is three hours old, so each pause this session
   // ends is three hours long. Ten stored pauses of ten minutes and three long ones kept under the session's own key teach a count of two refreshes (the ten-minute pauses are held by
-  // two, the long ones by none). At the first prompt the session has four pauses, so the newest 14 across sessions are priced and on saves $4.37 over them; at the second it has five, which
-  // are priced alone, and the two refreshes a long pause would be sent are paid for nothing: off saves $0.037.
+  // two, the long ones by none). The historical fixture pauses overlap, so none of them knew any of the others: their runs sent break-even.
+  // At the first prompt the newest 14 across sessions are priced and on saves $4.13; at the second the five session pauses alone are priced.
+  // The three stored long pauses each spent 24 wasted reads, the two live long pauses spent two each: off saves about $0.28.
   const AGE = 3 * 3600000
   const AGED_HOUR = new Date(T0 - AGE).getHours()
   const ageing = () => ({
@@ -7334,8 +7335,8 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
       'pauses/s1': Array.from({ length: 3 }, (_, i) => record(500 + i, AGE, 18559, 0, AGED_HOUR)),
     },
   })
-  const AGED_ON_NOTICE = 'cachier: auto turned keepalive on: on would have saved $4.37 over off in 14 recent pauses.'
-  const AGED_OFF_NOTICE = 'cachier: auto turned keepalive off: off would have saved $0.037 over on in 5 pauses this session.'
+  const AGED_ON_NOTICE = 'cachier: auto turned keepalive on: on would have saved $4.13 over off in 14 recent pauses.'
+  const AGED_OFF_NOTICE = 'cachier: auto turned keepalive off: off would have saved $0.28 over on in 5 pauses this session.'
   // A session whose last reply is ten minutes old and whose own key already holds five of the ten-minute pauses above. The transcript does not change, so each prompt ends a pause counted from that reply,
   // ten minutes and a little more: off pays each a rewrite where on holds the cache with two refreshes. On saves $0.44 of each stored pause and $0.0817 of each pause a prompt ends, priced over this
   // session's own pauses alone: $2.28 over six pauses at the first prompt, $2.36 over seven at the second.
@@ -7456,6 +7457,20 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
     expect(debugOf(rec, 'cachier auto')).toHaveLength(1)
   })
 
+  test('a full-history count that would save in sample but lost in chronological replay does not turn auto on', AUTO, async ($, on) => {
+    // Same hour on five earlier days: today's learned count is one, but the policy would have used break-even
+    // for each of these pauses. Off costs 72 reads, today's fit 51, and the replay 97; the turn writes are common.
+    const history = [120, 120, 330, 7200, 7200].map((sec, i) => record(T0 - (10 - i) * 24 * 60 * MIN, sec * 1000, 100000, 100000))
+    const { rec, clock } = await resumed($, on, { ...opusCached(), store: { 'pauses/old': history } })
+    expect(await keepaliveRows($)).toContain('learned: 1 refresh/pause · covers 9:45 · 3/5 pauses within')
+    expect(await autoRowOf($)).toContain('off saves $0.50 vs on (5 recent pauses)')
+    await clock.advance(120000 - 1000)
+    await userPrompt($)
+    expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
+    expect(noticesOf(rec)).toEqual([])
+    expect(debugOf(rec, 'cachier auto')).toEqual([])
+  })
+
   test('an auto switch on clears the raised lead of the run before, as a click does', AUTO, async ($, on) => {
     const rec = kaWorld(on, { ...opusCached(), store: { 'pauses/old': TEN } })
     // A lead a slow refresh raised in an earlier run of this session stays in the tally when keepalive goes off. The test puts one there, in the pause's restart at the prompt, through the
@@ -7534,10 +7549,10 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
       ['on', 14, 'recent'],
       ['off', 5, 'session'],
     ])
-    expect(switched[1].saved_usd).toBeGreaterThan(0.037)
-    expect(switched[1].saved_usd).toBeLessThan(0.038)
+    expect(switched[1].saved_usd).toBeGreaterThan(0.28)
+    expect(switched[1].saved_usd).toBeLessThan(0.29)
     expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
-    expect(await autoRowOf($)).toBe('auto: off · off saves $0.037 vs on (5 pauses this session)')
+    expect(await autoRowOf($)).toBe('auto: off · off saves $0.28 vs on (5 pauses this session)')
     // A sixth pause: off still saves, and keepalive is off.
     await asking($, clock, MIN)
     expect(noticesOf(rec)).toEqual([AGED_ON_NOTICE, AGED_OFF_NOTICE])
@@ -7831,7 +7846,7 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
       const { rec, clock } = await resumed($, on, { ...opusCached(), store: habit(295000) })
       const before = await keepaliveRows($)
       expect(before).toContain('learned (this hour): 0 refreshes · 5/5 pauses within 5:00 TTL')
-      expect(before).toContain('auto: off · on saves $4.40 vs off (15 recent pauses) · next prompt decides')
+      expect(before).toContain('auto: off · on saves $4.30 vs off (15 recent pauses) · next prompt decides')
       await clock.advance(295000 - 1000)
       await userPrompt($)
       expect(noticesOf(rec)).toEqual([])
@@ -7839,7 +7854,7 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
       expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
       const after = await keepaliveRows($)
       expect(after).toContain('learned (this hour): 0 refreshes · 6/6 pauses within 5:00 TTL')
-      expect(after).toContain('auto: off · on saves $4.40 vs off (16 recent pauses) · next prompt decides')
+      expect(after).toContain('auto: off · on saves $4.30 vs off (16 recent pauses) · next prompt decides')
     })
 
     test('a prompt in an hour that learns one refresh switches keepalive on with its notice, and the run sends that one refresh', { ...AUTO, timeoutMs: 60000 }, async ($, on) => {
@@ -7847,7 +7862,7 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
       expect(await keepaliveRows($)).toContain('learned (this hour): 1 refresh/pause · covers 9:45 · 5/5 pauses within')
       await clock.advance(580000 - 1000)
       await userPrompt($)
-      expect(noticesOf(rec)).toEqual(['cachier: auto turned keepalive on: on would have saved $6.79 over off in 16 recent pauses.'])
+      expect(noticesOf(rec)).toEqual(['cachier: auto turned keepalive on: on would have saved $6.69 over off in 16 recent pauses.'])
       expect(debugOf(rec, 'cachier auto')).toHaveLength(1)
       await mainStep($)
       await turnEnd($)
@@ -7882,14 +7897,14 @@ describe("auto: the start mode that switches keepalive on or off at the user's p
       await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
       await clock.advance(1000)
       await userPrompt($)
-      const switchedOn = 'cachier: auto turned keepalive on: on would have saved $4.37 over off in 19 recent pauses.'
+      const switchedOn = 'cachier: auto turned keepalive on: on would have saved $4.03 over off in 19 recent pauses.'
       expect(noticesOf(rec)).toEqual([switchedOn])
       await mainStep($)
       await turnEnd($)
       await clock.advance(3 * MIN)
       expect(await keepaliveRows($)).toContain('learned (this hour): 0 refreshes · 5/5 pauses within 5:00 TTL')
       await userPrompt($)
-      expect(noticesOf(rec)).toEqual([switchedOn, 'cachier: auto turned keepalive off: off would have saved $0.037 over on in 5 pauses this session.'])
+      expect(noticesOf(rec)).toEqual([switchedOn, 'cachier: auto turned keepalive off: off would have saved $0.28 over on in 5 pauses this session.'])
       expect(await toggle($, 'status')).toMatch(/Keepalive {2}off/)
     })
   })
@@ -10094,9 +10109,9 @@ describe("the TTL advice: the status answer names the other TTL once the recorde
     expect(await drawnPane($)).not.toContain('priced pause')
   })
 
-  // Ten 150-minute pauses with no growth: on 5 m each pays its rewrite ($0.48), with keepalive off or on at its learned count of none;
-  // at 1 h keepalive on holds each for two reads ($0.04), and off each pays the 1 h rewrite ($0.78).
-  const LONG = { 'pauses/old': SIZED['pauses/old'].map((r) => ({ ...r, pausedMs: 150 * MIN, grownTokens: 0 })) }
+  // Ten completed 150-minute pauses on separate days: off at 5 m each pays $0.48; on, the first two also pay the break-even
+  // pings, then the learner sends none. At 1 h on each costs $0.04 and off $0.78.
+  const LONG = { 'pauses/old': SIZED['pauses/old'].map((r, i) => ({ ...r, startMs: r.startMs + i * DAY_MS, pausedMs: 150 * MIN, grownTokens: 0 })) }
 
   test('the other TTL is priced with keepalive on when new sessions start it on, though this session has it off', { options: { keepalive_default: 'on' } }, async ($, on) => {
     kaWorld(on, { ...opusCached(), store: LONG })
@@ -11908,10 +11923,10 @@ describe('the best setup: one sentence, in the pane and in the status answer, pr
     expect(rec.logs.filter((l: string) => l.includes('read refused'))).toHaveLength(1)
   })
 
-  // 150-minute pauses with no growth: on 5 m each pays its rewrite ($0.48), with keepalive off or on at its learned count of none; at 1 h
-  // keepalive on holds each for two reads ($0.04). A change to 1 h with keepalive on saves $4.40 over ten.
-  const longPauses = Array.from({ length: 10 }, (_, i) => ({ ...pauseOf(i), pausedMs: 150 * MIN, grownTokens: 0 }))
-  const TO_1H_ON = 'best: 1h/on · would have saved $4.40 (10 recent pauses)'
+  // Ten completed 150-minute pauses with no growth: on at 5 m the first two pay $0.96, then the learned count of none pays $0.48.
+  // At 1 h keepalive on holds each for $0.04, so changing from 5 m/on saves $5.36 over the ten.
+  const longPauses = Array.from({ length: 10 }, (_, i) => ({ ...pauseOf(i, 1000 + i * DAY_MS), pausedMs: 150 * MIN, grownTokens: 0 }))
+  const TO_1H_ON = 'best: 1h/on · would have saved $5.36 (10 recent pauses)'
   const SET_1H = 'set "promptCacheTtl": "1h" in settings.json'
 
   test('a change of TTL says to click the pie on when new sessions start keepalive off, though it is on here', { options: { keepalive_default: 'off' } }, async ($, on) => {

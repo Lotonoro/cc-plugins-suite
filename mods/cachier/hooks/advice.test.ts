@@ -3,7 +3,7 @@ import type { PauseRecord } from './history'
 import type { Run } from './countdown'
 import { adviceLine as adviceLineRaw, adviceOf as adviceOfRaw, bestSetupOf, compareOnOff, newSessionClause, pricedCount, pricedOf, ratesOfView, ttlLine as ttlLineRaw, ttlLineOf as ttlLineOfRaw, type Comparison, type Inputs } from './advice'
 import { pieces } from './fixture'
-import { pausesCost, ttlAdviceOf } from './learn'
+import { walkForwardPausesCost, ttlAdviceOf } from './learn'
 import { parseRequest } from './command'
 import { PRICES } from './prices'
 import { plainOf, SPAN_SPACE, wrapLine, type Line } from './sections'
@@ -127,7 +127,7 @@ describe('bestSetupOf: the cheapest of the four setups, against the current one'
     expect(result?.kind === 'change' && Math.abs(result.savedUsd - 6)).toBeLessThan(1e-9)
   })
 
-  test('the "on" counts come from the whole history, so pricing this session or the same history gives the same result', () => {
+  test('the "on" counts come from the history completed before each pause, so pricing the same pauses gives the same result', () => {
     const history = pauses(10, 30 * MIN)
     const own = bestSetupOf(inputs({ session: history, history }))
     const recent = bestSetupOf(inputs({ session: [], history }))
@@ -197,7 +197,7 @@ describe('compareOnOff: keepalive on against off at one TTL, run and set of paus
   }
   const apart = (a: number, b: number) => Math.abs(a - b)
   // The advice's own pricing of the pauses, which these rates and this TTL can always give.
-  const costed = (...args: Parameters<typeof pausesCost>): number => pausesCost(...args)!
+  const costed = (...args: Parameters<typeof walkForwardPausesCost>): number => walkForwardPausesCost(...args)!
   // The advice's bar applied to a pair: the saving over the state switched from is at least a cent and at least a twentieth of what that state cost.
   const clears = (savedUsd: number, fromUsd: number) => savedUsd >= 0.01 && savedUsd >= 0.05 * fromUsd
 
@@ -357,7 +357,7 @@ describe('compareOnOff: keepalive on against off at one TTL, run and set of paus
     expect(compareOnOff(inputs({ session: own.slice(0, 4), history }), '5m', RUN)).toMatchObject({ of: 50, source: 'recent' })
   })
 
-  test('the count keepalive on sends is learned from the whole history, whichever pauses are priced', () => {
+  test('the count keepalive on sends is learned from the prior history, whichever pauses are priced', () => {
     const history = pauses(10, 30 * MIN)
     const own = compareOnOff(inputs({ session: history, history }), '5m', RUN)
     const recent = compareOnOff(inputs({ session: [], history }), '5m', RUN)

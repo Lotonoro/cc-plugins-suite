@@ -97,7 +97,7 @@ describe('ttlAdviceOf: the TTL that would have cost less over the recorded pause
   // The lead and pin a new session starts with, at which the other TTL is priced.
   const FRESH = { on: false, leadMs: 15 * S, pinned: null }
   const sized = (pausedMs: number, grownTokens: number, n = 10): PauseRecord[] =>
-    Array.from({ length: n }, (_, i) => ({ ...pause(pausedMs, 10, i), contextTokens: 100000, grownTokens }))
+    Array.from({ length: n }, (_, i) => ({ ...pause(pausedMs, 10, i * 24 * 60 * MIN), contextTokens: 100000, grownTokens }))
 
   test('with keepalive off, twenty-minute pauses on a slowly growing context are cheaper at 1h', () => {
     // Per pause at 5m: a rewrite of 100k (24 reads over the read, $0.48) and 2k written ($0.01). At 1h: the 2k ($0.016).
@@ -129,8 +129,8 @@ describe('ttlAdviceOf: the TTL that would have cost less over the recorded pause
   })
 
   test('the other TTL is priced with keepalive on or off as a new session starts it, not as this session runs it', () => {
-    // 150-minute pauses with no growth: on 5 m each pays its rewrite ($0.48) with keepalive off, and with it on at the learned count of
-    // none. At 1 h keepalive on holds each for two reads ($0.04); off, each pays the 1 h rewrite ($0.78).
+    // 150-minute pauses with no growth: off at 5 m each pays its rewrite ($0.48); on, the first two also pay break-even
+    // pings, then learn no refreshes. At 1 h keepalive on holds each for two reads ($0.04); off, each pays the 1 h rewrite ($0.78).
     const pauses = sized(150 * MIN, 0)
     const onStart = { ...FRESH, on: true }
     expect(ttlAdviceOf(pauses, OPUS, 15 * S, null, '5m', OFF, onStart)).toMatchObject({ better: '1h', of: 10 })
