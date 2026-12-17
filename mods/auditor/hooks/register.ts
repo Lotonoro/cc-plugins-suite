@@ -1587,9 +1587,11 @@ export const register: Register = (on, options) => {
     const handed = e.source === 'clear' ? carried : undefined
     carried = undefined
     newest = e.transcript_path
+    let pathStored = false
     try {
       // A carried conversation is written whole, with this start's transcript path and nothing taken from the state: at this point the state cannot tell a write the new conversation made from a pre-/clear write built on the defaults, so none of its fields is trusted. With none carried the state's conversation is written, as at any start. The carried choice is not checked against the choices: it is the conversation's own choice of moments ago, which it would have kept unchecked had it not cleared, as `takeChoice` keeps a held one. A rule added there for a held choice belongs here too. The path is stored before the transcript is read, so that it never waits on the scan.
       await change($, c => withTranscript(handed ?? c, e.transcript_path))
+      pathStored = true
     } catch (err) {
       recordFailed($, 'session start', err)
     }
@@ -1601,10 +1603,17 @@ export const register: Register = (on, options) => {
       $.ui.log(`${PLUGIN}: a session start began while the transcript of an earlier one was being read, so the prompts read from it are left out`, { to: 'debug' })
       return next(e)
     }
+    // A start can intervene during the read or a compare-and-set retry. Check each snapshot, allowing
+    // an absent path only if our own path write failed. Returning c would still issue a write.
+    const stale = new Error('the transcript changed during prompt seeding')
     try {
-      await change($, c => withPrompts(c, prompts))
+      await change($, c => {
+        const missing = !pathStored && c.transcript === null
+        if (newest !== e.transcript_path || (!missing && c.transcript !== e.transcript_path)) throw stale
+        return withPrompts(c, prompts)
+      })
     } catch (err) {
-      recordFailed($, 'session start prompts', err)
+      if (err !== stale) recordFailed($, 'session start prompts', err)
     }
     return next(e)
   })
