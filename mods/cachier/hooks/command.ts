@@ -1,6 +1,6 @@
 // The command's decisions, pure: its name, what its arguments mean, the forms printed for it, and the list a call that names no command
 // answers with. register.ts holds the registration and runs the action a request names; nothing here reads the engine. The `status`
-// answer is the five sections, which sections.ts lays out; the list is laid out here, at the same width.
+// answer is the sections sections.ts lays out, opened on the main screen by the fullscreen one; the list is laid out here, at the same width.
 import type { Mode } from './keepalive'
 import { spanOf, WRAP, wrapLine } from './sections'
 

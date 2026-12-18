@@ -1,4 +1,4 @@
-import type { EngineInterface, Register, RenderElement } from 'claude-code'
+import type { CommandPresentation, EngineInterface, Register, RenderElement } from 'claude-code'
 import type { ModelForkResult, ModelUsage } from 'claude-code'
 import type { CacheView, ColdMark, HintCost, HintState, Judged, KeepaliveState, PriceCue, RestFact, Spend, StatsState, TallyState, TtlLabel, Unit } from '../types'
 import { cacheLineOf, expiredAt, expiryOf, labelled, pieOf, readingOf, rebuildDrawnOf, settleCold, touchedAt, type PieSpan } from './countdown'
@@ -64,7 +64,8 @@ import {
 } from './keepalive'
 import { ARGUMENT_HINT, COMMAND, DESCRIPTION, KEEPALIVE_COMMAND, LIST, parseRequest } from './command'
 import { singleFlight } from './guard'
-import { footerLine, paneOf } from './hint'
+import { answerTreeOf, footerLine, paneOf } from './hint'
+import { FULLSCREEN, fullscreenOff } from './fullscreen'
 import { followDraw, isPaneOpen, lastRows, paneAlarm, PANE, pressSize, readPane, recordRows, recordSize, syncPane, togglePane } from './pane'
 import { appended, HISTORY_BOUND, keyOf, KEY_PREFIX, merged, recordOf, recordsOf, staleKeys, type PauseRecord } from './history'
 import { adviceOf, compareOnOff, pricedCount, ratesOfView, ttlLineOf, type Comparison, type Inputs } from './advice'
@@ -72,7 +73,7 @@ import { learnedLine, learnedOf, otherTtl, ttlSwitchOf, type Learned, type TtlRa
 import { compactionDueOf, overnightOf, overnightRowOf, restFactOf, restReadingOf, scanWanted, stepNoticeOf, windowNoticeOf, windowTextOf, type RestInputs, type RestReading } from './night'
 import { nightAction, nightClean, nightCompact, nightLearn, nightNotice, nightRead, nightScan, nightState, nightStepped, noticeOpen, type Compaction } from './nightstep'
 import { breakEvenLine, breakEvenOf, countLineOf, judge, KEPT_COUNT, ratioOf, rebuildSpendOf, runCountOf, sessionBalanceLine, NO_JUDGED, pauseOf, type Pause } from './verdict'
-import { answerOf, paneLayoutOf, spanOf, type Line, type PaneRow, type PaneSize, type Setting, type Snapshot } from './sections'
+import { answerOf, paneLayoutOf, spanOf, tonedRowsOf, type Line, type PaneRow, type PaneSize, type Setting, type Snapshot } from './sections'
 import { runSpanMs, secsTerse } from './setup'
 import { stampLabel, withStamp } from './stamp'
 import { foldStatsEvents, INITIAL_STATS, noRefreshesLine, pendingFor, rundownSections, sessionLineOf, type MissEvent, type LongPauseEvent } from './stats'
@@ -1182,11 +1183,14 @@ const snapshotNow = async ($: Dollar): Promise<Snapshot> => {
   }
 }
 
-const cachierCommand = async ($: Dollar, args: string, origin: { kind: string }): Promise<string> => {
+const cachierCommand = async ($: Dollar, args: string, origin: { kind: string }, presentation: CommandPresentation): Promise<string> => {
   const request = parseRequest(args)
   switch (request.kind) {
-    case 'status':
-      return answerOf(await snapshotNow($))
+    case 'status': {
+      const snap = await snapshotNow($)
+      // On the main screen the answer opens with the fullscreen section; the pane's draw gathers its own snapshot, which never has it.
+      return answerOf((await fullscreenOff(presentation, origin, () => $.session.surfaces())) ? { ...snap, fullscreen: FULLSCREEN } : snap)
+    }
     case 'list':
       return LIST
     case 'off':
@@ -1962,11 +1966,19 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: COMMAND }, async ($, e) => {
     try {
-      return { text: await cachierCommand($, e.args, e.origin) }
+      return { text: await cachierCommand($, e.args, e.origin, e.presentation) }
     } catch (err) {
       faultReport($, 'command', err)
       return { text: 'cachier: the command failed; the error is in the debug log' }
     }
+  })
+
+  // The command's output row on the terminal: a status answer that opens with the fullscreen section is drawn as rows, its toned rows in their
+  // tone. The row carries the text alone, so its rows are read back from it, and a redraw after a reload is toned too. The stored row, the
+  // model's copy and the phone keep the plain text; every other output is the engine's.
+  on('ui.render', { component: 'CommandOutput', props: { command: COMMAND } }, async ($, e, next) => {
+    const rows = e.surface === 'terminal' ? tonedRowsOf(e.props.text, FULLSCREEN) : null
+    return rows === null ? next(e) : answerTreeOf($.ui.resolve(e), rows)
   })
 
   // A user's own prompt starts a fresh count of pings for a keepalive that is on, and clears its stop.

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Run, Tone } from './countdown'
-import { answerOf, layoutOf, paneLayoutOf, plainOf, sectionsOf, spanOf, SPAN_SPACE, wrapLine, WRAP, type AnswerRow, type PaneRow, type Setting, type Snapshot } from './sections'
+import { answerOf, layoutOf, paneLayoutOf, plainOf, sectionsOf, spanOf, SPAN_SPACE, tonedRowsOf, wrapLine, WRAP, type AnswerRow, type PaneRow, type Setting, type Snapshot } from './sections'
 
 // The builder takes the figures and sentences as plain values: no engine, no `$`. A command in a setting's change is one span, as the command gives it.
 const SETTINGS: Setting[] = [
@@ -420,6 +420,51 @@ describe('lines given as runs: the pieces of a line, each in a tone, in the Cach
       const rows = layoutOf(snap)
       expect(paneLayoutOf(snap).size).toEqual({ rows: rows.length, columns: Math.max(...rows.map((row) => row.text.length)) })
     }
+  })
+})
+
+// The fullscreen part as the command's gather fills it on the main screen: a state in its tone, and lines, the first of which wraps to two rows here.
+const FULLSCREEN = { state: 'off', tone: 'warning' as const, lines: ['clicks and hovers do nothing on this screen at all, really', 'turn on: /tui fullscreen'] }
+const WITH_FULLSCREEN: Snapshot = { ...FULL, fullscreen: FULLSCREEN }
+
+describe('the fullscreen section: first, and the only one whose tone the answer draws', () => {
+  test('it comes before Cache, its heading carrying its state, and the sections after it are as without it', () => {
+    const sections = sectionsOf(WITH_FULLSCREEN)
+    expect(sections.map((s) => s.title)).toEqual(['Fullscreen', 'Cache', 'Keepalive', 'This session', 'Advice', 'Settings'])
+    expect(sections[0]!.state).toEqual({ text: 'off', tone: 'warning' })
+    expect(sections.slice(1)).toEqual(sectionsOf(FULL))
+  })
+
+  test('the answer opens with its rows and a blank row, then the answer without it, word for word', () => {
+    const rows = layoutOf(WITH_FULLSCREEN).map((row) => row.text)
+    expect(rows.slice(0, 5)).toEqual(['Fullscreen  off', '  clicks and hovers do nothing on this screen at', '    all, really', '  turn on: /tui fullscreen', ''])
+    expect(rows.slice(5).join('\n')).toBe(answerOf(FULL))
+    expect(answerOf(WITH_FULLSCREEN)).toBe(rows.join('\n'))
+  })
+
+  test('its heading and every row of its first line carry their whole text in its tone; no other row has runs', () => {
+    const rows = layoutOf(WITH_FULLSCREEN)
+    const toned = rows.slice(0, 3)
+    for (const row of toned) expect(row.runs).toEqual([{ text: row.text, tone: 'warning' }])
+    expect(rows.slice(3).some((row) => 'runs' in row)).toBe(false)
+  })
+
+  test('the pane holds it only when its snapshot carries it, and the size it asks for counts it then', () => {
+    expect(paneLayoutOf(FULL).rows.some((row) => row.text.startsWith('Fullscreen'))).toBe(false)
+    expect(paneLayoutOf(WITH_FULLSCREEN).size.rows).toBe(layoutOf(WITH_FULLSCREEN).length)
+  })
+})
+
+describe('tonedRowsOf: the answer\'s rows read back from its text, as the command output row carries it', () => {
+  test('a text that opens with the section is its rows, the section\'s with their runs, as the layout gives them', () => {
+    const textAndRuns = (rows: AnswerRow[] | null) => rows?.map(({ text, runs }) => ({ text, runs }))
+    expect(textAndRuns(tonedRowsOf(answerOf(WITH_FULLSCREEN), FULLSCREEN))).toEqual(textAndRuns(layoutOf(WITH_FULLSCREEN)))
+  })
+
+  test('a text with no section, or one that only starts like it, is no toned rows', () => {
+    expect(tonedRowsOf(answerOf(FULL), FULLSCREEN)).toBeNull()
+    expect(tonedRowsOf('Fullscreen  off\n  something else', FULLSCREEN)).toBeNull()
+    expect(tonedRowsOf('cachier commands:', FULLSCREEN)).toBeNull()
   })
 })
 

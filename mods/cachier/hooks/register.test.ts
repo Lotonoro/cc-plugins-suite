@@ -1495,7 +1495,13 @@ const mainStep = async ($: any) => {
 const turnEnd = ($: any, agentId?: string) => $.turn.complete({ answer: 'x', durationMs: 1, isAborted: false, turnId: lastTurnId, reason: 'answer', agentId } as any)
 // The command's text read as one line: an answer wraps its sections, so a figure is matched whole. Structure is read from `commandText`.
 const toggle = async ($: any, args: string) => (await commandText($, args)).replace(/\n\s*/g, ' ')
-const commandText = async ($: any, args: string): Promise<string> => (await $.command.run({ command: 'cachier', args, origin: { kind: 'composer' } } as any)).text
+// Where a run's answer shows, as the engine stamps it: the main screen, or the fullscreen layout, which a command run by these tests is in unless it says otherwise.
+const MAIN_SCREEN = { isFullscreen: false, columns: 80 }
+const FULLSCREEN_VIEW = { isFullscreen: true, columns: 80 }
+const commandText = async ($: any, args: string, presentation: object = FULLSCREEN_VIEW, origin: object = { kind: 'composer' }): Promise<string> =>
+  (await $.command.run({ command: 'cachier', args, origin, presentation } as any)).text
+// The surfaces the session lists, as the engine answers `$.session.surfaces()`: the array is read at each call, so a test changes what is listed by changing it.
+const listSurfaces = (on: any, surfaces: string[]) => on('session.surfaces', () => ({ value: surfaces }))
 const userPrompt = ($: any) => $.prompt.submit({ text: 'next', origin: { kind: 'composer' } } as any)
 
 // A classic tool hook that carries a transcript path: one of the hooks that teaches the mod its path, neither the prompt's nor a session start.
@@ -6019,6 +6025,7 @@ describe('the words the user reads: no /cachier answer, status line or pane says
   test('across the states keepalive is in, none of them says those words outside those forms',{ options: { keepalive_lead_s: 60, keepalive_count: 1 } }, async ($, on) => {
     const doc: any = cached()
     const rec = kaWorld(on, doc)
+    listSurfaces(on, ['terminal'])
     const clock = mock.clock(on, { now: T0 })
     const said: string[] = []
     await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
@@ -6049,7 +6056,10 @@ describe('the words the user reads: no /cachier answer, status line or pane says
     await turnEnd($)
     said.push(await toggle($, 'keepalive on 300'))
     said.push(await toggle($, 'status'))
+    // The same answer on the main screen, which opens with the fullscreen section.
+    said.push((await commandText($, 'status', MAIN_SCREEN)).replace(/\n\s*/g, ' '))
     // Each state was reached, so the scan below covers it.
+    expect(said[11]).toMatch(/^Fullscreen {2}off /)
     expect(said[0]).toMatch(/Keepalive {2}off/)
     expect(said[2]).toContain('count used · resumes on next prompt')
     expect(said[3]).toContain('keepalive stopped: API error 529 (overloaded)')
@@ -6064,6 +6074,81 @@ describe('the words the user reads: no /cachier answer, status line or pane says
     expect(said[2]).toMatch(/if cold: rebuild|if it goes cold/)
     expect(said[10]).toMatch(/if cold: rebuild|if it goes cold/)
     expect(said.find((s) => s.startsWith('keepalive on: lead 300 s'))).toContain('If it goes cold')
+  })
+})
+
+describe('the fullscreen section: on the main screen, /cachier status opens with what does not work there and how to turn fullscreen on', () => {
+  // The rows the section takes before the blank row that ends it, which `fullscreen.test.ts` pins word for word.
+  const SECTION_ROWS = 10
+  const started = async ($: any, on: any, surfaces: string[]) => {
+    kaWorld(on, cached())
+    listSurfaces(on, surfaces)
+    const clock = mock.clock(on, { now: T0 })
+    await $.classic.SessionStart({ source: 'startup', transcript_path: PATH })
+    await clock.advance(1000)
+    return clock
+  }
+
+  test('a run typed at a main-screen terminal, before any footer draw and again right after a reload, opens with the section, then the fullscreen answer whole; the pane never draws it', async ($, on) => {
+    const clock = await started($, on, ['terminal'])
+    const opened = async () => {
+      const main = await commandText($, 'status', MAIN_SCREEN)
+      const full = await commandText($, 'status')
+      const rows = main.split('\n')
+      expect(rows[0]).toBe('Fullscreen  off')
+      expect(rows[1]).toBe("  clicks and hovers don't work on this screen")
+      expect(rows.slice(SECTION_ROWS)).toEqual(['', ...full.split('\n')])
+    }
+    await opened()
+    expect((await paneRows($)).some((row) => row.startsWith('Fullscreen'))).toBe(false)
+    await $.classic.SessionStart({ source: 'resume', transcript_path: PATH })
+    await clock.advance(1000)
+    await opened()
+  })
+
+  test('a fullscreen run, a run with no terminal listed and a run from the phone answer with no section: the fullscreen answer, word for word', async ($, on) => {
+    const surfaces = ['terminal']
+    await started($, on, surfaces)
+    const full = await commandText($, 'status')
+    expect(full.split('\n')[0]).toBe('Cache')
+    expect(await commandText($, 'status', MAIN_SCREEN, { kind: 'bridge' })).toBe(full)
+    surfaces.splice(0, surfaces.length)
+    expect(await commandText($, 'status', MAIN_SCREEN)).toBe(full)
+    surfaces.push('mobile')
+    expect(await commandText($, 'status', MAIN_SCREEN)).toBe(full)
+  })
+
+  // The command output row as the terminal draws it, with the text the run answered.
+  const mountOutput = ($: any, args: string, text: string, surface = 'terminal') =>
+    $.ui.mount({ plugin: 'cachier', surface, component: 'CommandOutput', props: { command: 'cachier', args, text, isErrored: false } } as any)
+  const ENGINE_ROW = { type: 'Text', children: ['reply'] }
+
+  test('on the terminal, a main-screen answer is drawn row for row as its text reads, the heading and the first row in the warning colour and no other row coloured', async ($, on) => {
+    await started($, on, ['terminal'])
+    const main = await commandText($, 'status', MAIN_SCREEN)
+    const m = await mountOutput($, 'status', main)
+    const tree: any = await m.drawn()
+    expect(tree.children.map(textOf).map((row: string) => (row === ' ' ? '' : row))).toEqual(main.split('\n'))
+    const coloured = tree.children.flatMap((row: any, i: number) => (JSON.stringify(row).includes('"color"') ? [i] : []))
+    expect(coloured).toEqual([0, 1])
+    for (const i of coloured) expect(JSON.stringify(tree.children[i])).toContain('"color":"warning"')
+    await m.unmount()
+  })
+
+  test('every other output of the command is drawn by the engine: a fullscreen answer, the list, a keepalive answer, and a main-screen answer on the phone', async ($, on) => {
+    await started($, on, ['terminal'])
+    const main = await commandText($, 'status', MAIN_SCREEN)
+    const drawnOf = async (args: string, text: string, surface?: string) => {
+      const m = await mountOutput($, args, text, surface)
+      const tree = await m.drawn()
+      await m.unmount()
+      return tree
+    }
+    expect(await drawnOf('status', await commandText($, 'status'))).toMatchObject(ENGINE_ROW)
+    expect(await drawnOf('', await commandText($, ''))).toMatchObject(ENGINE_ROW)
+    expect(await drawnOf('keepalive off', await commandText($, 'keepalive off'))).toMatchObject(ENGINE_ROW)
+    expect(await drawnOf('status', main, 'mobile')).toMatchObject(ENGINE_ROW)
+    expect(await drawnOf('status', main)).not.toMatchObject(ENGINE_ROW)
   })
 })
 

@@ -1,7 +1,7 @@
 import type { ButtonProps, BoxProps, ElementConstructor, RenderElement, TextProps } from 'claude-code'
 import type { HintState, PriceCue } from '../types'
 import { cueOf, glyphOf, pieOf, type CueMark, type PieState, type Tone } from './countdown'
-import type { PaneRow } from './sections'
+import type { AnswerRow, PaneRow } from './sections'
 
 // The elements the footer line and the details pane are built from, as the surface's table hands them out.
 type Table = {
@@ -10,7 +10,7 @@ type Table = {
   Button: ElementConstructor<ButtonProps>
 }
 
-// The pie's colour as theme tokens, so it follows the person's theme, and the colour of the pane's toned runs, so the two name one colour per tone. The words
+// The pie's colour as theme tokens, so it follows the person's theme, and the colour of the pane's and the status answer's toned runs, so they name one colour per tone. The words
 // beside the pie (the time, the rebuild figure, `cold` or `no count`) are dim, never coloured.
 const TONE_PROPS: Record<Tone, Partial<TextProps>> = {
   on: { color: 'success' },
@@ -92,4 +92,16 @@ export const paneOf = (t: Table, rows: PaneRow[]): RenderElement =>
       if (row.kind === 'line') return t.Box({ paddingLeft: 2, children: [t.Text({ wrap: 'wrap', children: childrenOf(t, row) })] })
       return t.Text({ ...(row.kind === 'heading' ? { bold: true } : {}), wrap: 'wrap', children: row.kind === 'blank' ? [' '] : childrenOf(t, row) })
     }),
+  })
+
+// The status answer as the command output row draws it once a row carries a tone: each row one Text holding its text as it reads, its indent
+// kept; a toned row its runs, each in its tone; every other row dim, as the engine draws a command's output. A blank row is one space, as in the pane.
+export const answerTreeOf = (t: Table, rows: AnswerRow[]): RenderElement =>
+  t.Box({
+    flexDirection: 'column',
+    children: rows.map((row) =>
+      row.runs === undefined
+        ? t.Text({ dimColor: true, wrap: 'wrap', children: [row.text === '' ? ' ' : row.text] })
+        : t.Text({ wrap: 'wrap', children: row.runs.map((run) => t.Text({ ...TONE_PROPS[run.tone], children: [run.text] })) }),
+    ),
   })

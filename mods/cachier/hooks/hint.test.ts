@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { HintState, Reading } from '../types'
 import { labelled, type Tone } from './countdown'
 import { mislabelled, withoutLabel } from './fixture'
-import { footerLine, paneOf } from './hint'
+import { answerTreeOf, footerLine, paneOf } from './hint'
 import { layoutOf, paneLayoutOf, type Snapshot } from './sections'
 
 // A table that builds the elements as plain data, the way a surface's table hands them out.
@@ -420,5 +420,28 @@ describe('paneOf: the pane\'s rows, one element per row, wrapped by the engine, 
     const answer = layoutOf(SNAPSHOT)
     // @ts-expect-error 48-column rows are not pane rows
     expect(paneOf(t, answer)).toBeDefined()
+  })
+})
+
+describe('answerTreeOf: the status answer as the command output row draws it, a row of text per row, a toned row in its tone', () => {
+  const ANSWER = layoutOf({ ...SNAPSHOT, fullscreen: { state: 'off', tone: 'warning', lines: ['what does not work', 'how to turn it on'] } })
+
+  test('each row is one Text holding the row\'s text as it reads, its indent kept, a blank row one space', () => {
+    const tree = answerTreeOf(t, ANSWER) as any
+    expect(tree.children).toHaveLength(ANSWER.length)
+    for (const child of tree.children) expect(child.type).toBe('Text')
+    expect(tree.children.map(textOf)).toEqual(ANSWER.map((row) => (row.text === '' ? ' ' : row.text)))
+  })
+
+  test('a row with runs is drawn in its runs\' tones, the same props the pane and the pie draw a tone in; every other row dim, as the engine draws a command\'s output', () => {
+    const tree = answerTreeOf(t, ANSWER) as any
+    const pane = paneOf(t, [{ kind: 'line', text: 'x', runs: [{ text: 'x', tone: 'warning' }] }]) as any
+    const warning = propsOf(pane.children[0].children[0].children[0])
+    ANSWER.forEach((row, i) => {
+      const child = tree.children[i]
+      if (row.runs === undefined) expect(propsOf(child)).toEqual({ dimColor: true, wrap: 'wrap' })
+      else expect(child.children.map(propsOf)).toEqual(row.runs.map(() => warning))
+    })
+    expect(ANSWER.filter((row) => row.runs !== undefined).map((row) => row.text)).toEqual(['Fullscreen  off', '  what does not work'])
   })
 })
